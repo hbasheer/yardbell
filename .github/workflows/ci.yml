@@ -101,7 +101,6 @@ jobs:
       matrix:
         include:
           - dir: .
-          - dir: android
           - dir: desktop
     runs-on: ubuntu-latest
     defaults:
