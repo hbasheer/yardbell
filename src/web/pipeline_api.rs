@@ -34,7 +34,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/pipelines/{id}/webhook-token", post(webhook_token))
         .route("/hooks/pipeline/{id}/{token}", post(hook).head(hook_head))
         .route("/api/runs", get(all_runs))
-        .route("/api/runs/{id}", axum::routing::delete(delete_run))
+        .route("/api/runs/{id}", get(one_run).delete(delete_run))
         .route("/api/runs/{id}/answer", post(answer))
         .route("/api/runs/{id}/retry", post(retry))
         .route("/api/runs/{id}/accept-tool", post(accept_tool))
@@ -357,6 +357,21 @@ async fn runs(
     Ok(Json(json!({ "runs": with_terminals(&app, newest_first(runs))? })).into_response())
 }
 
+async fn one_run(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let run = app
+        .pipelines
+        .run(&id)
+        .filter(|r| !r.deleting)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("there is no run {id}")))?;
+    let mut shown = with_terminals(&app, vec![run])?;
+    Ok(Json(shown.remove(0)).into_response())
+}
+
+const RUN_STATES: [&str; 5] = ["queued", "running", "waiting", "done", "dropped"];
+
 #[derive(Deserialize)]
 struct RunsQuery {
     brief: Option<String>,
@@ -384,9 +399,18 @@ async fn all_runs(
 ) -> Result<Response, ApiError> {
     let mut runs = newest_first(app.pipelines.runs());
     if let Some(word) = q.state.as_deref().filter(|w| !w.is_empty()) {
+        if !RUN_STATES.contains(&word) {
+            return Err(bad(format!(
+                "there is no run state {word}. The states are {}",
+                RUN_STATES.join(", ")
+            )));
+        }
         runs.retain(|r| json!(r.state) == json!(word));
     }
-    if q.brief.as_deref().is_some_and(|b| !matches!(b, "" | "0")) {
+    if q.brief
+        .as_deref()
+        .is_some_and(|b| matches!(b, "1" | "true"))
+    {
         let runs: Vec<Value> = runs.iter().map(brief).collect();
         return Ok(Json(json!({ "runs": runs })).into_response());
     }
