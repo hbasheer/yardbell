@@ -1268,3 +1268,81 @@ async fn brief_runs_carry_no_definition_and_filter_by_state() {
     assert_eq!(only["runs"].as_array().unwrap().len(), 1);
     assert!(only["runs"][0]["definition"].is_object());
 }
+
+#[tokio::test]
+async fn one_run_matches_its_entry_in_the_pipeline_runs_list() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let ids = runs_in_states(&r, &c).await;
+    let (status, one) = call(&r, &c, "GET", &format!("/api/runs/{}", ids[0]), None).await;
+    assert_eq!(status, StatusCode::OK, "{one}");
+    let pipeline = one["pipeline"].as_str().unwrap().to_string();
+    let (_, listed) = call(
+        &r,
+        &c,
+        "GET",
+        &format!("/api/pipelines/{pipeline}/runs"),
+        None,
+    )
+    .await;
+    let entry = listed["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == ids[0])
+        .unwrap();
+    assert_eq!(&one, entry);
+    assert!(one["definition"].is_object());
+    assert!(one["terminals"].is_array());
+    let (status, body) = call(&r, &c, "GET", "/api/runs/nope", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn an_unknown_run_state_is_refused_naming_the_valid_ones() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    runs_in_states(&r, &c).await;
+    let (status, body) = call(&r, &c, "GET", "/api/runs?state=finished", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let msg = body["error"].as_str().unwrap_or_default().to_string() + &body.to_string();
+    for word in [
+        "queued", "running", "waiting", "done", "dropped", "finished",
+    ] {
+        assert!(msg.contains(word), "{msg}");
+    }
+    for state in [
+        RunState::Queued,
+        RunState::Running,
+        RunState::Waiting,
+        RunState::Done,
+        RunState::Dropped,
+    ] {
+        let word = json!(state).as_str().unwrap().to_string();
+        let (status, _) = call(&r, &c, "GET", &format!("/api/runs?state={word}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{word}");
+    }
+}
+
+#[tokio::test]
+async fn brief_is_on_only_for_1_or_true() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    runs_in_states(&r, &c).await;
+    for (value, brief) in [
+        ("1", true),
+        ("true", true),
+        ("0", false),
+        ("yes", false),
+        ("", false),
+        ("false", false),
+    ] {
+        let (status, body) = call(&r, &c, "GET", &format!("/api/runs?brief={value}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["runs"][0]["definition"].is_null(),
+            brief,
+            "brief={value}"
+        );
+    }
+}

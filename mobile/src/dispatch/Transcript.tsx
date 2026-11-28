@@ -223,7 +223,7 @@ const BlockView = memo(function BlockView({ block, running, streaming, events, s
       body = <SessionCard event={event} onAnswer={answer} onOpen={onOpenSession} onInsights={onInsights} onReview={review} onScan={scan} />
       break
     case 'review':
-      body = <ReviewCard event={event} view={reviewing?.conversation ? { server: reviewing.server, conversation: reviewing.conversation, card: index } : undefined} onSettle={settle} loadTargets={loadTargets} />
+      body = <ReviewCard key={`${reviewing?.server.id ?? ''}:${reviewing?.conversation ?? ''}:${index}`} event={event} view={reviewing?.conversation ? { server: reviewing.server, conversation: reviewing.conversation, card: index } : undefined} onSettle={settle} loadTargets={loadTargets} />
       break
     case 'pull':
       body = <PullCard event={event} step={event.sent?.step ? steps.get(event.sent.step) : null} onSend={sendPull} onOpen={onOpenSession} />

@@ -198,3 +198,8 @@ export function savedNotice(before: string | undefined, after: string | undefine
     ? 'Dispatch settings saved. They apply from the next message.'
     : `Dispatch settings saved. New conversations start on ${afterLabel}, and open ones carry on where they started.`
 }
+
+export function ruleNotice(before: DispatchRule | null, after: DispatchRule | null): string {
+  if (!after) return 'Rule deleted'
+  return before ? 'Rule saved' : 'Rule added'
+}

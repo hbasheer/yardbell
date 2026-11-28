@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ChangeStatus } from '../changes/api'
-import { changeStatuses, dirStatus, fileHref, findLine, flattenTree, isMarkdown, parseLine, sizeWord, splitResult, type Listing } from './model'
+import { changeStatuses, fileHref, findLine, flattenTree, folderStatuses, isMarkdown, isShownPath, parseLine, sizeWord, splitResult, type Listing } from './model'
 
 const dir = (name: string) => ({ name, kind: 'dir' as const, size: 0 })
 const file = (name: string) => ({ name, kind: 'file' as const, size: 1 })
@@ -38,11 +38,35 @@ describe('flattenTree', () => {
   })
 })
 
-describe('dirStatus', () => {
-  it('shows a deleted file under a folder as modified', () => {
-    const statuses = new Map<string, ChangeStatus>([['src/x.rs', 'deleted']])
-    expect(dirStatus(statuses, 'src')).toBe('modified')
-    expect(dirStatus(statuses, 'srcx')).toBeUndefined()
+describe('folderStatuses', () => {
+  it('shows a deleted file under a folder as modified, on every ancestor', () => {
+    const folders = folderStatuses(new Map<string, ChangeStatus>([['src/deep/x.rs', 'deleted']]))
+    expect(folders.get('src')).toBe('modified')
+    expect(folders.get('src/deep')).toBe('modified')
+    expect(folders.has('srcx')).toBe(false)
+    expect(folders.has('src/deep/x.rs')).toBe(false)
+  })
+
+  it('takes the first change under a folder and ignores top-level files', () => {
+    const folders = folderStatuses(
+      new Map<string, ChangeStatus>([
+        ['a.md', 'untracked'],
+        ['src/a.rs', 'added'],
+        ['src/b.rs', 'modified']
+      ])
+    )
+    expect(folders.get('src')).toBe('added')
+    expect(folders.size).toBe(1)
+  })
+})
+
+describe('isShownPath', () => {
+  it('hides a path with a hidden segment unless dotfiles are on', () => {
+    expect(isShownPath('src/.env', false)).toBe(false)
+    expect(isShownPath('.github/ci.yml', false)).toBe(false)
+    expect(isShownPath('.github/ci.yml', true)).toBe(true)
+    expect(isShownPath('src/a.rs', false)).toBe(true)
+    expect(isShownPath('.git/config', true)).toBe(false)
   })
 })
 
@@ -52,6 +76,13 @@ describe('hrefs', () => {
     expect(fileHref({ serverId: 's', machine: 'hp', root: '/a', path: 'x', line: 12 })).toContain('&line=12')
     expect(fileHref({ serverId: 's', machine: 'hp', root: '/a', path: 'x', find: 'a&b' })).toContain('&find=a%26b')
     expect(fileHref({ serverId: 's', machine: 'hp', root: '/a', path: 'x', line: 0 })).not.toContain('line')
+  })
+
+  it('encodes hash, question mark and dot-dot segments in the path', () => {
+    const href = (path: string) => fileHref({ serverId: 's', machine: 'hp', root: '/a', path })
+    expect(href('a#b/c?d.md')).toBe('/files/s/hp/file?root=%2Fa&path=a%23b%2Fc%3Fd.md')
+    expect(href('../x')).toBe('/files/s/hp/file?root=%2Fa&path=..%2Fx')
+    expect(href('a/../b')).toContain('path=a%2F..%2Fb')
   })
 
   it('reads a line parameter', () => {

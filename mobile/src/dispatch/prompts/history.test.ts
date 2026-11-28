@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PromptHistory } from '../types'
-import { countLine, defaultCompare, historyHref, newestFirst, restoreConfirm, restoredMessage, sameVersions, versionLabel, versionNote, whenWord } from './history'
+import { countLine, defaultCompare, diffSegments, historyHref, newestFirst, restoreConfirm, restoredMessage, sameVersions, versionLabel, versionNote, whenWord } from './history'
 
 const history: PromptHistory = {
   name: 'Fix a bug',
@@ -58,5 +58,25 @@ describe('prompt history model', () => {
     expect(restoreConfirm('Mine', 1, false).title).toBe('Restore version 1 of "Mine"?')
     expect(restoredMessage('Fix a bug', 1, true, 4)).toBe('Reset "Fix a bug" to the default')
     expect(restoredMessage('Fix a bug', 2, true, 4)).toBe('Restored version 2 of "Fix a bug" as version 4')
+  })
+})
+
+describe('diffSegments', () => {
+  it('keeps the order and text, and labels only added and removed words', () => {
+    expect(
+      diffSegments([
+        { op: 'same', text: 'Review the ' },
+        { op: 'del', text: 'diff' },
+        { op: 'add', text: 'branch' }
+      ])
+    ).toEqual([
+      { op: 'same', text: 'Review the ', label: undefined },
+      { op: 'del', text: 'diff', label: 'removed diff' },
+      { op: 'add', text: 'branch', label: 'added branch' }
+    ])
+  })
+
+  it('gives nothing for no parts', () => {
+    expect(diffSegments([])).toEqual([])
   })
 })

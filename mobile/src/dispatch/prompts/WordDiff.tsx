@@ -1,18 +1,15 @@
 import { Text, View } from 'react-native'
 import { colors, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../../ui/theme'
 import type { PromptDiff } from '../types'
+import { diffSegments } from './history'
 
 export function WordDiff({ parts }: { parts: PromptDiff['parts'] }) {
   useColorScheme()
   return (
     <View style={styles.frame} accessibilityLabel="Changes">
       <Text style={styles.text} selectable>
-        {parts.map((part, at) => (
-          <Text
-            key={at}
-            style={part.op === 'add' ? styles.added : part.op === 'del' ? styles.deleted : undefined}
-            accessibilityLabel={part.op === 'add' ? `added ${part.text}` : part.op === 'del' ? `removed ${part.text}` : undefined}
-          >
+        {diffSegments(parts).map((part, at) => (
+          <Text key={at} style={part.op === 'add' ? styles.added : part.op === 'del' ? styles.deleted : undefined} accessibilityLabel={part.label}>
             {part.text}
           </Text>
         ))}

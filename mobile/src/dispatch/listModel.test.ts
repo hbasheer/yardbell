@@ -9,6 +9,7 @@ import {
   filterRows,
   footerOf,
   groupByServer,
+  onlyServers,
   pipelinedIds,
   sortRows,
   stateWord,
@@ -103,6 +104,14 @@ describe('misc', () => {
   })
   it('encodes the route', () => {
     expect(dispatchHref('a b', 'x/1')).toBe('/dispatch/a%20b/x%2F1')
+  })
+})
+
+describe('onlyServers', () => {
+  it('drops entries for servers that are gone and keeps the same object when nothing goes', () => {
+    const state = { a: 1, b: 2 }
+    expect(onlyServers(state, ['a'])).toEqual({ a: 1 })
+    expect(onlyServers(state, ['a', 'b', 'c'])).toBe(state)
   })
 })
 

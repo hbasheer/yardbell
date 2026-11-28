@@ -58,7 +58,7 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
   const appActive = useAppActive()
   const { busy, notice, setNotice, run } = useGuardedTask(server.id, () => (gone.current ? [] : [runKey(server.id, runId)]))
   const poll = focused && appActive && busy === null && !gone.current
-  const query = useRun(server, runId, pipelineHint, poll)
+  const query = useRun(server, runId, poll)
   const { state } = useServerState(server)
   const [asking, setAsking] = useState<Asking | null>(null)
   const [stepId, setStepId] = useState<string | null>(null)

@@ -19,7 +19,7 @@ import { triggerMediumImpact } from '../ui/haptics'
 import { colors, feedback, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { listFiles, type SearchMode } from './api'
 import { machineHref } from '../home/presentation'
-import { fileHref, flattenTree, moreWord, splitResult, type Listing, type TreeRow } from './model'
+import { fileHref, flattenTree, isShownPath, moreWord, splitResult, type Listing, type TreeRow } from './model'
 import { useChangeStatuses, useFileSearch } from './useFiles'
 
 const INDENT = 18
@@ -104,7 +104,7 @@ export function FilesScreen({ server, machine, root, multipleServers }: { server
   useColorScheme()
   const router = useRouter()
   const insets = useSafeAreaInsets()
-  const [dotfiles, setDotfiles] = usePersisted('yardbell:files-dotfiles', true, parseDotfiles, serializeDotfiles)
+  const [dotfiles, setDotfiles, dotfilesRead] = usePersisted('yardbell:files-dotfiles', true, parseDotfiles, serializeDotfiles)
   const [listings, setListings] = useState<Map<string, Listing>>(new Map())
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [refreshing, setRefreshing] = useState(false)
@@ -141,23 +141,26 @@ export function FilesScreen({ server, machine, root, multipleServers }: { server
     loadDir('')
   }, [loadDir])
 
+  const latest = useRef({ open, listings })
+  latest.current = { open, listings }
+
   const toggle = useCallback(
     (path: string) => {
-      setOpen((current) => {
-        const next = new Set(current)
-        if (next.has(path)) next.delete(path)
-        else {
-          next.add(path)
-          if (!listings.get(path)?.entries) loadDir(path)
-        }
-        return next
-      })
+      const next = new Set(latest.current.open)
+      if (next.has(path)) next.delete(path)
+      else {
+        next.add(path)
+        if (!latest.current.listings.get(path)?.entries) loadDir(path)
+      }
+      latest.current = { ...latest.current, open: next }
+      setOpen(next)
     },
-    [listings, loadDir]
+    [loadDir]
   )
 
   const refresh = async () => {
     setRefreshing(true)
+    setListings((current) => new Map([...current].filter(([path]) => path === '' || open.has(path))))
     await Promise.all([loadDir(''), ...[...open].map(loadDir), refetchStatuses()])
     if (mounted.current) setRefreshing(false)
   }
@@ -193,8 +196,10 @@ export function FilesScreen({ server, machine, root, multipleServers }: { server
   const subtitle = `${machine}${multipleServers && server.machine !== machine ? ` · ${server.machine}` : ''}`
 
   let body
-  if (searching) {
-    const matches = search.result?.matches ?? []
+  if (!dotfilesRead) {
+    body = <StateView loading title="Reading the folder" />
+  } else if (searching) {
+    const matches = (search.result?.matches ?? []).filter((path) => isShownPath(path, dotfiles))
     body = (
       <FlatList
         data={matches}

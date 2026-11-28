@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useRouter } from 'expo-router'
+import { useNavigation, usePreventRemove, useRouter } from 'expo-router'
 import { Bot, Brain, Plus } from 'lucide-react-native'
 import { useEffect, useState } from 'react'
 import { Text, View } from 'react-native'
@@ -36,6 +36,7 @@ import {
   normalizeRule,
   RULES_HELP,
   ruleSummary,
+  ruleNotice,
   savedNotice,
   withTyped
 } from './dispatchModel'
@@ -50,6 +51,7 @@ type Sheet = 'model' | 'agent' | null
 export function DispatchSettingsScreen({ server, serverCount }: { server: PairedServer; serverCount: number }) {
   useColorScheme()
   const router = useRouter()
+  const navigation = useNavigation()
   const query = useServerSettings(server)
   const memory = useMemory(server)
   const settings = query.data
@@ -59,6 +61,8 @@ export function DispatchSettingsScreen({ server, serverCount }: { server: Paired
   const [sheet, setSheet] = useState<Sheet>(null)
   const [editing, setEditing] = useState<{ rule: DispatchRule | null } | null>(null)
   const [deleting, setDeleting] = useState<DispatchRule | null>(null)
+  const [leaving, setLeaving] = useState<(() => void) | null>(null)
+  const [discarded, setDiscarded] = useState(false)
 
   const saved = settings?.dispatch ?? {}
   const d: DispatchSettings = { ...saved, ...pending }
@@ -92,14 +96,14 @@ export function DispatchSettingsScreen({ server, serverCount }: { server: Paired
     if (!draftTouched) setDraft(savedInstructions ?? '')
   }, [savedInstructions, draftTouched])
 
-  const save = (name: string, change: Parameters<typeof setDispatchSettings>[1]) =>
+  const save = (name: string, change: Parameters<typeof setDispatchSettings>[1], notice?: string) =>
     run(name, async () => {
       if (typeof change !== 'function') setPending(change)
       try {
         const next = await setDispatchSettings(server, change)
         adopt(next)
         const label = agentName(next, next.dispatch?.runs_on)
-        setNotice({ kind: 'info', text: savedNotice(saved.runs_on, next.dispatch?.runs_on, label) })
+        setNotice({ kind: 'info', text: notice ?? savedNotice(saved.runs_on, next.dispatch?.runs_on, label) })
         return next
       } finally {
         setPending({})
@@ -107,13 +111,13 @@ export function DispatchSettingsScreen({ server, serverCount }: { server: Paired
     })
 
   const saveRule = async (before: DispatchRule | null, after: DispatchRule) => {
-    const out = await save('rule', (current) => ({ rules: editRules(current.rules, before, after) }))
+    const out = await save('rule', (current) => ({ rules: editRules(current.rules, before, after) }), ruleNotice(before, after))
     if (out) setEditing(null)
   }
 
   const removeRule = async (rule: DispatchRule) => {
     setDeleting(null)
-    const out = await save('rule', (current) => ({ rules: editRules(current.rules, rule, null) }))
+    const out = await save('rule', (current) => ({ rules: editRules(current.rules, rule, null) }), ruleNotice(rule, null))
     if (out) setEditing(null)
   }
 
@@ -132,6 +136,12 @@ export function DispatchSettingsScreen({ server, serverCount }: { server: Paired
   const missing = footprint && !footprint.installed.includes(runsOn)
   const counter = instructionsCounter(draft)
   const dirty = instructionsDirty(draft, savedInstructions)
+  usePreventRemove(dirty && !discarded, ({ data }) => setLeaving(() => () => navigation.dispatch(data.action)))
+  useEffect(() => {
+    if (!discarded || !leaving) return
+    leaving()
+    setLeaving(null)
+  }, [discarded, leaving])
   const approvalWord = APPROVAL_CHOICES.find((x) => x.id === approval) ?? APPROVAL_CHOICES[0]
   const memoryBar = memory.data ? capBar(memory.data) : null
 
@@ -291,6 +301,16 @@ export function DispatchSettingsScreen({ server, serverCount }: { server: Paired
           onSave={(before, after) => void saveRule(before, after)}
           onDelete={setDeleting}
           onClose={() => setEditing(null)}
+        />
+        <ConfirmModal
+          visible={leaving !== null && !discarded}
+          title="Discard your instructions changes?"
+          message="You have edited the instructions without saving them."
+          confirmLabel="Discard"
+          cancelLabel="Keep editing"
+          destructive
+          onConfirm={() => setDiscarded(true)}
+          onCancel={() => setLeaving(null)}
         />
         <ConfirmModal
           visible={deleting !== null}

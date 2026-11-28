@@ -139,7 +139,7 @@ function CommitStanding({ event, view }: { event: ReviewEvent; view: ReviewView 
     queryKey: ['review-commit', view.server.id, view.conversation, view.card],
     queryFn: () => reviewCommit(view.server, view.conversation, view.card),
     enabled: check,
-    retry: false,
+    retry: 1,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
     meta: { serverId: view.server.id }

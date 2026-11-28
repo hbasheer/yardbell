@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, RotateCw } from 'lucide-react-native'
-import { useState } from 'react'
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native'
+import { memo, useMemo, useState } from 'react'
+import { ActivityIndicator, FlatList, Pressable, ScrollView, Text, View } from 'react-native'
 import { Markdown } from '../markdown'
 import type { PairedServer } from '../servers/store'
 import { BottomDrawer } from '../ui/BottomDrawer'
@@ -13,7 +13,7 @@ import { stepTranscript, type StepTranscript, type TranscriptItem } from './api'
 import { STEP_KINDS, clock, nodeState, type Definition, type Run, type Step } from './model'
 import { HistoryList, Section } from './parts'
 import { pipelinesKey } from './queries'
-import { PROMPT_FOLD, historyRows, stepFacts, transcriptParts } from './screenModel'
+import { PROMPT_FOLD, historyRows, stepFacts, transcriptParts, type TranscriptPart } from './screenModel'
 
 type Props = {
   server: PairedServer
@@ -27,7 +27,7 @@ type Props = {
 export function StepSheet({ server, run, d, step, onClose, onOpenConversation }: Props) {
   useColorScheme()
   return (
-    <BottomDrawer visible={step !== null} onClose={onClose} fillAvailable>
+    <BottomDrawer visible={step !== null} onClose={onClose} fillAvailable contentScrollable={false}>
       {step ? <StepBody server={server} run={run} d={d} step={step} onClose={onClose} onOpenConversation={onOpenConversation} /> : null}
     </BottomDrawer>
   )
@@ -47,118 +47,142 @@ function StepBody({ server, run, d, step, onClose, onOpenConversation }: Props &
     meta: { serverId: server.id }
   })
   const canReread = Boolean(transcript.data?.available || transcript.isError)
+  const t = transcript.data?.available ? transcript.data.transcript : undefined
+  const parts = useMemo(() => (t ? transcriptParts(t.items) : []), [t])
+
+  const header = (
+    <View style={styles.body}>
+      {!st ? <Text style={styles.help}>The run has not reached this step.</Text> : null}
+      {facts.length ? (
+        <View style={styles.facts}>
+          {facts.map((f) => (
+            <View key={f.name} style={styles.fact}>
+              <Text style={styles.factName}>{f.name}</Text>
+              <Text style={[styles.factValue, f.mono && styles.mono]} selectable>
+                {f.value}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+      {st?.overridden ? <Text style={styles.warn}>Passed by a person after its command failed.</Text> : null}
+      {st?.report ? (
+        <Section title="Report">
+          <Text style={styles.text} selectable>
+            {st.report}
+          </Text>
+        </Section>
+      ) : null}
+      {st?.details?.length ? (
+        <Section title="Details">
+          {st.details.map((x) => (
+            <Text key={x} style={styles.text}>{`• ${x}`}</Text>
+          ))}
+        </Section>
+      ) : null}
+      {st?.answer ? (
+        <Section title="Your answer">
+          <Text style={styles.text} selectable>
+            {st.answer}
+          </Text>
+        </Section>
+      ) : null}
+      {st?.ran ? (
+        <Text style={styles.help}>
+          {`Its command ${st.ran.passed ? 'passed' : 'failed'}: `}
+          <Text style={styles.mono}>{st.ran.command}</Text>
+        </Text>
+      ) : null}
+      {st ? (
+        <Section title="Each time it ran">
+          <HistoryList rows={historyRows(run, d, step.id)} clockOf={(at) => clock(at)} />
+        </Section>
+      ) : null}
+      {st ? (
+        <Section
+          title="Transcript"
+          trailing={
+            canReread ? (
+              <NavBarButton icon={RotateCw} accessibilityLabel="Read again" disabled={transcript.isFetching} onPress={() => void transcript.refetch()} />
+            ) : undefined
+          }
+        >
+          {transcript.isPending || (transcript.isFetching && !transcript.data) ? (
+            <View style={styles.reading}>
+              <ActivityIndicator size="small" color={colors.textSecondary} />
+              <Text style={styles.help}>{`Reading the transcript${st.machine ? ` from ${st.machine}` : ''}`}</Text>
+            </View>
+          ) : transcript.isError ? (
+            <Text style={styles.error} selectable>
+              {transcript.error instanceof Error ? transcript.error.message : String(transcript.error)}
+            </Text>
+          ) : !transcript.data?.available ? (
+            <View style={styles.gap}>
+              <Text style={styles.help}>{transcript.data?.why}</Text>
+              {run.conversation && ['plan', 'report'].includes(step.kind) ? (
+                <Pressable onPress={onOpenConversation} accessibilityRole="link" hitSlop={6}>
+                  <Text style={styles.link}>Open the conversation</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : t?.dropped ? (
+            <Text style={styles.help}>{`The ${t.dropped} oldest entries are left out.`}</Text>
+          ) : null}
+        </Section>
+      ) : null}
+    </View>
+  )
 
   return (
-    <View>
+    <View style={styles.fill}>
       <SheetHeader
         title={step.name}
         subtitle={`${STEP_KINDS[step.kind] || step.kind} · ${st ? n.note : 'not reached in this run'}`}
         onClose={onClose}
       />
-      <View style={styles.body}>
-        {!st ? <Text style={styles.help}>The run has not reached this step.</Text> : null}
-        {facts.length ? (
-          <View style={styles.facts}>
-            {facts.map((f) => (
-              <View key={f.name} style={styles.fact}>
-                <Text style={styles.factName}>{f.name}</Text>
-                <Text style={[styles.factValue, f.mono && styles.mono]} selectable>
-                  {f.value}
-                </Text>
-              </View>
-            ))}
-          </View>
-        ) : null}
-        {st?.overridden ? <Text style={styles.warn}>Passed by a person after its command failed.</Text> : null}
-        {st?.report ? (
-          <Section title="Report">
-            <Text style={styles.text} selectable>
-              {st.report}
-            </Text>
-          </Section>
-        ) : null}
-        {st?.details?.length ? (
-          <Section title="Details">
-            {st.details.map((x) => (
-              <Text key={x} style={styles.text}>{`• ${x}`}</Text>
-            ))}
-          </Section>
-        ) : null}
-        {st?.answer ? (
-          <Section title="Your answer">
-            <Text style={styles.text} selectable>
-              {st.answer}
-            </Text>
-          </Section>
-        ) : null}
-        {st?.ran ? (
-          <Text style={styles.help}>
-            {`Its command ${st.ran.passed ? 'passed' : 'failed'}: `}
-            <Text style={styles.mono}>{st.ran.command}</Text>
-          </Text>
-        ) : null}
-        {st ? (
-          <Section title="Each time it ran">
-            <HistoryList rows={historyRows(run, d, step.id)} clockOf={(at) => clock(at)} />
-          </Section>
-        ) : null}
-        {st ? (
-          <Section
-            title="Transcript"
-            trailing={
-              canReread ? (
-                <NavBarButton icon={RotateCw} accessibilityLabel="Read again" disabled={transcript.isFetching} onPress={() => void transcript.refetch()} />
-              ) : undefined
-            }
-          >
-            {transcript.isPending || (transcript.isFetching && !transcript.data) ? (
-              <View style={styles.reading}>
-                <ActivityIndicator size="small" color={colors.textSecondary} />
-                <Text style={styles.help}>{`Reading the transcript${st.machine ? ` from ${st.machine}` : ''}`}</Text>
-              </View>
-            ) : transcript.isError ? (
-              <Text style={styles.error} selectable>
-                {transcript.error instanceof Error ? transcript.error.message : String(transcript.error)}
-              </Text>
-            ) : !transcript.data?.available ? (
-              <View style={styles.gap}>
-                <Text style={styles.help}>{transcript.data?.why}</Text>
-                {run.conversation && ['plan', 'report'].includes(step.kind) ? (
-                  <Pressable onPress={onOpenConversation} accessibilityRole="link" hitSlop={6}>
-                    <Text style={styles.link}>Open the conversation</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            ) : (
-              <TranscriptView data={transcript.data} />
-            )}
-          </Section>
-        ) : null}
-      </View>
+      <FlatList
+        style={styles.fill}
+        data={parts}
+        keyExtractor={(_, at) => String(at)}
+        renderItem={({ item }) => <PartRow part={item} />}
+        ItemSeparatorComponent={Separator}
+        ListHeaderComponent={header}
+        ListFooterComponent={transcript.data?.available && t ? <TranscriptEnd data={transcript.data} /> : undefined}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        initialNumToRender={12}
+        windowSize={7}
+        contentContainerStyle={styles.list}
+      />
     </View>
   )
 }
 
-function TranscriptView({ data }: { data: StepTranscript }) {
+function Separator() {
+  return <View style={styles.separator} />
+}
+
+const PartRow = memo(function PartRow({ part }: { part: TranscriptPart }) {
+  useColorScheme()
+  if (part.kind === 'tools') {
+    return (
+      <View style={styles.tools}>
+        {part.list.map((call, j) => (
+          <ToolCall key={j} call={call} />
+        ))}
+      </View>
+    )
+  }
+  if (part.kind === 'prompt') return <Prompt item={part} />
+  return <Markdown text={part.text || ''} />
+})
+
+function TranscriptEnd({ data }: { data: StepTranscript }) {
   useColorScheme()
   const t = data.transcript
   if (!t) return null
   return (
-    <View style={styles.gap}>
-      {t.dropped ? <Text style={styles.help}>{`The ${t.dropped} oldest entries are left out.`}</Text> : null}
-      {transcriptParts(t.items).map((part, at) =>
-        part.kind === 'tools' ? (
-          <View key={at} style={styles.tools}>
-            {part.list.map((call, j) => (
-              <ToolCall key={j} call={call} />
-            ))}
-          </View>
-        ) : part.kind === 'prompt' ? (
-          <Prompt key={at} item={part} />
-        ) : (
-          <Markdown key={at} text={part.text || ''} />
-        )
-      )}
+    <View style={[styles.gap, styles.end]}>
       {t.skipped ? <Text style={styles.help}>{`${t.skipped} ${t.skipped === 1 ? 'line was' : 'lines were'} too long to read, such as large tool output.`}</Text> : null}
       {t.cut ? <Text style={styles.help}>The transcript is over 16 MB, so its end is missing here.</Text> : null}
       <Text style={styles.help}>
@@ -235,7 +259,11 @@ function ToolCall({ call }: { call: TranscriptItem }) {
 }
 
 const styles = themedStyleSheet(() => ({
-  body: { gap: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.xl },
+  fill: { flex: 1 },
+  list: { paddingBottom: spacing.xl },
+  body: { gap: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.sm },
+  separator: { height: spacing.sm },
+  end: { paddingTop: spacing.sm },
   gap: { gap: spacing.sm },
   facts: { gap: 6, padding: spacing.md, borderRadius: radii.control, backgroundColor: colors.sheetGroup },
   fact: { flexDirection: 'row', gap: spacing.md },

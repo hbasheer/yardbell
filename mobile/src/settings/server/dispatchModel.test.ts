@@ -15,6 +15,8 @@ import {
   ruleProblem,
   RuleGoneError,
   ruleSummary,
+  newRule,
+  ruleNotice,
   savedNotice,
   withStep,
   withTyped
@@ -136,5 +138,14 @@ describe('models and agents', () => {
   it('tells a changed agent from an unchanged one', () => {
     expect(savedNotice('claude', 'claude', 'Claude Code')).toMatch('apply from the next message')
     expect(savedNotice(undefined, 'codex', 'Codex')).toBe('Dispatch settings saved. New conversations start on Codex, and open ones carry on where they started.')
+  })
+})
+
+describe('ruleNotice', () => {
+  it('names what happened to the rule', () => {
+    const rule = newRule()
+    expect(ruleNotice(null, rule)).toBe('Rule added')
+    expect(ruleNotice(rule, rule)).toBe('Rule saved')
+    expect(ruleNotice(rule, null)).toBe('Rule deleted')
   })
 })

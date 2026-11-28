@@ -408,7 +408,7 @@ function Session({ server, machine, name }: { server: PairedServer; machine: str
         hint: sessionRoot ? undefined : 'No folder known',
         onPress: () => sessionRoot && router.push(placeHref('files', serverId, machine, sessionRoot) as never)
       },
-      { label: 'Insights', icon: Activity, onPress: () => setInsightsOpen(true) },
+      { label: 'Insights', icon: Activity, disabled: !session, onPress: () => setInsightsOpen(true) },
       { label: 'Review branch', icon: Search, disabled: review.busy, loading: review.busy, onPress: () => void review.start(machine, name) },
       { label: 'Text size', icon: Type, status: `${fontSize}`, closeBeforePress: true, onPress: () => setSizeOpen(true) }
     ],

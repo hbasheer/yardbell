@@ -37,6 +37,15 @@ export const countLine = (count: number) => (count === 1 ? 'One version so far.'
 
 export const sameVersions = (parts: PromptDiff['parts']) => !parts.some((part) => part.op !== 'same')
 
+export type DiffSegment = { text: string; op: 'add' | 'del' | 'same'; label?: string }
+
+export const diffSegments = (parts: PromptDiff['parts']): DiffSegment[] =>
+  parts.map((part) => ({
+    text: part.text,
+    op: part.op,
+    label: part.op === 'add' ? `added ${part.text}` : part.op === 'del' ? `removed ${part.text}` : undefined
+  }))
+
 export const restoreConfirm = (name: string, version: number, builtin: boolean) =>
   version === 1 && builtin
     ? { title: `Reset "${name}" to the default?`, message: 'The default text is saved again as the newest version. Earlier versions stay in the history.', confirm: 'Reset to the default' }

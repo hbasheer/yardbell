@@ -69,6 +69,10 @@ export function pipelineRuns(server: PairedServer, id: string): Promise<{ runs: 
   return client(server).get(pipelinePath(id, '/runs'))
 }
 
+export function getRun(server: PairedServer, id: string): Promise<Run> {
+  return client(server).get(runPath(id))
+}
+
 export function startRuns(server: PairedServer, id: string, body: RunStart): Promise<{ runs: Run[] }> {
   return client(server).post(pipelinePath(id, '/runs'), body)
 }
