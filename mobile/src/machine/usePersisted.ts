@@ -6,9 +6,10 @@ export function usePersisted<T>(
   initial: T,
   parse: (raw: string | null) => T,
   serialize: (value: T) => string
-): [T, (next: T | ((current: T) => T)) => void] {
+): [T, (next: T | ((current: T) => T)) => void, boolean] {
   const [value, setValue] = useState<T>(initial)
   const latest = useRef(value)
+  const [loaded, setLoaded] = useState(false)
   const touched = useRef(false)
 
   useEffect(() => {
@@ -19,6 +20,7 @@ export function usePersisted<T>(
         setValue(latest.current)
       })
       .catch((error) => console.error(`Could not read ${key}`, error))
+      .finally(() => setLoaded(true))
   }, [key, parse])
 
   const update = useCallback(
@@ -31,5 +33,5 @@ export function usePersisted<T>(
     [key, serialize]
   )
 
-  return [value, update]
+  return [value, update, loaded]
 }

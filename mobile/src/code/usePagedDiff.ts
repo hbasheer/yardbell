@@ -75,7 +75,11 @@ export function usePagedDiff<P extends DiffPage>(fetchPage: (from: number) => Pr
     dispatch({ type: 'moreStarted' })
     fetchRef
       .current(from)
-      .then((page) => token.current === mine && dispatch({ type: 'more', page }))
+      .then((page) => {
+        if (token.current !== mine) return
+        next.current = page.next
+        dispatch({ type: 'more', page })
+      })
       .catch((e) => token.current === mine && dispatch({ type: 'moreFailed', message: messageOf(e) }))
       .finally(() => {
         if (token.current === mine) fetching.current = false

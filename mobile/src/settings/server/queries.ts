@@ -1,4 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useFocusEffect } from 'expo-router'
+import { useCallback, useRef } from 'react'
 import type { PairedServer } from '../../servers/store'
 import { getMemory, getServerSettings, getTriggers, type ServerSettings } from '../serverApi'
 import { useGuardedTask } from '../../pipelines/queries'
@@ -17,7 +19,17 @@ export function serverSettingsQuery(server: PairedServer) {
 }
 
 export function useServerSettings(server: PairedServer) {
-  return useQuery(serverSettingsQuery(server))
+  const query = useQuery(serverSettingsQuery(server))
+  const refetch = useRef(query.refetch)
+  refetch.current = query.refetch
+  const focused = useRef(false)
+  useFocusEffect(
+    useCallback(() => {
+      if (focused.current) void refetch.current()
+      focused.current = true
+    }, [])
+  )
+  return query
 }
 
 export function useMemory(server: PairedServer) {

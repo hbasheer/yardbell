@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { routeIfSignedOut } from '../api/signedOut'
 import type { Notice } from '../changes/useChangesActions'
 import type { PairedServer } from '../servers/store'
-import { briefRuns, listPipelines, pipelineRuns, setPipelineEnabled, type PipelineList } from './api'
+import { ServerError } from '../api/client'
+import { briefRuns, getRun, listPipelines, pipelineRuns, setPipelineEnabled, type PipelineList } from './api'
 import type { Definition } from './model'
 import { LIST_POLL_MS, runPollMs, withDefinition } from './screenModel'
 import { createTaskRunner, errorText, type TaskRunner } from './taskRunner'
@@ -50,19 +51,16 @@ export function usePipelineRuns(server: PairedServer, pipeline: string, poll: bo
   })
 }
 
-export function useRun(server: PairedServer, runId: string, pipelineHint: string, poll: boolean) {
-  const pipelineOf = useRef(pipelineHint)
+export function useRun(server: PairedServer, runId: string, poll: boolean) {
   return useQuery({
     queryKey: runKey(server.id, runId),
     queryFn: async () => {
-      if (!pipelineOf.current) {
-        const found = (await briefRuns(server)).runs.find((r) => r.id === runId)
-        if (!found) throw new RunGoneError()
-        pipelineOf.current = found.pipeline
+      try {
+        return await getRun(server, runId)
+      } catch (error) {
+        if (error instanceof ServerError && error.status === 404) throw new RunGoneError()
+        throw error
       }
-      const run = (await pipelineRuns(server, pipelineOf.current)).runs.find((r) => r.id === runId)
-      if (!run) throw new RunGoneError()
-      return run
     },
     refetchInterval: (query) => (poll && !(query.state.error instanceof RunGoneError) ? runPollMs(query.state.data) : false),
     ...common(server.id)

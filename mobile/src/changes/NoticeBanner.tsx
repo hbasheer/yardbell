@@ -10,7 +10,7 @@ export function NoticeBanner({ notice, onDismiss }: { notice: Notice; onDismiss:
   return (
     <View style={[styles.banner, error && styles.error]} accessibilityRole="alert">
       <Icon size={15} color={error ? colors.statusRed : colors.textSecondary} strokeWidth={2} style={styles.icon} />
-      <ScrollView style={styles.scroll} nestedScrollEnabled>
+      <ScrollView style={styles.scroll} nestedScrollEnabled showsVerticalScrollIndicator={false}>
         <Text style={[styles.text, error && styles.errorText]} selectable>
           {notice.text}
         </Text>

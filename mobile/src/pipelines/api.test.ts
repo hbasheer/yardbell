@@ -7,6 +7,7 @@ import {
   continueRun,
   deleteRun,
   dropRun,
+  getRun,
   listPipelines,
   openTickets,
   pipelineHistory,
@@ -68,6 +69,12 @@ describe('pipelines api', () => {
     f = reply({ runs: [] })
     await briefRuns(server, 'waiting')
     expect(call(f).url).toBe('http://h:1/api/runs?brief=1&state=waiting')
+  })
+
+  it('fetches one run from its own route', async () => {
+    const f = reply({ id: 'r 1' })
+    await getRun(server, 'r 1')
+    expect(call(f)).toMatchObject({ url: 'http://h:1/api/runs/r%201', method: 'GET' })
   })
 
   it('posts each run action to its own route', async () => {

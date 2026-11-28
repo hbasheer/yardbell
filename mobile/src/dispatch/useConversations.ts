@@ -5,7 +5,7 @@ import type { PairedServer } from '@/servers/store'
 import { briefRuns } from '@/pipelines/api'
 import { listConversations } from './api'
 import type { ConversationRow } from './listModel'
-import { pipelinedIds, sortRows } from './listModel'
+import { onlyServers, pipelinedIds, sortRows } from './listModel'
 
 export const REFRESH_MS = 5000
 export const PIPELINE_REFRESH_MS = 15000
@@ -77,6 +77,12 @@ export function useConversations(servers: readonly PairedServer[], active: boole
   }, [])
 
   const serverKey = servers.map((server) => server.id).join(',')
+  useEffect(() => {
+    const ids = serverKey ? serverKey.split(',') : []
+    setLoaded((previous) => onlyServers(previous, ids))
+    setPipelined((previous) => onlyServers(previous, ids))
+  }, [serverKey])
+
   useEffect(() => {
     if (!polling) return
     void refresh()

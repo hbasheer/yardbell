@@ -14,11 +14,19 @@ export const childPath = (parent: string, name: string): string => (parent ? `${
 
 export const isShown = (name: string, dotfiles: boolean): boolean => name !== '.git' && (dotfiles || !name.startsWith('.'))
 
-export function dirStatus(statuses: ReadonlyMap<string, ChangeStatus>, path: string): ChangeStatus | undefined {
+export const isShownPath = (path: string, dotfiles: boolean): boolean => path.split('/').every((part) => isShown(part, dotfiles))
+
+export function folderStatuses(statuses: ReadonlyMap<string, ChangeStatus>): Map<string, ChangeStatus> {
+  const folders = new Map<string, ChangeStatus>()
   for (const [changed, status] of statuses) {
-    if (changed.startsWith(`${path}/`)) return status === 'deleted' ? 'modified' : status
+    let at = changed.indexOf('/')
+    while (at > 0) {
+      const folder = changed.slice(0, at)
+      if (!folders.has(folder)) folders.set(folder, status === 'deleted' ? 'modified' : status)
+      at = changed.indexOf('/', at + 1)
+    }
   }
-  return undefined
+  return folders
 }
 
 export function flattenTree(
@@ -28,6 +36,7 @@ export function flattenTree(
   statuses: ReadonlyMap<string, ChangeStatus>
 ): TreeRow[] {
   const rows: TreeRow[] = []
+  const folders = folderStatuses(statuses)
   const walk = (path: string, depth: number) => {
     const listing = listings.get(path)
     if (!listing) {
@@ -43,7 +52,7 @@ export function flattenTree(
       const rel = childPath(path, entry.name)
       if (entry.kind === 'dir') {
         const isOpen = open.has(rel)
-        rows.push({ kind: 'dir', key: rel, path: rel, name: entry.name, depth, open: isOpen, status: dirStatus(statuses, rel) })
+        rows.push({ kind: 'dir', key: rel, path: rel, name: entry.name, depth, open: isOpen, status: folders.get(rel) })
         if (isOpen) walk(rel, depth + 1)
       } else {
         rows.push({ kind: 'file', key: rel, path: rel, name: entry.name, depth, status: statuses.get(rel) })

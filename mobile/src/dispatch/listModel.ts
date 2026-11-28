@@ -6,6 +6,11 @@ export function pipelinedIds(runs: readonly { conversation?: string }[]): Set<st
   return new Set(runs.flatMap((run) => (run.conversation ? [run.conversation] : [])))
 }
 
+export function onlyServers<T>(byServer: Record<string, T>, ids: readonly string[]): Record<string, T> {
+  const kept = Object.entries(byServer).filter(([id]) => ids.includes(id))
+  return kept.length === Object.keys(byServer).length ? byServer : Object.fromEntries(kept)
+}
+
 export type ChatState = 'waiting' | 'working' | 'idle'
 
 export const FEED_LIMIT = 3
