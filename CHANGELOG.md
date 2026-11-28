@@ -5,6 +5,22 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.112] - 2026-11-28
+
+- **A pipeline run on the phone loads only that run**, through a new `GET /api/runs/{id}`, instead
+  of its pipeline's whole run list every few seconds.
+- **Leaving Dispatch settings with unsaved instructions asks first** whether to discard them.
+- **Files on the phone:** the hidden files setting no longer flickers on open, Refresh keeps
+  closed folders up to date, and name search leaves hidden files out when they are hidden.
+- **Long step transcripts scroll smoothly** in a pipeline run.
+- **Smaller fixes on the phone:** a review card starts fresh when you move to another chat,
+  Insights is off in the session menu when there is no session, a quick second tap on Show more
+  no longer loads the same lines twice, rule edits say Rule saved, added or deleted, and server
+  settings refresh when you come back to the screen.
+- **The runs list refuses an unknown `state`** and names the valid ones.
+- **The phone needs a 0.11.112 server.** Update Yardbell on your server before you update the
+  phone.
+
 ## [0.11.111] - 2026-11-28
 
 - **Changes and commit on the phone.** Open Changes from a session, a machine or a folder to see
