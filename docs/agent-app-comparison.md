@@ -127,7 +127,7 @@ Effort: **S** is a day or less, **M** a few days, **L** a week or more.
 
 | Feature | Other app | Yardbell | Notes |
 |---|---|---|---|
-| Platforms | iOS (App Store) and Android, React Native | **Partly** | Android only (Tauri, the web UI in a WebView). On an iPhone, the browser. |
+| Platforms | iOS (App Store) and Android, React Native | **Partly** | Android only (React Native, with its own phone screens). On an iPhone, the browser. |
 | Pairing | QR or link; the other app's relay, or direct over LAN or Tailscale; end-to-end encrypted | **Has** | QR from Settings, Connect a phone, over the mesh. No relay. |
 | Notifications | Push through the other app's push gateway to APNs and FCM | **Has** (differently) | The app holds a connection over the mesh, with no third-party service. iOS does not allow that in the background, so an iPhone app would need APNs. |
 | Sessions from every machine | One list with state | **Has** | The dashboard and Board on a phone. |

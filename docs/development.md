@@ -68,5 +68,5 @@ CI runs it on Linux.
 
 ## Dependency audit
 
-`cargo audit` runs in CI for `Cargo.lock`, `desktop/Cargo.lock` and `android/Cargo.lock`. Any
+`cargo audit` runs in CI for `Cargo.lock` and `desktop/Cargo.lock`. Any
 advisory it is told to ignore is listed with its reason in `.github/workflows/ci.yml`.
