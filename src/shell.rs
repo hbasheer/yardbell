@@ -72,6 +72,33 @@ pub fn without_shell_noise(stderr: &str) -> String {
         .to_string()
 }
 
+const USUAL_FOLDERS: [&str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/snap/bin"];
+
+// A Mac app opened from the Dock starts with a search path that leaves out Homebrew, where tmux
+// is. Everything the app runs on its own machine inherits this path.
+pub fn add_usual_folders() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = std::env::var("HOME").unwrap_or_default();
+    if let Some(path) = path.to_str() {
+        std::env::set_var("PATH", with_usual_folders(path, &home));
+    }
+}
+
+fn with_usual_folders(path: &str, home: &str) -> String {
+    let mut folders: Vec<String> = path
+        .split(':')
+        .filter(|f| !f.is_empty())
+        .map(String::from)
+        .collect();
+    let own = (!home.is_empty()).then(|| format!("{home}/.local/bin"));
+    for folder in USUAL_FOLDERS.into_iter().map(String::from).chain(own) {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    folders.join(":")
+}
+
 pub fn login_shell(cmd: &str) -> String {
     format!(r#"exec "${{SHELL:-/bin/sh}}" -lic {}"#, quote(cmd))
 }
@@ -229,6 +256,38 @@ impl Drop for RealRunner {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn an_app_opened_from_the_dock_finds_what_homebrew_installed() {
+        assert_eq!(
+            with_usual_folders("/usr/bin:/bin:/usr/sbin:/sbin", "/Users/me"),
+            "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/snap/bin:/Users/me/.local/bin"
+        );
+    }
+
+    #[test]
+    fn folders_already_searched_keep_their_place() {
+        let own = "/Users/me/.local/bin:/opt/homebrew/bin:/usr/bin";
+        assert_eq!(
+            with_usual_folders(own, "/Users/me"),
+            format!("{own}:/usr/local/bin:/snap/bin")
+        );
+    }
+
+    #[test]
+    fn an_empty_search_path_does_not_come_to_mean_the_current_folder() {
+        assert_eq!(
+            with_usual_folders("", ""),
+            "/opt/homebrew/bin:/usr/local/bin:/snap/bin"
+        );
+    }
+
+    #[test]
+    fn this_machine_is_searched_in_the_same_folders_as_the_others() {
+        for folder in with_usual_folders("", "$HOME").split(':') {
+            assert!(crate::ssh::REMOTE_PATH.contains(folder), "{folder}");
+        }
+    }
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|s| s.to_string()).collect()
