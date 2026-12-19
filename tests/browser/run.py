@@ -1190,6 +1190,7 @@ class Suite:
     def test_start_a_shell_session(self):
         b = self.b
         b.goto(self.url("/"))
+        b.wait("document.querySelector('[data-act=new][data-machine]')", "the machine on the dashboard")
         b.click("#new-btn")
         b.wait("document.getElementById('new-dialog')?.open", "the New session dialog")
         b.wait("document.getElementById('new-agent').value === 'shell'", "the Shell agent to be preselected")
@@ -10476,7 +10477,7 @@ class Suite:
             if self.api("GET", f"/api/runs/{run}")["state"] == "waiting":
                 self.api("POST", f"/api/runs/{run}/drop", {})
             self.api("DELETE", f"/api/runs/{run}")
-            b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone")
+            b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone", timeout=30)
         self.check_errors("the approval card")
 
     def test_pipeline_card_decides_follow_ups(self):
@@ -10522,7 +10523,7 @@ class Suite:
         finally:
             self.api("POST", f"/api/runs/{run}/drop", {})
             self.api("DELETE", f"/api/runs/{run}")
-            b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone")
+            b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone", timeout=30)
         self.check_errors("follow-ups on a run's card")
 
     def test_an_approval_keeps_the_commit_on_the_card(self):
@@ -10654,7 +10655,7 @@ class Suite:
         finally:
             self.api("POST", f"/api/runs/{run}/drop", {})
             self.api("DELETE", f"/api/runs/{run}")
-            b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone")
+            b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone", timeout=30)
             self.api("POST", "/api/settings/secrets/delete", {"name": "linear"})
         self.check_errors("a run of a blocked ticket")
 
