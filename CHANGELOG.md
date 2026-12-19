@@ -5,6 +5,12 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **The desktop app no longer grows in memory with every tab you open.** The Workspace keeps
+  only the terminal, Dispatch and browser tabs on screen and the 4 you used last loaded, in every
+  layout. Any other tab loads again when you show it, and its terminal comes back with the
+  session's screen. A Dispatch tab remembers its conversation, so it reopens the same one.
+  When you leave the Workspace or a classic page for 5 minutes, its tabs are let go too.
+
 ## [0.11.112] - 2026-11-28
 
 - **A pipeline run on the phone loads only that run**, through a new `GET /api/runs/{id}`, instead

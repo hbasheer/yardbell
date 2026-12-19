@@ -3885,6 +3885,103 @@ class Suite:
             self.put_storage(before)
             self.drop_demo_api_session(key, made)
 
+    # The React app saves its layout as soon as it loads, so storage is set from a page without it.
+    def ui_storage(self, values):
+        self.settle()
+        self.b.goto(self.url("/classic"))
+        before = self.b.js(f"Object.fromEntries({json.dumps(list(values))}.map((k) => [k, localStorage.getItem(k)]))")
+        self.b.js(f"""(() => {{
+          for (const [k, v] of Object.entries({json.dumps(values)})) {{
+            if (v === null) localStorage.removeItem(k);
+            else localStorage.setItem(k, v);
+          }}
+        }})()""")
+        return before
+
+    def test_ui_workspace_unloads_terminals_not_used_lately(self):
+        b = self.b
+        dirs = {"api": os.path.join(self.y.root, "demo-api"), "app": os.path.join(self.y.root, "demo-app")}
+        names = [f"hp-mem-{d}-{i}" for d in ("api", "app") for i in (1, 2, 3)]
+        keys = {n: f"{MACHINE}/{n}" for n in names}
+        for n in names:
+            r = self.y.tmux("new", "-d", "-s", n, "-c", dirs[n.split("-")[2]], self.y.shell)
+            if r.returncode:
+                raise Failure(f"tmux new failed: {r.stderr}")
+        # Keys sent before the shell is ready are lost, so each waits for its prompt.
+        for n in names:
+            deadline = time.time() + 10
+            while "$" not in self.y.tmux("capture-pane", "-p", "-t", f"={n}:").stdout:
+                if time.time() > deadline:
+                    raise Failure(f"no shell prompt in {n}")
+                time.sleep(0.1)
+            self.y.tmux("send-keys", "-t", f"={n}:", f"echo mark-{n}", "Enter")
+        self.api("POST", "/refresh")
+
+        def space(d):
+            group = f"g-{d}"
+            items = [{"id": n, "kind": "session", "key": keys[n]} for n in names if f"-{d}-" in n]
+            return {"root": {"group": group, "items": items, "active": items[0]["id"]}, "focus": group}
+
+        layout = {"spaces": {f"{MACHINE}\t{dirs[d]}": space(d) for d in dirs}, "current": f"{MACHINE}\t{dirs['api']}", "hidden": []}
+        before = self.ui_storage({"yardbell.ui.layouts.v1": json.dumps(layout), "yardbell.ui.workspaceMode": "folder"})
+        frame = lambda n: f"document.querySelector('iframe[data-key=\"{keys[n]}\"]')"
+        ready = lambda n: f"{frame(n)}?.contentWindow?.eval(\"typeof term === 'object' && Boolean(term.element) && screenText().includes('mark-{n}')\")"
+        loaded = """(() => {
+          const frames = [...document.querySelectorAll('iframe[data-key]')];
+          return { frames: frames.map((f) => f.dataset.key.split('/')[1]).sort(), terminals: frames.filter((f) => f.contentWindow?.eval("typeof term === 'object'")).length };
+        })()"""
+
+        def show(n):
+            b.js(f"window.dispatchEvent(new CustomEvent('yardbell-open-session', {{ detail: {{ machine: {json.dumps(MACHINE)}, name: {json.dumps(n)} }} }}))")
+            b.wait(f"{frame(n)} && !{frame(n)}.closest('[hidden]') && {ready(n)}", f"{n} on screen with its output", timeout=20)
+
+        try:
+            b.goto(self.url("/ui/workspace"))
+            b.wait(f"{frame(names[0])} && {ready(names[0])}", "the first terminal", timeout=20)
+            if b.js(loaded)["frames"] != [names[0]]:
+                raise Failure(f"tabs never shown loaded a terminal: {b.js(loaded)}")
+            for n in names[1:]:
+                show(n)
+            got = b.js(loaded)
+            want = sorted(names[1:])
+            if got != {"frames": want, "terminals": len(want)}:
+                raise Failure(f"after showing 6 tabs in two spaces, the loaded terminals are {got}, not the one on screen and the 4 used last {want}")
+            show(names[0])
+            got = b.js(loaded)
+            want = sorted([names[0], *names[2:]])
+            if got["frames"] != want:
+                raise Failure(f"going back to the first tab, the loaded terminals are {got}, not {want}")
+            tabs = b.js("[...document.querySelectorAll('[role=tab]')].length")
+            if tabs < len(names):
+                raise Failure(f"only {tabs} tabs are listed, the unloaded ones must keep their tabs")
+        finally:
+            self.ui_storage(before)
+            for n in names:
+                self.y.tmux("kill-session", "-t", f"={n}")
+            self.api("POST", "/refresh")
+
+    def test_ui_workspace_dispatch_tab_keeps_its_conversation(self):
+        b = self.b
+        layout = {"spaces": {"*": {"root": {"group": "g1", "items": [{"id": "d1", "kind": "dispatch"}], "active": "d1"}, "focus": "g1"}},
+                  "current": "*", "hidden": []}
+        before = self.ui_storage({"yardbell.ui.layouts.v1": json.dumps(layout), "yardbell.ui.workspaceMode": "shared"})
+        frame = "document.querySelector('[data-item=d1] iframe')"
+        saved = "JSON.parse(localStorage.getItem('yardbell.ui.layouts.v1')).spaces['*'].root.items[0].conversation"
+        try:
+            b.goto(self.url("/ui/workspace"))
+            b.wait(f"{frame}?.contentDocument?.readyState === 'complete' && {frame}.contentWindow.location.pathname === '/dispatch'", "Dispatch in its tab")
+            link = f"{frame}.contentDocument.querySelector('#convo-list a[href=\"/dispatch?c={SHORT_CHAT}\"]')"
+            b.wait(link, "the conversation in the Dispatch list")
+            b.js(f"{link}.click()")
+            b.wait(f"{saved} === {json.dumps(SHORT_CHAT)}", "the tab to save the conversation it shows")
+            if b.js(f"{frame}.getAttribute('src')") != "/dispatch":
+                raise Failure("saving the conversation changed the frame's address, which reloads it")
+            self.settle()
+            b.goto(self.url("/ui/workspace"))
+            b.wait(f"{frame}?.getAttribute('src') === '/dispatch?c={SHORT_CHAT}'", "the same conversation when the tab loads again")
+        finally:
+            self.ui_storage(before)
+
     PANEL = ("workspace.v5", "workspace.side")
     PAST_ID = "5f0c9a1e-0000-4000-8000-00000000beef"
 
