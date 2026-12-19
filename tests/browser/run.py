@@ -6572,6 +6572,13 @@ class Suite:
         b.js(f"[...document.querySelectorAll('{self.STRIP} button')].find((x) => x.textContent === 'and 1 more').click()")
         b.wait(f"document.querySelectorAll('{self.STRIP} [data-line]').length === 4", "all four lines that are in progress")
         self.check_lines_with_one_title()
+        b.viewport(390, 844)
+        b.js("document.documentElement.classList.add('keyboard')")
+        in_the_way = b.js(f"document.querySelector('{self.STRIP}').getClientRects().length")
+        b.js("document.documentElement.classList.remove('keyboard')")
+        b.viewport(1280, 800)
+        if in_the_way:
+            raise Failure("the strip takes the little room that a phone's keyboard leaves")
         self.hand_progress([{**line, "open": False, "state": "done"} for line in lines])
         b.wait(f"!document.querySelector('{self.STRIP}')", "the strip to go once nothing is in progress", timeout=40)
 
