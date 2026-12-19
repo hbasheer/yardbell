@@ -25,6 +25,8 @@ function Row({ label, help, children }: { label: string; help: string; children:
 export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData; onSaved: () => Promise<void>; onCancel: () => void }) {
   const s = data.settings
   const [perMachine, setPerMachine] = useState(String(s.per_machine))
+  const [usageLimit, setUsageLimit] = useState(String(s.usage_limit ?? 90))
+  const [overflow, setOverflow] = useState(Boolean(s.overflow))
   const [minutes, setMinutes] = useState(String(s.minutes))
   const [tokenLimit, setTokenLimit] = useState(s.token_limit ? String(s.token_limit) : '')
   const [memoryOn, setMemoryOn] = useState(s.memory_limit > 0)
@@ -40,6 +42,8 @@ export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData;
       const qa_notes = Object.fromEntries(notes.filter((n) => n.folder.trim()).map((n) => [n.folder.trim(), n.note]))
       await api('PUT', '/api/pipelines/settings', {
         per_machine: Number(perMachine),
+        usage_limit: Number(usageLimit),
+        overflow,
         minutes: Number(minutes),
         memory_limit: memoryOn ? Number(memory) : 0,
         token_limit: Number(tokenLimit) || 0,
@@ -69,6 +73,18 @@ export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData;
         <div className="rounded-xl border border-border bg-card px-4">
           <Row label="Agent steps at once" help="On each machine, from 1 to 6.">
             <input type="number" min={1} max={6} value={perMachine} onChange={(e) => setPerMachine(e.target.value)} className={input} />
+          </Row>
+          <Row
+            label="Plan use that holds new runs"
+            help="In percent. A new run waits while the plan of its first agent is used this much, and starts by itself after the reset. Runs that have started go on. 0 turns this off."
+          >
+            <input type="number" name="usage_limit" required min={0} max={100} value={usageLimit} onChange={(e) => setUsageLimit(e.target.value)} className={input} />
+          </Row>
+          <Row
+            label="Use another agent with room"
+            help="Instead of waiting for a plan, a new run uses another installed agent whose plan has room, for the steps that name no agent. The run says so. A run with a token limit waits, because only Claude Code reports its tokens."
+          >
+            <Switch checked={overflow} onCheckedChange={setOverflow} aria-label="Use another agent with room" className="sm:justify-self-end" />
           </Row>
           <Row label="Minutes a step may run" help="Past this the step waits for you. A step can set its own.">
             <input type="number" min={10} max={1440} value={minutes} onChange={(e) => setMinutes(e.target.value)} className={input} />

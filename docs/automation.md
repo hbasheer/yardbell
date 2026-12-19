@@ -646,7 +646,7 @@ other steps arrive quoted, so an agent reads them as data rather than as orders.
 
 A step runs at most `max_runs` times in one run (2 unless you change it, up to 10), and an agent
 step may run for its `minutes`, or the `minutes` setting, before it waits for you. At most
-`per_machine` agent steps run at once on each machine; the rest queue.
+`per_machine` agent steps run at once on each machine; the rest stand in [a line](#the-line).
 
 New agent steps can also wait while a machine is short of memory. This is off unless you set a
 `memory_limit`. With a limit set, from that percent of memory in use, steps on that machine are held, and
@@ -669,6 +669,40 @@ as a default in **Settings**. See [Token limits](#token-limits).
 Each run gets one Dispatch conversation, where every step shows as a card marked **Ran as part of
 the pipeline run started at 09:40**. Starting a run is the one approval: your Dispatch rules still
 refuse what they refuse, and a refused step waits for you with the rule's reason.
+
+### The line
+
+A queued run says in one line what it waits for, the same on every page and on the phone:
+
+| It says | It starts |
+|---|---|
+| **3rd in line on hp: 2 of 2 places are in use** | when the runs ahead of it have started and a place is free |
+| **Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00** | after the reset |
+| **hp is offline** | when the machine is back. After 30 minutes offline the run asks you what to do |
+| **Blocked by COM-12 in Linear** | when the blocker is completed or canceled, see [Start a run](#start-a-run) |
+
+Runs that an agent has worked on already go first, for a fix or for a later step. Then come new runs by the
+priority their ticket has in Linear: urgent, high, medium, low, and those without one. The oldest goes first
+among equals. The priority is the one the ticket had when the run was made. The line keeps its order over a
+restart.
+
+**Start next** on a queued run's page moves it to the front of its line. It passes no other hold, so a run at
+the front still waits for a free place.
+
+**When a plan is nearly full.** Yardbell reads how much of your Claude, Codex and Gemini plans is used, for
+the accounts that are signed in on the computer it runs on. From `usage_limit` percent of one of a plan's
+limits, 90 unless you change it, a new run whose first agent uses that plan waits for the reset and then
+starts by itself. Runs that have started go on, and so does the planning before the first agent. Only the
+limits of the whole plan count, the 5-hour and the weekly one, and not the weekly limit of a single model.
+Gemini has limits for each model only, so it counts as full once every one of them is. When the usage is not
+known, or was read more than 30 minutes ago, nothing is held. **Start it anyway** starts one run in spite of
+it.
+
+With `overflow` on, a new run does not wait for its plan. It uses the installed agent whose plan has the most
+room, for every step that names no agent, and stays on it to the end. Its page says so: **Runs on Codex because
+the Claude plan is 93% used**. The other agent has to be installed on each machine the run uses. One that cannot
+be kept from editing is not used when one of those steps is read only. A run with a token limit waits for its own
+plan, because only Claude Code reports its tokens.
 
 ### Run a command
 
@@ -824,6 +858,7 @@ it are still put to your rules, and this step never merges.
 A run waits under **Waiting for me**, with a phone notification, when:
 
 - a step's line goes to Wait for me, such as a step that says it needs you;
+- a step needs something only you can do outside of Yardbell, see [below](#when-a-run-waits-for-something-else);
 - Plan has questions, or an agent asks something or waits on a prompt (its screen is shown);
 - a step reached its `max_runs`, ran past its minutes, or ended without a result;
 - the run passed its token limit, or cannot tell what a step used;
@@ -843,6 +878,53 @@ branch). **Stop session** stops one session and makes its step wait. Once a run 
 
 When a run ends or is dropped, every session stops and [teardown](#teardown) runs. A pipeline can be
 deleted only once none of its runs is still going, so drop those first.
+
+### When a run waits for something else
+
+Sometimes an agent cannot go on, and no answer from you would help: another ticket has to be finished
+first, or a change has to be live for a day. The task tells the agent that it may then add these lines to a
+result with `status: needs you`:
+
+```
+YARDBELL RESULT
+step: implement-1-ab12cd
+status: needs you
+summary: The new screen needs the API of COM-123.
+waits for: COM-123
+END RESULT
+```
+
+| Line | What the run does |
+|---|---|
+| `waits for: COM-123` | Waits until the ticket is completed in Linear, or until the pull request about it is merged. Several tickets, and links to pull or merge requests, go in one line with commas between them. |
+| `continue on: 2026-12-24 09:00, then read the error rate` | Goes on at that time, read on the computer Yardbell runs on, and at 09:00 when the line gives no time. A time that has passed goes on at once. The words after it say what the agent does then. |
+| `your step: make an API key for the mail service` | Lists what you have to do outside of Yardbell, one line for each step. Press **I did it** once it is done. |
+
+With both a `waits for` and a `continue on` line, the run waits until both have come. A `your step` line
+goes before the other two: your steps come first, and the agent can ask for the other wait afterwards.
+
+A run that waits for a ticket or a date shows as **Paused**, with a line such as **Waits for COM-123** or
+**Goes on Thu 24 Dec, 09:00**. It does not show under **Waiting for me** and sends no notification. A run
+that needs a step from you does both.
+
+Going on runs the same step again and tells the agent what happened, such as "COM-123 is done. Go on where
+you stopped." If its session is still open, it is asked there. Such a wait does not count towards the step's
+`max_runs`. The run holds none of its machine's places while it waits, and its session stays open and idle.
+
+You can press **Go on now** at any time, with a note for the agent if you want, or **Drop**.
+
+- Yardbell looks at the tickets and pull requests every five minutes. When it cannot read one, the run keeps
+  waiting and its page says why.
+- A ticket that was canceled, or a pull request that was closed without a merge, asks you what to do. So
+  does a ticket that Linear does not have, or any ticket when no Linear key is saved.
+- A pull request counts as being about a ticket when Linear has it attached to the ticket, or when a branch
+  on one of your machines names the ticket. With several, one has to be merged and none may still be open.
+- A line that cannot be read, such as `continue on: after the release`, is a normal question to you.
+- An agent that says three times in a row that it waits for something that was over already asks you, so a
+  step never goes round for good.
+
+While the [emergency stop](usage.md#emergency-stop) is on, nothing goes on and nothing is checked. What came
+due meanwhile goes on once you let the agents work again.
 
 ### Set one up
 
@@ -868,6 +950,11 @@ deleted only once none of its runs is still going, so drop those first.
   only notes what is already there, so switching a pipeline on does not start a run for every old
   ticket. A schedule with a state, such as `weekdays 02:00` with `Todo`, starts one run for each of
   your open tickets in that state; without a state it starts one run with no ticket.
+
+**Tickets that are blocked in Linear.** When the ticket of a new run has an open blocker in Linear (its
+**Blocked by** relation), the run waits with **Blocked by COM-12 in Linear** before its first agent starts. It
+starts by itself once every blocker is completed or canceled, and **Start it anyway** starts it now. Yardbell
+looks every five minutes. If Linear cannot say what blocks a ticket, the run starts, and its history notes it.
 
 A ticket or link that is already in a run of the same pipeline is not started twice. Pipelines are
 kept in `pipelines/` and runs in `runs.json` in the state folder, so a restart carries on where each
@@ -990,6 +1077,8 @@ The **Settings** button on the Pipelines page writes the `pipelines` section of 
 ```yaml
 pipelines:
   per_machine: 2      # agent steps at once on each machine, 1 to 6
+  usage_limit: 90     # percent of a plan in use that holds new runs, 10 to 100, or 0 for off
+  overflow: false     # true: a new run uses another agent with room instead of waiting for its plan
   minutes: 120        # an agent step or a wait for CI running longer waits for you, 10 to 1440
   memory_limit: 0     # off; or the percent of memory in use that holds new agent steps, 50 to 99
   token_limit: 500000 # optional: tokens one run may use, 0 for no limit; a pipeline can set its own
@@ -1021,8 +1110,8 @@ memory at 95%, a pipeline run that starts waiting or finishes, and a proposal al
 
 | Check | Speaks when | Default |
 |---|---|---|
-| A run stays queued | A run has waited that long for a free slot on a machine that is up | 120 minutes |
-| A run stays waiting for you | A run has waited that long at the same step for the same reason. It was told once when it started waiting, and this is the one reminder | 240 minutes |
+| A run stays queued | A run has waited that long for a free place on a machine that is up. A run that waits for a plan or for a blocked ticket does not count | 120 minutes |
+| A run stays waiting for you | A run has waited that long at the same step for the same reason. It was told once when it started waiting, and this is the one reminder. A run that goes on by itself counts only while Yardbell cannot read what it waits for | 240 minutes |
 | A step near its limit has an unchanged screen | An agent step's session has shown the same screen that long, apart from timers and spinners, and the step is past three quarters of its minutes | 30 minutes |
 | CI stays pending | The same commit of an open pull or merge request has been pending that long. Yardbell reads only branches with a live session | 120 minutes |
 | A trigger keeps failing | A trigger or a pipeline's trigger cannot read what it watches for that long, or a trigger's last start failed. A failure that stands until the next scheduled try, meaning a failed start or a failed read by a pipeline's schedule, stops counting 24 hours after it happened, or sooner if a later try works. The trigger's own row in Settings or on the Pipelines page still shows it | 60 minutes |

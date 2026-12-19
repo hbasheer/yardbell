@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { AlertCircle, Check, ChevronLeft, ChevronRight, ExternalLink, Loader2, MessageSquare, MoreHorizontal, Server, Square, Trash2, X } from 'lucide-react'
+import { AlertCircle, Check, ChevronLeft, ChevronRight, Clock, ExternalLink, Loader2, MessageSquare, MoreHorizontal, Server, Square, Trash2, X } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { later } from '@/components/ui/menu-items'
 import { Button } from '@/components/ui/button'
@@ -11,14 +11,22 @@ import { StepLog } from './StepLog'
 import {
   ANSWERABLE,
   asksForYou,
+  canStartAnyway,
+  canStartNext,
   cardItems,
   clock,
   ENDED,
+  entryWord,
+  heldHelp,
   KINDS,
   nameOf,
   nodeState,
   passed,
   passedNote,
+  pauseHelp,
+  PAUSES,
+  refLink,
+  refName,
   runLabel,
   silentPass,
   stateWord,
@@ -44,10 +52,20 @@ export type RunActions = {
 
 const help = 'text-xs leading-relaxed text-muted-foreground'
 const head = 'text-[11px] font-semibold tracking-[0.05em] text-muted-foreground uppercase'
+const chip = 'inline-flex h-6 items-center gap-1 rounded-full border border-border px-2 text-[11px] text-muted-foreground hover:border-foreground/30 hover:text-foreground'
 const TERMINAL_KEY = 'yb-pipeline-terminal'
 
+type Tone = 'wait' | 'ok' | 'run' | 'later' | 'off'
+
+function runTone(run: Run): Tone {
+  if (asksForYou(run)) return 'wait'
+  if (run.state === 'done') return 'ok'
+  if (ENDED.includes(run.state)) return 'off'
+  return run.state === 'running' ? 'run' : 'later'
+}
+
 export function RunDot({ run }: { run: Run }) {
-  const tone = asksForYou(run) ? 'wait' : run.state === 'done' ? 'ok' : run.state === 'dropped' ? 'off' : 'run'
+  const tone = runTone(run)
   return (
     <span
       aria-hidden
@@ -56,6 +74,7 @@ export function RunDot({ run }: { run: Run }) {
         tone === 'wait' && 'bg-status-warning',
         tone === 'ok' && 'bg-status-success',
         tone === 'run' && 'animate-pulse bg-foreground motion-reduce:animate-none',
+        tone === 'later' && 'bg-muted-foreground/60',
         tone === 'off' && 'border-[1.5px] border-muted-foreground'
       )}
     />
@@ -215,18 +234,97 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
   )
 }
 
-function HeldBox({ run }: { run: Run }) {
+function PauseBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
+  const [note, setNote] = useState('')
+  const w = run.waiting!
+  const p = run.steps?.[w.step]?.pause || {}
+  const yours = w.kind === 'your_step'
+  const goOn = (did: boolean) => a.act(run, 'go-on', { note, did })
+  return (
+    <div id={yours ? 'pl-need' : 'pl-paused'} className={cn('grid gap-2 rounded-lg border p-3', yours ? 'border-status-warning/50 bg-status-warning/8' : 'border-border bg-muted/40')}>
+      <p className="text-[13px]">
+        {yours ? (
+          <>
+            <b className="font-semibold">{nameOf(d, w.step)}</b> needs a step from you
+          </>
+        ) : (
+          <b className="font-semibold">{w.reason}</b>
+        )}
+      </p>
+      {yours && (
+        <ul className="list-disc pl-5 text-[13px] [overflow-wrap:anywhere]">
+          {p.steps?.map((s) => (
+            <li key={s}>{s}</li>
+          ))}
+        </ul>
+      )}
+      {Boolean(p.refs?.length) && (
+        <div className="flex flex-wrap gap-1.5">
+          {p.refs!.map((ref) => (
+            <a key={ref} href={refLink(run, ref)} target="_blank" rel="noopener noreferrer" className={chip}>
+              {p.done?.includes(ref) && <Check aria-label="Done" className="size-3" />} {refName(ref)} <ExternalLink className="size-3" />
+            </a>
+          ))}
+        </div>
+      )}
+      {!yours && <p className={help}>{pauseHelp(p)}</p>}
+      {p.then && <p className={help}>Then: {p.then}</p>}
+      {p.problem && <p className="text-xs text-status-warning-text">Yardbell could not look the last time. {p.problem}</p>}
+      {w.screen && <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap">{w.screen}</pre>}
+      <textarea
+        aria-label="A note for the agent"
+        rows={2}
+        value={note}
+        placeholder="A note for the agent, if you want"
+        onChange={(e) => setNote(e.target.value)}
+        className="resize-y rounded-md border border-input bg-background px-2 py-1.5 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      />
+      <div className="flex flex-wrap justify-end gap-1.5">
+        <Button size="sm" variant="ghost-destructive" disabled={a.busy} onClick={() => a.act(run, 'drop')}>
+          Drop
+        </Button>
+        <Button size="sm" variant="outline" disabled={a.busy} onClick={() => goOn(false)}>
+          Go on now
+        </Button>
+        {yours && (
+          <Button size="sm" disabled={a.busy} onClick={() => goOn(true)}>
+            I did it
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function HeldBox({ run, a }: { run: Run; a: RunActions }) {
   const h = run.held!
   if (h.kind === 'spacing') return <p className={help}>{h.reason}</p>
+  const next = heldHelp(h)
   return (
-    <div role="status" className="grid gap-1 rounded-lg border border-border bg-muted/40 p-3 text-[13px]">
+    <div role="status" id="pl-held" className="grid gap-2 rounded-lg border border-border bg-muted/40 p-3 text-[13px]">
       <p>
-        <b className="font-semibold">Held</b> · {h.reason}
+        <b className="font-semibold">{next ? h.reason : 'Held'}</b>
+        {!next && ` · ${h.reason}`}
       </p>
+      {next && <p className={help}>{next}</p>}
       {h.told && (
         <p className={help}>
           Held since {clock(h.since)}. It still starts by itself. To start it sooner, free memory on {h.machine} or raise the limit in the Pipelines settings, or stop this run.
         </p>
+      )}
+      {(canStartNext(h) || canStartAnyway(h)) && (
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {canStartNext(h) && (
+            <Button size="sm" variant="outline" disabled={a.busy} onClick={() => a.act(run, 'start-next')}>
+              Start next
+            </Button>
+          )}
+          {canStartAnyway(h) && (
+            <Button size="sm" variant="outline" disabled={a.busy} onClick={() => a.act(run, 'go-on')}>
+              Start it anyway
+            </Button>
+          )}
+        </div>
       )}
     </div>
   )
@@ -251,31 +349,26 @@ function FirstLine({ text }: { text: string }) {
   )
 }
 
-function entryWord(run: Run, e: NonNullable<Run['history']>[number], last: boolean) {
-  if (e.outcome) return WORDS[e.outcome]
-  if (last && !ENDED.includes(run.state)) return run.state === 'waiting' ? 'waiting for you' : run.state
-  return 'ended without a result'
-}
-
 function RunHistory({ run, d, only }: { run: Run; d: Definition; only?: string }) {
   const rows = (run.history || []).map((e, i, all) => ({ e, last: i === all.length - 1 })).filter(({ e }) => (only ? e.step === only : true))
   if (!rows.length) return null
   return (
     <ol className="relative grid gap-0 before:absolute before:top-2 before:bottom-2 before:left-[calc(4rem+0.375rem+0.5rem-0.5px)] before:w-px before:bg-border">
       {rows.map(({ e, last }, i) => {
-        const tone = e.outcome === 'fail' ? 'bg-destructive' : e.outcome === 'needs_you' ? 'bg-amber-500' : e.outcome ? 'bg-emerald-500' : e.step ? 'bg-muted-foreground/50' : 'bg-foreground'
+        const asked = e.outcome === 'needs_you' && !e.paused
+        const tone = e.outcome === 'fail' ? 'bg-destructive' : e.paused ? 'bg-muted-foreground/50' : asked ? 'bg-amber-500' : e.outcome ? 'bg-emerald-500' : e.step ? 'bg-muted-foreground/50' : 'bg-foreground'
         return (
           <li key={i} className="relative grid grid-cols-[4rem_1rem_minmax(0,1fr)] items-baseline gap-x-1.5 py-1 text-xs">
             <time className="text-muted-foreground tabular-nums">{clock(e.at)}</time>
             <span className="relative z-10 grid size-4 place-items-center self-center">
               <span className={cn('size-2 rounded-full ring-[3px] ring-card', tone)} />
             </span>
-            <span className={cn('min-w-0', e.outcome === 'fail' && 'text-destructive', e.outcome === 'needs_you' && 'text-amber-700 dark:text-amber-400')}>
+            <span className={cn('min-w-0', e.outcome === 'fail' && 'text-destructive', asked && 'text-amber-700 dark:text-amber-400')}>
               {e.step ? (
                 <>
                   {!only && <b className="font-medium text-foreground">{nameOf(d, e.step)} </b>}
                   {entryWord(run, e, last)}
-                  {e.note && <span className="text-muted-foreground"> · {e.note}</span>}
+                  {e.note && !e.paused && <span className="text-muted-foreground"> · {e.note}</span>}
                 </>
               ) : (
                 <>
@@ -315,19 +408,25 @@ function Folded({ id, title, count, children }: { id: string; title: string; cou
   )
 }
 
-const RUN_TONE: Record<string, string> = {
+const RUN_TONE: Record<Tone, string> = {
   wait: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300',
   ok: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
   run: 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300',
+  later: 'border-border bg-muted/60 text-foreground',
   off: 'border-border bg-muted/60 text-muted-foreground'
 }
-const runTone = (run: Run) => (asksForYou(run) ? 'wait' : run.state === 'done' ? 'ok' : ENDED.includes(run.state) ? 'off' : 'run')
-const RUN_WORD: Record<string, string> = { wait: 'Waiting for you', ok: 'Done', run: 'Running', off: 'Ended' }
+
+function runWord(run: Run) {
+  const tone = runTone(run)
+  if (tone === 'later') return run.state === 'queued' ? 'Queued' : 'Paused'
+  return { wait: 'Waiting for you', ok: 'Done', run: 'Running', off: 'Ended' }[tone]
+}
 
 function StepMark({ mark, cls }: { mark: string; cls: string }) {
   if (mark === '✓') return <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
   if (mark === '✗') return <X className="size-3.5 text-destructive" />
   if (mark === '!') return <AlertCircle className="size-3.5 text-amber-600 dark:text-amber-400" />
+  if (cls === 'paused') return <Clock className="size-3.5 text-muted-foreground" />
   if (cls === 'now') return <Loader2 className="size-3.5 animate-spin text-sky-600 motion-reduce:animate-none dark:text-sky-400" />
   return <span className="size-1.5 rounded-full bg-muted-foreground/40" />
 }
@@ -335,7 +434,6 @@ function StepMark({ mark, cls }: { mark: string; cls: string }) {
 function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions; onPick: (id: string) => void }) {
   const s = run.subject || {}
   const ended = ENDED.includes(run.state)
-  const chip = 'inline-flex h-6 items-center gap-1 rounded-full border border-border px-2 text-[11px] text-muted-foreground hover:border-foreground/30 hover:text-foreground'
   const tone = runTone(run)
   const reached = d.steps.filter((st) => run.steps?.[st.id])
   return (
@@ -343,7 +441,7 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
       <div className="grid gap-2">
         <div className="flex items-center gap-2">
           <span className={cn('inline-flex h-5 items-center gap-1.5 rounded-full border px-2 text-[11px] font-medium', RUN_TONE[tone])}>
-            <RunDot run={run} /> {RUN_WORD[tone]}
+            <RunDot run={run} /> {runWord(run)}
           </span>
           <span className="flex-1" />
           {(['queued', 'running'].includes(run.state) || ended) && (
@@ -371,6 +469,11 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
         <p className="text-xs text-muted-foreground">
           Started {clock(run.started)} by {run.started_by === 'you' ? 'you' : 'a trigger'} · {stateWord(run, d)}
         </p>
+        {run.runs_on && (
+          <p id="pl-runs-on" className="text-xs text-muted-foreground">
+            {run.runs_on}
+          </p>
+        )}
         <div className="flex flex-wrap gap-1.5">
           {s.ticket?.url && (
             <a href={s.ticket.url} target="_blank" rel="noopener noreferrer" className={chip}>
@@ -399,13 +502,13 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
           )}
         </div>
       </div>
-      {run.state === 'waiting' && <NeedBox key={`${run.id} ${run.step_since}`} run={run} d={d} a={a} />}
+      {run.state === 'waiting' && (PAUSES.includes(run.waiting?.kind || '') ? <PauseBox key={run.id} run={run} d={d} a={a} /> : <NeedBox key={`${run.id} ${run.step_since}`} run={run} d={d} a={a} />)}
       {run.state !== 'waiting' && run.card && (
         <div className="rounded-lg border border-border bg-card p-3 shadow-xs">
           <RunCard card={run.card} />
         </div>
       )}
-      {run.state === 'queued' && run.held && <HeldBox run={run} />}
+      {run.state === 'queued' && run.held && <HeldBox run={run} a={a} />}
       {run.report &&
         (run.card && cardItems(run.card).length > 0 ? (
           <Folded id="pl-run-report" title="Report">
@@ -515,7 +618,7 @@ function StepPanel({ run, d, step, onBack }: { run: Run; d: Definition; step: St
             </p>
           )}
           <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1.5 rounded-lg border border-border/60 bg-muted/20 p-3 text-xs">
-            <Fact name="Outcome">{st.outcome ? WORDS[st.outcome] : n.cls === 'now' || n.cls === 'waiting' ? n.note : 'No result'}</Fact>
+            <Fact name="Outcome">{n.cls === 'paused' ? n.note : st.outcome ? WORDS[st.outcome] : n.cls === 'now' || n.cls === 'waiting' ? n.note : 'No result'}</Fact>
             <Fact name={last ? 'Last started' : 'Started'}>{clock(st.started)}</Fact>
             <Fact name={last ? 'Last ended' : 'Ended'}>{clock(st.ended)}</Fact>
             <Fact name="Took">{took(st.started, st.ended)}</Fact>

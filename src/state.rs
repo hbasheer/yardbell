@@ -78,6 +78,13 @@ pub struct MachineView {
     pub mesh_on: Option<bool>,
 }
 
+impl MachineView {
+    // Yardbell has not asked it yet since it started, so nobody knows whether it is up.
+    pub fn is_unread(&self) -> bool {
+        !self.up && self.reason.is_none()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct FolderView {
     pub machine: String,

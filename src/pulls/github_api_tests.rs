@@ -337,3 +337,26 @@ async fn a_token_lists_both_names_of_a_renamed_file() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_token_reads_how_a_linked_pull_request_stands() {
+    let s = stub().await;
+    s.answer(
+        "/repos/acme/app/pulls/12",
+        200,
+        r#"{"state":"closed","merged":true}"#,
+    );
+    s.answer(
+        "/repos/acme/app/pulls/13",
+        200,
+        r#"{"state":"closed","merged":false}"#,
+    );
+    s.answer("/repos/acme/app/pulls/14", 404, "{}");
+    let fake = Arc::new(FakeRunner::default());
+    let api = api(&fake, &s.base, "git@github.com:acme/app.git");
+    let merged = api.state_of("acme/app", 12).await;
+    assert_eq!(merged, Ok(Some("merged".into())));
+    let closed = api.state_of("acme/app", 13).await;
+    assert_eq!(closed, Ok(Some("closed".into())));
+    assert_eq!(api.state_of("acme/app", 14).await, Ok(None));
+}

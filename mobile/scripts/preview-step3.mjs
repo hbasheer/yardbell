@@ -409,6 +409,80 @@ function runs(defs) {
       subject: subject('YB-232', 'Rename the Files tab'),
       held: { kind: 'spacing', since: minutes(1), told: false }
     }),
+    base('run-paused', implement, {
+      state: 'waiting',
+      step: 'implement',
+      step_since: minutes(70),
+      subject: subject('YB-233', 'Show the plan usage on Home'),
+      waiting: { kind: 'waits_for', step: 'implement', reason: 'Waits for YB-229 and acme/yardbell#401', screen: 'The usage endpoint is part of YB-229. Nothing is changed yet.' },
+      steps: {
+        plan: { outcome: 'pass', started: minutes(78), ended: minutes(75), runs: 1, report: 'Plan done.' },
+        implement: {
+          outcome: 'needs_you',
+          started: minutes(74),
+          ended: minutes(70),
+          runs: 1,
+          report: 'The usage endpoint is part of YB-229. Nothing is changed yet.',
+          machine: 'hp',
+          session: 'implement-yb-233',
+          pause: { refs: ['YB-228', 'YB-229', 'https://github.com/acme/yardbell/pull/401'], done: ['YB-228'] }
+        }
+      },
+      history: [
+        { at: minutes(75), step: 'plan', outcome: 'pass' },
+        { at: minutes(70), step: 'implement', outcome: 'needs_you', note: 'Waits for YB-229 and acme/yardbell#401', paused: true }
+      ]
+    }),
+    base('run-later', implement, {
+      state: 'waiting',
+      step: 'implement',
+      step_since: minutes(200),
+      subject: subject('YB-236', 'Watch the new sync for a day'),
+      waiting: { kind: 'continue_on', step: 'implement', reason: 'Goes on Thu 24 Dec, 09:00', screen: 'The sync is on for ten accounts.' },
+      steps: { implement: { outcome: 'needs_you', started: minutes(230), ended: minutes(200), runs: 1, machine: 'hp', pause: { until: '2026-12-24T09:00:00+01:00', then: 'read the error rate and switch it on for everybody' } } }
+    }),
+    base('run-your-step', implement, {
+      state: 'waiting',
+      step: 'implement',
+      step_since: minutes(25),
+      subject: subject('YB-234', 'Send the weekly report by mail'),
+      waiting: { kind: 'your_step', step: 'implement', reason: 'Your steps: Make an API key for the mail service; Save it as the secret mail', screen: 'The code is ready. It needs a key to send a test mail.' },
+      steps: { implement: { outcome: 'needs_you', started: minutes(50), ended: minutes(25), runs: 1, machine: 'hp', pause: { steps: ['Make an API key for the mail service', 'Save it as the secret mail'] } } }
+    }),
+    base('run-blocked', implement, {
+      state: 'queued',
+      step: 'plan',
+      step_since: minutes(130),
+      subject: subject('YB-235', 'Delete the old usage page'),
+      held: { kind: 'blocked', reason: 'Blocked by YB-233 in Linear', since: minutes(130), told: false }
+    }),
+    base('run-in-line', implement, {
+      state: 'queued',
+      step: 'implement',
+      step_since: minutes(14),
+      subject: subject('YB-238', 'Show the plan usage on the watch'),
+      steps: { plan: { outcome: 'pass', started: minutes(16), ended: minutes(14), runs: 1, report: 'hp has acme/yardbell and the most free memory.' } },
+      place: { machine: 'hp', branch: 'yb-238-plan-usage-watch' },
+      held: { kind: 'in_line', machine: 'hp', reason: '3rd in line on hp: 2 of 2 places are in use', since: minutes(14), told: false, place: 3 }
+    }),
+    base('run-plan-limit', implement, {
+      state: 'queued',
+      step: 'implement',
+      step_since: minutes(70),
+      subject: subject('YB-239', 'Sort the session list by name'),
+      steps: { plan: { outcome: 'pass', started: minutes(72), ended: minutes(70), runs: 1, report: 'mac-mini has acme/yardbell.' } },
+      place: { machine: 'mac-mini', branch: 'yb-239-sort-sessions' },
+      held: { kind: 'plan_limit', machine: 'mac-mini', reason: 'Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00', since: minutes(70), told: false }
+    }),
+    base('run-offline', implement, {
+      state: 'queued',
+      step: 'implement',
+      step_since: minutes(9),
+      subject: subject('YB-240', 'Rename the wake word setting'),
+      place: { machine: 'mac-mini', branch: 'yb-240-wake-word' },
+      runs_on: 'Runs on Codex because the Claude plan is 93% used',
+      held: { kind: 'offline', machine: 'mac-mini', reason: 'mac-mini is offline', since: minutes(9), told: false, place: 1 }
+    }),
     base('run-running', implement, {
       state: 'running',
       step: 'checks',
@@ -505,12 +579,14 @@ function runs(defs) {
 
 const brief = (r) => ({ id: r.id, pipeline: r.pipeline, pipeline_name: r.pipeline_name, state: r.state, step: r.step, step_since: r.step_since, waiting: r.waiting ?? null, held: r.held ?? null, subject: r.subject, conversation: r.conversation })
 
-export const asksForYou = (r) => r.state === 'waiting' || (r.state === 'queued' && Boolean(r.held?.told))
+const goesOnAlone = (r) => ['waits_for', 'continue_on'].includes(r.waiting?.kind)
+
+export const asksForYou = (r) => (r.state === 'waiting' && !goesOnAlone(r)) || (r.state === 'queued' && Boolean(r.held?.told))
 
 function countsFor(list, id) {
   const mine = list.filter((r) => r.pipeline === id)
   const count = (states) => mine.filter((r) => states.includes(r.state)).length
-  return { running: count(['queued', 'running']), waiting: count(['waiting']), held: mine.filter((r) => r.held?.told).length, done: count(['done']) }
+  return { running: count(['queued', 'running']), waiting: mine.filter((r) => r.state === 'waiting' && !goesOnAlone(r)).length, paused: mine.filter(goesOnAlone).length, held: mine.filter((r) => r.held?.told).length, done: count(['done']) }
 }
 
 const CONNECTORS = [{ id: 'jira', name: 'Jira', enabled: true, params: [{ name: 'project', label: 'Project', filter: true }], calls: [{ name: 'search', kind: 'lookup', needs: [] }] }]
@@ -543,7 +619,7 @@ function pipelineApi(fx, path, url, method, body, json, res) {
     const wantsBrief = !['', '0', null].includes(url.searchParams.get('brief'))
     return json(res, 200, { runs: wantsBrief ? list.map(brief) : list }), true
   }
-  const run = path.match(/^\/api\/runs\/([^/]+)(?:\/(answer|retry|accept-tool|drop|continue|token-limit|stop-session|steps\/([^/]+)\/transcript))?$/)
+  const run = path.match(/^\/api\/runs\/([^/]+)(?:\/(answer|retry|accept-tool|drop|continue|go-on|start-next|token-limit|stop-session|steps\/([^/]+)\/transcript))?$/)
   if (run) {
     const found = p.runs.find((r) => r.id === decodeURIComponent(run[1]))
     if (!found) return json(res, 404, { error: `${run[1]} is not a run` }), true
@@ -563,6 +639,14 @@ function pipelineApi(fx, path, url, method, body, json, res) {
       return json(res, 200, found), true
     }
     if (action === 'token-limit' && !(Number(body.limit) > found.tokens_used)) return json(res, 400, { error: 'the limit must be above the tokens already used' }), true
+    if (action === 'start-next') {
+      Object.assign(found.held, { place: 1, reason: found.held.reason.replace(/^\S+ in line/, '1st in line') })
+      return json(res, 200, found), true
+    }
+    if (action === 'go-on') {
+      Object.assign(found, { state: 'queued', waiting: null, held: null })
+      return json(res, 200, found), true
+    }
     if (action) {
       Object.assign(found, { state: 'running', waiting: null, step_since: new Date().toISOString() })
       return json(res, 200, found), true

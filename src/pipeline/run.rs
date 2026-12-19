@@ -2,8 +2,11 @@ use super::checks::{self, Read};
 use super::definition::{Outcome, Step, StepKind, UpdateAction, Workspace};
 use super::forge::{Draft, Forge};
 use super::linear::Linear;
+use super::plans::Plans;
 use super::prompts::{self, TicketText};
-use super::record::{Effect, PullRef, Run, RunState, Seen, StepResult, StepState, TicketRef};
+use super::record::{
+    Effect, Fate, PrRef, PullRef, Run, RunState, Seen, StepResult, StepState, TicketRef,
+};
 use super::tokens::{self, Tokens};
 use super::watch::Heard;
 use crate::config::{Approval, Config, Pipelines as Cfg};
@@ -56,6 +59,7 @@ pub trait World: Send + Sync {
         ticket: &'a TicketRef,
         state: &'a str,
     ) -> BoxFuture<'a, Result<(), String>>;
+    fn fate<'a>(&'a self, run: &'a Run, what: &'a str) -> BoxFuture<'a, Fate>;
     fn open_draft<'a>(
         &'a self,
         run: &'a Run,
@@ -121,6 +125,8 @@ pub trait World: Send + Sync {
     fn other_runs(&self, id: &str) -> Vec<Run>;
     fn read_pin<'a>(&'a self, machine: &'a str, path: &'a str) -> BoxFuture<'a, ReviewPin>;
     fn reports_tokens(&self, agent: &str) -> bool;
+    fn plans(&self, now: &chrono::DateTime<chrono::Local>) -> Plans;
+    fn installed_agents<'a>(&'a self, machine: &'a str) -> BoxFuture<'a, Vec<String>>;
     fn token_use<'a>(
         &'a self,
         machine: &'a str,
@@ -235,6 +241,20 @@ pub(super) fn work_place(run: &Run) -> Option<(String, String)> {
         .map(|st| (st.machine.clone(), st.path.clone()))
 }
 
+fn can_be_blocked(run: &Run) -> bool {
+    !run.anyway
+        && run.subject.pr.is_none()
+        && run.subject.ticket.as_ref().is_some_and(|t| t.is_linear())
+        && run.steps.values().all(|st| st.session.is_empty())
+}
+
+fn unsure(run: &Run, why: &str) -> Vec<Seen> {
+    match can_be_blocked(run) && !why.is_empty() {
+        true => vec![Seen::Unsure(why.to_string())],
+        false => vec![],
+    }
+}
+
 async fn ticket_text(world: &dyn World, cfg: &Cfg, run: &Run) -> Result<TicketText, Box<Seen>> {
     let Some(t) = &run.subject.ticket else {
         return Ok(TicketText::default());
@@ -247,6 +267,9 @@ async fn ticket_text(world: &dyn World, cfg: &Cfg, run: &Run) -> Result<TicketTe
                 run.subject.label(),
                 text.outside
             ))))
+        }
+        Ok((text, false)) if can_be_blocked(run) && !text.blockers.is_empty() => {
+            Err(Box::new(Seen::Blocked(text.blockers)))
         }
         Ok((text, false)) => Ok(text),
         // A pull request's ticket is only a name found in its branch or title, so one Linear
@@ -405,7 +428,7 @@ fn result_files(world: &dyn World, run: &Run) -> Vec<((String, String), Vec<Stri
 
 // The session this step can type into instead of starting one: the run's newest live session on
 // the same machine, with the same agent and the same read-only setting, which cannot change in a
-// running agent. A reviewer run again never reuses its own.
+// running agent. A reviewer run again never reuses its own, unless it only waited.
 fn shared_session(run: &Run, view: &StateView, step: &Step, machine: &str) -> Option<StepState> {
     let wanted = agent_of(step)?;
     let def = run.def();
@@ -414,7 +437,7 @@ fn shared_session(run: &Run, view: &StateView, step: &Step, machine: &str) -> Op
         .filter(|(id, st)| {
             st.machine == machine
                 && session(view, &st.session).is_some()
-                && !(wanted.1 && **id == step.id)
+                && !(wanted.1 && **id == step.id && st.resumed.is_empty())
                 && def.step(id).and_then(agent_of) == Some(wanted)
         })
         .map(|(_, st)| st)
@@ -560,6 +583,22 @@ async fn agent(world: &dyn World, cfg: &Cfg, run: &Run, step: &Step) -> Vec<Seen
 }
 
 async fn start_agent(world: &dyn World, cfg: &Cfg, run: &Run, step: &Step) -> Vec<Seen> {
+    let text = match ticket_text(world, cfg, run).await {
+        Ok(t) => t,
+        Err(seen) => return vec![*seen],
+    };
+    let mut seen = unsure(run, &text.unsure);
+    seen.extend(start_with(world, cfg, run, step, &text).await);
+    seen
+}
+
+async fn start_with(
+    world: &dyn World,
+    cfg: &Cfg,
+    run: &Run,
+    step: &Step,
+    text: &TicketText,
+) -> Vec<Seen> {
     let StepKind::Agent {
         agent,
         workspace,
@@ -569,10 +608,6 @@ async fn start_agent(world: &dyn World, cfg: &Cfg, run: &Run, step: &Step) -> Ve
     else {
         return vec![];
     };
-    let text = match ticket_text(world, cfg, run).await {
-        Ok(t) => t,
-        Err(seen) => return vec![*seen],
-    };
     let state = run.steps.get(&step.id).cloned().unwrap_or_default();
     let notes = cfg
         .qa_notes
@@ -581,7 +616,7 @@ async fn start_agent(world: &dyn World, cfg: &Cfg, run: &Run, step: &Step) -> Ve
         .unwrap_or_else(|| world.notes(&run.place.folder));
     let answer = Some(state.answer.as_str()).filter(|a| !a.is_empty());
     let marker = prompts::marker(run, &step.id);
-    let task = prompts::agent(run, step, &text, answer, &notes);
+    let task = prompts::agent(run, step, text, answer, &notes);
     let prompt = asking_for_file(world, step, &marker, task);
     let view = world.view();
     let machine = state.machine.clone();
@@ -962,17 +997,68 @@ async fn command_step(
     seen
 }
 
+async fn look(world: &dyn World, cfg: &Cfg, run: &Run, step: &str) -> Vec<Seen> {
+    if run.is_blocked() {
+        match ticket_text(world, cfg, run).await {
+            Ok(text) if text.unsure.is_empty() => return vec![Seen::Unblocked],
+            Err(seen) if !matches!(*seen, Seen::Started { .. }) => return vec![*seen],
+            _ => {}
+        }
+    }
+    let waits = run.pause().cloned().unwrap_or_default();
+    let mut found = Vec::new();
+    for what in waits.refs.iter().filter(|r| !waits.done.contains(r)) {
+        found.push((what.clone(), world.fate(run, what).await));
+    }
+    vec![Seen::Looked {
+        step: step.to_string(),
+        found,
+    }]
+}
+
+// Planning and an agent's start read the run's ticket themselves.
+fn begins_without_the_ticket(run: &Run, effect: &Effect) -> bool {
+    let works = matches!(
+        effect,
+        Effect::Push { .. }
+            | Effect::Checks { .. }
+            | Effect::Linear { .. }
+            | Effect::Report { .. }
+            | Effect::Call { .. }
+            | Effect::Tool { .. }
+            | Effect::Command { .. }
+    );
+    let entered = run.history.iter().filter(|e| !e.step.is_empty());
+    works && entered.count() == 1 && can_be_blocked(run)
+}
+
 pub async fn act(world: &dyn World, cfg: &Cfg, run: &Run, effect: &Effect) -> Vec<Seen> {
+    let mut seen = Vec::new();
+    if begins_without_the_ticket(run, effect) {
+        match ticket_text(world, cfg, run).await.map_err(|seen| *seen) {
+            Err(Seen::Blocked(by)) => return vec![Seen::Blocked(by)],
+            Err(Seen::Started { result: Err(e), .. }) => seen = unsure(run, &e),
+            Ok(text) => seen = unsure(run, &text.unsure),
+            Err(_) => {}
+        }
+    }
+    seen.extend(carry_out(world, cfg, run, effect).await);
+    seen
+}
+
+async fn carry_out(world: &dyn World, cfg: &Cfg, run: &Run, effect: &Effect) -> Vec<Seen> {
     let step_of = |id: &str| run.def().step(id).cloned();
     match effect {
         Effect::Plan { step } => {
-            let text = match ticket_text(world, cfg, run).await {
+            let text = match ticket_text(world, cfg, run).await.map_err(|seen| *seen) {
                 Ok(t) => t,
-                Err(seen) if matches!(*seen, Seen::Closed(_) | Seen::Outside(_)) => {
-                    return vec![*seen]
-                }
-                Err(_) => TicketText::default(),
+                Err(Seen::Started { result: Err(e), .. }) => TicketText {
+                    unsure: e,
+                    ..TicketText::default()
+                },
+                Err(seen) => return vec![seen],
             };
+            let mut seen = unsure(run, &text.unsure);
             let mut machines = match step_of(step).map(|s| s.kind) {
                 Some(StepKind::Plan { machines }) => machines,
                 _ => vec![],
@@ -984,10 +1070,11 @@ pub async fn act(world: &dyn World, cfg: &Cfg, run: &Run, effect: &Effect) -> Ve
             let reply = world
                 .ask(&run.conversation, &prompts::plan(run, &text, &machines))
                 .await;
-            vec![
+            seen.extend([
                 tokens::after_turn(world, run, step, before),
                 Seen::Planned(reply.and_then(|t| prompts::parse_plan(&t, &machines, run))),
-            ]
+            ]);
+            seen
         }
         Effect::Agent { step } => match step_of(step) {
             Some(s) => {
@@ -1149,6 +1236,7 @@ pub async fn act(world: &dyn World, cfg: &Cfg, run: &Run, effect: &Effect) -> Ve
             );
             vec![used, Seen::Reported(written)]
         }
+        Effect::Look { step } => look(world, cfg, run, step).await,
         Effect::Notify { text } => {
             world.notify(Note::Waiting, text, run);
             vec![]
@@ -1379,6 +1467,77 @@ impl Live {
 }
 
 impl Live {
+    async fn pull_state(&self, run: &Run, pr: &PrRef) -> Result<Option<String>, String> {
+        let mut known = self.app.state.pulls().into_iter().map(|(_, p)| p);
+        if let Some(p) = known.find(|p| p.url == pr.url) {
+            return Ok(Some(p.state));
+        }
+        let place = work_place(run).map_or_else(|| run.place.machine.clone(), |(m, _)| m);
+        let m = self
+            .cfg
+            .machine(&place)
+            .ok_or_else(|| format!("{place} is not a machine"))?;
+        let gitlab = crate::pulls::accesses_for(&self.cfg, &self.secrets);
+        let github = self.github_api();
+        self.forge.pull_state(m, pr, &gitlab, github.as_ref()).await
+    }
+
+    async fn pull_fate(&self, run: &Run, pr: &PrRef) -> Fate {
+        match self.pull_state(run, pr).await {
+            Ok(Some(state)) if state == "merged" => Fate::Done,
+            Ok(Some(state)) if state == "closed" => Fate::Gone(format!(
+                "{} was closed without a merge",
+                super::engine::short(&pr.url)
+            )),
+            Ok(Some(_)) => Fate::Open,
+            Ok(None) => Fate::Gone(format!("Nobody here can find {}", pr.url)),
+            Err(e) => Fate::Unknown(e),
+        }
+    }
+
+    async fn ticket_fate(&self, run: &Run, id: &str) -> Fate {
+        let pattern = self.cfg.ticket_regex();
+        let named = |branch: &str, title: &str| {
+            super::triggers::ticket_in(branch, title, pattern.as_ref()).as_deref() == Some(id)
+        };
+        let mut states: Vec<String> = self
+            .app
+            .state
+            .pulls()
+            .into_iter()
+            .filter(|((_, _, branch), p)| named(branch, &p.title))
+            .map(|(_, p)| p.state)
+            .collect();
+        let key = match self.key() {
+            Ok(key) => key,
+            Err(e) => return Fate::Gone(format!("{id} cannot be read. {e}")),
+        };
+        let standing = match self.linear.standing(key, id).await {
+            Ok(Some(standing)) => standing,
+            Ok(None) => return Fate::Gone(format!("Linear has no ticket {id}")),
+            Err(e) => return Fate::Unknown(e),
+        };
+        match standing.state.as_str() {
+            "completed" => return Fate::Done,
+            "canceled" => return Fate::Gone(format!("{id} is canceled in Linear")),
+            _ => {}
+        }
+        let mut unread = None;
+        for pr in standing.links.iter().filter_map(|l| PrRef::parse(l)) {
+            match self.pull_state(run, &pr).await {
+                Ok(state) => states.extend(state),
+                Err(e) => unread = Some(e),
+            }
+        }
+        let any = |state: &str| states.iter().any(|s| s == state);
+        match unread {
+            _ if any("open") => Fate::Open,
+            Some(e) => Fate::Unknown(e),
+            None if any("merged") => Fate::Done,
+            None => Fate::Open,
+        }
+    }
+
     fn github_api(&self) -> Option<crate::pulls::github_api::GitHubApi> {
         (self.cfg.pull_requests.github_via == crate::config::GithubVia::Token).then(|| {
             let api = crate::pulls::github_api::GitHubApi::new(self.forge.remotes());
@@ -1443,6 +1602,15 @@ impl Live {
 }
 
 impl World for Live {
+    fn fate<'a>(&'a self, run: &'a Run, what: &'a str) -> BoxFuture<'a, Fate> {
+        Box::pin(async move {
+            match PrRef::parse(what) {
+                Some(pr) => self.pull_fate(run, &pr).await,
+                None => self.ticket_fate(run, what).await,
+            }
+        })
+    }
+
     fn read_pin<'a>(&'a self, machine: &'a str, path: &'a str) -> BoxFuture<'a, ReviewPin> {
         Box::pin(async move {
             match self.cfg.machine(machine) {
@@ -1520,6 +1688,24 @@ impl World for Live {
 
     fn reports_tokens(&self, agent: &str) -> bool {
         self.cfg.agent_reports_tokens(agent)
+    }
+
+    fn plans(&self, now: &chrono::DateTime<chrono::Local>) -> Plans {
+        let providers = self.app.usage.providers(&self.app.dispatch);
+        Plans::read(&self.cfg, &providers, now)
+    }
+
+    fn installed_agents<'a>(&'a self, machine: &'a str) -> BoxFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let Some(m) = self.cfg.machine(machine) else {
+                return Vec::new();
+            };
+            let found = self.app.installed_agents(m, &self.cfg.agents()).await;
+            found.unwrap_or_else(|e| {
+                tracing::debug!(error = %e, machine, "its agents could not be read");
+                Vec::new()
+            })
+        })
     }
 
     fn token_use<'a>(

@@ -623,7 +623,10 @@ fn run_now(run: &Run, machine: &str) -> (Standing, String) {
         RunState::Done => (Standing::Done, "Done".into()),
         RunState::Dropped => (Standing::Ended, "Dropped".into()),
         RunState::Waiting => (
-            Standing::Blocked,
+            match run.goes_on_alone() {
+                true => Standing::Waiting,
+                false => Standing::Blocked,
+            },
             run.waiting
                 .as_ref()
                 .map_or_else(|| format!("{step} waits for you"), |w| w.reason.clone()),
@@ -1518,20 +1521,34 @@ mod tests {
             (Standing::Blocked, "Implement needs you", true)
         );
 
+        let waiting = waits.waiting.as_mut().unwrap();
+        waiting.kind = WaitKind::WaitsFor;
+        waiting.reason = "Waits for COM-123".into();
+        let p = of_run(&waits);
+        assert_eq!(
+            (p.state, p.now.as_str(), p.open),
+            (Standing::Waiting, "Waits for COM-123", true)
+        );
+
         let mut queued = run(RunState::Queued, "implement", &[]);
         let p = of_run(&queued);
         assert_eq!(
             (p.state, p.now.as_str()),
             (Standing::Waiting, "Implement is queued")
         );
-        queued.held = Some(Held {
-            kind: HoldKind::Memory,
-            machine: "hp".into(),
-            reason: "hp is short of memory: 92% is in use. This step starts later.".into(),
-            since: String::new(),
-            told: false,
-        });
+        let reason = "hp is short of memory: 92% is in use. This step starts later.";
+        queued.held = Some(Held::new(HoldKind::Memory, "hp", reason.into()));
         assert_eq!(of_run(&queued).now, "hp is short of memory: 92% is in use");
+        let reason = "Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00";
+        queued.held = Some(Held::new(HoldKind::PlanLimit, "hp", reason.into()));
+        let p = of_run(&queued);
+        assert_eq!(
+            (p.state, p.now.as_str()),
+            (
+                Standing::Waiting,
+                "Waits for the Claude plan: 94% of the weekly limit is used"
+            )
+        );
 
         let mut checks = run(RunState::Running, "implement", &[]);
         checks.state_of("implement").watch.status = "3 of 5 checks passed".into();

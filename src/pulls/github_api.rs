@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const BASE: &str = "https://api.github.com";
-const HOST: &str = "github.com";
+pub(crate) const HOST: &str = "github.com";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const USER_AGENT: &str = "yardbell";
 pub(crate) const QUERY: &str = "query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { pullRequests(headRefName: $branch, first: 5, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number url title state isDraft reviewDecision headRefOid createdAt mergeable baseRefName author { login } comments(last: 50) { nodes { id author { login } body url viewerDidAuthor isMinimized } } reviews(last: 50) { nodes { id author { login } body state } } commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name status conclusion detailsUrl checkSuite { workflowRun { workflow { name } } } } ... on StatusContext { context state targetUrl } } } } } } } } } } }";
@@ -155,6 +155,23 @@ impl GitHubApi {
         } else {
             Err(Self::refused(res.status()))
         }
+    }
+
+    pub async fn state_of(&self, project: &str, number: u64) -> Result<Option<String>, String> {
+        let path = format!("/repos/{project}/pulls/{number}");
+        let res = match self.rest(&path).await {
+            Err(e) if e == Self::refused(StatusCode::NOT_FOUND) => return Ok(None),
+            read => read?,
+        };
+        let pull: Value = res
+            .json()
+            .await
+            .map_err(|_| "GitHub sent an answer Yardbell cannot read".to_string())?;
+        let state = match pull["merged"].as_bool() {
+            Some(true) => "merged",
+            _ => pull["state"].as_str().unwrap_or_default(),
+        };
+        Ok(Some(state.to_string()))
     }
 
     pub async fn create_draft(

@@ -13,21 +13,64 @@ pub struct Ticket {
     pub url: String,
     #[serde(default)]
     pub state: String,
+    #[serde(default)]
+    pub priority: u8,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 const TICKET: &str = "query($id: String!) { issue(id: $id) { identifier description \
-state { type } creator { name email guest app active } botActor { name } \
+state { type } inverseRelations(first: 50) { nodes { type issue { identifier state { type } } } } \
+creator { name email guest app active } botActor { name } \
 externalUserCreator { name } asksExternalUserRequester { name } \
 comments(first: 50) { nodes { body createdAt botActor { name } externalUser { name } \
 user { name email guest app active } } } \
 history(first: 100) { pageInfo { hasNextPage } nodes { updatedDescription toTitle \
 botActor { name } actor { name email guest app active } } } } }";
+const STANDING: &str = "query($id: String!) { issue(id: $id) { identifier state { type } \
+attachments(first: 50) { nodes { url } } } }";
 const STATES: &str =
     "query($id: String!) { issue(id: $id) { identifier team { states { nodes { id name } } } } }";
 const MOVE: &str = "mutation($id: String!, $state: String!) { issueUpdate(id: $id, \
 input: { stateId: $state }) { success } }";
+
+// Linear keeps a ticket's pull requests among its links.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Standing {
+    pub state: String,
+    pub links: Vec<String>,
+}
+
+fn is_over(state: &Value) -> bool {
+    matches!(state["type"].as_str(), Some("completed" | "canceled"))
+}
+
+fn blockers(issue: &Value) -> Option<Vec<String>> {
+    let nodes = issue["inverseRelations"]["nodes"].as_array()?;
+    let mut open: Vec<String> = nodes
+        .iter()
+        .filter(|r| r["type"] == "blocks" && !is_over(&r["issue"]["state"]))
+        .filter_map(|r| r["issue"]["identifier"].as_str())
+        .map(str::to_string)
+        .collect();
+    open.sort();
+    open.dedup();
+    Some(open)
+}
+
+fn refusal(v: &Value) -> Option<String> {
+    let first = v["errors"].as_array()?.first()?;
+    let said = first["message"].as_str().unwrap_or("an error");
+    Some(format!("Linear said: {said}"))
+}
+
+fn only_relations_failed(v: &Value) -> bool {
+    v["data"]["issue"].is_object()
+        && v["errors"].as_array().into_iter().flatten().all(|e| {
+            let mut path = e["path"].as_array().into_iter().flatten();
+            path.any(|part| part == "inverseRelations")
+        })
+}
 
 pub struct Linear {
     url: String,
@@ -83,17 +126,33 @@ impl Linear {
         Ok(body)
     }
 
-    async fn data(&self, key: &str, query: &str, variables: Value) -> Result<Value, String> {
+    async fn answer(&self, key: &str, query: &str, variables: Value) -> Result<Value, String> {
         let body = self.call(key, query, variables).await?;
-        let v: Value =
-            serde_json::from_str(&body).map_err(|_| "Linear's answer was not JSON".to_string())?;
-        if let Some(first) = v["errors"].as_array().and_then(|e| e.first()) {
-            return Err(format!(
-                "Linear said: {}",
-                first["message"].as_str().unwrap_or("an error")
-            ));
-        }
-        Ok(v["data"].clone())
+        serde_json::from_str(&body).map_err(|_| "Linear's answer was not JSON".to_string())
+    }
+
+    async fn data(&self, key: &str, query: &str, variables: Value) -> Result<Value, String> {
+        let v = self.answer(key, query, variables).await?;
+        refusal(&v).map_or_else(|| Ok(v["data"].clone()), Err)
+    }
+
+    pub async fn standing(&self, key: &str, id: &str) -> Result<Option<Standing>, String> {
+        let data = match self.data(key, STANDING, json!({ "id": id })).await {
+            Err(e) if e.contains("not found") => return Ok(None),
+            read => read?,
+        };
+        let issue = &data["issue"];
+        let links = issue["attachments"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a["url"].as_str())
+            .map(str::to_string)
+            .collect();
+        Ok(issue["state"]["type"].as_str().map(|state| Standing {
+            state: state.to_string(),
+            links,
+        }))
     }
 
     pub async fn open(&self, key: &str) -> Result<Vec<Ticket>, String> {
@@ -115,6 +174,7 @@ impl Linear {
                 title: t.title,
                 url: t.url,
                 state: t.state,
+                priority: t.priority,
             })
             .collect())
     }
@@ -127,20 +187,25 @@ impl Linear {
         linear_id: &str,
         domains: &[String],
     ) -> Result<(TicketText, bool), String> {
-        let data = self.data(key, TICKET, json!({ "id": linear_id })).await?;
-        let issue = &data["issue"];
+        let v = self.answer(key, TICKET, json!({ "id": linear_id })).await?;
+        let problem = refusal(&v);
+        if let Some(e) = problem.clone().filter(|_| !only_relations_failed(&v)) {
+            return Err(e);
+        }
+        let issue = &v["data"]["issue"];
         if issue.is_null() {
             return Err(format!("Linear has no ticket {linear_id}"));
         }
+        let blockers = blockers(issue);
+        let unsure = match &blockers {
+            Some(_) => String::new(),
+            None => problem.unwrap_or_else(|| "its answer does not say".into()),
+        };
         let nodes = issue["comments"]["nodes"]
             .as_array()
             .cloned()
             .unwrap_or_default();
         let (comments, left_out) = trust::colleagues_comments(&nodes, domains);
-        let closed = matches!(
-            issue["state"]["type"].as_str(),
-            Some("completed" | "canceled")
-        );
         Ok((
             TicketText {
                 description: issue["description"]
@@ -150,8 +215,10 @@ impl Linear {
                 comments,
                 outside: trust::outside_author(issue, domains).unwrap_or_default(),
                 left_out,
+                blockers: blockers.unwrap_or_default(),
+                unsure,
             },
-            closed,
+            is_over(&issue["state"]),
         ))
     }
 
@@ -213,11 +280,42 @@ mod tests {
                         json!({"data":{"issue":{"identifier":"COM-1","team":{"states":{"nodes":[
                             {"id":"s-todo","name":"Todo"},{"id":"s-review","name":"In Review"}
                         ]}}}}})
+                    } else if query.contains("attachments") {
+                        let kind = match id.as_str() {
+                            "COM-5" => "completed",
+                            "COM-6" => "canceled",
+                            "COM-7" => "started",
+                            _ => return (StatusCode::OK, json!({"data": null, "errors": [
+                                {"message": "Entity not found: Issue - Could not find referenced Issue.", "path": ["issue"]}
+                            ]}).to_string()),
+                        };
+                        json!({"data":{"issue":{"identifier":id,"state":{"type":kind},"attachments":{"nodes":[
+                            {"url":"https://github.com/acme/app/pull/12"},{"url":"https://figma.com/file/1"}
+                        ]}}}})
                     } else if query.contains("comments") {
                         let kind = if id == "u-closed" { "completed" } else { "started" };
+                        let other = |id: &str, state: &str| json!({"identifier": id, "state": {"type": state}});
+                        let relations = json!({"nodes":[
+                            {"type":"blocks","issue":other("COM-13","started")},
+                            {"type":"blocks","issue":other("COM-12","backlog")},
+                            {"type":"blocks","issue":other("COM-11","completed")},
+                            {"type":"blocks","issue":other("COM-10","canceled")},
+                            {"type":"related","issue":other("COM-9","started")}
+                        ]});
+                        let relations = match id.as_str() {
+                            "u-blocked" => relations,
+                            "u-unsure" => Value::Null,
+                            _ => json!({"nodes":[]}),
+                        };
+                        let path = match id.as_str() {
+                            "u-unsure" => json!([{"message":"Too complex","path":["issue","inverseRelations"]}]),
+                            "u-broken" => json!([{"message":"Too complex","path":["issue","comments"]}]),
+                            _ => Value::Null,
+                        };
                         let carol = json!({"name":"carol","email":"carol@acme.com","guest":false,"app":false,"active":true});
                         let bot = if id == "u-bot" { json!({"name":"Shop Feedback Bot"}) } else { Value::Null };
-                        json!({"data":{"issue":{"identifier":"COM-1","description":"The redirect loops.","state":{"type":kind},
+                        json!({"errors":path,"data":{"issue":{"identifier":"COM-1","description":"The redirect loops.","state":{"type":kind},
+                            "inverseRelations":relations,
                             "creator":carol,"botActor":bot,"externalUserCreator":null,"asksExternalUserRequester":null,
                             "history":{"pageInfo":{"hasNextPage":false},"nodes":[]},
                             "comments":{"nodes":[
@@ -301,6 +399,46 @@ mod tests {
         let linear = Linear::with_url(&fake(Arc::default()).await);
         let (_, closed) = linear.ticket(KEY, "u-closed", &[]).await.unwrap();
         assert!(closed);
+    }
+
+    #[tokio::test]
+    async fn a_ticket_names_the_open_tickets_that_block_it() {
+        let linear = Linear::with_url(&fake(Arc::default()).await);
+        let (text, _) = linear.ticket(KEY, "u-blocked", &[]).await.unwrap();
+        assert_eq!(text.blockers, ["COM-12", "COM-13"]);
+        assert_eq!(text.unsure, "");
+        let (text, _) = linear.ticket(KEY, "u-1", &[]).await.unwrap();
+        assert!(text.blockers.is_empty() && text.unsure.is_empty());
+    }
+
+    #[tokio::test]
+    async fn relations_that_cannot_be_read_leave_the_ticket_readable() {
+        let linear = Linear::with_url(&fake(Arc::default()).await);
+        let (text, _) = linear.ticket(KEY, "u-unsure", &[]).await.unwrap();
+        assert_eq!(text.description, "The redirect loops.");
+        assert_eq!(text.unsure, "Linear said: Too complex");
+        let err = linear.ticket(KEY, "u-broken", &[]).await.unwrap_err();
+        assert_eq!(
+            err, "Linear said: Too complex",
+            "any other error still counts"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_ticket_says_how_it_stands_and_which_links_it_has() {
+        let linear = Linear::with_url(&fake(Arc::default()).await);
+        let seven = linear.standing(KEY, "COM-7").await.unwrap().unwrap();
+        assert_eq!(seven.state, "started");
+        assert!(seven
+            .links
+            .contains(&"https://github.com/acme/app/pull/12".to_string()));
+        assert_eq!(
+            linear.standing(KEY, "COM-5").await.unwrap().unwrap().state,
+            "completed"
+        );
+        assert_eq!(linear.standing(KEY, "COM-99").await.unwrap(), None);
+        let down = Linear::with_url("http://127.0.0.1:1/graphql");
+        assert!(down.standing(KEY, "COM-5").await.is_err());
     }
 
     #[tokio::test]

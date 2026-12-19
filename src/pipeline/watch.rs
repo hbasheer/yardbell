@@ -33,7 +33,7 @@ pub fn seen(run: &Run, view: &StateView, heard: &Heard, now: DateTime<Local>) ->
         return view
             .machines
             .iter()
-            .any(|m| m.name == machine && !m.up)
+            .any(|m| m.name == machine && !m.up && !m.is_unread())
             .then_some(Seen::Offline);
     }
     if run.state != RunState::Running {
@@ -89,7 +89,7 @@ mod tests {
             machines: vec![MachineView {
                 name: "hp".into(),
                 up,
-                reason: None,
+                reason: (!up).then(|| "ssh timeout".to_string()),
                 last_seen: None,
                 local: false,
                 health: None,
@@ -358,5 +358,8 @@ mod tests {
             Some(Seen::Offline)
         );
         assert_eq!(seen(&run, &view(&[], true), None, at(1)), None);
+        let mut after_a_restart = view(&[], false);
+        after_a_restart.machines[0].reason = None;
+        assert_eq!(seen(&run, &after_a_restart, None, at(1)), None);
     }
 }

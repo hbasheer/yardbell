@@ -62,7 +62,7 @@ const SETTINGS_AREAS = {
   pipelines: ["Pipelines", "/pipeline"],
   pull_requests: ["Pull requests", "/settings"],
 };
-const RUN_ACTIONS = { answer: "Answer", retry: "Retry", continue_pass: "Continue", continue_fail: "Continue", drop: "Drop" };
+const RUN_ACTIONS = { answer: "Answer", retry: "Retry", continue_pass: "Continue", continue_fail: "Continue", go_on: "Go on now with", did_it: "Your step is done:", start_next: "Start next:", drop: "Drop" };
 const RUN_DONE = { queued: "Queued", running: "Running again", waiting: "Still waiting", done: "Finished", dropped: "Dropped" };
 const pipelineLink = (id, tab) => `/pipeline?p=${encodeURIComponent(id)}&tab=${tab}`;
 const areaName = (area) => SETTINGS_AREAS[area]?.[0] || area;

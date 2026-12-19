@@ -5,6 +5,7 @@ pub mod engine;
 pub mod forge;
 pub mod library;
 pub mod linear;
+pub mod plans;
 pub mod prompts;
 pub mod record;
 pub mod run;
@@ -486,6 +487,27 @@ impl Pipelines {
         self.person(id, Seen::Retry, Self::waiting)
     }
 
+    pub fn go_on(&self, id: &str, note: &str, did: bool) -> Result<Run, String> {
+        let seen = Seen::GoOn {
+            note: note.trim().to_string(),
+            did,
+        };
+        self.person(id, seen, |r| match r.can_go_on() {
+            true => Ok(()),
+            false => Err(format!(
+                "{} waits for nothing that you can pass",
+                r.subject.label()
+            )),
+        })
+    }
+
+    pub fn start_next(&self, id: &str) -> Result<Run, String> {
+        self.person(id, Seen::StartNext, |r| match r.is_in_line() {
+            true => Ok(()),
+            false => Err(format!("{} stands in no line", r.subject.label())),
+        })
+    }
+
     pub fn raise_limit(&self, id: &str, limit: u64) -> Result<Run, String> {
         if limit > tokens::LIMIT_MAX {
             return Err(format!(
@@ -653,27 +675,31 @@ impl Pipelines {
             .machines
             .iter()
             .filter_map(|m| Some((m.name.clone(), m.health?.pressure()?)));
-        let admission = {
+        let plans = self.plans(world.as_ref(), cfg, &all, &up, &now).await;
+        let mut admission = {
             let mut memory = self.memory.lock().expect("pipelines memory");
             memory.read(readings, &all, cfg.memory_limit, now);
-            engine::admit(&all, cfg, &up, &memory, &now)
+            engine::admit(&all, cfg, &up, &memory, &plans, &now)
         };
         for id in admission.start {
-            if !self.busy(&id) {
-                self.apply(world.as_ref(), &id, Seen::Admitted, now);
+            if self.busy(&id) {
+                continue;
             }
+            if let Some((agent, why)) = admission.runs_on.remove(&id) {
+                self.apply(world.as_ref(), &id, Seen::RunsOn { agent, why }, now);
+            }
+            self.apply(world.as_ref(), &id, Seen::Admitted, now);
         }
+        let unread = |m: &str| view.machines.iter().any(|x| x.name == m && x.is_unread());
         for run in all.iter().filter(|r| r.state == RunState::Queued) {
-            let on_a_live_machine = run.slot.as_deref().is_some_and(up);
-            if !on_a_live_machine || self.busy(&run.id) {
+            let unknown = run.slot.as_deref().is_some_and(unread);
+            if unknown || run.is_blocked() || self.busy(&run.id) {
                 continue;
             }
             let wanted = admission.held.get(&run.id);
             let same = match (&run.held, wanted) {
                 (None, None) => true,
-                (Some(h), Some((kind, machine, reason))) => {
-                    h.kind == *kind && h.machine == *machine && h.reason == *reason
-                }
+                (Some(was), Some(now)) => was.says(now),
                 _ => false,
             };
             if !same {
@@ -719,6 +745,7 @@ impl Pipelines {
                 }
             }
             let watched = matches!(run.state, RunState::Running | RunState::Queued)
+                || run.goes_on_alone()
                 || run
                     .waiting
                     .as_ref()
@@ -755,6 +782,31 @@ impl Pipelines {
             ));
         }
         handles
+    }
+
+    // Which agents a machine has is asked only while a plan holds a run that may take another one.
+    async fn plans(
+        &self,
+        world: &dyn World,
+        cfg: &crate::config::Pipelines,
+        runs: &[Run],
+        up: &impl Fn(&str) -> bool,
+        now: &chrono::DateTime<chrono::Local>,
+    ) -> plans::Plans {
+        if cfg.usage_limit == 0 {
+            return Default::default();
+        }
+        let mut plans = world.plans(now);
+        if cfg.overflow {
+            let queued = runs.iter().filter(|r| r.state == RunState::Queued);
+            for machine in plans.to_ask(&queued.collect::<Vec<_>>(), cfg.usage_limit) {
+                if up(&machine) {
+                    let agents = world.installed_agents(&machine).await;
+                    plans.installed.insert(machine, agents);
+                }
+            }
+        }
+        plans
     }
 
     // A command can run for a long time, and a run dropped meanwhile must not wait for it. It is

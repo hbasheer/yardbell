@@ -42,6 +42,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/runs/{id}/accept-tool", post(accept_tool))
         .route("/api/runs/{id}/token-limit", post(token_limit))
         .route("/api/runs/{id}/continue", post(continue_on))
+        .route("/api/runs/{id}/go-on", post(go_on))
+        .route("/api/runs/{id}/start-next", post(start_next))
         .route("/api/runs/{id}/drop", post(drop_run))
         .route("/api/runs/{id}/stop-session", post(stop_session))
         .route(
@@ -116,7 +118,8 @@ async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
                 "definition": def,
                 "runs": {
                     "running": count(&[RunState::Queued, RunState::Running]),
-                    "waiting": count(&[RunState::Waiting]),
+                    "waiting": mine.iter().filter(|r| r.waits_for_person()).count(),
+                    "paused": mine.iter().filter(|r| r.goes_on_alone()).count(),
                     "held": mine.iter().filter(|r| r.held.as_ref().is_some_and(|h| h.told)).count(),
                     "done": count(&[RunState::Done]),
                 },
@@ -692,8 +695,8 @@ pub(crate) async fn subjects(
                     id: t.id.clone(),
                     title: t.title.clone(),
                     url: t.url.clone(),
-                    description: String::new(),
-                    fields: Default::default(),
+                    priority: t.priority,
+                    ..Default::default()
                 }),
                 pr: None,
             });
@@ -884,6 +887,29 @@ async fn continue_on(
     )
 }
 
+#[derive(Deserialize)]
+struct GoOnReq {
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    did: bool,
+}
+
+async fn go_on(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<GoOnReq>,
+) -> Result<Response, ApiError> {
+    acted(&app, app.pipelines.go_on(&id, &req.note, req.did))
+}
+
+async fn start_next(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    acted(&app, app.pipelines.start_next(&id))
+}
+
 async fn delete_run(
     AxState(app): AxState<Arc<AppState>>,
     Path(id): Path<String>,
@@ -1018,7 +1044,7 @@ fn hook_subject(def: &Definition, body: &Value) -> Result<Subject, String> {
             title: crate::pipeline::prompts::one_line(&title),
             url: crate::connectors::map::clean_url(&field("url")),
             description: field("description"),
-            fields: Default::default(),
+            ..Default::default()
         }),
         pr: None,
     })

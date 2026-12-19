@@ -190,7 +190,7 @@ pub fn work_item(machine: &str, folder: &str, dir: &str, source: &str) -> Ticket
         description: format!(
             "An architecture diagram of the folder {folder} on {machine}, as the JSON it was drawn from.\n\n{source}"
         ),
-        fields: Default::default(),
+        ..Default::default()
     }
 }
 

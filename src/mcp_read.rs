@@ -101,7 +101,7 @@ ${secret:name}, and any other credential shows (hidden).",
     ),
     tool(
         "list_pipelines",
-        "The user's pipelines: id, name, on or off, version, trigger, step names in order, and how many runs are running, waiting and done.",
+        "The user's pipelines: id, name, on or off, version, trigger, step names in order, and how many runs are running, waiting for the user, paused until something else is done, and done.",
         json!({}),
         &[],
     ),
@@ -625,11 +625,8 @@ fn pipelines(app: &AppState) -> Value {
             .list()
             .into_iter()
             .map(|d| {
-                let count = |s: &[RunState]| {
-                    runs.iter()
-                        .filter(|r| r.pipeline == d.id && s.contains(&r.state))
-                        .count()
-                };
+                let mine = || runs.iter().filter(|r| r.pipeline == d.id);
+                let count = |s: &[RunState]| mine().filter(|r| s.contains(&r.state)).count();
                 json!({
                     "id": d.id,
                     "name": d.name,
@@ -639,7 +636,8 @@ fn pipelines(app: &AppState) -> Value {
                     "steps": d.steps.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
                     "runs": {
                         "running": count(&[RunState::Queued, RunState::Running]),
-                        "waiting": count(&[RunState::Waiting]),
+                        "waiting": mine().filter(|r| r.waits_for_person()).count(),
+                        "paused": mine().filter(|r| r.goes_on_alone()).count(),
                         "done": count(&[RunState::Done]),
                     },
                 })

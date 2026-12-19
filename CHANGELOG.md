@@ -5,6 +5,21 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Pipeline runs wait for something else and go on by themselves.** An agent that cannot go on can
+  name tickets, pull requests or a date, and the run shows **Waits for COM-123** or **Goes on Thu 24
+  Dec, 09:00**. Yardbell looks every five minutes, and the same step goes on in its session once the
+  ticket is completed, the pull request is merged or the time has come. Such a wait sends no
+  notification and uses none of the step's tries. When the agent needs you to do something outside of
+  Yardbell, the run lists it with **I did it** and a note. **Go on now** ends any of these waits.
+- **A ticket that is blocked in Linear waits in the queue** with **Blocked by COM-12 in Linear**, and
+  its run starts once the blocker is completed or canceled. **Start it anyway** starts it now.
+- **Queued runs have an order and say what they wait for.** Runs that have started go first, then new
+  ones by their priority in Linear, then the oldest, and **Start next** moves one to the front. Each
+  says in one sentence why it does not start, such as **3rd in line on hp: 2 of 2 places are in use**.
+- **New runs wait while your plan is nearly full.** From 90% of the 5-hour or weekly limit of the plan
+  its first agent uses, a new run waits for the reset, and runs that have started go on. The percent is
+  in the Pipelines settings, and 0 turns it off. **Use another agent with room**, off by default, starts
+  the run on another installed agent instead and says so on the run's page.
 - **Failed checks and conflicts go to the session by themselves.** When a check fails or a conflict
   appears on the pull or merge request of a session that Dispatch started, Yardbell types the card's
   instruction into it, with the end of the failed log, at most twice in a row and only when the

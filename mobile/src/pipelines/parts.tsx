@@ -28,7 +28,7 @@ import { ActivityIndicator, Pressable, Text, View } from 'react-native'
 import { DisclosureChevron } from '../ui/DisclosureChevron'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import type { BriefRun, NodeState } from './model'
-import { RUN_WORD, runTone, type HistoryRow, type RunTone, type TokenBar as TokenBarValues } from './screenModel'
+import { runTone, runWord, type HistoryRow, type RunTone, type TokenBar as TokenBarValues } from './screenModel'
 
 const KIND_ICONS: Record<string, LucideIcon> = {
   start: Play,
@@ -65,20 +65,20 @@ export function KindTile({ kind, filled = false, size = 32 }: { kind: string; fi
 const toneColor = (tone: RunTone) =>
   tone === 'wait' ? colors.statusAmber : tone === 'ok' ? colors.statusGreen : tone === 'run' ? colors.accentBlue : colors.textMuted
 
-export function RunDot({ run }: { run: Pick<BriefRun, 'state' | 'held'> }) {
+export function RunDot({ run }: { run: Pick<BriefRun, 'state' | 'held' | 'waiting'> }) {
   useColorScheme()
   const tone = runTone(run)
   if (tone === 'off') return <View style={[styles.dot, styles.dotOff]} />
   return <View style={[styles.dot, { backgroundColor: toneColor(tone) }]} />
 }
 
-export function StatusPill({ run }: { run: Pick<BriefRun, 'state' | 'held'> }) {
+export function StatusPill({ run }: { run: Pick<BriefRun, 'state' | 'held' | 'waiting'> }) {
   useColorScheme()
   const tone = runTone(run)
   return (
     <View style={[styles.pill, { borderColor: toneColor(tone) }]}>
       <RunDot run={run} />
-      <Text style={[styles.pillText, { color: tone === 'off' ? colors.textSecondary : toneColor(tone) }]}>{RUN_WORD[tone]}</Text>
+      <Text style={[styles.pillText, { color: tone === 'off' || tone === 'later' ? colors.textSecondary : toneColor(tone) }]}>{runWord(run)}</Text>
     </View>
   )
 }
@@ -101,6 +101,7 @@ export function StepMark({ state }: { state: NodeState }) {
   if (state.mark === '✓') mark = <Check size={14} color={colors.statusGreen} strokeWidth={2.4} />
   else if (state.mark === '✗') mark = <X size={14} color={colors.statusRed} strokeWidth={2.4} />
   else if (state.mark === '!') mark = <CircleAlert size={14} color={colors.statusAmber} strokeWidth={2.2} />
+  else if (state.cls === 'paused') mark = <Clock size={14} color={colors.textSecondary} strokeWidth={2.2} />
   else if (state.cls === 'now') mark = <LoaderCircle size={14} color={colors.accentBlue} strokeWidth={2.2} />
   return <View style={styles.markRing}>{mark}</View>
 }

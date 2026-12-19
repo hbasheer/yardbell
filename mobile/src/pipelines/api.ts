@@ -110,6 +110,14 @@ export function retryRun(server: PairedServer, id: string): Promise<Run> {
   return client(server).post(runPath(id, '/retry'), {})
 }
 
+export function goOnRun(server: PairedServer, id: string, note: string, did: boolean): Promise<Run> {
+  return client(server).post(runPath(id, '/go-on'), { note, did })
+}
+
+export function startNext(server: PairedServer, id: string): Promise<Run> {
+  return client(server).post(runPath(id, '/start-next'), {})
+}
+
 export function acceptTool(server: PairedServer, id: string): Promise<Run> {
   return client(server).post(runPath(id, '/accept-tool'), {})
 }

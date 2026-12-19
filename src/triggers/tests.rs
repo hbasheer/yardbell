@@ -224,7 +224,7 @@ fn linear(id: &str, ticket: &str, title: &str, state: &str) -> Ticket {
         title: title.into(),
         url: format!("https://linear.app/acme/issue/{ticket}"),
         state: state.into(),
-        repo: String::new(),
+        ..Ticket::default()
     }
 }
 
@@ -830,6 +830,7 @@ async fn github_issues_and_review_requests_start_their_task() {
         url: "https://github.com/acme/api/pull/9".into(),
         state: "open".into(),
         repo: "acme/api".into(),
+        ..Ticket::default()
     };
     feeds
         .github
