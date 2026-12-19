@@ -617,6 +617,7 @@ fn permission(label: &str, kind: PermissionKind) -> PermissionResponse {
 }
 
 fn main() {
+    yardbell::shell::add_usual_folders();
     tauri::Builder::default()
         .on_permission_request(|webview, kind| permission(webview.label(), kind))
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
