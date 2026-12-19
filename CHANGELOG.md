@@ -12,6 +12,8 @@ and the project uses [Semantic Versioning](https://semver.org).
   started but could not be opened, Move to tmux seemed to do nothing, and running agents were
   listed as outside tmux. Docker's ports, `glab`, ffmpeg for dictation and MCP servers started
   with `npx` are found again too.
+- **A security fix in the library Yardbell reads JSON with.** A specially made message could crash
+  a program that reads it with the older version (RUSTSEC-2026-0650).
 
 ## [0.11.112] - 2026-11-28
 
