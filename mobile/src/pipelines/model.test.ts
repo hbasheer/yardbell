@@ -114,6 +114,12 @@ describe('stateWord', () => {
     expect(stateWord(run({ state: 'waiting', waiting }), def)).toBe('Goes on Thu 24 Dec, 09:00')
     const held = { kind: 'blocked', reason: 'Blocked by COM-12 in Linear' }
     expect(stateWord(run({ state: 'queued', held }), def)).toBe('Blocked by COM-12 in Linear')
+    for (const [kind, reason] of [
+      ['in_line', '3rd in line on hp: 2 of 2 places are in use'],
+      ['plan_limit', 'Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00'],
+      ['offline', 'hp is offline']
+    ])
+      expect(stateWord(run({ state: 'queued', held: { kind, machine: 'hp', reason } }), def)).toBe(reason)
   })
 
   it('names why a queued run is held', () => {
@@ -151,6 +157,8 @@ describe('nodeState', () => {
     expect(nodeState(run({ state: 'queued' }), def.steps[1]).note).toBe('queued')
     expect(nodeState(run({ state: 'queued', held: { kind: 'memory' } }), def.steps[1]).note).toBe('held')
     expect(nodeState(run({ state: 'queued', held: { kind: 'blocked' } }), def.steps[1])).toEqual({ cls: 'paused', mark: '', note: 'blocked' })
+    const notes = ['in_line', 'plan_limit', 'offline'].map((kind) => nodeState(run({ state: 'queued', held: { kind } }), def.steps[1]).note)
+    expect(notes).toEqual(['queued', 'waits for the plan', 'machine offline'])
     const checks = step('ci', 'CI', {}, { kind: 'checks' })
     const watching = run({ step: 'ci', step_since: stamp, steps: { ci: { watch: { status: 'pending' } } } })
     expect(nodeState(watching, checks)).toEqual({ cls: 'now', mark: '', note: 'pending · 2 min' })

@@ -2,6 +2,7 @@ use super::checks::{self, Read};
 use super::definition::{Outcome, Step, StepKind, UpdateAction, Workspace};
 use super::forge::{Draft, Forge};
 use super::linear::Linear;
+use super::plans::Plans;
 use super::prompts::{self, TicketText};
 use super::record::{
     Effect, Fate, PrRef, PullRef, Run, RunState, Seen, StepResult, StepState, TicketRef,
@@ -123,6 +124,8 @@ pub trait World: Send + Sync {
     fn other_runs(&self, id: &str) -> Vec<Run>;
     fn read_pin<'a>(&'a self, machine: &'a str, path: &'a str) -> BoxFuture<'a, ReviewPin>;
     fn reports_tokens(&self, agent: &str) -> bool;
+    fn plans(&self, now: &chrono::DateTime<chrono::Local>) -> Plans;
+    fn installed_agents<'a>(&'a self, machine: &'a str) -> BoxFuture<'a, Vec<String>>;
     fn token_use<'a>(
         &'a self,
         machine: &'a str,
@@ -1684,6 +1687,24 @@ impl World for Live {
 
     fn reports_tokens(&self, agent: &str) -> bool {
         self.cfg.agent_reports_tokens(agent)
+    }
+
+    fn plans(&self, now: &chrono::DateTime<chrono::Local>) -> Plans {
+        let providers = self.app.usage.providers(&self.app.dispatch);
+        Plans::read(&self.cfg, &providers, now)
+    }
+
+    fn installed_agents<'a>(&'a self, machine: &'a str) -> BoxFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let Some(m) = self.cfg.machine(machine) else {
+                return Vec::new();
+            };
+            let found = self.app.installed_agents(m, &self.cfg.agents()).await;
+            found.unwrap_or_else(|e| {
+                tracing::debug!(error = %e, machine, "its agents could not be read");
+                Vec::new()
+            })
+        })
     }
 
     fn token_use<'a>(

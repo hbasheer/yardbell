@@ -1,6 +1,6 @@
 import { html, render, nothing } from "/vendor/lit-html/lit-html.js";
 import { markdown, inline } from "/markdown.js";
-import { canvas, settle, nodeState, goesOnAlone, isBlocked, lowerFirst, triggerWords, setConnectors, icon, toWorld, centreOf, NODE_W, KINDS, WORDS } from "/pipeline-canvas.js";
+import { canvas, settle, nodeState, goesOnAlone, lowerFirst, triggerWords, setConnectors, icon, toWorld, centreOf, NODE_W, KINDS, WORDS } from "/pipeline-canvas.js";
 
 const $ = (id) => document.getElementById(id);
 const Shell = window.YardbellShell;
@@ -192,7 +192,7 @@ function settingsForm() {
   const save = () => doing(async () => {
     const qa_notes = Object.fromEntries(notes.filter((n) => n.folder.trim()).map((n) => [n.folder.trim(), n.note]));
     const team_domains = s.team_domains.split(",").map((d) => d.trim()).filter(Boolean);
-    await api("PUT", "/api/pipelines/settings", { per_machine: Number(s.per_machine), minutes: Number(s.minutes), memory_limit: s.memory_on ? Number(s.memory_limit) : 0, token_limit: Number(s.token_limit) || 0, qa_notes, hold_outside: s.hold_outside, team_domains });
+    await api("PUT", "/api/pipelines/settings", { per_machine: Number(s.per_machine), usage_limit: Number(s.usage_limit), overflow: s.overflow, minutes: Number(s.minutes), memory_limit: s.memory_on ? Number(s.memory_limit) : 0, token_limit: Number(s.token_limit) || 0, qa_notes, hold_outside: s.hold_outside, team_domains });
     toast("Saved to yardbell.yml", "ok");
     show.settings = false;
     await load();
@@ -203,6 +203,14 @@ function settingsForm() {
       <label class="pl-field"><span>Agent steps at once</span>
         <input type="number" name="per_machine" min="1" max="6" .value=${String(s.per_machine)} @input=${(e) => set("per_machine", e.target.value)}>
         <small>On each machine, from 1 to 6.</small></label>
+      <label class="pl-field"><span>Plan use that holds new runs</span>
+        <input type="number" name="usage_limit" min="0" max="100" required .value=${String(s.usage_limit)} @input=${(e) => set("usage_limit", e.target.value)}>
+        <small>In percent. A new run waits while the plan of its first agent is used this much, and starts by itself after the reset. Runs that have started go on. 0 turns this off.</small></label>
+      <div class="pl-field pl-memory">
+        <label class="pl-switch-label" for="pl-overflow">Use another agent with room</label>
+        <input type="checkbox" class="switch" id="pl-overflow" name="overflow" .checked=${s.overflow} @change=${(e) => set("overflow", e.target.checked)}>
+        <small>Instead of waiting for a plan, a new run uses another installed agent whose plan has room, for the steps that name no agent. The run says so. A run with a token limit waits, because only Claude Code reports its tokens.</small>
+      </div>
       <label class="pl-field"><span>Minutes a step may run</span>
         <input type="number" name="minutes" min="10" max="1440" .value=${String(s.minutes)} @input=${(e) => set("minutes", e.target.value)}>
         <small>Past this the step waits for you. A step can set its own.</small></label>
@@ -255,7 +263,7 @@ function listView() {
   const openSettings = () => {
     if (show.settings) return;
     const s = data.settings;
-    settings = { per_machine: s.per_machine, minutes: s.minutes, memory_on: s.memory_limit > 0, memory_limit: s.memory_limit || "", token_limit: s.token_limit, hold_outside: s.hold_outside !== false, team_domains: (s.team_domains || []).join(", "), notes: Object.entries(s.qa_notes || {}).map(([folder, note]) => ({ folder, note })) };
+    settings = { per_machine: s.per_machine, usage_limit: s.usage_limit ?? 90, overflow: Boolean(s.overflow), minutes: s.minutes, memory_on: s.memory_limit > 0, memory_limit: s.memory_limit || "", token_limit: s.token_limit, hold_outside: s.hold_outside !== false, team_domains: (s.team_domains || []).join(", "), notes: Object.entries(s.qa_notes || {}).map(([folder, note]) => ({ folder, note })) };
     show.settings = true;
     show.waiting = false;
     draw();
@@ -298,6 +306,15 @@ function runsOf(id) {
   return allRuns.filter((r) => r.pipeline === id);
 }
 
+// What happens next for a queued run whose reason says it all. Short of memory, it is only held.
+function heldHelp(h) {
+  if (h.kind === "blocked") return "It starts by itself once that is completed or canceled. Yardbell looks every five minutes.";
+  if (h.kind === "plan_limit") return "It starts by itself once the plan has room again. Runs that have started go on.";
+  if (h.kind === "offline") return `It starts by itself once ${h.machine} is back.`;
+  if (h.kind === "in_line") return "Runs that have started go first, then new ones by their priority in Linear, then the oldest.";
+  return "";
+}
+
 function heldWord(h) {
   if (h.kind === "memory") return `${h.machine} is short of memory`;
   if (h.kind === "settling") return `${h.machine} is back under its memory limit, waiting two minutes`;
@@ -308,7 +325,9 @@ function stateWord(run, d) {
   const step = nameOf(d, run.step);
   switch (run.state) {
     case "waiting": return goesOnAlone(run) ? run.waiting.reason : `Waiting for you at ${step} · ${ago(run.step_since)}`;
-    case "queued": return isBlocked(run) ? run.held.reason : run.held ? `${step}, held · ${heldWord(run.held)}` : `${step}, queued`;
+    case "queued":
+      if (!run.held) return `${step}, queued`;
+      return heldHelp(run.held) ? run.held.reason : `${step}, held · ${heldWord(run.held)}`;
     case "running": return `${step} · ${ago(run.step_since)}`;
     case "done": return `Done ${clock(run.history?.at(-1)?.at || run.step_since)}`;
     default: return "Dropped";
@@ -542,14 +561,17 @@ function pauseBox(run, d) {
 function heldBox(run) {
   const h = run.held;
   if (h.kind === "spacing") return html`<p class="help" id="pl-held">${h.reason}</p>`;
-  if (h.kind === "blocked") return html`<div class="pl-need later" id="pl-held" role="status">
-    <p><b>${h.reason}</b></p>
-    <p class="help">It starts by itself once that is completed or canceled. Yardbell looks every five minutes.</p>
-    <div class="pl-need-actions"><button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "go-on")}>Start it anyway</button></div>
-  </div>`;
-  return html`<div class="pl-need" id="pl-held" role="status">
-    <p><b>Held</b> · ${h.reason}</p>
+  const next = heldHelp(h);
+  const behind = h.place > 1;
+  const anyway = ["blocked", "plan_limit"].includes(h.kind);
+  return html`<div class=${next ? "pl-need later" : "pl-need"} id="pl-held" role="status">
+    <p>${next ? html`<b>${h.reason}</b>` : html`<b>Held</b> · ${h.reason}`}</p>
+    ${next ? html`<p class="help">${next}</p>` : nothing}
     ${h.told ? html`<p>Held since ${clock(h.since)}. It still starts by itself. To start it sooner, free memory on ${h.machine} or raise the limit in the Pipelines settings, or stop this run.</p>` : nothing}
+    ${behind || anyway ? html`<div class="pl-need-actions">
+      ${behind ? html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "start-next")}>Start next</button>` : nothing}
+      ${anyway ? html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "go-on")}>Start it anyway</button>` : nothing}
+    </div>` : nothing}
   </div>`;
 }
 
@@ -607,6 +629,7 @@ function detail(run, d) {
     <div>
       <h3>${label(run)}</h3>
       <p class="pl-detail-meta">Started ${clock(run.started)} by ${run.started_by === "you" ? "you" : "a trigger"} · ${stateWord(run, d)}</p>
+      ${run.runs_on ? html`<p class="pl-detail-meta" id="pl-runs-on">${run.runs_on}</p>` : nothing}
       <div class="pl-links">
         ${s.ticket?.url ? html`<a href=${s.ticket.url} target="_blank" rel="noopener">${s.ticket.id} in Linear</a>` : nothing}
         ${pr ? html`<a href=${pr.url} target="_blank" rel="noopener">${pr.forge === "gitlab" ? `Merge request !${pr.number}` : `Pull request #${pr.number}`}</a>` : nothing}

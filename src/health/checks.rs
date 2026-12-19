@@ -112,14 +112,18 @@ fn clip(text: &str) -> String {
 
 pub fn run_queued(runs: &[Run]) -> Vec<Finding> {
     runs.iter()
-        .filter(|run| run.state == RunState::Queued && !run.is_blocked())
+        .filter(|run| run.state == RunState::Queued && !run.can_start_anyway())
         .map(|run| {
             let machine = run.slot.clone().unwrap_or_default();
+            let reason = run.held.as_ref().map_or_else(
+                || format!("waits for a place on {machine}"),
+                |held| held.reason.clone(),
+            );
             Finding {
                 key: format!("run_queued:{}:{}", run.id, run.step),
                 check: Check::RunQueued,
                 title: format!("{} is still queued", run.subject.label()),
-                detail: format!("{}: no free slot on {machine}", run.pipeline_name),
+                detail: clip(&format!("{}: {reason}", run.pipeline_name)),
                 link: run_link(run),
                 since: time(&run.step_since),
                 not_before: None,
@@ -427,6 +431,22 @@ mod tests {
         assert_eq!(found[0].title, "COM-1 Fix the login is still queued");
         assert_eq!(found[0].scopes, ["machine:hp"]);
         assert!(found[0].link.starts_with("/pipeline?p="));
+        assert_eq!(
+            found[0].detail,
+            "Implement my tickets: waits for a place on hp"
+        );
+    }
+
+    #[test]
+    fn a_queued_run_says_what_it_waits_for_and_a_full_plan_is_no_problem() {
+        let mut queued = run(RunState::Queued);
+        let reason = "3rd in line on hp: 2 of 2 places are in use";
+        queued.held = Some(Held::new(HoldKind::InLine, "hp", reason.into()));
+        let found = run_queued(std::slice::from_ref(&queued));
+        assert_eq!(found[0].detail, format!("Implement my tickets: {reason}"));
+        let reason = "Waits for the Claude plan: 94% of the weekly limit is used";
+        queued.held = Some(Held::new(HoldKind::PlanLimit, "hp", reason.into()));
+        assert_eq!(run_queued(&[queued]), vec![]);
     }
 
     #[test]
@@ -473,13 +493,8 @@ mod tests {
         );
 
         let mut blocked = run(RunState::Queued);
-        blocked.held = Some(Held {
-            kind: HoldKind::Blocked,
-            machine: String::new(),
-            reason: "Blocked by COM-12 in Linear".into(),
-            since: at(0).to_rfc3339(),
-            told: false,
-        });
+        let reason = "Blocked by COM-12 in Linear";
+        blocked.held = Some(Held::new(HoldKind::Blocked, "", reason.into()));
         assert_eq!(run_queued(&[blocked]), vec![]);
     }
 

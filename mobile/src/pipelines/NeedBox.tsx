@@ -6,7 +6,7 @@ import { Button } from './parts'
 import { RunCard } from './RunCard'
 import { needBox, parseLimit, type PauseBox as Pause } from './screenModel'
 
-export type NeedAction = 'answer' | 'retry' | 'accept-tool' | 'pass' | 'fail' | 'token-limit' | 'go-on' | 'did-it'
+export type NeedAction = 'answer' | 'retry' | 'accept-tool' | 'pass' | 'fail' | 'token-limit' | 'go-on' | 'did-it' | 'start-next'
 
 type Props = {
   run: Run

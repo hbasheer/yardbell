@@ -3,11 +3,13 @@ import type { DiagramRef, ListedPipeline, PipelineList, RunStart, TranscriptItem
 import {
   ANSWERABLE,
   ENDED,
+  LOOKS,
   WORDS,
   ago,
   asksForYou,
   clock,
   goesOnAlone,
+  heldHelp,
   lowerFirst,
   nodeState,
   runLabel,
@@ -178,7 +180,6 @@ export type PauseBox = {
   screen: string
 }
 
-const LOOKS = 'Yardbell looks every five minutes.'
 
 // A ticket has no address of its own here, so it gets the one of the run's ticket with its id.
 function refUrl(run: Pick<Run, 'subject'>, ref: string): string {
@@ -317,18 +318,21 @@ export function tokenBar(run: Pick<Run, 'state' | 'tokens' | 'tokens_used' | 'to
   }
 }
 
-export function heldText(run: Pick<Run, 'held'>): { reason: string; help: string | null; plain: boolean; anyway: boolean } | null {
+export type HeldBox = { reason: string; help: string | null; shape: 'plain' | 'says' | 'held'; next: boolean; anyway: boolean }
+
+export function heldText(run: Pick<Run, 'held'>): HeldBox | null {
   const h = run.held
   if (!h) return null
-  if (h.kind === 'spacing') return { reason: h.reason || '', help: null, plain: true, anyway: false }
-  if (h.kind === 'blocked') return { reason: h.reason || '', help: `It starts by itself once that is completed or canceled. ${LOOKS}`, plain: false, anyway: true }
+  const reason = h.reason || ''
+  if (h.kind === 'spacing') return { reason, help: null, shape: 'plain', next: false, anyway: false }
+  const help = heldHelp(h)
+  const told = `Held since ${clock(h.since)}. It still starts by itself. To start it sooner, free memory on ${h.machine} or raise the limit in the Pipelines settings, or stop this run.`
   return {
-    reason: h.reason || '',
-    help: h.told
-      ? `Held since ${clock(h.since)}. It still starts by itself. To start it sooner, free memory on ${h.machine} or raise the limit in the Pipelines settings, or stop this run.`
-      : null,
-    plain: false,
-    anyway: false
+    reason,
+    help: help || (h.told ? told : null),
+    shape: help ? 'says' : 'held',
+    next: (h.place || 0) > 1,
+    anyway: ['blocked', 'plan_limit'].includes(h.kind)
   }
 }
 

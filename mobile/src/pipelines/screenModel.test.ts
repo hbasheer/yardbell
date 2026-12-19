@@ -276,15 +276,36 @@ describe('tokenBar', () => {
 describe('run detail', () => {
   it('words a hold', () => {
     expect(heldText(run({}))).toBeNull()
-    expect(heldText(run({ held: { kind: 'spacing', reason: 'next start soon' } }))).toEqual({ reason: 'next start soon', help: null, plain: true, anyway: false })
-    expect(heldText(run({ held: { kind: 'blocked', reason: 'Blocked by COM-12 in Linear' } }))).toEqual({
+    expect(heldText(run({ held: { kind: 'spacing', reason: 'next start soon' } }))).toEqual({ reason: 'next start soon', help: null, shape: 'plain', next: false, anyway: false })
+    const told = heldText(run({ held: { kind: 'memory', machine: 'hp', reason: 'hp is short of memory', since: '2026-11-28T09:00:00Z', told: true, place: 2 } }))
+    expect(told?.help).toContain('free memory on hp')
+    expect([told?.shape, told?.next, told?.anyway]).toEqual(['held', true, false])
+    expect(heldText(run({ held: { kind: 'memory', machine: 'hp', reason: 'hp is short of memory' } }))?.help).toBeNull()
+  })
+
+  it('says what comes next for a queued run and what the person can do about it', () => {
+    const says = (kind: string, reason: string, place?: number) => heldText(run({ held: { kind, machine: 'hp', reason, place } }))
+    expect(says('blocked', 'Blocked by COM-12 in Linear')).toEqual({
       reason: 'Blocked by COM-12 in Linear',
       help: 'It starts by itself once that is completed or canceled. Yardbell looks every five minutes.',
-      plain: false,
+      shape: 'says',
+      next: false,
       anyway: true
     })
-    const told = heldText(run({ held: { kind: 'memory', machine: 'hp', reason: 'hp is short of memory', since: '2026-11-28T09:00:00Z', told: true } }))
-    expect(told?.help).toBe(`Held since ${clock('2026-11-28T09:00:00Z')}. It still starts by itself. To start it sooner, free memory on hp or raise the limit in the Pipelines settings, or stop this run.`)
+    expect(says('plan_limit', 'Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00')).toMatchObject({
+      help: 'It starts by itself once the plan has room again. Runs that have started go on.',
+      next: false,
+      anyway: true
+    })
+    expect(says('offline', 'hp is offline', 1)).toMatchObject({
+      help: 'It starts by itself once hp is back.',
+      next: false,
+      anyway: false
+    })
+    const third = says('in_line', '3rd in line on hp: 2 of 2 places are in use', 3)
+    expect(third).toMatchObject({ shape: 'says', next: true, anyway: false })
+    expect(third?.help).toContain('by their priority in Linear')
+    expect(says('in_line', '1st in line on hp: 2 of 2 places are in use', 1)?.next).toBe(false)
   })
 
   it('lists chips for the ticket, pull request, draft, conversation and place', () => {

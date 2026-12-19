@@ -1318,14 +1318,19 @@ mod tests {
             (p.state, p.now.as_str()),
             (Standing::Waiting, "Implement is queued")
         );
-        queued.held = Some(Held {
-            kind: HoldKind::Memory,
-            machine: "hp".into(),
-            reason: "hp is short of memory: 92% is in use. This step starts later.".into(),
-            since: String::new(),
-            told: false,
-        });
+        let reason = "hp is short of memory: 92% is in use. This step starts later.";
+        queued.held = Some(Held::new(HoldKind::Memory, "hp", reason.into()));
         assert_eq!(of_run(&queued).now, "hp is short of memory: 92% is in use");
+        let reason = "Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00";
+        queued.held = Some(Held::new(HoldKind::PlanLimit, "hp", reason.into()));
+        let p = of_run(&queued);
+        assert_eq!(
+            (p.state, p.now.as_str()),
+            (
+                Standing::Waiting,
+                "Waits for the Claude plan: 94% of the weekly limit is used"
+            )
+        );
 
         let mut checks = run(RunState::Running, "implement", &[]);
         checks.state_of("implement").watch.status = "3 of 5 checks passed".into();

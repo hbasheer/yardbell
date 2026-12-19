@@ -11,9 +11,12 @@ import { StepLog } from './StepLog'
 import {
   ANSWERABLE,
   asksForYou,
+  canStartAnyway,
+  canStartNext,
   clock,
   ENDED,
   entryWord,
+  heldHelp,
   KINDS,
   nameOf,
   nodeState,
@@ -292,27 +295,32 @@ function PauseBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
 function HeldBox({ run, a }: { run: Run; a: RunActions }) {
   const h = run.held!
   if (h.kind === 'spacing') return <p className={help}>{h.reason}</p>
-  if (h.kind === 'blocked')
-    return (
-      <div role="status" id="pl-held" className="grid gap-2 rounded-lg border border-border bg-muted/40 p-3 text-[13px]">
-        <p>
-          <b className="font-semibold">{h.reason}</b>
-        </p>
-        <p className={help}>It starts by itself once that is completed or canceled. Yardbell looks every five minutes.</p>
-        <Button size="sm" variant="outline" className="justify-self-end" disabled={a.busy} onClick={() => a.act(run, 'go-on')}>
-          Start it anyway
-        </Button>
-      </div>
-    )
+  const next = heldHelp(h)
   return (
-    <div role="status" className="grid gap-1 rounded-lg border border-border bg-muted/40 p-3 text-[13px]">
+    <div role="status" id="pl-held" className="grid gap-2 rounded-lg border border-border bg-muted/40 p-3 text-[13px]">
       <p>
-        <b className="font-semibold">Held</b> · {h.reason}
+        <b className="font-semibold">{next ? h.reason : 'Held'}</b>
+        {!next && ` · ${h.reason}`}
       </p>
+      {next && <p className={help}>{next}</p>}
       {h.told && (
         <p className={help}>
           Held since {clock(h.since)}. It still starts by itself. To start it sooner, free memory on {h.machine} or raise the limit in the Pipelines settings, or stop this run.
         </p>
+      )}
+      {(canStartNext(h) || canStartAnyway(h)) && (
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {canStartNext(h) && (
+            <Button size="sm" variant="outline" disabled={a.busy} onClick={() => a.act(run, 'start-next')}>
+              Start next
+            </Button>
+          )}
+          {canStartAnyway(h) && (
+            <Button size="sm" variant="outline" disabled={a.busy} onClick={() => a.act(run, 'go-on')}>
+              Start it anyway
+            </Button>
+          )}
+        </div>
       )}
     </div>
   )
@@ -457,6 +465,11 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
         <p className="text-xs text-muted-foreground">
           Started {clock(run.started)} by {run.started_by === 'you' ? 'you' : 'a trigger'} · {stateWord(run, d)}
         </p>
+        {run.runs_on && (
+          <p id="pl-runs-on" className="text-xs text-muted-foreground">
+            {run.runs_on}
+          </p>
+        )}
         <div className="flex flex-wrap gap-1.5">
           {s.ticket?.url && (
             <a href={s.ticket.url} target="_blank" rel="noopener noreferrer" className={chip}>

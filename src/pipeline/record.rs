@@ -18,6 +18,13 @@ pub struct TicketRef {
     // What a later call on this item needs, such as the repository it was found in.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, String>,
+    // Linear's own: 1 is urgent, 4 is low, and 0 is none.
+    #[serde(skip_serializing_if = "no_priority")]
+    pub priority: u8,
+}
+
+fn no_priority(n: &u8) -> bool {
+    *n == 0
 }
 
 impl TicketRef {
@@ -319,9 +326,21 @@ pub enum HoldKind {
     Settling,
     Spacing,
     Blocked,
+    InLine,
+    PlanLimit,
+    Offline,
 }
 
-// Why a queued agent step is not starting although its machine is up.
+impl HoldKind {
+    pub fn is_memory(&self) -> bool {
+        matches!(
+            self,
+            HoldKind::Memory | HoldKind::Settling | HoldKind::Spacing
+        )
+    }
+}
+
+// Why a queued agent step is not starting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Held {
     pub kind: HoldKind,
@@ -330,6 +349,27 @@ pub struct Held {
     pub since: String,
     #[serde(default)]
     pub told: bool,
+    // Its place in the line on its machine, or 0 when it stands in none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub place: u32,
+}
+
+impl Held {
+    pub fn new(kind: HoldKind, machine: &str, reason: String) -> Held {
+        Held {
+            kind,
+            machine: machine.to_string(),
+            reason,
+            since: String::new(),
+            told: false,
+            place: 0,
+        }
+    }
+
+    pub fn says(&self, other: &Held) -> bool {
+        let said = |h: &Held| (h.kind, h.machine.clone(), h.reason.clone(), h.place);
+        said(self) == said(other)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -396,9 +436,15 @@ pub struct Run {
     // The person read a ticket from outside the team and started it anyway.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub trusted: bool,
-    // The person started it although something else has to be done first.
+    // The person started it although another ticket or the agent's plan holds it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub anyway: bool,
+    // When the person moved it to the front of the line, until it starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub front: Option<String>,
+    // Why it runs on another agent than the default one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub runs_on: String,
 }
 
 impl Run {
@@ -433,8 +479,21 @@ impl Run {
                 .is_some_and(|h| h.kind == HoldKind::Blocked)
     }
 
+    pub fn can_start_anyway(&self) -> bool {
+        let passes = |h: &Held| matches!(h.kind, HoldKind::Blocked | HoldKind::PlanLimit);
+        self.state == RunState::Queued && self.held.as_ref().is_some_and(passes)
+    }
+
+    pub fn is_in_line(&self) -> bool {
+        self.state == RunState::Queued && !self.is_blocked()
+    }
+
     pub fn can_go_on(&self) -> bool {
-        self.pause().is_some() || self.is_blocked()
+        self.pause().is_some() || self.can_start_anyway()
+    }
+
+    pub fn under_way(&self) -> bool {
+        self.steps.values().any(|st| !st.session.is_empty())
     }
 
     pub fn pause(&self) -> Option<&Pause> {
@@ -538,7 +597,12 @@ pub enum Seen {
     PersonStopped(String),
     Tick,
     Admitted,
-    Held(Option<(HoldKind, String, String)>),
+    Held(Option<Held>),
+    StartNext,
+    RunsOn {
+        agent: String,
+        why: String,
+    },
     Offline,
     Closed(String),
     Outside(String),

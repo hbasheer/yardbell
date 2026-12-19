@@ -449,6 +449,25 @@ async fn answer_run_ends_a_wait_for_something_else() {
 }
 
 #[tokio::test]
+async fn answer_run_moves_a_queued_run_to_the_front() {
+    use crate::pipeline::record::{RunState, WaitKind};
+    let r = rig();
+    let id = dispatch_conversation(&r).await;
+    set_rules(&r, "allow", json!([]));
+    let run = waiting_run(&r, WaitKind::Asking, "");
+    let input = json!({ "id": run, "action": "start_next" });
+    let result = dispatch_tool(&r, Some(&id), "answer_run", input.clone()).await;
+    assert!(text(&result).contains("stands in no line"), "{result}");
+    let mut queued = r.app.pipelines.run(&run).unwrap();
+    queued.state = RunState::Queued;
+    queued.waiting = None;
+    r.app.pipelines.put(queued);
+    let result = dispatch_tool(&r, Some(&id), "answer_run", input).await;
+    assert_eq!(answer(&result)["state"], "queued", "{result}");
+    assert!(r.app.pipelines.run(&run).unwrap().front.is_some());
+}
+
+#[tokio::test]
 async fn answer_run_answers_a_waiting_run() {
     let r = rig();
     let id = dispatch_conversation(&r).await;

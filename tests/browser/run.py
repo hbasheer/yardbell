@@ -659,8 +659,7 @@ def pipeline_runs(root):
         "run-held": {**run("run-held", 80, "Slow export", "queued", "test",
                            [("understand", "pass", "Clear."), ("root-cause", "pass", "Yes.")]),
                      "slot": "nowhere",
-                     "held": {"kind": "memory", "machine": "nowhere", "since": ago_stamp(45), "told": True,
-                              "reason": "nowhere is short of memory: 93% is in use and the limit is 90%. This step starts once nowhere has stayed under the limit for two minutes."}},
+                     "held": {"kind": "offline", "machine": "nowhere", "since": ago_stamp(1), "told": False, "place": 1, "reason": "nowhere is offline"}},
         "run-d": {**run("run-d", 93, "Tokens spent", "waiting", "test",
                         [("understand", "pass", "Clear."), ("root-cause", "pass", "Yes.")],
                         {"kind": "token_limit", "step": "test",
@@ -6871,7 +6870,7 @@ class Suite:
         b.wait(f"document.querySelector('{card}')", "the review pipeline's card")
         text = b.js(f"document.querySelector('{card}').textContent.replace(/\\s+/g, ' ')")
         for want in ("When a GitLab merge request on git.example.com adds me as reviewer",
-                     "Understand", "Test ⟲ Root cause", "v1", "1 running · 6 waiting · 1 held a long time · 2 done", "Needs you"):
+                     "Understand", "Test ⟲ Root cause", "v1", "1 running · 6 waiting · 2 done", "Needs you"):
             if want not in text:
                 raise Failure(f"the card does not say {want!r}: {text}")
         if b.js(f"document.querySelector('{card} input[type=checkbox]').checked"):
@@ -6881,7 +6880,7 @@ class Suite:
                "the checks' problem when switching on")
         b.wait(f"!document.querySelector('{card} input[type=checkbox]').checked", "the switch back off")
         b.click("#pl-waiting-toggle")
-        b.wait("document.querySelectorAll('#pl-waiting .pl-wait-item').length === 7", "six waiting runs and one held too long")
+        b.wait("document.querySelectorAll('#pl-waiting .pl-wait-item').length === 6", "six waiting runs")
         if "!87 COM-1287 Fix the webhook dedup" not in b.js("document.getElementById('pl-waiting').textContent"):
             raise Failure("the waiting list does not name the merge request")
         self.check_errors("the Pipelines list")
@@ -7496,10 +7495,15 @@ class Suite:
             if self.api("GET", "/api/pipelines/review/history")["history"][0]["version"] != 1:
                 raise Failure("Clear history did not keep the current version")
 
+    SHORT_OF_MEMORY = {"held": {"kind": "memory", "machine": "nowhere", "since": ago_stamp(45), "told": True, "place": 1,
+                                "reason": "nowhere is short of memory: 93% is in use and the limit is 90%. This step starts once nowhere has stayed under the limit for two minutes."}}
+
     def test_pipeline_run_held_for_memory(self):
         b = self.b
         b.goto(self.url("/pipeline?p=review&run=run-held"))
-        b.wait("document.querySelector('#pl-held')?.textContent.includes('short of memory: 93%')", "why the run is held")
+        b.wait("document.querySelector('#pl-held')", "the run")
+        self.with_run("run-held", self.SHORT_OF_MEMORY)
+        b.wait("document.querySelector('#pl-held')?.textContent.includes('short of memory: 93%')", "why the run is held", timeout=20)
         text = b.js("document.getElementById('pl-held').textContent")
         if "still starts by itself" not in text:
             raise Failure(f"a run held too long does not say what happens next: {text}")
@@ -7508,6 +7512,7 @@ class Suite:
         if "held" not in b.js("document.querySelector('.pl-node[data-step=\"test\"]').textContent"):
             raise Failure("the step on the graph does not say held")
         b.goto(self.url("/pipeline"))
+        self.with_run("run-held", self.SHORT_OF_MEMORY)
         b.click("#pl-waiting-toggle")
         b.wait("[...document.querySelectorAll('#pl-waiting .pl-wait-why')].some((x) => x.textContent.includes('short of memory'))", "the held run under Waiting for me")
 
@@ -7518,6 +7523,14 @@ class Suite:
         b.wait("document.querySelector('#pl-settings input[name=per_machine]')", "the settings form")
         self.set_field("#pl-settings input[name=per_machine]", "3")
         self.set_field("#pl-settings input[name=minutes]", "90")
+        plans = "[document.querySelector('#pl-settings input[name=usage_limit]').value, document.querySelector('#pl-settings input[name=overflow]').checked]"
+        if b.js(plans) != ["90", False]:
+            raise Failure(f"a plan holds new runs from {b.js(plans)} by default")
+        self.set_field("#pl-settings input[name=usage_limit]", "5")
+        b.click("#pl-settings input[name=overflow]")
+        b.click("#pl-settings-save")
+        b.wait("document.getElementById('toast').textContent.includes('usage_limit must be 0 (off) or from 10 to 100')", "a limit that is too low refused")
+        self.set_field("#pl-settings input[name=usage_limit]", "80")
         off = b.js("""(() => {
           const limit = document.querySelector('#pl-settings input[name=memory_limit]');
           return { on: document.querySelector('#pl-settings input[name=memory_on]').checked, disabled: limit.disabled, value: limit.value };
@@ -7540,20 +7553,49 @@ class Suite:
         b.wait("document.getElementById('toast').textContent.includes('Saved')", "the settings saved")
         with open(self.y.config) as f:
             config = f.read()
-        for want in ("per_machine: 3", "minutes: 90", "memory_limit: 85", "token_limit: 400000", "demo-app: Run bin/rspec"):
+        for want in ("per_machine: 3", "minutes: 90", "usage_limit: 80", "overflow: true", "memory_limit: 85", "token_limit: 400000", "demo-app: Run bin/rspec"):
             if want not in config:
                 raise Failure(f"yardbell.yml does not hold {want!r}:\n{config}")
         b.click("#pl-settings-open")
         b.wait("document.querySelector('#pl-settings input[name=memory_on]')?.checked", "the hold switched on")
         if b.js("document.querySelector('#pl-settings input[name=memory_limit]').value") != "85":
             raise Failure("the saved memory limit is not shown again")
+        if b.js(plans) != ["80", True]:
+            raise Failure(f"the saved plan limit is not shown again: {b.js(plans)}")
+        self.set_field("#pl-settings input[name=usage_limit]", "90")
+        b.click("#pl-settings input[name=overflow]")
         b.click("#pl-settings input[name=memory_on]")
         b.wait("document.querySelector('#pl-settings input[name=memory_limit]').disabled", "the limit disabled while off")
         b.click("#pl-settings-save")
         b.wait("document.getElementById('pl-settings') === null", "the settings saved again")
         with open(self.y.config) as f:
-            if "memory_limit: 0" not in f.read():
-                raise Failure("turning the hold off did not write memory_limit: 0")
+            config = f.read()
+        if "memory_limit: 0" not in config:
+            raise Failure("turning the hold off did not write memory_limit: 0")
+        if "usage_limit" in config or "overflow" in config:
+            raise Failure(f"a plan setting that is back at its default stays in the file:\n{config}")
+
+    def test_pipeline_plan_settings_in_the_web_app(self):
+        b = self.b
+        before = self.api("GET", "/api/pipelines")["settings"]
+        tab = "[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Settings')"
+        saved = "(async () => JSON.stringify(((s) => [s.usage_limit, s.overflow])((await (await fetch('/api/pipelines')).json()).settings)))()"
+        b.goto(self.url("/ui/pipeline"))
+        b.wait(f"Boolean({tab})", "the Settings tab")
+        b.js(f"{tab}.click()")
+        b.wait("document.querySelector('input[name=usage_limit]')?.value === '90'", "the plan limit at its default")
+        try:
+            b.js("""(() => {
+              const el = document.querySelector('input[name=usage_limit]');
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '70');
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+            })()""")
+            b.click("[aria-label='Use another agent with room']")
+            b.js("document.querySelector('input[name=usage_limit]').form.requestSubmit()")
+            b.wait(f"{saved}.then((x) => x === '[70,true]')", "the plan settings saved")
+        finally:
+            self.api("PUT", "/api/pipelines/settings", before)
+        self.check_errors("the plan settings")
 
     def test_pipeline_settings_ticket_safety(self):
         b = self.b
@@ -9514,6 +9556,35 @@ class Suite:
             b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone")
             self.api("POST", "/api/settings/secrets/delete", {"name": "linear"})
         self.check_errors("a run of a blocked ticket")
+
+    def test_pipeline_queued_run_says_what_it_waits_for(self):
+        b = self.b
+        line = {"held": {"kind": "in_line", "machine": "nowhere", "since": ago_stamp(3), "place": 3,
+                         "reason": "3rd in line on nowhere: 2 of 2 places are in use"}}
+        plan = {"held": {"kind": "plan_limit", "machine": "nowhere", "since": ago_stamp(3),
+                         "reason": "Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00"}}
+        other = "Runs on Codex because the Claude plan is 93% used"
+        for page in self.RUN_PAGES:
+            b.goto(self.url(f"{page}?p=review&run=run-held"))
+            b.wait("document.querySelector('#pl-held')?.textContent.includes('nowhere is offline')", f"the machine that is down on {page}")
+            if "It starts by itself once nowhere is back." not in self.said("#pl-held") or self.buttons("#pl-held"):
+                raise Failure(f"{page} says {self.said('#pl-held')} and offers {self.buttons('#pl-held')}")
+            for change, buttons in ((line, ["Start next"]), (plan, ["Start it anyway"])):
+                reason = change["held"]["reason"]
+                self.with_run("run-held", {**change, "runs_on": other})
+                b.wait(f"document.querySelector('#pl-held')?.textContent.includes({json.dumps(reason)})", f"{reason} on {page}", timeout=20)
+                if self.buttons("#pl-held") != buttons:
+                    raise Failure(f"{page} offers {self.buttons('#pl-held')} for: {reason}")
+                row = self.line_of("run-held")
+                if row != reason:
+                    raise Failure(f"the run's line on {page} says {row!r}")
+                if self.said("#pl-runs-on") != other:
+                    raise Failure(f"{page} does not say which agent the run uses: {self.said('#pl-runs-on')}")
+            self.with_run("run-held", line)
+            b.wait("[...document.querySelectorAll('#pl-held button')].some((x) => x.textContent.trim() === 'Start next')", f"Start next on {page}", timeout=20)
+        self.press("#pl-held", "Start next")
+        b.wait("(async () => Boolean((await (await fetch('/api/runs/run-held')).json()).front))()", "the run at the front of the line")
+        self.check_errors("a queued run")
 
     def test_pipeline_finished_run_shows_its_card_once(self):
         b = self.b

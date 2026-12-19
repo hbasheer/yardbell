@@ -78,8 +78,8 @@ pub fn item_subject(
             id: item.id.clone(),
             title: item.title.clone(),
             url: item.url.clone(),
-            description: String::new(),
             fields,
+            ..Default::default()
         }),
         pr: None,
     }
@@ -123,9 +123,7 @@ fn named(id: Option<String>, title: &str) -> Option<TicketRef> {
         item_id: id.clone(),
         id,
         title: title.to_string(),
-        url: String::new(),
-        description: String::new(),
-        fields: Default::default(),
+        ..Default::default()
     })
 }
 
@@ -334,8 +332,8 @@ impl Watch {
                         id: t.ticket,
                         title: t.title,
                         url: t.url,
-                        description: String::new(),
-                        fields: Default::default(),
+                        priority: t.priority,
+                        ..Default::default()
                     }),
                     pr: None,
                 })
@@ -387,8 +385,8 @@ impl Watch {
                             id: t.ticket.clone(),
                             title: t.title.clone(),
                             url: t.url.clone(),
-                            description: String::new(),
-                            fields: Default::default(),
+                            priority: t.priority,
+                            ..Default::default()
                         }),
                         pr: None,
                     };
@@ -759,9 +757,8 @@ pub(crate) mod tests {
             id: id.into(),
             ticket: id.to_uppercase(),
             title: format!("Ticket {id}"),
-            url: String::new(),
             state: "Todo".into(),
-            repo: String::new(),
+            ..Ticket::default()
         }
     }
 
@@ -1139,7 +1136,8 @@ pub(crate) mod tests {
             title: "Export".into(),
             url: "https://linear.app/c/COM-5".into(),
             state: "Todo".into(),
-            repo: String::new(),
+            priority: 2,
+            ..Ticket::default()
         }];
         *f.reviews.lock().unwrap() = vec![Ticket {
             id: "https://github.com/acme/app/pull/12".into(),
@@ -1148,6 +1146,7 @@ pub(crate) mod tests {
             url: "https://github.com/acme/app/pull/12".into(),
             state: "open".into(),
             repo: "acme/app".into(),
+            ..Ticket::default()
         }];
         let mut due = w.due(&defs, &sources(&f), at(10, 1)).await;
         due.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1157,6 +1156,8 @@ pub(crate) mod tests {
         assert_eq!(due[0].1.ticket.as_ref().unwrap().id, "COM-6");
         assert_eq!(due[1].1.ticket.as_ref().unwrap().id, "COM-5");
         assert_eq!(due[2].1.ticket.as_ref().unwrap().item_id, "u-5");
+        let priority = |n: usize| due[n].1.ticket.as_ref().unwrap().priority;
+        assert_eq!([0, 1, 2].map(priority), [0, 2, 2], "as Linear gave it");
         let again = Watch::load(dir.path().join("watch.json"));
         assert!(
             again.due(&defs, &sources(&f), at(10, 5)).await.is_empty(),

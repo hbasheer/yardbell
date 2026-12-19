@@ -260,6 +260,29 @@ impl AppState {
         self.installed.lock().expect("installed lock").clear();
     }
 
+    pub async fn installed_agents(
+        &self,
+        m: &Machine,
+        agents: &[crate::agents::Agent],
+    ) -> Result<Vec<String>, String> {
+        let cached = self
+            .installed
+            .lock()
+            .expect("installed lock")
+            .get(&m.name)
+            .filter(|(at, _)| at.elapsed() < INSTALLED_FOR)
+            .map(|(_, names)| names.clone());
+        if let Some(names) = cached {
+            return Ok(names);
+        }
+        let names = self.sessions.installed_agents(m, agents).await?;
+        self.installed
+            .lock()
+            .expect("installed lock")
+            .insert(m.name.clone(), (Instant::now(), names.clone()));
+        Ok(names)
+    }
+
     pub fn config(&self) -> Result<Config, ApiError> {
         Config::load(&self.cfg_path)
             .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
@@ -2490,28 +2513,10 @@ async fn installed_agents(
             .expect("installed lock")
             .remove(&m.name);
     }
-    let cached = app
-        .installed
-        .lock()
-        .expect("installed lock")
-        .get(&m.name)
-        .filter(|(at, _)| at.elapsed() < INSTALLED_FOR)
-        .map(|(_, names)| names.clone());
-    let names = match cached {
-        Some(names) => names,
-        None => {
-            let names = app
-                .sessions
-                .installed_agents(&m, &cfg.agents())
-                .await
-                .map_err(ApiError::gateway)?;
-            app.installed
-                .lock()
-                .expect("installed lock")
-                .insert(m.name.clone(), (Instant::now(), names.clone()));
-            names
-        }
-    };
+    let names = app
+        .installed_agents(&m, &cfg.agents())
+        .await
+        .map_err(ApiError::gateway)?;
     Ok(Json(json!({ "installed": names })).into_response())
 }
 

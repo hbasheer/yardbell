@@ -2,7 +2,7 @@ use super::definition::{Outcome, SessionChoice, StepKind};
 use super::engine::{self, tests::run_of};
 use super::prompts::{marker, TicketText};
 use super::record::{
-    Effect, HoldKind, PrRef, PullRef, Run, RunState, Seen, StepResult, TicketRef, WaitKind,
+    Effect, Held, HoldKind, PrRef, PullRef, Run, RunState, Seen, StepResult, TicketRef, WaitKind,
 };
 use super::run::{act, needless_sessions, World};
 use super::tokens::{Tokens, TranscriptRead};
@@ -67,6 +67,11 @@ pub(crate) struct Fake {
     pub fates: Mutex<HashMap<String, super::record::Fate>>,
     pub blockers: Mutex<Vec<String>>,
     pub unsure: Mutex<String>,
+    pub plans: Mutex<super::plans::Plans>,
+    pub installed: Mutex<HashMap<String, Vec<String>>>,
+    pub asked_for_agents: Mutex<Vec<String>>,
+    pub down: Mutex<Vec<String>>,
+    pub unread: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -123,6 +128,10 @@ impl World for Fake {
     }
 
     fn view(&self) -> StateView {
+        let is_in = |list: &Mutex<Vec<String>>, m: &str| {
+            let list = list.lock().unwrap();
+            list.iter().any(|name| name == m)
+        };
         StateView {
             agents: vec![],
             default_agent: "claude".into(),
@@ -130,8 +139,8 @@ impl World for Fake {
                 .iter()
                 .map(|m| MachineView {
                     name: m.to_string(),
-                    up: true,
-                    reason: None,
+                    up: !is_in(&self.down, m) && !is_in(&self.unread, m),
+                    reason: is_in(&self.down, m).then(|| "ssh timeout".to_string()),
                     last_seen: None,
                     local: false,
                     health: self.memory.lock().unwrap().get(*m).map(|used| Health {
@@ -443,6 +452,19 @@ impl World for Fake {
 
     fn reports_tokens(&self, agent: &str) -> bool {
         !self.tokenless.lock().unwrap().iter().any(|a| a == agent)
+    }
+
+    fn plans(&self, _now: &chrono::DateTime<chrono::Local>) -> super::plans::Plans {
+        self.plans.lock().unwrap().clone()
+    }
+
+    fn installed_agents<'a>(&'a self, machine: &'a str) -> BoxFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let mut asked = self.asked_for_agents.lock().unwrap();
+            asked.push(machine.to_string());
+            let installed = self.installed.lock().unwrap();
+            installed.get(machine).cloned().unwrap_or_default()
+        })
     }
 
     fn token_use<'a>(
@@ -1821,6 +1843,7 @@ async fn the_implement_template_pushes_and_moves_the_ticket() {
 mod pipelines {
     use super::*;
     use crate::pipeline::definition::{tests::cfg, Trigger};
+    use crate::pipeline::plans::tests::plans;
     use crate::pipeline::record::{Subject, TicketRef};
     use crate::pipeline::triggers::{tests::Fakes, Sources};
     use crate::pipeline::Pipelines;
@@ -1890,9 +1913,7 @@ mod pipelines {
                 item_id: format!("u-{id}"),
                 id: id.into(),
                 title: "Fix".into(),
-                url: String::new(),
-                description: String::new(),
-                fields: Default::default(),
+                ..Default::default()
             }),
             pr: None,
         }
@@ -1934,6 +1955,188 @@ mod pipelines {
             );
             assert_eq!(count(&fake.calls(), "start_session"), 1, "{section}");
         }
+    }
+
+    fn full_claude_and_codex_with_room() -> Arc<Fake> {
+        let fake = Arc::new(Fake::default());
+        *fake.plans.lock().unwrap() =
+            plans(&[("claude", "Claude", 93), ("codex", "Codex", 40)], &[]);
+        let agents = vec!["claude".to_string(), "codex".to_string()];
+        *fake.installed.lock().unwrap() = ["hp", "devbox"]
+            .map(|m| (m.to_string(), agents.clone()))
+            .into();
+        fake
+    }
+
+    #[tokio::test]
+    async fn a_new_run_waits_for_a_nearly_full_plan_and_starts_by_itself() {
+        let (p, _dir) = pipelines();
+        let id = queued_on_hp(&p);
+        let fake = full_claude_and_codex_with_room();
+        tick(&p, &fake, None, chrono::Local::now()).await;
+        let run = p.run(&id).unwrap();
+        assert_eq!(run.state, RunState::Queued);
+        let held = run.held.unwrap();
+        assert_eq!(held.kind, HoldKind::PlanLimit);
+        assert!(
+            held.reason
+                .starts_with("Waits for the Claude plan: 93% of the weekly limit is used."),
+            "{}",
+            held.reason
+        );
+        assert!(
+            fake.asked_for_agents.lock().unwrap().is_empty(),
+            "another agent is not wanted"
+        );
+        *fake.plans.lock().unwrap() = Default::default();
+        tick(&p, &fake, None, chrono::Local::now()).await;
+        let run = p.run(&id).unwrap();
+        assert_eq!((run.state, run.held), (RunState::Running, None));
+        assert_eq!(count(&fake.calls(), "start_session"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_held_by_a_plan_starts_when_the_person_says_so() {
+        let (p, _dir) = pipelines();
+        let id = queued_on_hp(&p);
+        let fake = full_claude_and_codex_with_room();
+        tick(&p, &fake, None, chrono::Local::now()).await;
+        assert!(p.run(&id).unwrap().held.is_some());
+        p.go_on(&id, "", false).unwrap();
+        tick(&p, &fake, None, chrono::Local::now()).await;
+        assert_eq!(p.run(&id).unwrap().state, RunState::Running);
+        let off = crate::config::Pipelines {
+            usage_limit: 0,
+            ..Default::default()
+        };
+        let other = queued_on_hp(&p);
+        tick_with(&p, &fake, &off, None, chrono::Local::now()).await;
+        assert_eq!(p.run(&other).unwrap().state, RunState::Running);
+    }
+
+    #[tokio::test]
+    async fn a_new_run_takes_another_agent_with_room_and_says_so() {
+        let (p, _dir) = pipelines();
+        let id = queued_on_hp(&p);
+        let fake = full_claude_and_codex_with_room();
+        let settings = crate::config::Pipelines {
+            overflow: true,
+            ..Default::default()
+        };
+        tick_with(&p, &fake, &settings, None, chrono::Local::now()).await;
+        let run = p.run(&id).unwrap();
+        assert_eq!(run.state, RunState::Running);
+        let calls = fake.calls();
+        let start = calls.iter().find(|c| c.starts_with("start_session"));
+        assert!(start.unwrap().contains(r#""agent":"codex""#), "{calls:?}");
+        let why = "Runs on Codex because the Claude plan is 93% used";
+        assert_eq!(run.runs_on, why);
+        assert_eq!(*fake.asked_for_agents.lock().unwrap(), ["devbox", "hp"]);
+        let saved = p.library().get(&run.pipeline).unwrap();
+        assert!(
+            !serde_json::to_string(&saved).unwrap().contains("codex"),
+            "only this run uses it"
+        );
+        *fake.plans.lock().unwrap() = Default::default();
+        tick_with(&p, &fake, &settings, None, chrono::Local::now()).await;
+        assert_eq!(
+            fake.asked_for_agents.lock().unwrap().len(),
+            2,
+            "no plan is full, so nobody is asked"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_line_keeps_its_order_after_a_restart() {
+        let (p, dir) = pipelines();
+        let fake = Arc::new(Fake::default());
+        let one_place = crate::config::Pipelines {
+            per_machine: 1,
+            ..Default::default()
+        };
+        let started = queued_on_hp(&p);
+        tick_with(&p, &fake, &one_place, None, chrono::Local::now()).await;
+        assert_eq!(p.run(&started).unwrap().state, RunState::Running);
+        let with_priority = |priority: u8| {
+            let id = queued_on_hp(&p);
+            let mut run = p.run(&id).unwrap();
+            run.subject.ticket.as_mut().unwrap().priority = priority;
+            p.put(run);
+            id
+        };
+        let [low, none, urgent, front] = [4, 0, 1, 4].map(with_priority);
+        tick_with(&p, &fake, &one_place, None, chrono::Local::now()).await;
+        let place = |p: &Arc<Pipelines>, id: &str| p.run(id).unwrap().held.unwrap().place;
+        let line = |p: &Arc<Pipelines>| [&low, &none, &urgent, &front].map(|id| place(p, id));
+        assert_eq!(line(&p), [2, 4, 1, 3]);
+        p.start_next(&front).unwrap();
+        assert_eq!(place(&p, &front), 1, "said at once");
+        tick_with(&p, &fake, &one_place, None, chrono::Local::now()).await;
+        assert_eq!(line(&p), [3, 4, 2, 1]);
+
+        let again = Arc::new(Pipelines::new(dir.path().to_path_buf()));
+        tick_with(&again, &fake, &one_place, None, chrono::Local::now()).await;
+        assert_eq!(line(&again), [3, 4, 2, 1]);
+        assert_eq!(
+            again.run(&low).unwrap().held.unwrap().reason,
+            "3rd in line on hp: its only place is in use"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_run_in_line_can_start_next() {
+        let (p, _dir) = pipelines();
+        let id = queued_on_hp(&p);
+        assert!(p.start_next(&id).is_ok());
+        let mut run = p.run(&id).unwrap();
+        run.held = Some(Held::new(HoldKind::Blocked, "", "Blocked by COM-12".into()));
+        p.put(run.clone());
+        let refused = p.start_next(&id).unwrap_err();
+        assert!(refused.ends_with("stands in no line"), "{refused}");
+        run.held = None;
+        run.state = RunState::Running;
+        p.put(run);
+        assert!(p.start_next(&id).is_err());
+        assert!(p.start_next("run-gone").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_run_for_a_machine_that_is_down_says_so() {
+        let (p, _dir) = pipelines();
+        let id = queued_on_hp(&p);
+        let fake = Arc::new(Fake::default());
+        fake.down.lock().unwrap().push("hp".into());
+        let t0 = chrono::Local::now();
+        tick(&p, &fake, None, t0).await;
+        let held = p.run(&id).unwrap().held.unwrap();
+        assert_eq!(
+            (held.kind, held.reason.as_str()),
+            (HoldKind::Offline, "hp is offline")
+        );
+        tick(&p, &fake, None, t0 + chrono::Duration::minutes(31)).await;
+        let run = p.run(&id).unwrap();
+        assert_eq!(run.waiting.map(|w| w.kind), Some(WaitKind::Offline));
+        assert_eq!(run.held, None);
+    }
+
+    #[tokio::test]
+    async fn a_restart_does_not_call_a_machine_offline_before_it_was_asked() {
+        let (p, _dir) = pipelines();
+        let id = queued_on_hp(&p);
+        let mut run = p.run(&id).unwrap();
+        run.held = Some(Held {
+            since: chrono::Local::now().to_rfc3339(),
+            told: true,
+            ..Held::new(HoldKind::Memory, "hp", "hp is short of memory".into())
+        });
+        p.put(run.clone());
+        let fake = Arc::new(Fake::default());
+        fake.unread.lock().unwrap().push("hp".into());
+        tick(&p, &fake, None, chrono::Local::now()).await;
+        let after = p.run(&id).unwrap();
+        assert_eq!(after.state, RunState::Queued);
+        assert_eq!(after.held, run.held, "it still says what it said before");
+        assert_eq!(after.offline_since, None);
     }
 
     #[tokio::test]
@@ -3436,9 +3639,7 @@ fn update_run(source: &str, action: &str) -> (Run, Effect) {
         item_id: "u-1".into(),
         id: "T-1".into(),
         title: "A card".into(),
-        url: String::new(),
-        description: String::new(),
-        fields: Default::default(),
+        ..Default::default()
     });
     run.definition.as_mut().unwrap().steps.push(
         serde_json::from_value(json!({
@@ -3716,7 +3917,7 @@ fn a_memory_hold_and_a_token_wait_each_work_when_a_step_is_entered() {
         chrono::Local::now(),
     );
     assert_eq!(run.state, RunState::Queued);
-    let hold = Some((HoldKind::Memory, "hp".to_string(), "short".to_string()));
+    let hold = Some(Held::new(HoldKind::Memory, "hp", "short".into()));
     let (run, _) = engine::step(run, Seen::Held(hold), &cfg, chrono::Local::now());
     assert!(run.held.is_some() && run.state == RunState::Queued);
 
@@ -5270,7 +5471,8 @@ mod ci_wait {
         queued.slot = Some("hp".into());
         let runs = vec![wait, queued];
         let memory = engine::MemoryWatch::default();
-        let admitted = engine::admit(&runs, &cfg, &|_| true, &memory, &later(1));
+        let no_plans = Default::default();
+        let admitted = engine::admit(&runs, &cfg, &|_| true, &memory, &no_plans, &later(1));
         assert_eq!(admitted.start, vec!["run-queued"], "{:?}", admitted.held);
         assert!(admitted.held.is_empty());
     }

@@ -61,6 +61,7 @@ describe('titles', () => {
     ['answer_run', { action: 'continue_pass', subject: 'PR 4' }, 'Continue PR 4 as passed'],
     ['answer_run', { action: 'go_on', subject: 'COM-1 Fix the login' }, 'Go on now with COM-1 Fix the login'],
     ['answer_run', { action: 'did_it', subject: 'COM-1 Fix the login' }, 'Your step is done: COM-1 Fix the login'],
+    ['answer_run', { action: 'start_next', subject: 'COM-1 Fix the login' }, 'Start next: COM-1 Fix the login'],
     ['something_new', {}, 'something_new']
   ])('%s %j is "%s"', (tool, input, title) => {
     expect(stepTitle(step(tool, input))).toBe(title)

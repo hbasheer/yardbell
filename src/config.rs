@@ -344,6 +344,12 @@ pub struct Pipelines {
     pub memory_limit: u32,
     #[serde(skip_serializing_if = "is_zero")]
     pub token_limit: u64,
+    // Percent of an agent's plan in use from which new runs wait for its reset; 0 turns that off.
+    #[serde(skip_serializing_if = "is_usage_limit")]
+    pub usage_limit: u32,
+    // Whether a new run takes another agent with room instead of waiting for the plan.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overflow: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub qa_notes: BTreeMap<String, String>,
     // A Linear ticket whose text may come from outside the team waits before an agent reads it.
@@ -362,6 +368,12 @@ fn is_true(v: &bool) -> bool {
     *v
 }
 
+const USAGE_LIMIT: u32 = 90;
+
+fn is_usage_limit(n: &u32) -> bool {
+    *n == USAGE_LIMIT
+}
+
 impl Default for Pipelines {
     fn default() -> Self {
         Pipelines {
@@ -369,6 +381,8 @@ impl Default for Pipelines {
             minutes: 120,
             memory_limit: 0,
             token_limit: 0,
+            usage_limit: USAGE_LIMIT,
+            overflow: false,
             qa_notes: BTreeMap::new(),
             hold_outside: true,
             team_domains: Vec::new(),
@@ -919,6 +933,10 @@ impl Config {
         let limit = self.pipelines.memory_limit;
         if limit != 0 && !(50..=99).contains(&limit) {
             return invalid("pipelines.memory_limit must be 0 (off) or from 50 to 99".into());
+        }
+        let limit = self.pipelines.usage_limit;
+        if limit != 0 && !(10..=100).contains(&limit) {
+            return invalid("pipelines.usage_limit must be 0 (off) or from 10 to 100".into());
         }
         if let Some(d) = self.pipelines.team_domains.iter().find(|d| {
             !d.contains('.') || d.starts_with('.') || d.ends_with('.') || d.contains(['@', ' '])
@@ -1645,6 +1663,14 @@ mod tests {
                 "memory_limit: 100",
                 "pipelines.memory_limit must be 0 (off) or from 50 to 99",
             ),
+            (
+                "usage_limit: 5",
+                "pipelines.usage_limit must be 0 (off) or from 10 to 100",
+            ),
+            (
+                "usage_limit: 101",
+                "pipelines.usage_limit must be 0 (off) or from 10 to 100",
+            ),
             ("minutes: 5", "pipelines.minutes must be from 10 to 1440"),
         ] {
             let err = load_str(&format!("{BASE}pipelines:\n  {line}\n"))
@@ -1755,6 +1781,27 @@ mod tests {
             assert_eq!(cfg.pipelines.memory_limit, limit);
             let saved = serde_yaml::to_string(&cfg).unwrap();
             assert_eq!(load_str(&saved).unwrap().pipelines.memory_limit, limit);
+        }
+    }
+
+    #[test]
+    fn plan_limits_hold_from_90_percent_and_a_default_is_not_written() {
+        let cfg = load_str(BASE).unwrap();
+        assert_eq!(
+            (cfg.pipelines.usage_limit, cfg.pipelines.overflow),
+            (90, false)
+        );
+        let section = |body: &str| load_str(&format!("{BASE}pipelines:\n{body}")).unwrap();
+        let old = section("  per_machine: 3\n");
+        assert_eq!(old.pipelines.usage_limit, 90, "an old file holds as well");
+        let saved = serde_yaml::to_string(&old).unwrap();
+        assert!(!saved.contains("usage_limit"), "{saved}");
+        assert!(!saved.contains("overflow"), "{saved}");
+        for limit in [0, 10, 75, 100] {
+            let set = section(&format!("  usage_limit: {limit}\n  overflow: true\n"));
+            assert_eq!(set.pipelines.usage_limit, limit);
+            let saved = serde_yaml::to_string(&set).unwrap();
+            assert_eq!(load_str(&saved).unwrap().pipelines, set.pipelines);
         }
     }
 

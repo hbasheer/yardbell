@@ -1,5 +1,6 @@
 use super::checks::{self, Read, Verdict};
 use super::definition::{MachineChoice, Outcome, Step, StepKind, END, WAIT};
+use super::plans::Plans;
 use super::record::{
     CommandRan, Effect, Entry, Fate, Held, HoldKind, Pause, PrRef, Question, Run, RunState, Seen,
     WaitKind, Waiting,
@@ -8,6 +9,7 @@ use super::tokens;
 use crate::config::Pipelines as Cfg;
 use crate::pulls::both;
 use chrono::{DateTime, Duration, Local};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
 const OFFLINE_MINUTES: i64 = 30;
@@ -544,12 +546,10 @@ fn blocked(mut run: Run, by: &[String], now: &DateTime<Local>) -> (Run, Vec<Effe
     run.state = RunState::Queued;
     run.slot = None;
     run.next_try = Some((*now + Duration::minutes(LOOK_MINUTES)).to_rfc3339());
+    let reason = format!("Blocked by {} in Linear", both(by));
     run.held = Some(Held {
-        kind: HoldKind::Blocked,
-        machine: String::new(),
-        reason: format!("Blocked by {} in Linear", both(by)),
         since,
-        told: false,
+        ..Held::new(HoldKind::Blocked, "", reason)
     });
     (run, vec![])
 }
@@ -662,7 +662,8 @@ fn tick(mut run: Run, cfg: &Cfg, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
 // The run stays queued so it starts by itself, but the person hears of it once.
 fn held_too_long(mut run: Run, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
     let label = run.subject.label();
-    let Some(held) = run.held.as_mut().filter(|h| !h.told) else {
+    let lasts = |h: &&mut Held| h.kind.is_memory() && !h.told;
+    let Some(held) = run.held.as_mut().filter(lasts) else {
         return (run, vec![]);
     };
     let minutes = elapsed(&held.since, now).unwrap_or_default();
@@ -1005,9 +1006,35 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
         Seen::Blocked(by) => blocked(run, &by, now),
         Seen::Tick if run.is_blocked() => look_again(run, now),
         Seen::Unblocked if run.is_blocked() => enter(run, &id, now, false),
-        Seen::GoOn { .. } if run.is_blocked() => {
+        Seen::GoOn { .. } if run.can_start_anyway() => {
             run.anyway = true;
-            enter(run, &id, now, false)
+            if run.is_blocked() {
+                return enter(run, &id, now, false);
+            }
+            run.held = None;
+            (run, vec![])
+        }
+        Seen::StartNext if run.state == RunState::Queued => {
+            run.front = Some(now.to_rfc3339());
+            if let Some(held) = run.held.as_mut().filter(|h| h.place > 1) {
+                held.place = 1;
+                if let Some((_, rest)) = held.reason.split_once(IN_LINE) {
+                    held.reason = format!("{}{IN_LINE}{rest}", nth(1));
+                }
+            }
+            (run, vec![])
+        }
+        Seen::RunsOn { agent, why } if run.state == RunState::Queued => {
+            for step in run.definition.iter_mut().flat_map(|d| &mut d.steps) {
+                if let StepKind::Agent { agent: own, .. } = &mut step.kind {
+                    if own.is_empty() {
+                        own.clone_from(&agent);
+                    }
+                }
+            }
+            run.notes.push(why.clone());
+            run.runs_on = why;
+            (run, vec![])
         }
         Seen::Unsure(why) => {
             if let Some(last) = run.history.last_mut() {
@@ -1025,6 +1052,7 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
         Seen::Admitted if run.state == RunState::Queued => {
             run.offline_since = None;
             run.held = None;
+            run.front = None;
             run.state = RunState::Running;
             run.step_since = now.to_rfc3339();
             let machine = run.slot.clone().unwrap_or_default();
@@ -1039,18 +1067,20 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             (run, vec![Effect::Agent { step: id }])
         }
         Seen::Held(hold) if run.state == RunState::Queued => {
-            // Only a machine that answers is judged, and held is what keeps a run off a machine
-            // that came back, so an old offline note must not stop it later.
-            run.offline_since = None;
+            // Any other hold means that its machine answers, so an old offline note must not stop
+            // it later.
+            if hold.as_ref().is_none_or(|h| h.kind != HoldKind::Offline) {
+                run.offline_since = None;
+            }
             let was = run.held.take();
-            run.held = hold.map(|(kind, machine, reason)| Held {
-                kind,
-                machine,
-                reason,
-                since: was
-                    .as_ref()
-                    .map_or_else(|| now.to_rfc3339(), |h| h.since.clone()),
-                told: was.as_ref().is_some_and(|h| h.told),
+            run.held = hold.map(|mut held| {
+                let lasts = |was: &Held| {
+                    was.kind == held.kind || (was.kind.is_memory() && held.kind.is_memory())
+                };
+                let was = was.filter(lasts);
+                held.told = was.as_ref().is_some_and(|h| h.told);
+                held.since = was.map_or_else(|| now.to_rfc3339(), |h| h.since);
+                held
             });
             (run, vec![])
         }
@@ -1264,7 +1294,7 @@ impl MemoryWatch {
         // two minutes again rather than slipping through.
         for run in runs.iter().filter(|r| r.state == RunState::Queued) {
             if let Some(h) = &run.held {
-                if h.kind != HoldKind::Spacing {
+                if matches!(h.kind, HoldKind::Memory | HoldKind::Settling) {
                     self.over_at.entry(h.machine.clone()).or_insert(now);
                 }
             }
@@ -1323,20 +1353,50 @@ fn last_starts(runs: &[Run]) -> HashMap<&str, DateTime<Local>> {
 #[derive(Debug, Default, PartialEq)]
 pub struct Admission {
     pub start: Vec<String>,
-    pub held: HashMap<String, (HoldKind, String, String)>,
+    pub held: HashMap<String, Held>,
+    // The agent each of these runs starts on instead of the default one, and why.
+    pub runs_on: HashMap<String, (String, String)>,
 }
 
-// Which queued runs may start their agent step now, oldest first, as slots on their machines
-// allow, and why the rest on a machine that answers are held. A run only short of a slot is not
-// held: it is plainly queued.
+const IN_LINE: &str = " in line ";
+
+fn nth(n: u32) -> String {
+    let ending = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{ending}")
+}
+
+// The id comes last so that two looks at the same runs never differ.
+fn turn(run: &Run) -> impl Ord {
+    let time = |at: &str| DateTime::parse_from_rfc3339(at).ok();
+    let front = run.front.as_deref().and_then(time);
+    let since = time(&run.step_since);
+    let ticket = run.subject.ticket.as_ref();
+    let (urgency, age) = match run.under_way() {
+        true => (0, since),
+        false => match ticket.map_or(0, |t| t.priority) {
+            0 => (u8::MAX, time(&run.started)),
+            priority => (priority, time(&run.started)),
+        },
+    };
+    (Reverse(front), urgency, age, since, run.id.clone())
+}
+
+// Which queued runs may start their agent step now, in the order of the line, and why each of the
+// others does not.
 pub fn admit(
     runs: &[Run],
     cfg: &Cfg,
     up: &dyn Fn(&str) -> bool,
     memory: &MemoryWatch,
+    plans: &Plans,
     now: &DateTime<Local>,
 ) -> Admission {
-    let since = |r: &Run| DateTime::parse_from_rfc3339(&r.step_since).ok();
     let mut busy: HashMap<&str, u32> = HashMap::new();
     for r in runs.iter().filter(|r| r.state == RunState::Running) {
         if let Some(m) = &r.slot {
@@ -1347,46 +1407,82 @@ pub fn admit(
         .iter()
         .filter(|r| r.state == RunState::Queued)
         .collect();
-    queued.sort_by_key(|r| since(r));
+    queued.sort_by_cached_key(|r| turn(r));
     let mut last = last_starts(runs);
+    let mut line: HashMap<&str, u32> = HashMap::new();
     let mut out = Admission::default();
     for r in queued {
         let Some(m) = r.slot.as_deref() else {
             continue;
         };
-        if !up(m) {
+        let full = plans.holding(r, cfg.usage_limit);
+        let instead = match full {
+            Some(_) if cfg.overflow => plans.instead(r, cfg.usage_limit),
+            _ => None,
+        };
+        if let (true, Some((plan, window)), None) = (up(m), full, instead) {
+            let reason = window.waits(&plan.plan, now);
+            let held = Held::new(HoldKind::PlanLimit, m, reason);
+            out.held.insert(r.id.clone(), held);
             continue;
         }
-        if let Some((kind, reason)) = memory.hold(m, cfg.memory_limit, now) {
-            out.held.insert(r.id.clone(), (kind, m.to_string(), reason));
-            continue;
-        }
+        let place = line.entry(m).or_default();
         let used = busy.entry(m).or_default();
-        if *used >= cfg.per_machine {
-            continue;
+        let hold = match up(m) {
+            false => Some((HoldKind::Offline, format!("{m} is offline"))),
+            true => memory.hold(m, cfg.memory_limit, now),
         }
-        let spaced = cfg.memory_limit > 0
-            && last
-                .get(m)
-                .is_some_and(|at| (*now - *at).num_seconds() < SPACING_SECONDS);
-        if spaced {
-            let reason = format!(
-                "{m} started a step less than a minute ago. Yardbell starts at most one step a minute on each machine."
-            );
-            out.held
-                .insert(r.id.clone(), (HoldKind::Spacing, m.to_string(), reason));
+        .or_else(|| {
+            let free = cfg.per_machine.saturating_sub(*used);
+            (free == 0).then(|| (HoldKind::InLine, in_line(*place + 1, m, cfg.per_machine)))
+        })
+        .or_else(|| {
+            let spaced = cfg.memory_limit > 0
+                && last
+                    .get(m)
+                    .is_some_and(|at| (*now - *at).num_seconds() < SPACING_SECONDS);
+            spaced.then(|| {
+                let reason = format!(
+                    "{m} started a step less than a minute ago. Yardbell starts at most one step a minute on each machine."
+                );
+                (HoldKind::Spacing, reason)
+            })
+        });
+        if let Some((kind, reason)) = hold {
+            *place += 1;
+            let held = Held {
+                place: *place,
+                ..Held::new(kind, m, reason)
+            };
+            out.held.insert(r.id.clone(), held);
             continue;
         }
         *used += 1;
         last.insert(m, *now);
+        if let (Some((plan, window)), Some(other)) = (full, instead) {
+            let why = format!(
+                "Runs on {} because the {} plan is {}% used",
+                other.label, plan.plan, window.used
+            );
+            out.runs_on.insert(r.id.clone(), (other.agent.clone(), why));
+        }
         out.start.push(r.id.clone());
     }
     out
 }
 
+fn in_line(place: u32, machine: &str, places: u32) -> String {
+    let full = match places {
+        1 => "its only place is in use".to_string(),
+        n => format!("{n} of {n} places are in use"),
+    };
+    format!("{}{IN_LINE}on {machine}: {full}", nth(place))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::pipeline::plans::tests::plans;
     use crate::pipeline::record::{
         Fate, Pause, Plan, PullRef, RunState, StepResult, Subject, TicketRef, WaitKind,
     };
@@ -1394,6 +1490,16 @@ pub(crate) mod tests {
 
     pub(crate) fn cfg() -> Cfg {
         Cfg::default()
+    }
+
+    fn admit(
+        runs: &[Run],
+        cfg: &Cfg,
+        up: &dyn Fn(&str) -> bool,
+        memory: &MemoryWatch,
+        now: &DateTime<Local>,
+    ) -> Admission {
+        super::admit(runs, cfg, up, memory, &Plans::default(), now)
     }
 
     pub(crate) fn at(minute: u32) -> DateTime<Local> {
@@ -1417,8 +1523,7 @@ pub(crate) mod tests {
                     id: "COM-1".into(),
                     title: "Fix the login".into(),
                     url: "https://linear.app/acme/issue/COM-1".into(),
-                    description: String::new(),
-                    fields: Default::default(),
+                    ..Default::default()
                 }),
                 pr: None,
             },
@@ -3483,7 +3588,12 @@ pub(crate) mod tests {
         let watch = watching(&[("hp", 90), ("devbox", 89)], at(5));
         let out = admit(&runs, &limited(), &|_| true, &watch, &at(5));
         assert_eq!(out.start, vec!["r2"]);
-        let (kind, machine, reason) = &out.held["r1"];
+        let Held {
+            kind,
+            machine,
+            reason,
+            ..
+        } = &out.held["r1"];
         assert_eq!((*kind, machine.as_str()), (HoldKind::Memory, "hp"));
         assert!(reason.contains("hp is short of memory: 90%"), "{reason}");
         assert!(reason.contains("the limit is 90%"), "{reason}");
@@ -3499,7 +3609,7 @@ pub(crate) mod tests {
         watch.read(under(), &runs, 90, secs(5, 10));
         let out = start(&watch, secs(5, 10));
         assert!(out.start.is_empty());
-        assert_eq!(out.held["r1"].0, HoldKind::Settling);
+        assert_eq!(out.held["r1"].kind, HoldKind::Settling);
         assert!(start(&watch, secs(6, 59)).start.is_empty());
         assert_eq!(start(&watch, at(7)).start, vec!["r1"]);
 
@@ -3521,7 +3631,10 @@ pub(crate) mod tests {
         );
         let mut watch = watching(&[("hp", 95)], at(5));
         watch.read([], &runs, 90, secs(5, 10));
-        assert_eq!(start(&watch, secs(5, 10)).held["r1"].0, HoldKind::Settling);
+        assert_eq!(
+            start(&watch, secs(5, 10)).held["r1"].kind,
+            HoldKind::Settling
+        );
         assert_eq!(start(&watch, at(7)).start, vec!["r1"]);
     }
 
@@ -3529,17 +3642,14 @@ pub(crate) mod tests {
     fn a_restart_does_not_let_a_held_step_slip_through() {
         let mut run = queued_on("r1", 1, "hp");
         run.held = Some(Held {
-            kind: HoldKind::Memory,
-            machine: "hp".into(),
-            reason: "short".into(),
             since: at(1).to_rfc3339(),
-            told: false,
+            ..Held::new(HoldKind::Memory, "hp", "short".into())
         });
         let runs = vec![run];
         let mut fresh = MemoryWatch::default();
         fresh.read([("hp".to_string(), 40)], &runs, 90, at(5));
         let out = admit(&runs, &limited(), &|_| true, &fresh, &at(5));
-        assert_eq!(out.held["r1"].0, HoldKind::Settling);
+        assert_eq!(out.held["r1"].kind, HoldKind::Settling);
         let later = admit(&runs, &limited(), &|_| true, &fresh, &at(7));
         assert_eq!(later.start, vec!["r1"]);
     }
@@ -3561,29 +3671,314 @@ pub(crate) mod tests {
         let none = MemoryWatch::default();
         let out = admit(&runs, &roomy, &|_| true, &none, &secs(5, 59));
         assert_eq!(out.start, vec!["r2"], "one a round, on each machine");
-        assert_eq!(out.held["r1"].0, HoldKind::Spacing);
-        assert_eq!(out.held["r3"].0, HoldKind::Spacing);
+        assert_eq!(out.held["r1"].kind, HoldKind::Spacing);
+        assert_eq!(out.held["r3"].kind, HoldKind::Spacing);
         let out = admit(&runs, &roomy, &|_| true, &none, &at(6));
         assert_eq!(out.start, vec!["r1", "r2"]);
     }
 
-    #[test]
-    fn a_run_short_of_a_slot_is_plainly_queued() {
-        let mut full = queued_on("r0", 0, "hp");
-        full.state = RunState::Running;
-        let mut slots = limited();
-        slots.per_machine = 1;
-        let runs = vec![full, queued_on("r1", 1, "hp")];
-        let out = admit(&runs, &slots, &|_| true, &MemoryWatch::default(), &at(5));
-        assert_eq!(out, Admission::default());
+    fn busy_on(id: &str, machine: &str) -> Run {
+        let mut run = queued_on(id, 0, machine);
+        run.state = RunState::Running;
+        run
+    }
+
+    fn places(per_machine: u32) -> Cfg {
+        Cfg {
+            per_machine,
+            ..cfg()
+        }
     }
 
     #[test]
-    fn a_machine_that_is_down_is_not_judged() {
+    fn a_queued_run_says_its_place_in_line() {
+        let mut runs = vec![
+            busy_on("b1", "hp"),
+            busy_on("b2", "hp"),
+            busy_on("b3", "mini"),
+        ];
+        runs.extend((1..=3).map(|n| queued_on(&format!("r{n}"), n, "hp")));
+        runs.push(queued_on("m1", 4, "mini"));
+        let none = MemoryWatch::default();
+        let out = admit(&runs, &places(2), &|_| true, &none, &at(5));
+        assert_eq!(out.start, vec!["m1"]);
+        let says = |id: &str| (out.held[id].place, out.held[id].reason.as_str());
+        assert_eq!(
+            [says("r1"), says("r2"), says("r3")],
+            [
+                (1, "1st in line on hp: 2 of 2 places are in use"),
+                (2, "2nd in line on hp: 2 of 2 places are in use"),
+                (3, "3rd in line on hp: 2 of 2 places are in use"),
+            ]
+        );
+        assert_eq!(out.held["r3"].kind, HoldKind::InLine);
+        let out = admit(&runs, &places(1), &|_| true, &none, &at(5));
+        assert_eq!(
+            out.held["m1"].reason,
+            "1st in line on mini: its only place is in use"
+        );
+        let words: Vec<String> = [4, 11, 12, 13, 21, 22, 103, 111].map(nth).to_vec();
+        assert_eq!(
+            words,
+            ["4th", "11th", "12th", "13th", "21st", "22nd", "103rd", "111th"]
+        );
+    }
+
+    #[test]
+    fn a_run_for_a_machine_that_is_down_says_so_and_still_asks_after_a_while() {
         let runs = vec![queued_on("r1", 1, "hp")];
         let watch = watching(&[("hp", 95)], at(5));
         let out = admit(&runs, &limited(), &|_| false, &watch, &at(5));
-        assert_eq!(out, Admission::default());
+        assert!(out.start.is_empty());
+        let held = out.held["r1"].clone();
+        assert_eq!(
+            (held.kind, held.reason.as_str()),
+            (HoldKind::Offline, "hp is offline")
+        );
+        let (run, _) = step(runs[0].clone(), Seen::Offline, &cfg(), at(5));
+        let (run, _) = step(run, Seen::Held(Some(held)), &cfg(), at(6));
+        let (gone, _) = step(run.clone(), Seen::Tick, &cfg(), at(35));
+        assert_eq!(gone.waiting.map(|w| w.kind), Some(WaitKind::Offline));
+        let back = Held::new(HoldKind::InLine, "hp", "1st in line on hp".into());
+        let (run, _) = step(run, Seen::Held(Some(back)), &cfg(), at(20));
+        let (run, _) = step(run, Seen::Tick, &cfg(), at(35));
+        assert_eq!(run.state, RunState::Queued, "the machine came back");
+    }
+
+    fn going(mut run: Run) -> Run {
+        run.state_of("implement").session = "hp-1".into();
+        run
+    }
+
+    fn prioritized(mut run: Run, priority: u8) -> Run {
+        run.subject.ticket = Some(TicketRef {
+            priority,
+            ..TicketRef::default()
+        });
+        run
+    }
+
+    fn line(runs: &[Run]) -> Vec<String> {
+        let none = MemoryWatch::default();
+        admit(runs, &places(20), &|_| true, &none, &at(30)).start
+    }
+
+    #[test]
+    fn the_line_has_runs_under_way_first_then_new_ones_by_priority_and_age() {
+        let runs = vec![
+            queued_on("none", 1, "hp"),
+            prioritized(queued_on("low", 2, "hp"), 4),
+            prioritized(queued_on("urgent", 8, "hp"), 1),
+            prioritized(queued_on("high, newer", 7, "hp"), 2),
+            prioritized(queued_on("high, older", 6, "hp"), 2),
+            prioritized(queued_on("medium", 3, "hp"), 3),
+            going(queued_on("fix round", 9, "hp")),
+            going(prioritized(queued_on("later step", 5, "hp"), 4)),
+        ];
+        assert_eq!(
+            line(&runs),
+            [
+                "later step",
+                "fix round",
+                "urgent",
+                "high, older",
+                "high, newer",
+                "medium",
+                "low",
+                "none"
+            ]
+        );
+        let started = |id: &str, started: u32, queued: u32| Run {
+            started: at(started).to_rfc3339(),
+            ..queued_on(id, queued, "hp")
+        };
+        let planned_longer = vec![started("second", 2, 3), started("first", 1, 9)];
+        assert_eq!(line(&planned_longer), ["first", "second"]);
+    }
+
+    #[test]
+    fn a_run_moved_to_the_front_starts_next_and_only_once() {
+        let mut runs = vec![
+            going(queued_on("r1", 1, "hp")),
+            queued_on("r2", 2, "hp"),
+            queued_on("r3", 3, "hp"),
+        ];
+        let none = MemoryWatch::default();
+        let full = [vec![busy_on("b1", "hp")], runs.clone()].concat();
+        let out = admit(&full, &places(1), &|_| true, &none, &at(9));
+        let to_front = |run: &Run, minute| step(run.clone(), Seen::StartNext, &cfg(), at(minute)).0;
+        let mut third = runs[2].clone();
+        third.held = Some(out.held["r3"].clone());
+        let third = to_front(&third, 10);
+        let held = third.held.clone().unwrap();
+        assert_eq!(
+            (held.place, held.reason.as_str()),
+            (1, "1st in line on hp: its only place is in use"),
+            "it says so before the next look"
+        );
+        runs[2] = third;
+        assert_eq!(line(&runs), ["r3", "r1", "r2"]);
+        runs[1] = to_front(&runs[1], 11);
+        assert_eq!(
+            line(&runs),
+            ["r2", "r3", "r1"],
+            "the last one moved is first"
+        );
+
+        let saved = serde_json::to_string(&runs).unwrap();
+        let loaded: Vec<Run> = serde_json::from_str(&saved).unwrap();
+        assert_eq!(line(&loaded), line(&runs), "a restart changes nothing");
+
+        let (run, _) = step(runs[1].clone(), Seen::Admitted, &cfg(), at(12));
+        assert_eq!(run.front, None, "its later steps have no such right");
+    }
+
+    fn with_plans(runs: &[Run], cfg: &Cfg, plans: &Plans) -> Admission {
+        super::admit(runs, cfg, &|_| true, &MemoryWatch::default(), plans, &at(0))
+    }
+
+    #[test]
+    fn a_nearly_full_plan_holds_new_runs_and_lets_the_others_go_on() {
+        let claude = plans(&[("claude", "Claude", 94)], &["claude"]);
+        let mut anyway = queued_on("anyway", 3, "hp");
+        anyway.anyway = true;
+        let runs = vec![
+            queued_on("new", 1, "hp"),
+            going(queued_on("fix", 2, "hp")),
+            anyway,
+        ];
+        let out = with_plans(&runs, &places(1), &claude);
+        assert_eq!(out.start, vec!["fix"]);
+        let held = &out.held["new"];
+        assert_eq!((held.kind, held.place), (HoldKind::PlanLimit, 0));
+        assert_eq!(
+            held.reason,
+            "Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00"
+        );
+        assert_eq!(
+            out.held["anyway"].reason,
+            "1st in line on hp: its only place is in use"
+        );
+        let off = Cfg {
+            usage_limit: 0,
+            ..places(6)
+        };
+        assert_eq!(with_plans(&runs, &off, &claude).start.len(), 3);
+        let room = plans(&[("claude", "Claude", 89)], &["claude"]);
+        assert_eq!(with_plans(&runs, &places(6), &room).start.len(), 3);
+    }
+
+    fn at_its_first_agent() -> Run {
+        let mut run = at_step("Implement my tickets", "implement");
+        run.state = RunState::Queued;
+        run.steps.clear();
+        run
+    }
+
+    #[test]
+    fn another_agent_with_room_takes_a_new_run_only_when_that_is_on() {
+        let both = plans(
+            &[("claude", "Claude", 93), ("codex", "Codex", 40)],
+            &["codex"],
+        );
+        let runs = vec![at_its_first_agent()];
+        let out = with_plans(&runs, &cfg(), &both);
+        assert_eq!(out.held["r1"].kind, HoldKind::PlanLimit);
+        let mut on = Cfg {
+            overflow: true,
+            ..places(1)
+        };
+        let out = with_plans(&runs, &on, &both);
+        assert_eq!(out.start, vec!["r1"]);
+        let (agent, why) = &out.runs_on["r1"];
+        assert_eq!(
+            (agent.as_str(), why.as_str()),
+            ("codex", "Runs on Codex because the Claude plan is 93% used")
+        );
+        let full = [vec![busy_on("b1", "hp")], runs.clone()].concat();
+        let out = with_plans(&full, &on, &both);
+        assert!(out.runs_on.is_empty(), "it is chosen when the run starts");
+        assert_eq!(out.held["r1"].kind, HoldKind::InLine);
+        on.usage_limit = 95;
+        let out = with_plans(&runs, &on, &both);
+        assert!(out.start == vec!["r1"] && out.runs_on.is_empty());
+    }
+
+    #[test]
+    fn a_run_that_moved_to_another_agent_stays_there() {
+        let mut run = at_its_first_agent();
+        for s in &mut run.definition.as_mut().unwrap().steps {
+            if let (true, StepKind::Agent { agent, .. }) = (s.id == "qa", &mut s.kind) {
+                *agent = "gemini".into();
+            }
+        }
+        let agent_of = |run: &Run, id: &str| match &run.def().step(id).unwrap().kind {
+            StepKind::Agent { agent, .. } => agent.clone(),
+            other => panic!("{other:?}"),
+        };
+        let why = "Runs on Codex because the Claude plan is 93% used";
+        let moved = Seen::RunsOn {
+            agent: "codex".into(),
+            why: why.into(),
+        };
+        let (run, did) = step(run, moved, &cfg(), at(1));
+        assert!(did.is_empty() && run.state == RunState::Queued);
+        let agents = ["implement", "review", "fix", "qa"].map(|id| agent_of(&run, id));
+        assert_eq!(agents, ["codex", "codex", "codex", "gemini"]);
+        assert_eq!(run.runs_on, why);
+        assert_eq!(run.notes, [why], "its report can say so too");
+        let codex_full = plans(
+            &[("claude", "Claude", 10), ("codex", "Codex", 99)],
+            &["claude"],
+        );
+        let on = Cfg {
+            overflow: true,
+            ..cfg()
+        };
+        let out = with_plans(&[going(run)], &on, &codex_full);
+        assert!(out.start == vec!["r1"] && out.runs_on.is_empty());
+    }
+
+    #[test]
+    fn a_place_in_line_or_a_full_plan_never_calls_the_person() {
+        for kind in [HoldKind::InLine, HoldKind::PlanLimit] {
+            let hold = Seen::Held(Some(Held::new(kind, "hp", "why".into())));
+            let (run, _) = step(queued_on("r1", 1, "hp"), hold, &cfg(), at(1));
+            let (run, did) = step(run, Seen::Tick, &cfg(), at(50));
+            assert!(did.is_empty() && !run.asks_for_person(), "{did:?}");
+            let (run, _) = step(run, held_seen(HoldKind::Memory), &cfg(), at(50));
+            assert_eq!(run.held.as_ref().unwrap().since, at(50).to_rfc3339());
+            let (run, did) = step(run, Seen::Tick, &cfg(), at(59));
+            assert!(did.is_empty(), "its 30 minutes start with the memory");
+            assert_eq!(run.state, RunState::Queued);
+        }
+    }
+
+    #[test]
+    fn a_run_held_by_a_plan_starts_when_the_person_says_so() {
+        let hold = Seen::Held(Some(Held::new(HoldKind::PlanLimit, "hp", "why".into())));
+        let (run, _) = step(queued_on("r1", 1, "hp"), hold, &cfg(), at(1));
+        assert!(run.can_go_on());
+        let go_on = Seen::GoOn {
+            note: String::new(),
+            did: false,
+        };
+        let (run, did) = step(run, go_on, &cfg(), at(2));
+        assert!(did.is_empty());
+        assert_eq!((run.state, run.held.clone()), (RunState::Queued, None));
+        let claude = plans(&[("claude", "Claude", 94)], &["claude"]);
+        assert_eq!(with_plans(&[run], &cfg(), &claude).start, vec!["r1"]);
+    }
+
+    #[test]
+    fn a_place_in_line_is_not_taken_for_short_memory_after_a_restart() {
+        let mut run = queued_on("r1", 1, "hp");
+        run.held = Some(Held::new(HoldKind::InLine, "hp", "1st in line".into()));
+        let runs = vec![run];
+        let mut fresh = MemoryWatch::default();
+        fresh.read([("hp".to_string(), 40)], &runs, 90, at(5));
+        let out = admit(&runs, &limited(), &|_| true, &fresh, &at(5));
+        assert_eq!(out.start, vec!["r1"]);
     }
 
     #[test]
@@ -3604,7 +3999,7 @@ pub(crate) mod tests {
     }
 
     fn held_seen(kind: HoldKind) -> Seen {
-        Seen::Held(Some((kind, "hp".into(), "hp is short of memory".into())))
+        Seen::Held(Some(Held::new(kind, "hp", "hp is short of memory".into())))
     }
 
     #[test]

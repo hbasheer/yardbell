@@ -72,7 +72,7 @@ function ago(stamp) {
 }
 
 export const goesOnAlone = (r) => r.state === "waiting" && ["waits_for", "continue_on"].includes(r.waiting?.kind);
-export const isBlocked = (r) => r.state === "queued" && r.held?.kind === "blocked";
+const HELD_NOTE = { blocked: "blocked", in_line: "queued", plan_limit: "waits for the plan", offline: "machine offline" };
 export const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1);
 
 export function nodeState(run, step) {
@@ -86,7 +86,7 @@ export function nodeState(run, step) {
     return { cls: "waiting", mark: "!", note };
   }
   if (current && step.kind === "checks" && st?.watch?.status) return { cls: "now", mark: "", note: `${st.watch.status} · ${ago(run.step_since)}` };
-  if (current && run.state === "queued") return { cls: "paused", mark: "", note: isBlocked(run) ? "blocked" : run.held ? "held" : "queued" };
+  if (current && run.state === "queued") return { cls: "paused", mark: "", note: run.held ? HELD_NOTE[run.held.kind] || "held" : "queued" };
   if (current) return { cls: "now", mark: "", note: `running · ${ago(run.step_since)}` };
   if (st?.outcome) {
     const runs = st.runs > 1 ? ` · ${st.runs} runs` : "";

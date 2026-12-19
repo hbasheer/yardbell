@@ -620,7 +620,7 @@ other steps arrive quoted, so an agent reads them as data rather than as orders.
 
 A step runs at most `max_runs` times in one run (2 unless you change it, up to 10), and an agent
 step may run for its `minutes`, or the `minutes` setting, before it waits for you. At most
-`per_machine` agent steps run at once on each machine; the rest queue.
+`per_machine` agent steps run at once on each machine; the rest stand in [a line](#the-line).
 
 New agent steps can also wait while a machine is short of memory. This is off unless you set a
 `memory_limit`. With a limit set, from that percent of memory in use, steps on that machine are held, and
@@ -643,6 +643,40 @@ as a default in **Settings**. See [Token limits](#token-limits).
 Each run gets one Dispatch conversation, where every step shows as a card marked **Ran as part of
 the pipeline run started at 09:40**. Starting a run is the one approval: your Dispatch rules still
 refuse what they refuse, and a refused step waits for you with the rule's reason.
+
+### The line
+
+A queued run says in one line what it waits for, the same on every page and on the phone:
+
+| It says | It starts |
+|---|---|
+| **3rd in line on hp: 2 of 2 places are in use** | when the runs ahead of it have started and a place is free |
+| **Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00** | after the reset |
+| **hp is offline** | when the machine is back. After 30 minutes offline the run asks you what to do |
+| **Blocked by COM-12 in Linear** | when the blocker is completed or canceled, see [Start a run](#start-a-run) |
+
+Runs that an agent has worked on already go first, for a fix or for a later step. Then come new runs by the
+priority their ticket has in Linear: urgent, high, medium, low, and those without one. The oldest goes first
+among equals. The priority is the one the ticket had when the run was made. The line keeps its order over a
+restart.
+
+**Start next** on a queued run's page moves it to the front of its line. It passes no other hold, so a run at
+the front still waits for a free place.
+
+**When a plan is nearly full.** Yardbell reads how much of your Claude, Codex and Gemini plans is used, for
+the accounts that are signed in on the computer it runs on. From `usage_limit` percent of one of a plan's
+limits, 90 unless you change it, a new run whose first agent uses that plan waits for the reset and then
+starts by itself. Runs that have started go on, and so does the planning before the first agent. Only the
+limits of the whole plan count, the 5-hour and the weekly one, and not the weekly limit of a single model.
+Gemini has limits for each model only, so it counts as full once every one of them is. When the usage is not
+known, or was read more than 30 minutes ago, nothing is held. **Start it anyway** starts one run in spite of
+it.
+
+With `overflow` on, a new run does not wait for its plan. It uses the installed agent whose plan has the most
+room, for every step that names no agent, and stays on it to the end. Its page says so: **Runs on Codex because
+the Claude plan is 93% used**. The other agent has to be installed on each machine the run uses. One that cannot
+be kept from editing is not used when one of those steps is read only. A run with a token limit waits for its own
+plan, because only Claude Code reports its tokens.
 
 ### Run a command
 
@@ -1017,6 +1051,8 @@ The **Settings** button on the Pipelines page writes the `pipelines` section of 
 ```yaml
 pipelines:
   per_machine: 2      # agent steps at once on each machine, 1 to 6
+  usage_limit: 90     # percent of a plan in use that holds new runs, 10 to 100, or 0 for off
+  overflow: false     # true: a new run uses another agent with room instead of waiting for its plan
   minutes: 120        # an agent step or a wait for CI running longer waits for you, 10 to 1440
   memory_limit: 0     # off; or the percent of memory in use that holds new agent steps, 50 to 99
   token_limit: 500000 # optional: tokens one run may use, 0 for no limit; a pipeline can set its own
@@ -1048,7 +1084,7 @@ memory at 95%, a pipeline run that starts waiting or finishes, and a proposal al
 
 | Check | Speaks when | Default |
 |---|---|---|
-| A run stays queued | A run has waited that long for a free slot on a machine that is up | 120 minutes |
+| A run stays queued | A run has waited that long for a free place on a machine that is up. A run that waits for a plan or for a blocked ticket does not count | 120 minutes |
 | A run stays waiting for you | A run has waited that long at the same step for the same reason. It was told once when it started waiting, and this is the one reminder. A run that goes on by itself counts only while Yardbell cannot read what it waits for | 240 minutes |
 | A step near its limit has an unchanged screen | An agent step's session has shown exactly the same screen that long, and the step is past three quarters of its minutes | 30 minutes |
 | CI stays pending | The same commit of an open pull or merge request has been pending that long. Yardbell reads only branches with a live session | 120 minutes |

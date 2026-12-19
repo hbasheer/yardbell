@@ -423,6 +423,33 @@ function runs(defs) {
       subject: subject('YB-235', 'Delete the old usage page'),
       held: { kind: 'blocked', reason: 'Blocked by YB-233 in Linear', since: minutes(130), told: false }
     }),
+    base('run-in-line', implement, {
+      state: 'queued',
+      step: 'implement',
+      step_since: minutes(14),
+      subject: subject('YB-238', 'Show the plan usage on the watch'),
+      steps: { plan: { outcome: 'pass', started: minutes(16), ended: minutes(14), runs: 1, report: 'hp has acme/yardbell and the most free memory.' } },
+      place: { machine: 'hp', branch: 'yb-238-plan-usage-watch' },
+      held: { kind: 'in_line', machine: 'hp', reason: '3rd in line on hp: 2 of 2 places are in use', since: minutes(14), told: false, place: 3 }
+    }),
+    base('run-plan-limit', implement, {
+      state: 'queued',
+      step: 'implement',
+      step_since: minutes(70),
+      subject: subject('YB-239', 'Sort the session list by name'),
+      steps: { plan: { outcome: 'pass', started: minutes(72), ended: minutes(70), runs: 1, report: 'mac-mini has acme/yardbell.' } },
+      place: { machine: 'mac-mini', branch: 'yb-239-sort-sessions' },
+      held: { kind: 'plan_limit', machine: 'mac-mini', reason: 'Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00', since: minutes(70), told: false }
+    }),
+    base('run-offline', implement, {
+      state: 'queued',
+      step: 'implement',
+      step_since: minutes(9),
+      subject: subject('YB-240', 'Rename the wake word setting'),
+      place: { machine: 'mac-mini', branch: 'yb-240-wake-word' },
+      runs_on: 'Runs on Codex because the Claude plan is 93% used',
+      held: { kind: 'offline', machine: 'mac-mini', reason: 'mac-mini is offline', since: minutes(9), told: false, place: 1 }
+    }),
     base('run-running', implement, {
       state: 'running',
       step: 'checks',
@@ -559,7 +586,7 @@ function pipelineApi(fx, path, url, method, body, json, res) {
     const wantsBrief = !['', '0', null].includes(url.searchParams.get('brief'))
     return json(res, 200, { runs: wantsBrief ? list.map(brief) : list }), true
   }
-  const run = path.match(/^\/api\/runs\/([^/]+)(?:\/(answer|retry|accept-tool|drop|continue|go-on|token-limit|stop-session|steps\/([^/]+)\/transcript))?$/)
+  const run = path.match(/^\/api\/runs\/([^/]+)(?:\/(answer|retry|accept-tool|drop|continue|go-on|start-next|token-limit|stop-session|steps\/([^/]+)\/transcript))?$/)
   if (run) {
     const found = p.runs.find((r) => r.id === decodeURIComponent(run[1]))
     if (!found) return json(res, 404, { error: `${run[1]} is not a run` }), true
@@ -579,6 +606,10 @@ function pipelineApi(fx, path, url, method, body, json, res) {
       return json(res, 200, found), true
     }
     if (action === 'token-limit' && !(Number(body.limit) > found.tokens_used)) return json(res, 400, { error: 'the limit must be above the tokens already used' }), true
+    if (action === 'start-next') {
+      Object.assign(found.held, { place: 1, reason: found.held.reason.replace(/^\S+ in line/, '1st in line') })
+      return json(res, 200, found), true
+    }
     if (action === 'go-on') {
       Object.assign(found, { state: 'queued', waiting: null, held: null })
       return json(res, 200, found), true

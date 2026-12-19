@@ -43,7 +43,7 @@ const SETTINGS_AREAS: Record<string, string> = {
   pull_requests: 'Pull requests'
 }
 
-const RUN_ACTIONS: Record<string, string> = { answer: 'Answer', retry: 'Retry', continue_pass: 'Continue', continue_fail: 'Continue', go_on: 'Go on now with', did_it: 'Your step is done:', drop: 'Drop' }
+const RUN_ACTIONS: Record<string, string> = { answer: 'Answer', retry: 'Retry', continue_pass: 'Continue', continue_fail: 'Continue', go_on: 'Go on now with', did_it: 'Your step is done:', start_next: 'Start next:', drop: 'Drop' }
 const RUN_DONE: Record<string, string> = { queued: 'Queued', running: 'Running again', waiting: 'Still waiting', done: 'Finished', dropped: 'Dropped' }
 
 const SCANS: Record<string, string> = { dead_code: 'Dead code scan', test_gaps: 'Test gap scan', security: 'Security scan' }
