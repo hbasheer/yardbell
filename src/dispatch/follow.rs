@@ -14,6 +14,7 @@ const LOOK_SECONDS: i64 = 30;
 const PAUSE_SECONDS: i64 = 600;
 const START_SECONDS: i64 = 120;
 const OPTION_LINES: usize = 25;
+const RULE_WIDTH: usize = 20;
 
 // A session Dispatch started, and the state it was last seen in, so a change can be reported in
 // the conversation that started it.
@@ -237,33 +238,67 @@ pub fn changes(
     out
 }
 
-pub fn tail(screen: &str, lines: usize) -> String {
-    let kept: Vec<&str> = screen
+fn written(screen: &str) -> Vec<&str> {
+    screen
         .lines()
         .map(str::trim_end)
         .filter(|l| !l.trim().is_empty())
-        .collect();
+        .collect()
+}
+
+pub fn tail(screen: &str, lines: usize) -> String {
+    let kept = written(screen);
     kept[kept.len().saturating_sub(lines)..].join("\n")
 }
 
-// The numbered choices an agent shows when it asks for permission, such as "❯ 1. Yes".
-pub fn options(screen: &str) -> Vec<(String, String)> {
-    let lines: Vec<&str> = screen.lines().collect();
-    let recent = &lines[lines.len().saturating_sub(OPTION_LINES)..];
+// A numbered choice an agent shows when it asks for permission, such as "❯ 1. Yes".
+fn choice(line: &str) -> Option<(&str, &str)> {
+    let text = line.trim().trim_start_matches(['❯', '>', '›']).trim();
+    let (key, label) = text.split_once(". ")?;
+    let label = beside_preview(label);
+    let numbered = key.len() == 1 && key.chars().all(|c| c.is_ascii_digit());
+    (numbered && !label.is_empty()).then_some((key, label))
+}
+
+fn options(lines: &[&str]) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = Vec::new();
-    for line in recent {
-        let text = line.trim().trim_start_matches(['❯', '>', '›']).trim();
-        let Some((key, label)) = text.split_once(". ") else {
-            continue;
-        };
-        let label = beside_preview(label);
-        if key.len() == 1 && key.chars().all(|c| c.is_ascii_digit()) && !label.is_empty() {
-            found.retain(|(k, _)| k != key);
-            found.push((key.to_string(), label.to_string()));
-        }
+    for (key, label) in lines.iter().copied().filter_map(choice) {
+        found.retain(|(k, _)| k != key);
+        found.push((key.to_string(), label.to_string()));
     }
     found.sort();
     found
+}
+
+// Claude draws a line across the terminal above what it asks.
+fn is_rule(line: &str) -> bool {
+    let line = line.trim();
+    line.chars().count() >= RULE_WIDTH && line.chars().all(|c| c == '─')
+}
+
+// What an agent asks, whole, with its choices. A list of steps further up is not among them.
+fn question(screen: &str) -> (String, Vec<(String, String)>) {
+    let lines = written(screen);
+    let end = |count: usize| lines.len().saturating_sub(count);
+    let is_first = |l: &&str| choice(l).is_some_and(|(key, _)| key == "1");
+    let last = lines.iter().rposition(|l| choice(l).is_some());
+    let first = last
+        .filter(|at| *at >= end(OPTION_LINES))
+        .and_then(|at| lines[..=at].iter().rposition(is_first));
+    let Some(first) = first else {
+        return (
+            tail(screen, SCREEN_LINES),
+            options(&lines[end(OPTION_LINES)..]),
+        );
+    };
+    let from = match lines[..first].iter().rposition(|l| is_rule(l)) {
+        Some(rule) => rule + 1,
+        None => first.saturating_sub(SCREEN_LINES),
+    };
+    (
+        lines[from.min(end(SCREEN_LINES))..].join("\n"),
+        options(&lines[first..]),
+    )
 }
 
 // A question with a preview draws the preview box to the right of the choices, on the same lines.
@@ -277,22 +312,21 @@ fn beside_preview(label: &str) -> &str {
 }
 
 pub fn event(change: &Change, heard: &Heard) -> Value {
-    let screen = heard.screen.as_str();
-    let options: Vec<Value> = if change.state == "blocked" {
-        options(screen)
-            .into_iter()
-            .map(|(key, label)| json!({ "key": key, "label": label }))
-            .collect()
-    } else {
-        Vec::new()
+    let (screen, options) = match change.state {
+        "blocked" => question(&heard.screen),
+        _ => (tail(&heard.screen, SCREEN_LINES), Vec::new()),
     };
+    let options: Vec<Value> = options
+        .into_iter()
+        .map(|(key, label)| json!({ "key": key, "label": label }))
+        .collect();
     let mut card = json!({
         "role": "session",
         "machine": change.machine,
         "name": change.name,
         "path": change.path,
         "state": change.state,
-        "screen": tail(screen, SCREEN_LINES),
+        "screen": screen,
         "options": options,
         "at": chrono::Local::now().to_rfc3339(),
     });
@@ -465,7 +499,7 @@ mod tests {
     fn permission_choices_are_read_from_the_screen() {
         let screen = " Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for rm\n   3. No, and tell Claude what to do differently (esc)\n\n Esc to cancel";
         assert_eq!(
-            options(screen),
+            options(&written(screen)),
             [
                 ("1".to_string(), "Yes".to_string()),
                 (
@@ -478,14 +512,17 @@ mod tests {
                 ),
             ]
         );
-        assert!(options("1. step one in a plan\nsome text").len() == 1);
-        assert!(options("nothing to pick").is_empty());
+        assert!(options(&written("1. step one in a plan\nsome text")).len() == 1);
+        assert!(options(&["nothing to pick"]).is_empty());
     }
 
     #[test]
     fn choices_stop_where_a_preview_box_beside_them_starts() {
         let screen = "❯ 1. Allow bin/dev up here        ┌──────────────────┐\n  2. Run on hp over ssh           │ Running now:     │\n  3. You run them, I wait         │   rails-1        │\n  4. Reuse the shared             │   vite-1         │\n    container                     └──────────────────┘\n  5. Two words│ tight border";
-        let labels: Vec<String> = options(screen).into_iter().map(|(_, l)| l).collect();
+        let labels: Vec<String> = options(&written(screen))
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect();
         assert_eq!(
             labels,
             [
@@ -496,6 +533,61 @@ mod tests {
                 "Two words"
             ]
         );
+    }
+
+    fn asked(screen: &str) -> (String, Vec<String>) {
+        let mut one = [followed("working")];
+        let blocked = view(vec![("hp-app", Activity::Blocked)], true);
+        let change = changes_at("c", &mut one, &blocked, after(0)).pop().unwrap();
+        let card = event(&change, &screen.into());
+        let labels = card["options"].as_array().unwrap().iter();
+        (
+            card["screen"].as_str().unwrap().to_string(),
+            labels.map(|o| o["label"].as_str().unwrap().into()).collect(),
+        )
+    }
+
+    fn long_question(above: &str) -> String {
+        let choices: String = ["Postgres", "SQLite", "MySQL", "Type something.", "Chat"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("  {}. {name}\n{}", i + 1, "     Why it fits.\n".repeat(6)))
+            .collect();
+        format!("● The plan:\n  1. Add the table\n  2. Fill it\n  6. Ship it\n{above} Database\n\nWhich one should the app use?\n\n{choices}\nEnter to select")
+    }
+
+    #[test]
+    fn a_long_question_is_kept_whole_with_every_choice() {
+        let (screen, choices) = asked(&long_question(&format!("\n{}\n", "─".repeat(60))));
+        assert!(screen.starts_with(" Database\nWhich one should the app use?\n  1. Postgres"));
+        assert!(screen.ends_with("Enter to select"));
+        assert_eq!(
+            choices,
+            ["Postgres", "SQLite", "MySQL", "Type something.", "Chat"],
+            "and none of the plan above it"
+        );
+    }
+
+    #[test]
+    fn a_question_without_a_line_above_it_keeps_a_screenful_before_its_choices() {
+        let (screen, choices) = asked(&long_question(""));
+        assert!(screen.contains("Which one should the app use?"));
+        assert_eq!(choices.len(), 5);
+        let far = format!("{}{}", "older output\n".repeat(30), long_question(""));
+        assert_eq!(asked(&far).0.matches("older output").count(), 8);
+    }
+
+    #[test]
+    fn a_short_question_keeps_as_much_of_the_screen_as_any_card() {
+        let rule = "─".repeat(60);
+        let ask = " Bash command\n rm -rf build\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Esc to cancel";
+        let screen = format!("{}{rule}\n{ask}", "older output\n".repeat(30));
+        let (shown, choices) = asked(&screen);
+        assert_eq!(shown.lines().count(), SCREEN_LINES);
+        assert!(shown.ends_with(ask));
+        assert_eq!(choices, ["Yes", "No"]);
+        let tall = format!("{screen}{}", "\n".repeat(40));
+        assert_eq!(asked(&tall), (shown, choices), "empty rows below it");
     }
 
     #[test]

@@ -721,6 +721,10 @@ pub fn router(app: Arc<AppState>) -> Router {
             "/dispatch-group.js",
             get(|| async { asset("dispatch-group.js") }),
         )
+        .route(
+            "/dispatch-progress.js",
+            get(|| async { asset("dispatch-progress.js") }),
+        )
         .route("/sessions/{machine}/{name}/keys", post(session_keys))
         .route(
             "/sessions/{machine}/{name}/text",

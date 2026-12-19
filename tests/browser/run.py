@@ -6382,6 +6382,16 @@ class Suite:
     def strip_lines(self):
         return self.b.js(f"[...document.querySelectorAll('{self.STRIP} [data-line]')].map((l) => l.dataset.line)")
 
+    def check_lines_with_one_title(self):
+        if self.strip_lines()[2:] != [f"{MACHINE}/hp-c", "mini/hp-c"]:
+            raise Failure(f"two sessions with one name on two machines share a line: {self.strip_lines()}")
+        self.b.viewport(390, 844)
+        told = self.b.js(f"""[...document.querySelectorAll('{self.STRIP} [data-line]')].map((l) =>
+          [...l.querySelectorAll('span')].find((x) => x.offsetWidth && x.scrollWidth <= x.clientWidth && x.textContent.startsWith('on '))?.textContent || '')""")
+        self.b.viewport(1280, 800)
+        if told != ["", "", f"on {MACHINE}", "on mini"]:
+            raise Failure(f"on a narrow page the two lines with one title are told apart by {told}")
+
     def test_dispatch_progress_strip_updates_in_place(self):
         b = self.b
         b.goto(self.url(f"/ui/dispatch?c={PROGRESS_CHAT}"))
@@ -6397,7 +6407,7 @@ class Suite:
         lines = [self.progress_line("hp-a", "blocked", "It asks you something", "dn"),
                  self.progress_line("hp-b", "waiting", "CI running", "dddn--"),
                  self.progress_line("hp-c", "working", "Working", "dn"),
-                 self.progress_line("hp-d", "waiting", "Waiting for cargo test", "dn"),
+                 self.progress_line("hp-c", "waiting", "Waiting for cargo test", "dn", machine="mini"),
                  self.progress_line("hp-e", "done", "Merged", "dddddd")]
         self.hand_progress(lines)
         b.wait(f"document.querySelector('{self.STRIP}')?.innerText.includes('CI running')", "the new lines", timeout=12)
@@ -6409,8 +6419,9 @@ class Suite:
         b.wait(f"document.querySelector('{self.STRIP} [data-line$=hp-b]')?.innerText.includes('CI failed: lint')", "the line to change", timeout=12)
         if not b.js(f"document.querySelector('{self.STRIP} [data-line$=hp-b]').__same"):
             raise Failure("the line was drawn anew instead of changing in place")
-        b.js(f"[...document.querySelectorAll('{self.STRIP} button')].find((x) => x.textContent === '1 more').click()")
+        b.js(f"[...document.querySelectorAll('{self.STRIP} button')].find((x) => x.textContent === 'and 1 more').click()")
         b.wait(f"document.querySelectorAll('{self.STRIP} [data-line]').length === 4", "all four lines that are in progress")
+        self.check_lines_with_one_title()
         self.hand_progress([{**line, "open": False, "state": "done"} for line in lines])
         b.wait(f"!document.querySelector('{self.STRIP}')", "the strip to go once nothing is in progress", timeout=12)
 
@@ -6491,6 +6502,163 @@ class Suite:
         b.wait("window.__answered", "the answer to be sent")
         if b.js("window.__answered") != {"card": 3, "key": "1"}:
             raise Failure(f"the answer went to the wrong event: {b.js('window.__answered')}")
+        b.wait(f"document.querySelector('{card} header').innerText.includes('Answered')", "the card to say that it was answered")
+
+    def check_question_is_whole(self, page):
+        b = self.b
+        card = f"[data-session=\"{MACHINE}/hp-a\"]"
+        command = "cargo test --workspace --all-features -- --nocapture keeps_the_path_of_the_login_cookie"
+        answer = f"Yes, and do not ask again for commands that start with {command} in /home/me/Projects/worktrees/shop-api-old-migrations"
+        event = {"role": "session", "machine": MACHINE, "name": "hp-a", "path": "/r/app", "state": "blocked", "at": "2026-01-01T10:00:00+00:00",
+                 "screen": "\n".join(["Run these commands?"] + [f"  {n}. {command}" for n in range(1, 13)] + ["This cannot be undone."]),
+                 "options": [{"key": "1", "label": "Yes"}, {"key": "2", "label": answer}, {"key": "3", "label": "No"}]}
+        for width, height in ((1280, 800), (390, 844)):
+            b.viewport(width, height)
+            try:
+                b.goto(self.url(f"{page}?c={PROGRESS_CHAT}"))
+                b.wait(f"document.querySelector('{self.STRIP}')", "the conversation")
+                self.hand_progress([self.progress_line("hp-a", "blocked", "It asks you something", "dn")], [event])
+                b.wait(f"document.querySelector('{card}')?.innerText.includes('This cannot be undone.')", "the question", timeout=40)
+                text = b.js(f"document.querySelector('{card}').innerText")
+                if "Run these commands?" not in text or answer not in text or "Show all" in text:
+                    raise Failure(f"the question is cut short at {width} px:\n{text}")
+                hidden = b.js(f"""[...document.querySelectorAll('{card} pre, {card} button, {card} button *')]
+                  .filter((x) => (x.clientHeight && x.scrollHeight > x.clientHeight + 1) || (x.clientWidth && x.scrollWidth > x.clientWidth + 1))
+                  .map((x) => x.textContent.slice(0, 40))""")
+                if hidden:
+                    raise Failure(f"parts of the question are out of sight at {width} px: {hidden}")
+            finally:
+                b.viewport(1280, 800)
+
+    def test_dispatch_progress_shows_a_long_question_whole(self):
+        self.check_question_is_whole("/ui/dispatch")
+
+    def test_classic_dispatch_progress_shows_a_long_question_whole(self):
+        self.check_question_is_whole("/dispatch")
+
+    def test_classic_dispatch_progress_strip_updates_in_place(self):
+        b = self.b
+        b.goto(self.url(f"/dispatch?c={PROGRESS_CHAT}"))
+        b.wait(f"document.querySelector('{self.STRIP}')?.innerText.includes('Root cause needs you')", "the run that waits for a person")
+        if self.strip_lines() != ["run:run-a"]:
+            raise Failure(f"the strip shows {self.strip_lines()}, only the run is in progress")
+        steps = b.js(f"[...document.querySelectorAll('{self.STRIP} ol li')].map((l) => l.textContent)")
+        if steps[:2] != ["Understand: done", "Root cause: now"]:
+            raise Failure(f"the run's steps are {steps}")
+        gap = b.js(f"document.querySelector('.compose-box').getBoundingClientRect().top - document.querySelector('{self.STRIP}').getBoundingClientRect().bottom")
+        if not 0 <= gap < 24:
+            raise Failure(f"the strip does not sit right above the message box, they are {gap} px apart")
+        b.wait("document.querySelector('#dispatch-log [data-line=\"run:run-a\"]')?.innerText.includes('!87 COM-1287 Fix the webhook dedup')",
+               "the step that started the run saying how it goes")
+
+        lines = [self.progress_line("hp-a", "blocked", "It asks you something", "dn"),
+                 self.progress_line("hp-b", "waiting", "CI running", "dddn--"),
+                 self.progress_line("hp-c", "working", "Working", "dn"),
+                 self.progress_line("hp-c", "waiting", "Waiting for cargo test", "dn", machine="mini"),
+                 self.progress_line("hp-e", "done", "Merged", "dddddd")]
+        self.hand_progress(lines)
+        b.wait(f"document.querySelector('{self.STRIP}')?.innerText.includes('CI running')", "the new lines", timeout=40)
+        if self.strip_lines() != [f"{MACHINE}/hp-{x}" for x in "abc"]:
+            raise Failure(f"the strip shows {self.strip_lines()}, not the first three that are in progress")
+        b.js(f"document.querySelector('{self.STRIP} [data-line$=hp-b]').__same = true")
+        lines[1] = self.progress_line("hp-b", "failed", "CI failed: lint", "dddx--")
+        self.hand_progress(lines)
+        b.wait(f"document.querySelector('{self.STRIP} [data-line$=hp-b]')?.innerText.includes('CI failed: lint')", "the line to change", timeout=40)
+        if not b.js(f"document.querySelector('{self.STRIP} [data-line$=hp-b]').__same"):
+            raise Failure("the line was drawn anew instead of changing in place")
+        b.js(f"[...document.querySelectorAll('{self.STRIP} button')].find((x) => x.textContent === 'and 1 more').click()")
+        b.wait(f"document.querySelectorAll('{self.STRIP} [data-line]').length === 4", "all four lines that are in progress")
+        self.check_lines_with_one_title()
+        self.hand_progress([{**line, "open": False, "state": "done"} for line in lines])
+        b.wait(f"!document.querySelector('{self.STRIP}')", "the strip to go once nothing is in progress", timeout=40)
+
+    def test_classic_dispatch_progress_strip_follows_while_dispatch_writes(self):
+        b = self.b
+        b.goto(self.url(f"/dispatch?c={PROGRESS_CHAT}"))
+        b.wait(f"document.querySelector('{self.STRIP}')", "the conversation")
+        self.hand_progress([self.progress_line("hp-a", "working", "Working", "dn")])
+        b.wait(f"document.querySelector('{self.STRIP}')?.innerText.includes('Task of hp-a')", "the session's line", timeout=40)
+        b.js("""(() => { const real = window.fetch; window.fetch = (url, options) => String(url) === '/dispatch/ask'
+          ? Promise.resolve(new Response(new ReadableStream({ start(c) { window.__reply = c; } }), { status: 200 }))
+          : real(url, options); })()""")
+        b.click("#dispatch-input")
+        b.type("how is it going?")
+        b.click("#dispatch-send")
+        b.wait("window.__reply && !document.getElementById('dispatch-stop').hidden", "Dispatch writing a reply")
+        self.hand_progress([self.progress_line("hp-a", "failed", "CI failed: lint", "dddx--")])
+        b.wait(f"document.querySelector('{self.STRIP}')?.innerText.includes('CI failed: lint')", "the strip to follow the server", timeout=40)
+        if b.js("document.getElementById('dispatch-stop').hidden || !document.getElementById('dispatch-log').innerText.includes('how is it going?')"):
+            raise Failure("following the strip ended the reply or took the message away")
+        b.js("window.__reply.close()")
+        b.wait("document.getElementById('dispatch-stop').hidden", "the reply to end")
+
+    def test_classic_dispatch_progress_line_opens_what_it_is_about(self):
+        b = self.b
+        b.goto(self.url(f"/dispatch?c={PROGRESS_CHAT}"))
+        b.wait(f"document.querySelector('{self.STRIP}')", "the conversation")
+        name = "progress-classic"
+        self.y.tmux("new-session", "-d", "-s", name, "-c", os.path.join(self.y.root, "demo-app"), self.y.shell)
+        try:
+            self.hand_progress([self.progress_line(name, "working", "Working", "dn"), self.progress_line("hp-gone", "blocked", "It asks you something", "dn")])
+            b.wait(f"document.querySelector('{self.STRIP} [data-line$={name}] a')", "the line of a session that is open", timeout=20)
+            if b.js(f"document.querySelector('{self.STRIP} [data-line$={name}] a').getAttribute('href')") != f"/term/{MACHINE}/{name}":
+                raise Failure("the line of a session does not open its terminal")
+            if b.js(f"document.querySelector('{self.STRIP} [data-line$=hp-gone] a')"):
+                raise Failure("the line of a session that is not there can be clicked")
+        finally:
+            self.y.tmux("kill-session", "-t", name)
+        b.goto(self.url(f"/dispatch?c={PROGRESS_CHAT}"))
+        b.wait(f"document.querySelector('{self.STRIP} [data-line=\"run:run-a\"] a')", "the run's line")
+        b.js(f"document.querySelector('{self.STRIP} [data-line=\"run:run-a\"] a').click()")
+        b.wait("location.pathname === '/pipeline' && new URLSearchParams(location.search).get('run') === 'run-a'", "the run's page")
+
+    def test_classic_dispatch_progress_folds_a_sessions_older_updates(self):
+        b = self.b
+        b.goto(self.url(f"/dispatch?c={PROGRESS_CHAT}"))
+        card = f"[data-session=\"{MACHINE}/hp-demo-app-closed\"]"
+        b.wait(f"document.querySelector('{card} ol li')", "the closed session's card with its bar")
+        if b.js(f"document.querySelectorAll('{card}').length") != 1:
+            raise Failure("one session has more than one card")
+        text = b.js(f"document.querySelector('{card}').innerText")
+        for expected in ("Done. The cookie keeps its path.", "Finished", "2 earlier updates", "Where its screen ended", "Review branch"):
+            if expected not in text:
+                raise Failure(f"the card does not show {expected!r}:\n{text}")
+        for hidden in ("I am running the tests.", "12 passed"):
+            if hidden in text:
+                raise Failure(f"{hidden!r} shows before it is asked for:\n{text}")
+        b.js(f"[...document.querySelectorAll('{card} summary')].find((x) => x.textContent.includes('earlier updates')).click()")
+        b.wait(f"document.querySelector('{card}').innerText.includes('I am running the tests.')", "the earlier updates")
+        b.js(f"[...document.querySelectorAll('{card} summary')].find((x) => x.textContent.includes('Where its screen ended')).click()")
+        b.wait(f"document.querySelector('{card}').innerText.includes('12 passed')", "its screen")
+
+    def test_classic_dispatch_progress_keeps_each_sessions_question(self):
+        b = self.b
+        b.goto(self.url(f"/dispatch?c={PROGRESS_CHAT}"))
+        b.wait(f"document.querySelector('{self.STRIP}')", "the conversation")
+        # As an older version saved them, without said, at and path.
+        def update(machine, state, screen, options=()):
+            return {"role": "session", "machine": machine, "name": "hp-a", "state": state, "screen": screen, "options": list(options)}
+        choices = [{"key": "1", "label": "Yes"}, {"key": "2", "label": "No"}]
+        events = [update(MACHINE, "blocked", "Run the old command?", choices), update("mini", "idle", "The other machine is done."),
+                  update(MACHINE, "idle", "Nothing yet."), update(MACHINE, "blocked", "Delete the old builds?", choices)]
+        self.hand_progress([self.progress_line("hp-a", "blocked", "It asks you something", "dn")], events)
+        card = f"[data-session=\"{MACHINE}/hp-a\"]"
+        b.wait(f"document.querySelector('{card}')?.innerText.includes('Delete the old builds?')", "the question", timeout=40)
+        if b.js("[...document.querySelectorAll('[data-session]')].map((c) => c.dataset.session)") != ["mini/hp-a", f"{MACHINE}/hp-a"]:
+            raise Failure("each session has one card, at its newest update")
+        text = b.js(f"document.querySelector('{card}').innerText")
+        if "Run the old command?" in text or "Waiting for you" not in text or "2 earlier updates" not in text:
+            raise Failure(f"the card shows the wrong question:\n{text}")
+        b.js(f"[...document.querySelectorAll('{card} button')].find((x) => x.textContent === 'Yes').click()")
+        b.wait("window.__answered", "the answer to be sent")
+        if b.js("window.__answered") != {"card": 3, "key": "1"}:
+            raise Failure(f"the answer went to the wrong event: {b.js('window.__answered')}")
+        b.wait(f"document.querySelector('{card} .badge').textContent === 'Answered' && document.querySelector('{card}').innerText.includes('You answered Yes')",
+               "the answer on the card")
+        self.hand_progress([self.progress_line("hp-a", "working", "Working", "dn")], events)
+        b.wait(f"document.querySelector('{card} .badge').textContent === 'Working'", "the session at work again", timeout=40)
+        if b.js(f"[...document.querySelectorAll('{card} button')].some((x) => x.textContent === 'Yes')"):
+            raise Failure("a question that was answered in the terminal still offers its answers")
 
     def test_dispatch_group_card_approves_all_its_children(self):
         b = self.b
