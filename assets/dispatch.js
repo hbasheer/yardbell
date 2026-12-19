@@ -56,6 +56,9 @@ const LABELS = {
   list_sessions: "Checked sessions",
   list_folders: "Looked for the repository",
   read_session: "Read a session",
+  list_integrations: "Checked integrations",
+  list_integration_tools: "Looked at an integration's tools",
+  read_integration: "Read from an integration",
 };
 
 const ICONS = {
@@ -156,7 +159,7 @@ function scrollDown() {
 }
 
 function target(input) {
-  const where = [input?.machine, input?.folder || input?.path, input?.branch].filter(Boolean);
+  const where = [input?.machine, input?.folder || input?.path, input?.branch, input?.server, input?.tool].filter(Boolean);
   return where.length ? ` · ${where.join(" · ")}` : "";
 }
 

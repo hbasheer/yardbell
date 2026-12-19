@@ -105,6 +105,7 @@ impl Dispatch {
     }
 
     pub fn new(runner: Arc<dyn Runner>, dir: PathBuf) -> Dispatch {
+        mcp_config::remove_left_over(&dir);
         let chats = Mutex::new(load(&dir));
         let usage = |runs_on| {
             std::fs::read(Shared::usage_file(&dir, runs_on))
@@ -927,6 +928,21 @@ mod tests {
         json!({ "machine": "hp", "folder": "app", "branch": "eng-1", "prompt": "fix it" })
     }
 
+    #[test]
+    fn keys_an_earlier_yardbell_left_in_files_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = dir.path().join("dispatch");
+        let kept = dispatch.join("memory.json");
+        let left = [dispatch.join("mcp.json"), dispatch.join("mcp/abc.json")];
+        std::fs::create_dir_all(dispatch.join("mcp")).unwrap();
+        for file in left.iter().chain([&kept]) {
+            std::fs::write(file, "{}").unwrap();
+        }
+        Dispatch::new(Arc::new(FakeRunner::default()), dispatch.clone());
+        assert!(left.iter().all(|f| !f.exists()));
+        assert!(kept.exists());
+    }
+
     #[tokio::test]
     async fn approved_sessions_are_followed_into_the_conversation() {
         use crate::snapshot::Activity;
@@ -939,29 +955,17 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             args.display()
         );
         let dispatch = fake_claude(dir.path(), &script);
-        let linear =
-            r#"{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}}"#;
         let (id, rx) = dispatch
-            .ask(
-                None,
-                "fix it",
-                4000,
-                &DispatchSettings::default(),
-                Some(linear),
-            )
+            .ask(None, "fix it", 4000, &DispatchSettings::default(), None)
             .await
             .unwrap();
         drain(rx).await;
         let config =
             std::fs::read_to_string(dir.path().join(format!("dispatch/mcp/{id}.json"))).unwrap();
         assert!(
-            config.contains("mcp.linear.app")
-                && config.contains(&format!(r#""{CONVERSATION_HEADER}":"{id}""#)),
+            config.contains(&format!(r#""{CONVERSATION_HEADER}":"{id}""#)),
             "{config}"
         );
-        assert!(std::fs::read_to_string(&args)
-            .unwrap()
-            .contains("mcp__linear"));
 
         let step = dispatch
             .propose(

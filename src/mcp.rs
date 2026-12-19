@@ -160,7 +160,7 @@ pub async fn handle(
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools()
             .into_iter()
-            .filter(|t| dispatch || t["name"] != "remember")
+            .filter(|t| dispatch || !only_for_dispatch(t["name"].as_str().unwrap_or_default()))
             .collect::<Vec<_>>() })),
         // A call that changes something finishes, and is recorded, even when the caller hangs up.
         "tools/call" => {
@@ -431,7 +431,12 @@ fn tools() -> Vec<Value> {
     ];
     all.extend(crate::mcp_pipeline::tools());
     all.extend(crate::mcp_read::tools());
+    all.extend(crate::mcp_integrations::tools());
     all
+}
+
+fn only_for_dispatch(tool: &str) -> bool {
+    tool == "remember" || crate::mcp_integrations::owns(tool)
 }
 
 const WAIT_FOR_PROPOSALS: [&str; 8] = [
@@ -460,6 +465,11 @@ async fn call(app: &AppState, params: &Value, caller: &Caller) -> Value {
         }
         Caller::Dispatch(conversation) if crate::dispatch::changes_something(name) => {
             dispatch_step(app, conversation.as_deref(), name, args).await
+        }
+        Caller::Dispatch(_) if crate::mcp_integrations::owns(name) => {
+            crate::mcp_integrations::read(app, name, &args)
+                .await
+                .map(|value| serde_json::to_string_pretty(&value).unwrap_or_default())
         }
         _ => run_tool(app, name, args)
             .await
@@ -546,13 +556,14 @@ async fn dispatch_step(
     name: &str,
     args: Value,
 ) -> Result<String, ApiError> {
-    if WAIT_FOR_PROPOSALS.contains(&name)
+    let outside = name == crate::mcp_integrations::CHANGE;
+    if (outside || WAIT_FOR_PROPOSALS.contains(&name))
         && conversation.is_some_and(|c| app.pipelines.runs().iter().any(|r| r.conversation == c))
     {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "A pipeline run's own Dispatch turn cannot change settings, tasks, triggers, \
-pipelines or runs. Report what you found instead."
+pipelines, runs or anything in an integration. Report what you found instead."
                 .into(),
         ));
     }
@@ -576,6 +587,9 @@ pipelines or runs. Report what you found instead."
     if verdict.approval != Approval::Deny {
         if let Some(of) = review.as_mut() {
             pin_review(app, &cfg, of).await?;
+        }
+        if outside {
+            crate::mcp_integrations::check_there(app, &cfg, &input).await?;
         }
     }
     match (verdict.approval, conversation) {
@@ -1070,6 +1084,7 @@ pub fn check(app: &AppState, cfg: &Config, tool: &str, input: &Value) -> Result<
         "save_task" => check_task(&arg(input.clone())?),
         "run_trigger" => check_trigger(cfg, input["name"].as_str().unwrap_or_default()),
         "draw_diagram" => crate::web::diagrams_api::check_draw(app, &arg(input.clone())?),
+        crate::mcp_integrations::CHANGE => crate::mcp_integrations::check(app, cfg, input),
         tool if crate::mcp_pipeline::owns(tool) => {
             crate::mcp_pipeline::check(app, cfg, tool, input)
         }
@@ -1320,6 +1335,9 @@ pub async fn perform(app: &AppState, tool: &str, input: Value) -> Result<Value, 
     if tool == "draw_diagram" {
         return crate::web::diagrams_api::draw(app, arg(input)?).await;
     }
+    if tool == crate::mcp_integrations::CHANGE {
+        return crate::mcp_integrations::change(app, &input).await;
+    }
     run_tool(app, tool, input).await
 }
 
@@ -1505,6 +1523,11 @@ with start_session"
         "remember" => Err(bad(
             "only Dispatch changes its memory, through a step the user approves; the user edits \
 it in Yardbell's Settings, under Dispatch, Memory"
+                .into(),
+        )),
+        tool if crate::mcp_integrations::owns(tool) => Err(bad(
+            "only Dispatch can use the user's integrations; connect the outside tool to this \
+client itself"
                 .into(),
         )),
         tool if crate::web::worktrees_api::TOOLS.contains(&tool) => {

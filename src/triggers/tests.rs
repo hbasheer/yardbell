@@ -108,9 +108,24 @@ fn launch<'a>(cfg: &'a Config, dispatch: &'a Dispatch) -> Launch<'a> {
         dispatch,
         port: 4000,
         settings: &cfg.dispatch,
-        extra: Ok(None),
+        integrations: None,
         linear_key: Ok("lin_api_test".into()),
     }
+}
+
+#[test]
+fn a_run_knows_the_integrations_even_without_their_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let dispatch = Dispatch::new(
+        std::sync::Arc::new(FakeRunner::default()),
+        dir.path().into(),
+    );
+    let cfg: Config = serde_yaml::from_str(
+        "machines:\n  - {name: hp, local: true, root: /r}\n  - {name: mini, ssh: mini, root: /r}\nmcp_servers:\n  - {name: linear, url: 'https://mcp.linear.example/mcp', headers: {Authorization: 'Bearer ${secret:nowhere}'}}\n  - {name: notion, url: 'https://mcp.notion.example/mcp', machines: [mini]}\n",
+    )
+    .unwrap();
+    let launch = Launch::new(&cfg, Err("secrets.yml cannot be read".into()), &dispatch);
+    assert_eq!(launch.integrations.as_deref(), Some("linear"));
 }
 
 async fn settled(dispatch: &Dispatch) {

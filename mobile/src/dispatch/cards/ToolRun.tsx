@@ -1,6 +1,6 @@
 import { useState, type ComponentType } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
-import { ChevronRight, Eye, Folder, Server, SquareTerminal, Wrench } from 'lucide-react-native'
+import { ChevronRight, Eye, Folder, Plug, Server, SquareTerminal, Wrench } from 'lucide-react-native'
 import { chipState, runState, runTitle, toolLabel, type Chip } from '../blocks'
 import { colors, spacing, themedStyleSheet, useColorScheme } from '../../ui/theme'
 import { toolTarget } from './model'
@@ -12,7 +12,10 @@ const ICONS: Record<string, ComponentType<IconProps>> = {
   list_machines: Server,
   list_sessions: SquareTerminal,
   list_folders: Folder,
-  read_session: Eye
+  read_session: Eye,
+  list_integrations: Plug,
+  list_integration_tools: Plug,
+  read_integration: Plug
 }
 
 export type ToolRunProps = { chips: Chip[]; running?: boolean }

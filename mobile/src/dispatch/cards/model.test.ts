@@ -22,6 +22,7 @@ import {
   serverTime,
   sessionBadge,
   settleAction,
+  toolTarget,
   triggerLine,
   triggerStanding
 } from './model'
@@ -183,6 +184,14 @@ describe('review cards', () => {
     expect(decidedWords(review, { decision: 'sent', findings: [1], to: 'work-1' })).toMatch(/^Sent 1 finding to work-1/)
     expect(decidedWords(review, { decision: 'started', findings: [1, 2] })).toMatch(/^Asked for a new session to fix 2 findings/)
     expect(decidedWords(review, { decision: 'dismissed' })).toMatch(/^Dismissed/)
+  })
+})
+
+describe('tool lines', () => {
+  it('name the place a tool looked at', () => {
+    expect(toolTarget({ machine: 'hp', folder: 'app', branch: 'fix' })).toBe('hp · app · fix')
+    expect(toolTarget({ server: 'linear', tool: 'get_issue', arguments: { id: 'COM-1' } })).toBe('linear · get_issue')
+    expect(toolTarget(null)).toBe('')
   })
 })
 

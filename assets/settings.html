@@ -540,7 +540,7 @@
   <section id="connections">
     <div class="section-head"><h2>Connections</h2><button class="btn primary small-link" type="button" id="conn-new">New connection</button></div>
     <div id="conn-home">
-      <p class="help">The tools your pipelines and agent sessions can reach.</p>
+      <p class="help">The tools that Dispatch, your pipelines and your agent sessions can reach.</p>
       <details class="conn-guide" id="conn-guide">
         <summary>How connecting works</summary>
         <ol>
@@ -548,7 +548,7 @@
           <li><strong>Sign in with your account.</strong> Your browser opens the tool's own page, where you approve what Yardbell may do. There is no token to create or paste.</li>
           <li><strong>That is it.</strong> Yardbell checks the connection and lists what it can do. Press <strong>Test</strong> to check again at any time. It changes nothing.</li>
         </ol>
-        <p class="help">Pipelines use a connection in a trigger or a step. Agent sessions get every MCP connection too, and sign in to it themselves on their own machine. Use a token only for a tool with no MCP server.</p>
+        <p class="help">Dispatch can use every MCP connection, and pipelines use one in a trigger or a step, both with the sign-in you make here. Agent sessions get every MCP connection too, and sign in to it themselves on their own machine. Use a token only for a tool with no MCP server.</p>
       </details>
       <div class="conn-all" id="conn-all">
         <div class="conn-head" aria-hidden="true"><span>Connection</span><span>Type</span><span>Status</span><span></span></div>
@@ -639,7 +639,7 @@
             <textarea name="pairs" rows="3" placeholder="GITHUB_TOKEN=paste it here" autocapitalize="off" spellcheck="false"></textarea>
           </label>
           <p class="help">One per line, as <code>NAME=value</code>. A token here is saved as a secret by itself.</p>
-          <fieldset class="server-machines"><legend>Machines</legend><div id="server-machines"></div><p class="help">Agent sessions on these machines get this connection. None picked means every machine.</p></fieldset>
+          <fieldset class="server-machines"><legend>Machines</legend><div id="server-machines"></div><p class="help">Agent sessions on these machines get this connection, and Dispatch does if it runs on one of them. None picked means every machine.</p></fieldset>
           <div data-kind="url">
             <label class="choice"><input type="checkbox" name="allow_private">Allow private addresses</label>
             <p class="help">Only for a server you run yourself on this machine or your mesh. Sign-in stops being limited to HTTPS for this server.</p>

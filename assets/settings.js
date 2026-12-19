@@ -2151,7 +2151,7 @@ async function serverClick(e) {
   const remove = e.target.closest("[data-remove]");
   if (!remove) return;
   const srv = data.mcp_servers[Number(remove.dataset.remove)];
-  if (!(await Nav.confirm(`Remove ${srv.name}?`, "New sessions stop getting this server. Running sessions keep it until they end.", { confirm: "Remove", danger: true }))) return;
+  if (!(await Nav.confirm(`Remove ${srv.name}?`, "Dispatch, pipelines and new sessions stop getting this server. Running sessions keep it until they end.", { confirm: "Remove", danger: true }))) return;
   try {
     await saveServers(data.mcp_servers.filter((s) => s !== srv), `${srv.name} removed.`);
   } catch (err) {

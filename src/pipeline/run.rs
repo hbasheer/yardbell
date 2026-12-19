@@ -1613,10 +1613,6 @@ impl World for Live {
         text: &'a str,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            let extra = match (&self.secrets, self.cfg.host()) {
-                (Ok(s), Some(m)) => self.cfg.mcp_config_for(&m.name, s)?,
-                _ => None,
-            };
             let (id, mut rx) = self
                 .app
                 .dispatch
@@ -1625,7 +1621,7 @@ impl World for Live {
                     text,
                     self.cfg.port,
                     &self.cfg.dispatch,
-                    extra.as_deref(),
+                    crate::mcp_integrations::names(&self.cfg).as_deref(),
                 )
                 .await?;
             while rx.recv().await.is_some() {}

@@ -41,6 +41,7 @@ describe('titles', () => {
     ['push_branch', {}, 'Push a branch'],
     ['move_session', {}, 'Move a session'],
     ['call_connector', {}, 'Call a connected tool'],
+    ['call_tool', {}, 'Call an MCP tool'],
     ['save_connector', {}, 'Save a connection'],
     ['remember', { change: 'add' }, 'Remember this'],
     ['remember', { change: 'replace' }, 'Change a memory'],
@@ -89,6 +90,7 @@ describe('what can be edited', () => {
     ['stop_session', {}, false],
     ['push_branch', {}, false],
     ['save_connector', {}, false],
+    ['call_tool', {}, false],
     ['run_trigger', {}, false]
   ])('%s %j editable is %s', (tool, input, editable) => {
     expect(canEdit(step(tool, input))).toBe(editable)
@@ -257,6 +259,33 @@ describe('bodies', () => {
     const blocks = bodyBlocks(step('integrate_branches', { base: 'main', method: 'rebase', branches: ['a', 'b'] }))
     expect(blocks[0]).toEqual({ kind: 'label', text: 'Rebased in this order onto a new branch from main' })
     expect(blocks[1]).toEqual({ kind: 'list', items: ['a', 'b'] })
+  })
+})
+
+describe('a call to an integration', () => {
+  const input = { server: 'linear', tool: 'save_comment', arguments: { body: 'Fixed.\n\nRead C:\\new.' } }
+  const last = (raw: string, ok = true) => bodyBlocks(step('call_tool', input, { status: 'approved', result: { ok, text: raw } })).at(-1)
+
+  it('shows where it goes and what it sends, with the line breaks of a text drawn', () => {
+    expect(whereLine(step('call_tool', input))).toBe('linear · save_comment')
+    expect(bodyBlocks(step('call_tool', input))).toEqual([
+      { kind: 'label', text: 'What it sends' },
+      { kind: 'mono', text: '{\n  "body": "Fixed.\n\nRead C:\\\\new."\n}' }
+    ])
+    expect(bodyBlocks(step('call_tool', { server: 'linear', tool: 'sync', arguments: {} }))).toEqual([
+      { kind: 'text', muted: true, text: 'It sends nothing along.' }
+    ])
+  })
+
+  it('folds the answer, whether Dispatch or a pipeline made the call', () => {
+    const answer = { kind: 'fold', summary: 'What it answered', text: 'Added c-1' }
+    expect(last('{"server":"linear","answer":"Added c-1","note":"data"}')).toEqual(answer)
+    expect(last('"Added c-1"')).toEqual(answer)
+    expect(last('linear needs you to sign in again', false)).toMatchObject({ kind: 'mono' })
+  })
+
+  it('names the rule without a machine', () => {
+    expect(trail(step('call_tool', input, { rule: { action: 'call_tool' } }), 'pending')).toBe('Proposed by Dispatch · Your rule: call MCP tools')
   })
 })
 

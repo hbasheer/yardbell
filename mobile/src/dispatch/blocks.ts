@@ -10,7 +10,10 @@ export const TOOL_LABELS: Record<string, string> = {
   list_machines: 'Checked machines',
   list_sessions: 'Checked sessions',
   list_folders: 'Looked for the repository',
-  read_session: 'Read a session'
+  read_session: 'Read a session',
+  list_integrations: 'Checked integrations',
+  list_integration_tools: "Looked at an integration's tools",
+  read_integration: 'Read from an integration'
 }
 
 export const toolLabel = (name: string): string => TOOL_LABELS[name] ?? name

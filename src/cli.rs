@@ -159,7 +159,6 @@ pub async fn serve(
     let after_state = state.clone();
     let after_tunnels = tunnels.clone();
     let after_phone = phone.clone();
-    let after_path = path.clone();
     let awake = Arc::new(crate::awake::Awake::system());
     awake.set_mode(cfg.keep_awake);
     let after_awake = awake.clone();
@@ -212,7 +211,7 @@ pub async fn serve(
                 after_sessions.clone(),
                 after_state.clone(),
             );
-            let (cfg, path) = (cfg.clone(), after_path.clone());
+            let cfg = cfg.clone();
             tokio::spawn(async move {
                 let mut screens = Vec::new();
                 for child in &due.children {
@@ -226,25 +225,15 @@ pub async fn serve(
                 if !follow {
                     return;
                 }
-                let extra = match (crate::secrets::Secrets::for_config(&path), cfg.host()) {
-                    (Ok(s), Some(m)) => cfg.mcp_config_for(&m.name, &s),
-                    (Err(e), Some(_)) if !cfg.mcp_servers.is_empty() => Err(e.to_string()),
-                    _ => Ok(None),
-                };
-                let started = match extra {
-                    Ok(extra) => {
-                        dispatch
-                            .follow_up(
-                                &due.conversation,
-                                &due.group,
-                                cfg.port,
-                                &cfg.dispatch,
-                                extra.as_deref(),
-                            )
-                            .await
-                    }
-                    Err(e) => Err(e),
-                };
+                let started = dispatch
+                    .follow_up(
+                        &due.conversation,
+                        &due.group,
+                        cfg.port,
+                        &cfg.dispatch,
+                        crate::mcp_integrations::names(&cfg).as_deref(),
+                    )
+                    .await;
                 if let Err(e) = started {
                     tracing::warn!(error = %e, "Dispatch did not follow up on a gathered group");
                 }

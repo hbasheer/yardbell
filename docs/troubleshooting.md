@@ -62,6 +62,8 @@ Start with `yardbell doctor`. Common cases:
 | What you see | What it means | What to do |
 |---|---|---|
 | **Sign in again** on a connection | The sign-in expired or was revoked | Press it. Then retry any run that waited |
+| Dispatch says an integration needs you to sign in | Yardbell has no sign-in for it, or it expired. A sign-in made inside Claude Code or Codex does not count | Sign in to it under **Settings, Integrations** |
+| Dispatch says an integration is limited to other machines | Its **Machines** leave out the one Yardbell runs on | Edit it and tick that machine, or none for every machine |
 | A sign-in page refuses Yardbell, or an error about the client | That tool does not accept new apps this way | Use its **Token** example, or an app of your own |
 | Yardbell asks for a client ID | The server has no way for Yardbell to register itself, as with Asana | Make an app in its developer console with the redirect address shown, and enter its ID and secret |
 | Jira says an admin must allow the app | An Atlassian admin can block new apps for a site | Ask them, or use the **Token** example |

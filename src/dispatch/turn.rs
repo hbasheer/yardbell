@@ -244,7 +244,7 @@ impl Dispatch {
         text: &str,
         port: u16,
         settings: &DispatchSettings,
-        extra: Option<&str>,
+        integrations: Option<&str>,
     ) -> Result<(String, mpsc::Receiver<Value>), String> {
         self.turn(
             conversation,
@@ -252,7 +252,7 @@ impl Dispatch {
             text.into(),
             port,
             settings,
-            extra,
+            integrations,
         )
         .await
     }
@@ -266,7 +266,7 @@ impl Dispatch {
         marks: &Value,
         port: u16,
         settings: &DispatchSettings,
-        extra: Option<&str>,
+        integrations: Option<&str>,
     ) -> Result<(String, mpsc::Receiver<Value>), String> {
         self.turn(
             conversation,
@@ -274,7 +274,7 @@ impl Dispatch {
             message,
             port,
             settings,
-            extra,
+            integrations,
         )
         .await
     }
@@ -288,7 +288,7 @@ impl Dispatch {
         text: &str,
         port: u16,
         settings: &DispatchSettings,
-        extra: Option<&str>,
+        integrations: Option<&str>,
     ) -> Result<(String, mpsc::Receiver<Value>), String> {
         self.turn(
             Some(id),
@@ -296,7 +296,7 @@ impl Dispatch {
             text.into(),
             port,
             settings,
-            extra,
+            integrations,
         )
         .await
     }
@@ -307,7 +307,7 @@ impl Dispatch {
         text: &str,
         port: u16,
         settings: &DispatchSettings,
-        extra: Option<&str>,
+        integrations: Option<&str>,
     ) -> Result<(String, mpsc::Receiver<Value>), String> {
         self.turn(
             None,
@@ -315,7 +315,7 @@ impl Dispatch {
             text.into(),
             port,
             settings,
-            extra,
+            integrations,
         )
         .await
     }
@@ -327,7 +327,7 @@ impl Dispatch {
         message: Message<'_>,
         port: u16,
         settings: &DispatchSettings,
-        extra: Option<&str>,
+        integrations: Option<&str>,
     ) -> Result<(String, mpsc::Receiver<Value>), String> {
         let Message { text, files } = message;
         let text = text.trim();
@@ -356,7 +356,7 @@ impl Dispatch {
             return Err(e);
         }
         let config = match runs_on {
-            RunsOn::Claude => match self.write_mcp_config(port, extra, &id) {
+            RunsOn::Claude => match self.write_mcp_config(port, &id) {
                 Ok(config) => Some(config),
                 Err(e) => {
                     self.shared.finish(&id);
@@ -366,7 +366,11 @@ impl Dispatch {
             RunsOn::Codex => None,
         };
         let (remembered, omitted) = self.memory.for_prompt();
-        let instructions = system_prompt(settings, &memory_section(&remembered, omitted));
+        let instructions = system_prompt(
+            settings,
+            integrations,
+            &memory_section(&remembered, omitted),
+        );
         let backend = backend::of(runs_on);
         let prompt = if backend.keeps_instructions() {
             self.told(&id, &instructions, resume.is_some(), prompt)
@@ -385,7 +389,6 @@ impl Dispatch {
                 conversation: &id,
                 token: &self.token,
                 mcp_config: config.as_deref(),
-                extra,
                 files: &files,
             },
         );

@@ -1,7 +1,7 @@
 use super::store::write_private;
 use super::Dispatch;
-use serde_json::{json, Value};
-use std::path::PathBuf;
+use serde_json::json;
+use std::path::{Path, PathBuf};
 
 pub const CONVERSATION_HEADER: &str = "x-yardbell-conversation";
 
@@ -10,30 +10,19 @@ impl Dispatch {
         self.shared.dir.join("mcp").join(format!("{id}.json"))
     }
 
-    // The user's own MCP servers, such as Linear, come along so Dispatch can read tickets. The
-    // conversation header tells Yardbell's MCP server which conversation a proposal belongs to.
-    pub(super) fn write_mcp_config(
-        &self,
-        port: u16,
-        extra: Option<&str>,
-        id: &str,
-    ) -> Result<PathBuf, String> {
-        let mut servers = extra
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .and_then(|v| v["mcpServers"].as_object().cloned())
-            .unwrap_or_default();
-        servers.insert(
-            "yardbell".into(),
-            json!({
-                "type": "http",
-                "url": format!("http://127.0.0.1:{port}/mcp"),
-                "headers": {
-                    "Authorization": format!("Bearer {}", self.token),
-                    CONVERSATION_HEADER: id,
-                },
-            }),
-        );
-        let config = json!({ "mcpServers": servers });
+    // The user's integrations are left out on purpose: given to the agent itself, their tools would
+    // run past the approval and rules. The conversation header tells Yardbell's MCP server which
+    // conversation a proposal belongs to.
+    pub(super) fn write_mcp_config(&self, port: u16, id: &str) -> Result<PathBuf, String> {
+        let config = json!({ "mcpServers": { "yardbell": {
+            "type": "http",
+            "url": format!("http://127.0.0.1:{port}/mcp"),
+            "timeout": crate::mcp_integrations::LONGEST.as_secs() * 1000,
+            "headers": {
+                "Authorization": format!("Bearer {}", self.token),
+                CONVERSATION_HEADER: id,
+            },
+        }}});
         let path = self.mcp_config_file(id);
         write_private(&path, config.to_string().as_bytes())
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -41,13 +30,9 @@ impl Dispatch {
     }
 }
 
-pub(super) fn extra_servers(extra: Option<&str>) -> Vec<String> {
-    extra
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .and_then(|v| {
-            v["mcpServers"]
-                .as_object()
-                .map(|m| m.keys().cloned().collect())
-        })
-        .unwrap_or_default()
+// Earlier versions wrote the user's keys into these files. The token in them is a new one at every
+// start, so none of them is of use any more.
+pub(super) fn remove_left_over(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir.join("mcp"));
+    let _ = std::fs::remove_file(dir.join("mcp.json"));
 }

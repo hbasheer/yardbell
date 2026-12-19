@@ -13,7 +13,10 @@ export const LABELS: Record<string, string> = {
   list_machines: 'Checked machines',
   list_sessions: 'Checked sessions',
   list_folders: 'Looked for the repository',
-  read_session: 'Read a session'
+  read_session: 'Read a session',
+  list_integrations: 'Checked integrations',
+  list_integration_tools: "Looked at an integration's tools",
+  read_integration: 'Read from an integration'
 }
 
 export async function api<T = any>(method: string, url: string, body?: unknown): Promise<T> {
@@ -48,7 +51,7 @@ export const folderOf = (p: string) =>
 export const termUrl = (machine: string, name: string) => `/term/${encodeURIComponent(machine)}/${encodeURIComponent(name)}`
 
 export function target(input: any) {
-  const where = [input?.machine, input?.folder || input?.path, input?.branch].filter(Boolean)
+  const where = [input?.machine, input?.folder || input?.path, input?.branch, input?.server, input?.tool].filter(Boolean)
   return where.length ? ` · ${where.join(' · ')}` : ''
 }
 

@@ -69,6 +69,7 @@ const ICONS: Record<string, ComponentType<IconProps>> = {
   push_branch: Upload,
   move_session: ArrowRightLeft,
   call_connector: Plug,
+  call_tool: Plug,
   save_connector: Plug,
   remember: Brain,
   change_settings: SlidersHorizontal,

@@ -278,7 +278,7 @@ static MASKS: std::sync::LazyLock<Vec<(regex::Regex, &'static str)>> = std::sync
 );
 
 // A URL or a command line with any credential written into it hidden; ${secret:...} stays.
-fn mask(text: &str) -> String {
+pub(crate) fn mask(text: &str) -> String {
     MASKS.iter().fold(text.to_string(), |out, (re, to)| {
         re.replace_all(&out, *to).into_owned()
     })
@@ -343,7 +343,7 @@ async fn settings(app: &AppState, area: &str) -> Result<Value, ApiError> {
         }
         "worktree_setup" | "session_mcp_servers" => json!({ "machines": machines }),
         "agents" | "phone" | "health_checks" | "machines" | "pipelines" | "pull_requests"
-        | "security" | "about" => {
+        | "connectors" | "security" | "about" => {
             json!({})
         }
         _ => {
@@ -451,7 +451,7 @@ fn machines_of(cfg: &Config) -> Value {
     )
 }
 
-fn first_line(text: &str) -> String {
+pub(crate) fn first_line(text: &str) -> String {
     text.lines()
         .find(|l| !l.trim().is_empty())
         .unwrap_or("")
