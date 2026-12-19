@@ -2492,7 +2492,7 @@ button.back-link { justify-self: start; border: 0; background: none; font-family
 .pl-run-card h4 { margin: 0; color: var(--muted); font-size: 11.5px; font-weight: 600; }
 .pl-run-card ul { display: grid; gap: 4px; margin: 0; padding-left: 18px; }
 .pl-run-card p { margin: 0; }
-.pl-run-card small { color: var(--muted); font-size: 12px; }
+.pl-run-card small { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .pl-run-card code { padding: 1px 5px; border-radius: 4px; background: var(--hover); font: 12px var(--mono); }
 .pl-run-card a:not(.pr-badge) { color: var(--accent-text); }
 .pl-said { white-space: pre-line; overflow-wrap: anywhere; }

@@ -1,7 +1,7 @@
 import { AlertCircle } from 'lucide-react'
 import { PullBadge, RiskChip } from '@/dashboard/PullMarks'
 import { Inline } from '@/lib/markdown'
-import type { Card, CardItem } from './model'
+import { cardItems, type Card, type CardItem } from './model'
 
 function Part({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
   return (
@@ -18,7 +18,7 @@ function Lines({ items, named, listed }: { items: CardItem[]; named: boolean; li
       <span className="[overflow-wrap:anywhere] whitespace-pre-line">
         <Inline text={item.text} />
       </span>
-      {named && item.step && <span className="text-xs text-muted-foreground"> · {item.step}</span>}
+      {named && item.step && <span className="text-xs whitespace-nowrap text-muted-foreground"> · {item.step}</span>}
     </>
   )
   if (items.length === 1 && !listed) return <p>{line(items[0])}</p>
@@ -48,7 +48,7 @@ const SAID = [
 ] as const
 
 export function RunCard({ card }: { card: Card }) {
-  const steps = new Set([...card.check, ...card.changes, ...card.tested, ...card.left].map((i) => i.step))
+  const steps = new Set(cardItems(card).map((i) => i.step))
   const named = steps.size > 1
   const p = card.pull
   const risks = p?.state === 'open' && p.risk?.level !== 'low' ? p.risk?.reasons || [] : []

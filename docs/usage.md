@@ -551,7 +551,9 @@ A pipeline opens full screen (the button beside **Delete** puts it back in the p
   the current one outlined (amber when it waits for you), and the rest faded, with lines coloured
   by outcome. Beside it are links to the ticket, the pull or merge request, the draft and the
   conversation; the waiting box with **Send answer**, **Retry step**, **Continue on pass**,
-  **Continue on fail** and **Drop**; and each step's report.
+  **Continue on fail** and **Drop**, or, when the run waits for your approval, [the
+  card](automation.md#the-card) with **Approve**, **Reject** and **Drop**; the final report; and the
+  steps. A step that passed is one line: how long it took and the first line of its report.
 - **History**: every saved version. Click one to see it on the canvas, then **Restore** it or go
   **Back to the current version**. Restoring makes that version the current one without adding a
   version, so a newer one can be restored again; the next edit saves as the newest. The bin on a
@@ -567,16 +569,20 @@ On the **Runs** tab:
   rather than starting the agent again.
 - **Stop this run**, or **Drop** while it waits for you, ends a run and stops its sessions. It stays in
   the list.
-- **Click a step** on the canvas, or its name in the list, to see what it did: its outcome, when it
-  started and ended, how long it took, how many times it ran, the machine, folder and session, its
-  report and details, your answer if it asked, and each round it ran. Click it again, the empty
-  canvas or **This run** to go back. The run's own view lists its whole history, failed review
-  rounds included, and its final report.
+- **Click a step** on the canvas, or its name in the list, to see what it did: its report first, with
+  what changes, what to check, what was tested and what is not done, then your answer if it asked, its
+  outcome, when it started and ended and how long it took. **Where it ran** opens its folder, session
+  and commit, and **Each time it ran** its rounds. Click it again, the empty canvas or **This run** to
+  go back. **History** in the run's own view opens every step it entered, failed review rounds
+  included.
 - Under the canvas, a picked step shows its live terminal while its session is open. Once the
-  session is gone, it shows the agent's saved transcript, read only, as a conversation with each
-  tool call and its result. Yardbell reads Claude Code transcripts from the step's folder on its
-  machine, so the machine has to be reachable; when there is none, it says why. This works for runs
-  that finished before the transcript view existed.
+  session is gone, it has the agent's saved transcript, read only, with what the step did in one
+  line, such as "Edited 3 files, ran 14 commands". The transcript of a step that passed stays closed
+  until you press **Show transcript**. One that failed opens at its end, where the trouble is.
+  Commands that worked are folded into one line, and a failed one is open with the end of its output.
+  Yardbell reads Claude Code transcripts from the step's folder on its machine, so the machine has to
+  be reachable; when there is none, it says why. This works for runs that finished before the
+  transcript view existed.
 - **Delete this run** shows once a run is done or dropped; drop a run still going first.
   **Delete finished runs** at the top of the list deletes every done or dropped run of the pipeline
   and keeps the others. Deleting removes only the run's record. Branches, pushed commits, pull and

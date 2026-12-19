@@ -63,6 +63,8 @@ export type Card = {
   pull?: PullInfo
 }
 
+export const cardItems = (card: Card) => [...card.check, ...card.changes, ...card.tested, ...card.left]
+
 export type StepState = {
   outcome?: Outcome
   started?: string

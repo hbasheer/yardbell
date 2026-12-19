@@ -11,6 +11,7 @@ import { StepLog } from './StepLog'
 import {
   ANSWERABLE,
   asksForYou,
+  cardItems,
   clock,
   ENDED,
   KINDS,
@@ -402,12 +403,17 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
         </div>
       )}
       {run.state === 'queued' && run.held && <HeldBox run={run} />}
-      {run.report && (
-        <section id="pl-run-report" className="grid gap-2">
-          <h4 className="text-xs font-semibold">Report</h4>
-          <Markdown text={run.report} className="text-[13px] leading-relaxed" />
-        </section>
-      )}
+      {run.report &&
+        (run.card && cardItems(run.card).length > 0 ? (
+          <Folded id="pl-run-report" title="Report">
+            <Markdown text={run.report} className="text-[13px] leading-relaxed" />
+          </Folded>
+        ) : (
+          <section id="pl-run-report" className="grid gap-2">
+            <h4 className="text-xs font-semibold">Report</h4>
+            <Markdown text={run.report} className="text-[13px] leading-relaxed" />
+          </section>
+        ))}
       <TokenUse run={run} />
       {run.teardown_problem && (
         <p role="alert" className="text-xs text-destructive">
@@ -645,7 +651,7 @@ export function RunsTab({
     })
   }
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-[16rem_minmax(0,1fr)_22rem] max-lg:grid-cols-[minmax(0,1fr)]">
+    <div className="grid min-h-0 flex-1 grid-cols-[16rem_minmax(0,1fr)_22rem] max-lg:grid-cols-[minmax(0,1fr)_20rem] max-md:grid-cols-[minmax(0,1fr)] max-md:grid-rows-[minmax(0,2fr)_minmax(0,3fr)]">
       <nav aria-label="Runs" className="scrollbar-sleek flex min-h-0 flex-col overflow-y-auto border-r border-border bg-card/40 max-lg:hidden">
         <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border/60 px-3">
           <span className="text-xs font-semibold">Runs</span>
@@ -686,7 +692,7 @@ export function RunsTab({
         <PipelineCanvas def={shape} run={chosen} selected={step?.id || null} on={{ select: (id) => setQuery({ step: id && id !== query.get('step') ? id : null }) }} viewKey={`${d.id}:${chosen.version}:${chosen.id}`} />
         <Terminal run={chosen} step={step} a={a} open={open} onToggle={toggle} />
       </div>
-      <aside className="scrollbar-sleek min-h-0 overflow-y-auto border-l border-border max-lg:hidden">
+      <aside className="scrollbar-sleek min-h-0 overflow-y-auto border-l border-border max-md:border-t max-md:border-l-0">
         {step ? <StepPanel run={chosen} d={shape} step={step} onBack={() => setQuery({ step: null })} /> : <Detail run={chosen} d={shape} a={a} onPick={(id) => setQuery({ step: id })} />}
       </aside>
     </div>

@@ -22,6 +22,7 @@ import {
   pipelineFeedRows,
   pipelineFeedSubtitle,
   pullWords,
+  reportFolds,
   reportParts,
   runChips,
   runHref,
@@ -371,6 +372,13 @@ describe('the card', () => {
   it('names the steps only when more than one spoke', () => {
     expect(cardParts(card({ check: [said('the total')] }))[0].lines).toEqual([{ text: 'the total', step: '' }])
     expect(cardParts(card({ check: [said('the total'), said('the label', 'QA')] }))[0].lines.map((l) => l.step)).toEqual(['Build', 'QA'])
+  })
+
+  it('folds the final report only under a card that says something', () => {
+    const run = (c?: Card) => ({ report: 'All good.', card: c }) as unknown as Run
+    expect(reportFolds(run())).toBe(false)
+    expect(reportFolds(run(card({})))).toBe(false)
+    expect(reportFolds(run(card({ left: [said('the app')] })))).toBe(true)
   })
 
   it('reads what one step said the same way', () => {

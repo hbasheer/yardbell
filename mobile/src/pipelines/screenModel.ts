@@ -157,9 +157,12 @@ export function needBox(run: Run, d: Definition): NeedBox {
 
 export type CardPart = { id: 'check' | 'changes' | 'tested' | 'left'; title: string; lines: { text: string; step: string }[]; note: string; warn: boolean }
 
+const cardItems = (card: Card) => [...card.check, ...card.changes, ...card.tested, ...card.left]
+
+export const reportFolds = (run: Run) => Boolean(run.card && cardItems(run.card).length)
+
 export function cardParts(card: Card): CardPart[] {
-  const all = [...card.check, ...card.changes, ...card.tested, ...card.left]
-  const named = new Set(all.map((i) => i.step)).size > 1
+  const named = new Set(cardItems(card).map((i) => i.step)).size > 1
   const part = (id: CardPart['id'], title: string): CardPart => ({
     id,
     title,

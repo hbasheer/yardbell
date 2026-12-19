@@ -532,7 +532,7 @@ itself: everything but the current step's and the newest writer's. So a reviewer
 starts, and a Review run again starts a new one that reads the code afresh.
 
 **A review reached again with nothing new.** A read-only step notes the commit and uncommitted changes it
-read, and the run's page shows the commit. If the step is reached again and the code is exactly what its
+read, and the step shows the commit under **Where it ran**. If the step is reached again and the code is exactly what its
 last result was about, as when Fix made no new commit and changed no files, Yardbell does not start a
 reviewer and does not reuse the old verdict. A second read of the same code could only repeat itself, or
 pass by chance. The run waits and says so. **Run it again** reads the same code anyway, and **Continue on
@@ -548,10 +548,17 @@ never stop or type into a session someone else started under a name it remembers
 YARDBELL RESULT
 step: review-1-ab12cd
 status: pass
-summary: Reviewed the three commits. No blocking problems.
+summary: The order total counts refunds now.
 - 323 examples, 0 failures
+changes: People see the amount that they really paid.
+check: Open https://app.example.com/orders/12 and compare the total with the old page
+tested: bin/rspec, all pass. Nothing covers Safari.
+left: The phone app still shows the old total
 END RESULT
 ```
+
+The last four lines make [the card](#the-card) you decide from. An agent leaves out what does not fit its
+step, and writes `check: nothing` when there is nothing to look at. A result without them works as before.
 
 The `step:` line names the step, its run count and the run, so a result is matched to the exact try
 it answers, even in a shared session. Yardbell looks for it in what the agent itself reported, then in
@@ -600,6 +607,25 @@ wait, to finish what is still open and give its result. It does not get its task
 run waits and says **ended without a result**, and **Show terminal** shows what the agent did. Your
 **Retry step** starts a reviewer afresh.
 
+### The card
+
+A run that waits for your approval shows what you need for the decision on one card, in this order:
+
+- **Your part**: what the agents say you should look at before you approve. When they say there is nothing,
+  it reads **Nothing to check.** When none of them said anything about it, it reads **The report does not
+  say what to check.**, so the two never look alike.
+- **What changes**, **Tested** and **Not done**.
+- **The pull or merge request** with its state, its CI and its risk, and the reasons for a medium or high
+  risk.
+
+**Approve** takes the pass line of the step, **Reject** its fail line, and **Drop** ends the run. The card
+gathers what the last try of each step said, so a point that a later round solved is gone. When more than
+one step spoke, each line names its step.
+
+A finished run keeps its card, with the final report folded under it. Once its pull request is merged or
+closed, the card leaves out what to check. A finished run with nothing to say and no open pull request has
+no card, only its reports.
+
 ### Steps
 
 | Step | What it does |
@@ -612,7 +638,7 @@ run waits and says **ended without a result**, and **Show terminal** shows what 
 | Use a connected tool | Does one action in a [connection](#connectors): reads from or changes an outside tool. Its reply goes on the pass line and an error on the fail line. |
 | Run a command | Runs a saved shell command in the run's worktree, with no agent. Exit 0 goes on the pass line and anything else on the fail line. See [Run a command](#run-a-command). |
 | Report to me | Dispatch writes what the run did and found, and your phone gets the first line. |
-| Wait for me | Stops with your message until you continue it. |
+| Wait for me | Stops with your message and [the card](#the-card) until you approve or reject. |
 
 An agent step's instructions can use `{ticket}`, `{title}`, `{url}`, `{description}`, `{branch}`,
 `{pr}`, `{report}` (the report of the step that led here) and `{report:Step name}`. Reports from

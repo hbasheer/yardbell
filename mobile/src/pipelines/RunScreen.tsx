@@ -36,6 +36,7 @@ import {
   pipelineHref,
   pipelinesHref,
   reachedSteps,
+  reportFolds,
   reportParts,
   runChips,
   startedLine,
@@ -184,7 +185,11 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
           </View>
         ) : null}
         {r.state === 'queued' && r.held ? <Held run={r} /> : null}
-        {r.report ? (
+        {r.report && reportFolds(r) ? (
+          <Folded title="Report">
+            <Markdown text={r.report} />
+          </Folded>
+        ) : r.report ? (
           <Section title="Report">
             <Markdown text={r.report} />
           </Section>

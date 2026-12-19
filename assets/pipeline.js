@@ -436,8 +436,10 @@ function pullLine(p) {
   </p>${why ? html`<p class="help">${why}</p>` : nothing}`;
 }
 
+const cardItems = (c) => [c.check, c.changes, c.tested, c.left].flat();
+
 function runCard(c) {
-  const named = new Set([c.check, c.changes, c.tested, c.left].flat().map((i) => i.step)).size > 1;
+  const named = new Set(cardItems(c).map((i) => i.step)).size > 1;
   const line = (i) => html`<span class="pl-said">${inline(i.text)}</span>${named && i.step ? html` <small>· ${i.step}</small>` : nothing}`;
   const list = (items) => html`<ul>${items.map((i) => html`<li>${line(i)}</li>`)}</ul>`;
   const part = (id, title, body) => html`<section data-part=${id}><h4>${title}</h4>${body}</section>`;
@@ -548,6 +550,12 @@ function runHistory(run, d, only) {
   </li>`)}</ol>`;
 }
 
+function finalReport(run) {
+  const text = html`<div class="msg md">${markdown(run.report)}</div>`;
+  if (run.card && cardItems(run.card).length) return folded("pl-run-report", "Report", 0, text);
+  return html`<div class="pl-final" id="pl-run-report"><p class="pl-field-head">Report</p>${text}</div>`;
+}
+
 function detail(run, d) {
   const s = run.subject || {};
   const pr = s.pr;
@@ -567,7 +575,7 @@ function detail(run, d) {
     ${run.state === "waiting" ? needBox(run, d) : nothing}
     ${run.state !== "waiting" && run.card ? runCard(run.card) : nothing}
     ${run.state === "queued" && run.held ? heldBox(run) : nothing}
-    ${run.report ? html`<div class="pl-final" id="pl-run-report"><p class="pl-field-head">Report</p><div class="msg md">${markdown(run.report)}</div></div>` : nothing}
+    ${run.report ? finalReport(run) : nothing}
     ${tokenUse(run)}
     ${run.teardown_problem ? html`<p class="pl-teardown-problem" role="alert">${run.teardown_problem}</p>` : nothing}
     <div class="pl-need-actions">

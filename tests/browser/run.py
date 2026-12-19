@@ -7284,7 +7284,8 @@ class Suite:
     def test_builder_keyboard_only(self):
         b = self.b
         self.open_builder()
-        version = self.api("GET", "/api/pipelines/review")["version"]
+        original = self.api("GET", "/api/pipelines/review")
+        version = original["version"]
         b.click('.pl-node[data-step="understand"]')
         b.js("document.querySelector('.pl-lib-item[data-kind=\"agent\"]').click()")
         b.wait("document.querySelector('.pl-node.kind-agent.selected[data-step=\"agent-step\"]')", "the new agent step after Understand")
@@ -7302,6 +7303,7 @@ class Suite:
         b.key("s", "Control")
         b.wait(f"(async () => (await (await fetch('/api/pipelines/review')).json()).version === {version + 1})()", "Ctrl+S saving")
         self.check_errors("the keyboard path")
+        self.api("PUT", "/api/pipelines/review", original)
 
     def test_new_empty_pipeline_and_build_it(self):
         b = self.b
@@ -9651,6 +9653,48 @@ class Suite:
             b.click("#pl-history summary")
             b.wait("document.querySelector('#pl-history').innerText.includes('failed')", f"the history opening on {page}")
         self.check_errors("a finished run")
+
+    def test_pipeline_final_report_folds_under_a_card_that_says_it(self):
+        b = self.b
+        pull = {"forge": "github", "number": 7, "url": "https://github.com/acme/app/pull/7", "title": "Batches", "state": "open",
+                "draft": False, "review": "none", "ci": "passing", "risk": {"level": "low", "reasons": []}}
+        card = {"open": False, "says_check": False, "check": [], "changes": [], "tested": [], "left": [], "pull": pull}
+        report = "the batch fix is ready to merge"
+        for page in self.RUN_PAGES:
+            b.goto(self.url(f"{page}?p=review&run=run-f"))
+            b.wait("document.querySelector('#pl-run-report')", f"the final report on {page}")
+            self.with_run("run-f", {"card": card})
+            b.wait("document.querySelector('#pl-card [data-part=pull]')", f"the card with the pull request on {page}")
+            if report not in self.said("#pl-run-report"):
+                raise Failure(f"{page} folds the report although the card says nothing about the work")
+            self.with_run("run-f", {"card": {**card, "changes": [{"step": "Test", "text": "The export runs in batches."}]}})
+            b.wait("document.querySelector('#pl-card [data-part=changes]')", f"what changes on {page}")
+            if report in self.said("#pl-detail") or "Report" not in self.said("#pl-detail"):
+                raise Failure(f"{page} says the work twice: {self.said('#pl-detail')}")
+            b.click("#pl-run-report summary")
+            b.wait(f"document.querySelector('#pl-run-report').innerText.includes('{report}')", f"the report opening on {page}")
+        self.check_errors("the final report under a card")
+
+    def test_pipeline_run_in_a_narrow_window_keeps_its_panel(self):
+        b = self.b
+        try:
+            for width, folded in ((900, False), (600, True)):
+                b.viewport(width, 760)
+                b.goto(self.url("/ui/pipelines"))
+                b.js(f"{'localStorage.setItem' if folded else 'localStorage.removeItem'}('yardbell.side', 'rail')")
+                b.goto(self.url("/ui/pipeline?p=review&run=run-c"))
+                b.wait("document.querySelector('#pl-card')", "the card")
+                seen = b.js("""(() => {
+                  const card = document.querySelector('#pl-card');
+                  const at = card.getBoundingClientRect();
+                  return { width: Math.round(at.width), shown: card.contains(document.elementFromPoint(at.left + 20, at.top + 8)), inside: at.left >= 0 && at.right <= innerWidth };
+                })()""")
+                if not seen["shown"] or not seen["inside"] or seen["width"] < 240:
+                    raise Failure(f"the card is out of sight in a window {width} wide: {seen}")
+        finally:
+            b.js("localStorage.removeItem('yardbell.side')")
+            b.viewport(1280, 800)
+        self.check_errors("a run in a narrow window")
 
     def test_pipeline_passed_step_is_short_and_a_failed_one_opens(self):
         b = self.b

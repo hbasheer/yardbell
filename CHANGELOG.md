@@ -12,6 +12,23 @@ and the project uses [Semantic Versioning](https://semver.org).
   result instead of getting its task again. In a group, a child that waits for its tests keeps the
   group waiting, and a newer result replaces the older one on the **Results** card. Nothing is
   installed on your machines, and other agents are read from their screen as before.
+- **A session that has only just started is not taken for a closed one.** Dispatch could look before
+  the session showed up, call it ended, and never report it again, or close its group too early. It
+  now gets two minutes to show up.
+- **One card for your decision on a pipeline run.** A run that waits for your approval shows what you
+  should check first, then what changes, what was tested, what is not done, and the pull request with
+  its CI and risk, with **Approve**, **Reject** and **Drop** under it. Agents are asked for these
+  points with every result. The card is on the web, the classic pages and the phone, and a finished
+  run keeps it.
+- **Run pages and logs say less, and the right part.** A step that passed is one line, and its log
+  stays closed with a line like "Edited 3 files, ran 14 commands". A step that failed opens its log at
+  the end, with the failed command open. Commands that worked, Yardbell's own prompts, the history and
+  where a step ran are folded. The final report is at the top, and folded when the card already says it.
+- **A run's page keeps its panel in a small window.** Below about 1,000 pixels the web app hid it, and
+  with it the buttons for your answer.
+- **A run held for a ticket from outside your team can be started from the phone.** It offered
+  **Retry step** there, which could not work.
+- **Addresses in reports and Dispatch answers are links** on the web and classic pages too.
 - **Risk levels on pull requests.** An open pull or merge request shows low, medium or high risk
   from the files it changes, with the reason on hover. A low-risk one merges with one tap, without
   an approval on GitHub or GitLab. **Merge low-risk pull requests by themselves**, off by default,

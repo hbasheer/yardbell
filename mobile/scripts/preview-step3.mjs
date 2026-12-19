@@ -327,7 +327,40 @@ function runs(defs) {
     sessions_left: [],
     ...fields
   })
+  const said = (step, text) => ({ step, text })
   return [
+    base('run-approval', { ...implement, steps: [...implement.steps, step('look', 'Look before it merges', 'wait', { pass: 'end', fail: 'implement' })] }, {
+      state: 'waiting',
+      step: 'look',
+      step_since: minutes(4),
+      started: minutes(130),
+      subject: subject('YB-221', 'Count refunds in the order total'),
+      waiting: { kind: 'wait_step', step: 'look', reason: 'Look before it merges waits for you to continue', screen: '' },
+      steps: {
+        plan: { outcome: 'pass', started: minutes(129), ended: minutes(126), runs: 1, report: 'Plan done.' },
+        implement: { outcome: 'pass', started: minutes(125), ended: minutes(60), runs: 2, report: 'The order total counts refunds now.', machine: 'hp', path: '/home/dev/Projects/yardbell-worktrees/yb-221', session: 'implement-yb-221', sections: { changes: 'People see the amount that they really paid.', check: ['Open https://app.example.com/orders/12 and compare the total with the old page', 'The `refunds` column on a phone'], tested: 'npm test, all pass. Nothing covers Safari.', left: ['The phone app still shows the old total'] } },
+        review: { outcome: 'pass', started: minutes(59), ended: minutes(22), runs: 1, report: 'No blocking problems.', machine: 'hp' },
+        push: { outcome: 'pass', started: minutes(21), ended: minutes(20), runs: 1 },
+        checks: { outcome: 'pass', started: minutes(19), ended: minutes(5), runs: 1 },
+        look: { started: minutes(4), runs: 1 }
+      },
+      card: {
+        open: true,
+        says_check: true,
+        check: [said('Implement', 'Open https://app.example.com/orders/12 and compare the total with the old page'), said('Implement', 'The `refunds` column on a phone')],
+        changes: [said('Implement', 'People see the amount that they really paid.')],
+        tested: [said('Implement', 'npm test, all pass. Nothing covers Safari.')],
+        left: [said('Implement', 'The phone app still shows the old total')],
+        pull: { forge: 'github', number: 431, url: 'https://github.com/acme/yardbell/pull/431', title: 'Count refunds in the order total', state: 'open', draft: false, review: 'none', ci: 'passing', failed: [], head: '', base: 'main', mergeable: 'mergeable', risk: { level: 'medium', reasons: ['Changes 640 lines of code'] } }
+      },
+      history: [
+        { at: minutes(80), step: 'implement', outcome: 'fail' },
+        { at: minutes(60), step: 'implement', outcome: 'pass' },
+        { at: minutes(5), step: 'checks', outcome: 'pass' }
+      ],
+      pull: { number: 431, url: 'https://github.com/acme/yardbell/pull/431' },
+      tokens_used: 188000
+    }),
     base('run-waiting', implement, {
       state: 'waiting',
       step: 'review',
@@ -515,6 +548,7 @@ function pipelineApi(fx, path, url, method, body, json, res) {
     const found = p.runs.find((r) => r.id === decodeURIComponent(run[1]))
     if (!found) return json(res, 404, { error: `${run[1]} is not a run` }), true
     const action = run[2]
+    if (!action && method === 'GET') return json(res, 200, found), true
     if (!action && method === 'DELETE') {
       p.runs = p.runs.filter((r) => r !== found)
       return json(res, 200, { deleted: found.id }), true
@@ -597,6 +631,7 @@ function transcript(run, stepId) {
       skipped: 3,
       cut: false,
       files: ['mobile/src/pipelines/model.ts', 'mobile/src/changes/api.ts'],
+      summary: 'Edited 2 files, ran 2 commands',
       items: [
         { kind: 'prompt', text: 'Implement the ticket in a new worktree and run the tests.', at: minutes(89) },
         { kind: 'agent', text: 'I will start with the API clients, then the pure models.', at: minutes(88) },
