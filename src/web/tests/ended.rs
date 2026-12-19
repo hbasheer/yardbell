@@ -282,6 +282,15 @@ async fn a_session_that_did_its_task_says_finished_in_the_state() {
     session_card(&t.r, &t.chat);
     assert_eq!(finished(&t.r).await, true);
 
+    with_merge_request(&t.r, "a");
+    assert_eq!(
+        finished(&t.r).await,
+        Value::Null,
+        "its merge request says more"
+    );
+    t.r.app.state.set_pulls(Default::default());
+    assert_eq!(finished(&t.r).await, true);
+
     t.shows(|s| s.stopped = Some("API Error: 529".into())).await;
     assert_eq!(finished(&t.r).await, Value::Null, "it stopped on an error");
 }

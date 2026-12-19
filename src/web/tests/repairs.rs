@@ -1,7 +1,10 @@
 use super::activity::{logged, one};
 use super::*;
 use crate::automatic::Automatic;
+use crate::dispatch::By;
 use crate::moment::tests::{idle_screen, said, working_screen, Printed, NOW};
+use crate::pipeline::definition::StepKind;
+use crate::pipeline::record::{PullRef, Run, RunState};
 use crate::snapshot::Activity;
 use crate::web::repairs::{round, Later};
 use chrono::{DateTime, Local};
@@ -523,22 +526,26 @@ async fn the_persons_rules_and_stops_win() {
 #[tokio::test]
 async fn only_a_session_yardbell_started_is_written_to() {
     let gone = |r: &Rig, id: &str| r.app.dispatch.delete(id).unwrap();
-    let by_a_run = |r: &Rig, id: &str| {
-        r.app.dispatch.record_as(
-            id,
-            "start_session",
-            json!({ "machine": "hp", "folder": "slot2" }),
-            None,
-            None,
-            &Ok(json!({ "machine": "hp", "name": "hp-eng-1301", "path": "/r/slots/slot2" })),
-            crate::dispatch::By::Pipeline,
-            None,
-        );
+    let again = |by: By, reads: bool| {
+        move |r: &Rig, id: &str| {
+            let of = json!({ "machine": "hp", "name": "hp-mine", "path": "/r/slots/slot2", "branch": "eng-1301-inbox" });
+            r.app.dispatch.record_as(
+                id,
+                "start_session",
+                json!({ "machine": "hp", "folder": "slot2" }),
+                reads.then(|| serde_json::from_value(of).unwrap()),
+                None,
+                &Ok(json!({ "machine": "hp", "name": "hp-eng-1301", "path": "/r/slots/slot2" })),
+                by,
+                None,
+            );
+        }
     };
     type Change = Box<dyn Fn(&Rig, &str)>;
-    let cases: [(&str, Change); 2] = [
+    let cases: [(&str, Change); 3] = [
         ("by hand", Box::new(gone)),
-        ("by a pipeline run", Box::new(by_a_run)),
+        ("by a pipeline run", Box::new(again(By::Pipeline, false))),
+        ("to review", Box::new(again(By::Dispatch, true))),
     ];
     for (what, change) in cases {
         let mut t = Repair::new().await;
@@ -550,6 +557,34 @@ async fn only_a_session_yardbell_started_is_written_to() {
         assert_eq!(t.card("ci:a")["kind"], "ci", "the card comes as before");
         assert_eq!(t.says("ci:a"), None);
     }
+}
+
+#[tokio::test]
+async fn a_run_that_waits_for_the_checks_gets_their_failure_alone() {
+    let mut t = Repair::new().await;
+    let mut def = crate::pipeline::templates::all().remove(0);
+    def.steps[0].kind = StepKind::Checks {
+        require_approval: false,
+    };
+    let mut run = Run {
+        id: "run-1".into(),
+        definition: Some(def),
+        state: RunState::Running,
+        pull: Some(PullRef {
+            url: URL.into(),
+            number: 12,
+        }),
+        ..Run::default()
+    };
+    t.r.app.pipelines.put(run.clone());
+    t.fails("a").await;
+    t.round().await;
+    assert!(t.typed().is_empty(), "the run has its own step for this");
+
+    run.state = RunState::Done;
+    t.r.app.pipelines.put(run);
+    t.after(61).await;
+    assert_eq!(t.typed().len(), 1, "no run looks after it now");
 }
 
 #[tokio::test]
@@ -607,34 +642,43 @@ async fn switched_off_there_is_only_the_card() {
 async fn a_failure_that_is_old_news_is_not_sent() {
     let mut t = Repair::new().await;
     t.fails("a").await;
-    let mut pushed: Value = serde_json::from_str(&ready_pull_json("b")).unwrap();
-    pushed["statusCheckRollup"] = json!([check("test", "")]);
-    t.fake().restub(PULL, Output::ok_with(&pushed.to_string()));
-    t.round().await;
-    assert!(
-        t.typed().is_empty(),
-        "the agent pushed since the regular check"
-    );
+    for (conclusion, what) in [
+        ("", "the agent pushed since the regular check"),
+        ("FAILURE", "what it pushed fails too, with another log"),
+    ] {
+        let mut pushed: Value = serde_json::from_str(&ready_pull_json("b")).unwrap();
+        pushed["statusCheckRollup"] = json!([check("test", conclusion)]);
+        t.fake().restub(PULL, Output::ok_with(&pushed.to_string()));
+        t.after(61).await;
+        assert!(t.typed().is_empty(), "{what}");
+    }
     t.fake()
         .restub(PULL, Output::failed(1, "could not connect"));
     t.after(61).await;
     assert!(t.typed().is_empty(), "its forge does not answer");
+    t.fails("b").await;
+    t.after(61).await;
+    assert_eq!(t.typed().len(), 1, "the new failure is known now");
 }
 
 #[tokio::test]
 async fn a_card_the_person_sent_is_theirs() {
-    let mut t = Repair::new().await;
-    t.sessions(|s| s.sessions[0].activity = Activity::Active);
-    t.fails("a").await;
-    t.round().await;
-    let (id, index, _) = t.r.app.dispatch.pull_card(&format!("ci:{URL}:a")).unwrap();
-    t.r.app.dispatch.pull_claim(&id, index).unwrap();
-    t.sessions(|s| s.sessions[0].activity = Activity::Idle);
-    for _ in 0..5 {
-        t.after(600).await;
+    for main in ["SUCCESS", "FAILURE"] {
+        let mut t = Repair::new().await;
+        t.fake().restub(BASE, base(&[("test", main)]));
+        t.sessions(|s| s.sessions[0].activity = Activity::Active);
+        t.fails("a").await;
+        t.round().await;
+        let (id, index, _) = t.r.app.dispatch.pull_card(&format!("ci:{URL}:a")).unwrap();
+        t.r.app.dispatch.pull_claim(&id, index).unwrap();
+        t.sessions(|s| s.sessions[0].activity = Activity::Idle);
+        for _ in 0..5 {
+            t.after(600).await;
+        }
+        assert!(t.typed().is_empty());
+        assert!(t.rang().is_empty());
+        assert_eq!(t.says("ci:a"), None, "nor does it say what comes next");
     }
-    assert!(t.typed().is_empty());
-    assert!(t.rang().is_empty());
 }
 
 #[tokio::test]
@@ -647,6 +691,23 @@ async fn two_automatic_messages_keep_a_minute_between_them() {
     assert!(t.typed().is_empty());
     t.after(40).await;
     assert_eq!(t.typed().len(), 1);
+}
+
+#[tokio::test]
+async fn going_on_after_a_usage_limit_keeps_that_minute_too() {
+    let r = rig();
+    r.fake.stub(TYPE, Output::ok_with(""));
+    set_rules(&r, "allow", json!([]));
+    let now = Local::now();
+    limited(&r, now.to_utc() - chrono::Duration::minutes(1));
+    let (session, automatic) = ("hp:hp-eng-1301", &r.app.automatic);
+    automatic.typing(session, now).unwrap();
+    let after = |seconds| now + chrono::Duration::seconds(seconds);
+    crate::web::limits::round(&r.app, after(30).to_utc()).await;
+    assert!(typed(&r).is_empty(), "another message has just gone there");
+    crate::web::limits::round(&r.app, after(61).to_utc()).await;
+    assert_eq!(typed(&r), ["continue"]);
+    assert!(!automatic.rested(session, after(90)), "the next one waits");
 }
 
 #[tokio::test]
