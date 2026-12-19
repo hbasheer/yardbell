@@ -1090,7 +1090,7 @@ a.progress-line-title:focus-visible::after { box-shadow: inset 0 0 0 2px var(--f
 .session-card-where code { font: 12px var(--mono); }
 .session-card-head .badge { flex: none; }
 .session-card .session-screen { margin: 0; max-height: 360px; overflow: auto; padding: 12px 14px; border-radius: 8px; background: var(--side); color: var(--ink-2); font: 12.5px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.session-card .session-screen.whole { max-height: none; }
+:is(.session-card, .group-child) .session-screen.whole { max-height: none; }
 .session-said { display: grid; gap: 4px; min-width: 0; }
 .session-said > .link-btn { justify-self: start; }
 .session-said > .clamped { max-height: 176px; overflow: hidden; -webkit-mask-image: linear-gradient(black 70%, transparent); mask-image: linear-gradient(black 70%, transparent); }
@@ -1415,6 +1415,7 @@ dialog.shot-view { width: fit-content; min-width: min(320px, calc(100vw - 32px))
 .pr-badge.pending::after { background: var(--warn); opacity: 0.6; }
 .pr-badge.risk-mark { cursor: default; }
 .pr-badge.risk-mark:hover { text-decoration: none; }
+.group-bar { margin: 12px 14px 0 52px; }
 .group-children { list-style: none; display: grid; min-width: 0; margin: 10px 14px 0 52px; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; }
 .group-child { display: grid; gap: 6px; min-width: 0; padding: 10px 12px; }
 .group-child + .group-child { border-top: 1px solid var(--line); }
@@ -1440,7 +1441,7 @@ dialog.shot-view { width: fit-content; min-width: min(320px, calc(100vw - 32px))
 .msg.user.by-yardbell { display: grid; gap: 2px; border: 1px dashed var(--line-strong); background: var(--side); }
 .msg-by { color: var(--muted); font-size: 12px; }
 @container (max-width: 560px) {
-  .group-children, .group-gather { margin-left: 14px; }
+  .group-bar, .group-children, .group-gather { margin-left: 14px; }
   .group-child-head { display: grid; }
   .group-child-head .badge { justify-self: start; }
   .group-child-actions .btn { flex: 1 1 auto; }

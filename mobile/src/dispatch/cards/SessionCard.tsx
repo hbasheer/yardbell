@@ -1,14 +1,14 @@
 import { useState } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { Pressable, Text, View } from 'react-native'
 import { Activity, ScanLine, Search, SquareTerminal } from 'lucide-react-native'
 import { isAlreadyDecided } from '../api'
 import { Markdown } from '../../markdown'
 import { asksNow, lastSaid } from '../progress'
 import type { Progress, SessionEvent } from '../types'
 import { ActionSheet } from '../../ui/ActionSheet'
-import { colors, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../../ui/theme'
+import { colors, themedStyleSheet, useColorScheme } from '../../ui/theme'
 import { answeredLine, canReview, folderOf, optionLabel, readable, SCAN_KINDS, screenView, sessionBadge } from './model'
-import { Buttons, CardButton, CardFrame, CardHead, Fold, NoteLine } from './parts'
+import { Buttons, CardButton, CardFrame, CardHead, Fold, NoteLine, ScreenBox } from './parts'
 import { EarlierUpdates, StageBar } from './ProgressStrip'
 
 const LONG_WORDS = 600
@@ -101,24 +101,17 @@ export function SessionCard({ event, line, earlier = [], onAnswer, onOpen, onIns
       ) : null}
       {event.screen && said ? (
         <Fold summary="Where its screen ended">
-          <View style={styles.screen}>
-            <Text style={styles.screenText} selectable>
-              {readable(event.screen)}
-            </Text>
-          </View>
+          <ScreenBox text={readable(event.screen)} />
         </Fold>
       ) : null}
       {screen ? (
-        <View style={styles.screen}>
+        <ScreenBox text={screen.text}>
           {screen.long ? (
             <Pressable onPress={() => setOpen(!open)} accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={8} style={styles.more}>
               <Text style={styles.moreText}>{open ? 'Show the end only' : `Show all ${screen.total} lines`}</Text>
             </Pressable>
           ) : null}
-          <Text style={styles.screenText} selectable>
-            {screen.text}
-          </Text>
-        </View>
+        </ScreenBox>
       ) : null}
       <EarlierUpdates updates={earlier} />
       {already ? <NoteLine text="Already answered" icon /> : null}
@@ -157,15 +150,6 @@ export function SessionCard({ event, line, earlier = [], onAnswer, onOpen, onIns
 }
 
 const styles = themedStyleSheet(() => ({
-  screen: {
-    borderRadius: radii.control,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-    backgroundColor: colors.bgPanel,
-    padding: spacing.md,
-    gap: spacing.xs
-  },
-  screenText: { fontFamily: typography.monoFamily, fontSize: 12, lineHeight: 18, color: colors.textPrimary },
   clamped: { maxHeight: 220, overflow: 'hidden' },
   more: { alignSelf: 'flex-start' },
   moreText: { fontSize: 13, fontWeight: '600', color: colors.accentBlue }

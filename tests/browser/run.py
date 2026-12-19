@@ -6335,6 +6335,9 @@ class Suite:
             raise Failure(f"the child that waits for its tests shows {waiting!r}")
         if b.js("document.querySelector('#dispatch-log .group-card .step-card-head .badge').textContent") != "Results below":
             raise Failure("the group card does not point at its results")
+        bar = self.group_bar("#dispatch-log .group-card")
+        if bar != ["Guard: Ended (done)", "Router: Ended (done)", "Cookie: Working (now working)", "Pro: Refused (failed)"]:
+            raise Failure(f"the group's bar shows {bar}")
         if b.js("document.querySelectorAll('#dispatch-log article.step-card:not(.group-card):not(.results-card)').length"):
             raise Failure("a child's step is drawn outside its group's card")
         if not b.js("document.querySelector('#dispatch-log .msg.user.by-yardbell')?.textContent.startsWith('Sent by Yardbell')"):
@@ -6659,6 +6662,49 @@ class Suite:
         b.wait(f"document.querySelector('{card} .badge').textContent === 'Working'", "the session at work again", timeout=40)
         if b.js(f"[...document.querySelectorAll('{card} button')].some((x) => x.textContent === 'Yes')"):
             raise Failure("a question that was answered in the terminal still offers its answers")
+
+    def group_bar(self, card):
+        return self.b.js(f"[...document.querySelectorAll('{card} .stages li')].map((l) => `${{l.textContent}} (${{l.className.trim()}})`)")
+
+    def check_group_bar(self, page):
+        b = self.b
+        b.goto(self.url(f"{page}?c={PROGRESS_CHAT}"))
+        b.wait(f"document.querySelector('{self.STRIP}')", "the conversation")
+        def child(label, **more):
+            return {"label": label, "step": f"grpbar{label.lower()}", "worked": True, **more}
+        children = [child("Guard", state="working"), child("Router", state="blocked"), child("Cookie", state="idle", waits=["cargo test"]),
+                    child("Cache", state="idle", result={"status": "partial", "summary": "Half of it."}),
+                    child("Proxy", state="ended", result={"status": "failed", "summary": "It cannot work."}),
+                    child("Docs", state="ended"), child("Old"), {"label": "Pro", "refused": REFUSED}]
+        group = {"role": "group", "id": "grpbar01", "title": "Fix the redirect", "minutes": 30, "status": "running",
+                 "at": "2026-01-01T10:00:00+00:00", "started": "2026-01-01T10:01:00+00:00", "children": children}
+        steps = [child_step(c["step"], "grpbar01", c["label"], {"machine": MACHINE, "folder": "demo-app"}, "approved",
+                            {"ok": True, "text": "{}", "session": {"machine": MACHINE, "name": f"hp-bar-{c['label'].lower()}"}})
+                 for c in children if c.get("step")]
+        steps[6].update(status="rejected", result=None)
+        card = ".group-card"
+        self.hand_progress([], [group, *steps])
+        b.wait(f"document.querySelector('{card} .step-card-head .badge')?.textContent === '3 of 6 done'", "the group with three children that are done", timeout=40)
+        words = b.js(f"[...document.querySelectorAll('{card} .group-child .badge')].map((x) => x.textContent).join()")
+        if words != "Working,Needs you,Working,Partly done,Failed,Ended,Rejected,Refused":
+            raise Failure(f"the children's badges are {words!r}")
+        bar = self.group_bar(card)
+        if bar != ["Guard: Working (now working)", "Router: Needs you (now blocked)", "Cookie: Working (now working)", "Cache: Partly done (now blocked)",
+                   "Proxy: Failed (failed)", "Docs: Ended (done)", "Pro: Refused (failed)"]:
+            raise Failure(f"the group's bar shows {bar}")
+        self.hand_progress([], [{**group, "status": "gathering"}, *steps])
+        b.wait(f"document.querySelector('{card} .step-card-head .badge')?.textContent === 'Running'", "the group while its results are read", timeout=40)
+        waiting = [{**s, "status": "pending", "result": None} for s in steps]
+        self.hand_progress([], [{**group, "status": "waiting"}, *waiting])
+        b.wait(f"document.querySelector('{card} .step-card-head .badge')?.textContent === '7 wait for you'", "the group before it was approved", timeout=40)
+        if self.group_bar(card):
+            raise Failure("a group that nobody approved yet has a bar")
+
+    def test_dispatch_progress_of_a_group(self):
+        self.check_group_bar("/ui/dispatch")
+
+    def test_classic_dispatch_progress_of_a_group(self):
+        self.check_group_bar("/dispatch")
 
     def test_dispatch_group_card_approves_all_its_children(self):
         b = self.b

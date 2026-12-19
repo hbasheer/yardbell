@@ -168,9 +168,21 @@ export function MonoBox({ text, maxHeight = 256 }: { text: string; maxHeight?: n
   )
 }
 
-export function Fold({ summary, children, mono = false }: { summary: string; children: ReactNode; mono?: boolean }) {
+export function ScreenBox({ text, children }: { text: string; children?: ReactNode }) {
   useColorScheme()
-  const [open, setOpen] = useState(false)
+  return (
+    <View style={styles.screen}>
+      {children}
+      <Text style={styles.boxText} selectable>
+        {text}
+      </Text>
+    </View>
+  )
+}
+
+export function Fold({ summary, children, mono = false, startsOpen = false }: { summary: string; children: ReactNode; mono?: boolean; startsOpen?: boolean }) {
+  useColorScheme()
+  const [open, setOpen] = useState(startsOpen)
   return (
     <View>
       <Pressable onPress={() => setOpen(!open)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={styles.foldHead}>
@@ -235,6 +247,14 @@ const styles = themedStyleSheet(() => ({
     backgroundColor: colors.bgPanel,
     paddingVertical: spacing.sm,
     paddingHorizontal: spacing.md
+  },
+  screen: {
+    borderRadius: radii.control,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.bgPanel,
+    padding: spacing.md,
+    gap: spacing.xs
   },
   boxText: { fontFamily: typography.monoFamily, fontSize: 12, lineHeight: 18, color: colors.textPrimary },
   foldHead: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 28 },

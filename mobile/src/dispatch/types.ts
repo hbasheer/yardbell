@@ -63,6 +63,7 @@ export type GroupChild = {
   state?: string
   worked?: boolean
   waits?: string[]
+  result?: { status: string; summary?: string }
 }
 
 export type GroupEvent = {

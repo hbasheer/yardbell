@@ -4,7 +4,8 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { colors, feedback, radii, spacing, themedStyleSheet, useColorScheme } from '../../ui/theme'
 import { apart, earlierLine, lineKey, lineLabel, lineTitle, stageLabel, strip } from '../progress'
 import type { Progress, SessionEvent, Stage } from '../types'
-import { Fold } from './parts'
+import type { Tone } from './model'
+import { Fold, toneColor } from './parts'
 
 type Standing = Progress['state']
 type Opener = (line: Progress) => (() => void) | undefined
@@ -56,6 +57,18 @@ function Stages({ stages, standing, labels }: { stages: Stage[]; standing: Stand
             </Text>
           ) : null}
         </View>
+      ))}
+    </View>
+  )
+}
+
+export function GroupBar({ parts }: { parts: { text: string; tone: Tone }[] }) {
+  useColorScheme()
+  if (!parts.length) return null
+  return (
+    <View style={styles.bar} accessible accessibilityLabel={`Sessions. ${parts.map((part) => part.text).join(', ')}`}>
+      {parts.map((part, at) => (
+        <View key={at} style={[styles.stage, styles.mark, { backgroundColor: part.tone === 'muted' ? colors.textSecondary : toneColor(part.tone) }]} />
       ))}
     </View>
   )

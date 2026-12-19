@@ -192,7 +192,7 @@ export type LiveLookup = (machine: string, name: string) => LiveActivity | null
 
 export type ChildKey = 'refused' | 'lost' | 'starting' | 'pending' | 'rejected' | 'withdrawn' | 'failed' | 'working' | 'blocked' | 'idle' | 'ended' | 'started'
 
-export type ChildState = { key: ChildKey; badge: Badge; step?: ActionEvent; session?: { machine: string; name: string } }
+export type ChildState = { key: ChildKey; badge: Badge; step?: ActionEvent; session?: { machine: string; name: string }; over?: boolean }
 
 export function childState(child: GroupChild, step: ActionEvent | undefined, deciding: boolean, live?: LiveLookup): ChildState {
   if (child.refused) return { key: 'refused', badge: { label: 'Refused', tone: 'error' } }
@@ -207,6 +207,8 @@ export function childState(child: GroupChild, step: ActionEvent | undefined, dec
   const session = step.result?.session
   const seen = session && live ? live(session.machine, session.name) : null
   const state = seen ? (seen === 'active' ? 'working' : seen) : child.state || 'started'
+  const stopped = state === 'ended' || (state === 'idle' && !child.waits)
+  const result = stopped && child.result ? RESULT[child.result.status] : undefined
   const working: Badge = { label: 'Working', tone: 'muted' }
   const quiet: Badge = child.worked ? { label: 'Done', tone: 'ok' } : { label: 'Idle', tone: 'muted' }
   const badges: Record<string, Badge> = {
@@ -215,7 +217,8 @@ export function childState(child: GroupChild, step: ActionEvent | undefined, dec
     idle: child.waits ? working : quiet,
     ended: { label: 'Ended', tone: 'muted' }
   }
-  return { key: state as ChildKey, badge: badges[state] ?? { label: 'Started', tone: 'muted' }, step, session }
+  const badge = result ?? badges[state] ?? { label: 'Started', tone: 'muted' }
+  return { key: state as ChildKey, badge, step, session, over: state === 'ended' || (stopped && child.worked) }
 }
 
 export function childNote(child: GroupChild, st: ChildState): { text: string; tone: Tone } | null {
@@ -228,14 +231,25 @@ export function childNote(child: GroupChild, st: ChildState): { text: string; to
   return null
 }
 
+const NOT_IN_BAR: ChildKey[] = ['lost', 'rejected', 'withdrawn']
+
+export function groupBar(children: readonly GroupChild[], states: readonly ChildState[]): { text: string; tone: Tone }[] {
+  if (!states.some((s) => s.session || s.key === 'starting' || s.key === 'failed')) return []
+  return children.flatMap(({ label }, at) => {
+    const { key, badge } = states[at]
+    if (NOT_IN_BAR.includes(key)) return []
+    return [{ text: `${label}: ${badge.label}`, tone: key === 'ended' && badge.tone === 'muted' ? ('ok' as const) : badge.tone }]
+  })
+}
+
 export function groupBadge(group: GroupEvent, states: ChildState[]): Badge {
   const waiting = states.filter((s) => s.key === 'pending').length
   if (waiting) return { label: waiting === states.length ? 'Waiting for you' : `${waiting} wait for you`, tone: 'warn' }
   if (group.status === 'gathered') return { label: 'Results below', tone: 'ok' }
   if (group.status === 'dropped') return { label: 'Nothing started', tone: 'muted' }
-  if (group.status === 'gathering') return { label: 'Gathering', tone: 'muted' }
+  if (group.status === 'gathering') return { label: 'Running', tone: 'muted' }
   const started = states.filter((s) => s.session)
-  const done = started.filter((s) => s.key === 'ended' || s.badge.tone === 'ok').length
+  const done = started.filter((s) => s.over).length
   if (!started.length) return { label: 'Starting', tone: 'muted' }
   return { label: `${done} of ${started.length} done`, tone: 'muted' }
 }

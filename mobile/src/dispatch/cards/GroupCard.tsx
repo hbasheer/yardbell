@@ -5,8 +5,9 @@ import { isAlreadyDecided } from '../api'
 import { ruleText, wantsAgain, whereLine } from '../../steps/model'
 import type { ActionEvent, Decision, GroupChild, GroupEvent } from '../types'
 import { colors, spacing, themedStyleSheet, useColorScheme } from '../../ui/theme'
-import { childNote, childState, groupBadge, groupGather, groupSummary, groupTrail, pendingSteps, type ChildState, type LiveLookup } from './model'
+import { childNote, childState, groupBadge, groupBar, groupGather, groupSummary, groupTrail, pendingSteps, type ChildState, type LiveLookup } from './model'
 import { Buttons, CardButton, CardFrame, CardHead, ClampedText, NoteLine, Pill } from './parts'
+import { GroupBar } from './ProgressStrip'
 
 export type GroupCardProps = {
   group: GroupEvent
@@ -66,6 +67,7 @@ export function GroupCard({ group, steps, live, onDecideAll, onDecideStep, onOpe
   return (
     <CardFrame accent={pending.length ? 'warn' : undefined}>
       <CardHead icon={Network} title={group.title} where={groupSummary(group)} badge={badge} whereLines={2} />
+      <GroupBar parts={groupBar(group.children, states)} />
       <View style={styles.children}>
         {group.children.map((child, at) => (
           <ChildRow

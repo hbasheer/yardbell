@@ -175,6 +175,18 @@ const groupRunningSteps = new Map<string, ActionEvent>([
   ['d2', step('d2', { group: 'g2', status: 'approved', result: started('yardbell-4', 'mac-pro') })],
   ['d3', step('d3', { group: 'g2', status: 'approved', result: { ok: false, text: 'mac-mini is not reachable. Check that its Yardbell is running.' } })]
 ])
+const groupNearlyDone: GroupEvent = {
+  ...groupRunning,
+  id: 'g3',
+  status: 'gathering',
+  children: [
+    { label: 'Webhook dedup', step: 'd1', state: 'idle', worked: true, result: { status: 'done' } },
+    { label: 'Proposal count', step: 'd2', state: 'ended', worked: true, result: { status: 'partial' } },
+    { label: 'Billing cleanup', step: 'd1', state: 'ended', worked: true, result: { status: 'failed' } },
+    { label: 'Release notes', step: 'd2', state: 'idle', worked: true, waits: ['cargo test'] },
+    { label: 'Docs', step: 'd3' }
+  ]
+}
 const liveAll = (_machine: string, name: string) => (name === 'yardbell-3' ? ('active' as const) : ('blocked' as const))
 
 const results: ResultsEvent = {
@@ -355,12 +367,15 @@ export function CardsGallery({ group: which }: { group: CardGroup }) {
   }
   if (which === 'group') {
     return (
-      <Group title="Group cards: two waiting and one refused (Approve all), running with a failed child, one child in flight, already decided">
+      <Group title="Group cards: two waiting and one refused (Approve all), running with a failed child, nearly done, one child in flight, already decided">
         <Slot>
           <GroupCard group={group} steps={groupSteps} onDecideAll={() => later(700)().then(() => [])} onDecideStep={later(700)} onOpenSession={open} />
         </Slot>
         <Slot>
           <GroupCard group={groupRunning} steps={groupRunningSteps} live={liveAll} onDecideAll={() => Promise.resolve([])} onDecideStep={later(1)} onOpenSession={open} />
+        </Slot>
+        <Slot>
+          <GroupCard group={groupNearlyDone} steps={groupRunningSteps} onDecideAll={() => Promise.resolve([])} onDecideStep={later(1)} onOpenSession={open} />
         </Slot>
         <Slot>
           <GroupCard group={{ ...group, id: 'g4' }} steps={groupSteps} onDecideAll={() => never()} onDecideStep={never} onOpenSession={open} />
