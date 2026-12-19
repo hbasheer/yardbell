@@ -10,6 +10,7 @@ import { dispatchHref } from '../dispatch/listModel'
 import { sessionHref } from '../home/presentation'
 import type { PairedServer } from '../servers/store'
 import { useServerState } from '../state/useServerState'
+import { StopBanner } from '../stop/StopBanner'
 import { ConfirmModal } from '../ui/ConfirmModal'
 import { ListGroup } from '../ui/ListGroup'
 import { NavBar } from '../ui/NavBar'
@@ -277,6 +278,7 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
           ) : undefined
         }
       />
+      <StopBanner server={server} stop={state?.stop} />
       <View style={styles.fill}>{body}</View>
       <PullDownMenu visible={menuOpen} anchorRef={menuRef} groups={[menu]} onClose={() => setMenuOpen(false)} />
       {r && d ? (

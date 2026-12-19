@@ -14,6 +14,7 @@ import type { Connection } from '@/state/liveSocket'
 import type { StateView } from '@/state/types'
 import { stateKey, useServerState } from '@/state/useServerState'
 import { feedSections, type MachineRow, type ServerSession, type ServerState } from '@/state/views'
+import { StopBanner } from '@/stop/StopBanner'
 import { Fab } from '@/ui/Fab'
 import { TAB_BAR_HEIGHT, TabBar, type TabBarItem } from '@/ui/TabBar'
 import { bottomBarPadding } from '@/ui/bottomInset'
@@ -169,6 +170,9 @@ export function HomeScreen() {
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       {servers.map((server) => (
         <ServerFeed key={server.id} server={server} onChange={report} onReconnect={registerReconnect} />
+      ))}
+      {entries.map(({ server, state }) => (
+        <StopBanner key={server.id} server={server} stop={state?.stop} />
       ))}
       <View style={[styles.pane, tab !== 'feed' && styles.hidden]}>
         <FeedTab

@@ -1,16 +1,21 @@
-import type { LucideIcon } from 'lucide-react-native'
+import { OctagonX, type LucideIcon } from 'lucide-react-native'
 import type { ReactNode, RefObject } from 'react'
 import { Pressable, Text, View, type HostInstance } from 'react-native'
+import { useStop } from '@/stop/StopProvider'
 import { colors, radii, spacing, themedStyleSheet, useColorScheme } from '@/ui/theme'
 
 export function HomeHeader({ title, children }: { title: string; children?: ReactNode }) {
   useColorScheme()
+  const stop = useStop()
   return (
     <View style={styles.header}>
       <Text style={styles.title} numberOfLines={1} accessibilityRole="header">
         {title}
       </Text>
-      <View style={styles.actions}>{children}</View>
+      <View style={styles.actions}>
+        <HeaderIconButton icon={OctagonX} label="Stop all agents" tint={colors.statusRed} onPress={() => stop.ask()} />
+        {children}
+      </View>
     </View>
   )
 }
@@ -20,12 +25,14 @@ export const HeaderIconButton = ({
   label,
   onPress,
   active = false,
+  tint,
   anchorRef
 }: {
   icon: LucideIcon
   label: string
   onPress: () => void
   active?: boolean
+  tint?: string
   anchorRef?: RefObject<HostInstance | null>
 }) => {
   useColorScheme()
@@ -37,7 +44,7 @@ export const HeaderIconButton = ({
       onPress={onPress}
       style={({ pressed }) => [styles.button, (pressed || active) && styles.buttonActive]}
     >
-      <Icon size={21} color={colors.textSecondary} strokeWidth={2} />
+      <Icon size={21} color={tint ?? colors.textSecondary} strokeWidth={2} />
     </Pressable>
   )
 }

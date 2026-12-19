@@ -83,6 +83,8 @@ export type FolderView = {
   worktree?: boolean
 }
 
+export type StopView = { since: string; why?: string }
+
 export type StateView = {
   agents?: AgentView[]
   default_agent?: string
@@ -93,5 +95,6 @@ export type StateView = {
   proposals?: number
   waiting?: number
   runs_waiting?: number
+  stop?: StopView | null
   server?: ServerView | null
 }

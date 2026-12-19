@@ -1,8 +1,9 @@
 import * as Clipboard from 'expo-clipboard'
-import { Copy, RefreshCw, Trash2 } from 'lucide-react-native'
+import { Copy, OctagonX, RefreshCw, Trash2 } from 'lucide-react-native'
 import { useState, type RefObject } from 'react'
 import type { HostInstance } from 'react-native'
 import { forgetServer, type PairedServer } from '@/servers/store'
+import { useStop } from '@/stop/StopProvider'
 import { ActionSheet, type ActionSheetAction } from '@/ui/ActionSheet'
 import { ConfirmModal } from '@/ui/ConfirmModal'
 import { PullDownMenu } from '@/ui/PullDownMenu'
@@ -18,6 +19,7 @@ type Props = {
 }
 
 export function ServerMenus({ server, title, visible, onClose, onReconnect, anchorRef, before = [] }: Props) {
+  const stop = useStop()
   const [forgetting, setForgetting] = useState<PairedServer | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -32,6 +34,7 @@ export function ServerMenus({ server, title, visible, onClose, onReconnect, anch
             Clipboard.setStringAsync(server.address).catch((e) => console.error('Could not copy the address', e))
           }
         },
+        { label: 'Stop all agents', icon: OctagonX, destructive: true, closeBeforePress: true, onPress: () => stop.ask(server) },
         { label: 'Forget server', icon: Trash2, destructive: true, closeBeforePress: true, onPress: () => setForgetting(server) }
       ]
     : []
