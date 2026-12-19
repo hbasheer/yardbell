@@ -600,7 +600,10 @@ pub fn outcome(screen: &str, marker: &str) -> Option<StepResult> {
                 .then(|| real(Part::Check)),
             tested: items(Part::Tested).join("\n"),
             left: real(Part::Left),
-            followups: real(Part::FollowUp),
+            followups: real(Part::FollowUp)
+                .iter()
+                .map(|text| crate::followups::worded(text))
+                .collect(),
         },
         pause: pause.map(Box::new),
     })
@@ -983,6 +986,11 @@ mod tests {
             vec!["the old port", "the rate limit"]
         );
         assert_eq!(listed.sections.tested, "by hand");
+        let bare = result("summary: Done.\nfollow-up: urgent The cookie never expires");
+        assert_eq!(
+            bare.sections.followups,
+            vec!["Urgent: The cookie never expires"]
+        );
         for none in ["nothing", "None.", "n/a"] {
             let r = result(&format!("summary: Done.\nfollow-up: {none}"));
             assert!(r.sections.followups.is_empty(), "{none}");

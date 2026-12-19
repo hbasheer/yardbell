@@ -153,6 +153,13 @@ fn marked(text: &str) -> (bool, String) {
     }
 }
 
+pub fn worded(text: &str) -> String {
+    match marked(text) {
+        (true, text) => format!("Urgent: {text}"),
+        (false, text) => text,
+    }
+}
+
 fn heading(line: &str) -> Option<(&'static str, &str)> {
     let line = bare(bullet(line).unwrap_or(line));
     let (name, rest) = line.split_once(':').unwrap_or((line, ""));

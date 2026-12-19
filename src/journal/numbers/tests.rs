@@ -153,12 +153,15 @@ fn only_a_wait_for_the_persons_words_is_a_wait_for_an_answer() {
         of_run("run.waiting", "r1", "offline", at(5, 9, 0)),
     ];
     assert_eq!(number(&log, "answers"), None);
-    for (i, why) in ["asking", "questions", "needs_you"].into_iter().enumerate() {
+    log.push(of_run("run.waiting", "r1", "waits_for", at(5, 9, 30)));
+    assert_eq!(number(&log, "answers"), None);
+    let asks = ["asking", "questions", "needs_you", "your_step"];
+    for (i, why) in asks.into_iter().enumerate() {
         log.push(of_run("run.waiting", "r1", why, at(5, 10, i as u32)));
     }
     let (value, label, _) = number(&log, "answers").unwrap();
     let label = (value.as_str(), label);
-    assert_eq!(label, ("3", "times a run waited for your answer"));
+    assert_eq!(label, ("4", "times a run waited for your answer"));
 }
 
 #[test]

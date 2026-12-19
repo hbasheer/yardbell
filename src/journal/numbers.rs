@@ -214,7 +214,10 @@ fn sent_back(entries: &[Entry]) -> Option<Number> {
 }
 
 fn answers(entries: &[Entry]) -> Option<Number> {
-    let asks = |e: &Entry| matches!(e.why.as_str(), "asking" | "questions" | "needs_you");
+    let asks = |e: &Entry| {
+        let why = e.why.as_str();
+        ["asking", "questions", "needs_you", "your_step"].contains(&why)
+    };
     let waited = count(entries, |e| e.what == "run.waiting" && asks(e));
     let words = (
         "time a run waited for your answer",
