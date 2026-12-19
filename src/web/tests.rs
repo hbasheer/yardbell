@@ -27,6 +27,7 @@ mod pipeline;
 mod progress;
 mod projects;
 mod proposals;
+mod repairs;
 mod stop;
 mod term;
 mod transcript;
@@ -204,6 +205,9 @@ fn rig() -> Rig {
         )),
         awake: Arc::new(crate::awake::Awake::new(Box::new(crate::awake::Pretend))),
         stop,
+        automatic: Arc::new(crate::automatic::Automatic::load(
+            dir.path().join("automatic.json"),
+        )),
         refresh: {
             let refreshes = refreshes.clone();
             Arc::new(move |machine: Option<String>| {
@@ -4935,6 +4939,27 @@ async fn risk_rules_and_auto_merge_are_shown_and_saved_from_settings() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("needs at least one pattern"), "{body}");
+}
+
+#[tokio::test]
+async fn automatic_repairs_are_on_until_they_are_switched_off() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let file = || std::fs::read_to_string(&r.app.cfg_path).unwrap();
+    assert!(!file().contains("auto_repair"), "a config from before it");
+    assert!(r.app.config().unwrap().pull_requests.auto_repair);
+    let (data, _) = get_settings(&r, &c).await;
+    let mut value = data["pull_requests"]["value"].clone();
+    for on in [false, true] {
+        value["auto_repair"] = json!(on);
+        let url = "/api/settings/pull-requests";
+        let (status, _, body) = post_json(&r.app, &c, url, &value.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(r.app.config().unwrap().pull_requests.auto_repair, on);
+        assert_eq!(file().contains("auto_repair: false"), !on, "{}", file());
+    }
+    let (data, _) = get_settings(&r, &c).await;
+    assert_ne!(data["pull_requests"]["value"]["auto_repair"], false);
 }
 
 #[tokio::test]

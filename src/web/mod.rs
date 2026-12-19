@@ -90,6 +90,7 @@ pub struct AppState {
     pub pulls: Arc<crate::pulls::Pulls>,
     pub awake: Arc<crate::awake::Awake>,
     pub stop: Arc<crate::stop::Stop>,
+    pub automatic: Arc<crate::automatic::Automatic>,
     tasks: std::sync::Mutex<HashMap<(String, String), String>>,
     installed: std::sync::Mutex<HashMap<String, (Instant, Vec<String>)>>,
     models: std::sync::Mutex<HashMap<(String, String), ListedModels>>,
@@ -124,6 +125,7 @@ pub struct Services {
     pub pulls: Arc<crate::pulls::Pulls>,
     pub awake: Arc<crate::awake::Awake>,
     pub stop: Arc<crate::stop::Stop>,
+    pub automatic: Arc<crate::automatic::Automatic>,
     pub refresh: Refresh,
     pub releases: crate::about::Fetch,
 }
@@ -184,6 +186,7 @@ impl AppState {
             pulls,
             awake,
             stop,
+            automatic,
             refresh,
             releases,
         } = services;
@@ -224,6 +227,7 @@ impl AppState {
             pulls,
             awake,
             stop,
+            automatic,
             tasks: std::sync::Mutex::new(HashMap::new()),
             installed: std::sync::Mutex::new(HashMap::new()),
             models: std::sync::Mutex::new(HashMap::new()),
@@ -2986,6 +2990,7 @@ pub(crate) mod pipeline_api;
 mod projects_api;
 mod proposals_api;
 mod pulls_api;
+pub mod repairs;
 mod review_api;
 pub mod review_pulls;
 mod scan_api;

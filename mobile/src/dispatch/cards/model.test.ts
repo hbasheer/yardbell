@@ -17,6 +17,7 @@ import {
   pickedOf,
   pullKind,
   readable,
+  repairNote,
   resultBadge,
   resultsHead,
   resultWhere,
@@ -81,6 +82,24 @@ describe('pull cards', () => {
     expect(sendable(pull({ kind: 'merged', merged: false }), null)).toBe(false)
     expect(sendable(pull(), { text: 'Sent.', again: false, tone: 'ok' })).toBe(false)
     expect(sendable(pull(), { text: '', again: true, tone: 'muted' })).toBe(true)
+  })
+
+  it('says what Yardbell did by itself, and offers the button again once that was in vain', () => {
+    const card = (state: string, fields: Partial<PullEvent> = {}) => pull({ repair: { state, text: 'Two repairs did not fix it. It needs you' }, ...fields })
+    expect(repairNote(pull())).toBeNull()
+    expect(repairNote(card('sent'))).toEqual({ text: 'Two repairs did not fix it. It needs you.', tone: 'muted' })
+    expect(repairNote(card('needs_you'))?.tone).toBe('warn')
+    expect(repairNote(card('failed'))?.tone).toBe('warn')
+
+    const went = step({ status: 'auto', result: { ok: true, text: 'Sent' } })
+    const sent = (state: string) => {
+      const event = card(state, { sent: { step: 's1' } })
+      return sendable(event, sentNote(event, went, false))
+    }
+    expect(sent('sent')).toBe(false)
+    expect(sent('needs_you')).toBe(true)
+    expect(sendable(card('held'), null)).toBe(true)
+    expect(sendable(card('over'), null)).toBe(false)
   })
 
   it('finds the line of a log that says what broke', () => {

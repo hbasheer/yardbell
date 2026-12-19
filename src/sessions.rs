@@ -1,5 +1,6 @@
 use crate::agents::Agent;
 use crate::config::{HostTerminal, Machine};
+use crate::moment::{self, Look};
 use crate::shell::{expand_home, login_shell, quote, without_shell_noise, Duration, Runner};
 use crate::ssh::Ssh;
 use crate::turns::{self, Turn};
@@ -335,7 +336,17 @@ fn send_script(name: &str) -> String {
     paste_script(name, true)
 }
 
-fn paste_script(name: &str, enter: bool) -> String {
+// The bytes that end a bracketed paste would turn the rest of a text into keys, and a log or a
+// review comment can hold them.
+fn typeable(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
+}
+
+pub(crate) fn paste_script(name: &str, enter: bool) -> String {
     let target = quote(&format!("{}:", exact(name)));
     let paste = format!(
         "tmux send-keys -X -t {target} cancel </dev/null 2>/dev/null; b=yardbell-send-$$; \
@@ -546,9 +557,29 @@ impl Sessions {
     }
 
     pub async fn send(&self, m: &Machine, name: &str, text: &str) -> Result<(), String> {
-        self.output_with_input(m, &send_script(name), Some(text.to_string()))
+        self.output_with_input(m, &send_script(name), Some(typeable(text)))
             .await
             .map(|_| ())
+    }
+
+    pub async fn look(&self, m: &Machine, name: &str, pid: u32) -> Option<Look> {
+        let out = self.output(m, &moment::look_command(name, pid)).await;
+        moment::parse(pid, &out.ok()?)
+    }
+
+    // Types the text only when the session is still as the look saw it, and says whether it did.
+    pub async fn send_as_seen(
+        &self,
+        m: &Machine,
+        name: &str,
+        text: &str,
+        look: &Look,
+        same_screen: bool,
+    ) -> Result<bool, String> {
+        let script = moment::send_script(name, look, same_screen);
+        self.output_with_input(m, &script, Some(typeable(text)))
+            .await
+            .map(|out| moment::was_sent(&out))
     }
 
     // Text pasted into the prompt, left there for the user to finish unless `enter` sends it.
@@ -559,7 +590,7 @@ impl Sessions {
         text: &str,
         enter: bool,
     ) -> Result<(), String> {
-        self.output_with_input(m, &paste_script(name, enter), Some(text.to_string()))
+        self.output_with_input(m, &paste_script(name, enter), Some(typeable(text)))
             .await
             .map(|_| ())
     }
@@ -1467,6 +1498,22 @@ mod tests {
             fake.inputs().last().unwrap().as_deref(),
             Some("yes, it's fine")
         );
+    }
+
+    #[tokio::test]
+    async fn text_holds_nothing_a_terminal_takes_as_keys() {
+        let fake = Arc::new(FakeRunner::default());
+        fake.stub("load-buffer", Output::ok_with(""));
+        let s = sessions(fake.clone());
+        let text = "line\tone\r\nred \x1b[31mtwo\x1b[201~\r!rm\x07\u{9b}3~ é ✓\n";
+        s.send(&machine(false), "hp-app", text).await.unwrap();
+        s.paste(&machine(false), "hp-app", text, false)
+            .await
+            .unwrap();
+        let clean = "line\tone\nred [31mtwo[201~\n!rm3~ é ✓\n";
+        for input in fake.inputs() {
+            assert_eq!(input.as_deref(), Some(clean));
+        }
     }
 
     #[tokio::test]

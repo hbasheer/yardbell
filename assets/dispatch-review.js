@@ -595,7 +595,8 @@ function trail(e, state) {
   if (e.legacy) return "Ran without asking";
   const parts = [];
   const mine = e.by === "you";
-  if (e.by === "pipeline") parts.push(`Ran as part of the pipeline run started at ${clock(e.run_started || e.at)}`);
+  if (e.why) parts.push(`${e.why}, ${clock(e.at)}`);
+  else if (e.by === "pipeline") parts.push(`Ran as part of the pipeline run started at ${clock(e.run_started || e.at)}`);
   else if (e.status === "auto") parts.push(`Ran without asking ${clock(e.at)}`);
   else if (e.by === "client") parts.push(`Proposed by ${e.from} ${clock(e.at)}`);
   else if (e.by === "yardbell") parts.push(`Proposed by Yardbell when ${e.review?.pull ? pullRef(e.review.pull) : "the pull request"} got new commits ${clock(e.at)}`);

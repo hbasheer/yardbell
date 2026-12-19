@@ -1,5 +1,6 @@
 use super::follow::Tracked;
 use super::group;
+use crate::automatic::MOST_REPAIRS;
 use crate::pipeline::definition::Outcome;
 use crate::pipeline::record::{Run, RunState};
 use crate::pulls::{clip, Ci, Mergeable, PullView};
@@ -165,6 +166,7 @@ struct Told<'a> {
     said: String,
     review: Option<&'a Value>,
     pull: Option<PullView>,
+    repair: Option<&'a Value>,
     title: String,
 }
 
@@ -191,6 +193,7 @@ impl Told<'_> {
             said: said.unwrap_or_default(),
             review: about("review").next(),
             pull: about("pull").find_map(|e| serde_json::from_value(e["pull"].clone()).ok()),
+            repair: about("pull").find(|e| e["repair"].is_object()),
             title: task_of(events, t),
         }
     }
@@ -241,7 +244,7 @@ fn session_line(events: &[Value], t: &Tracked, view: &StateView, at: DateTime<Lo
     let pull = pull_of(t, live, &told, &doing, up);
     let (mut state, mut now, stages) = match (&t.review, &pull) {
         (Some(_), _) => reviewing(&doing, &told),
-        (None, Some(pull)) => with_pull(&doing, pull),
+        (None, Some(pull)) => with_pull(&doing, pull, told.repair),
         (None, None) => plain(&doing, &told, t),
     };
     if !up && !over(state) {
@@ -381,11 +384,43 @@ fn verdict(report: &Value) -> String {
     }
 }
 
-fn with_pull(doing: &Doing, pull: &PullView) -> Line {
+// What Yardbell does by itself about the commit that is there now.
+fn repair<'a>(card: Option<&'a Value>, pull: &PullView) -> Option<(&'a str, String)> {
+    let card = card.filter(|card| {
+        let at = &card["pull"];
+        pull.state == "open" && text(at, "url") == pull.url && text(at, "head") == pull.head
+    })?;
+    let what = match text(card, "kind") {
+        "conflict" => "solve the conflict",
+        _ => "fix CI",
+    };
+    let done = &card["repair"];
+    let state = text(done, "state");
+    let now = match state {
+        "sent" => format!(
+            "Yardbell asked it to {what} ({} of {MOST_REPAIRS})",
+            done["tries"]
+        ),
+        "resumed" => format!("Yardbell asked it to take in the newest {}", pull.base),
+        "waits" | "needs_you" => clip(text(done, "text"), NOW_CHARS),
+        _ => return None,
+    };
+    Some((state, now))
+}
+
+fn with_pull(doing: &Doing, pull: &PullView, card: Option<&Value>) -> Line {
     let line = common(doing, PLAIN);
+    let repair = repair(card, pull);
+    let asked = repair
+        .clone()
+        .filter(|(state, _)| matches!(*state, "sent" | "resumed"))
+        .map(|(_, now)| now);
     let (state, now, mut stages) = match line {
+        Some((state, _, stages)) if asked.is_some() && matches!(doing, Doing::Working) => {
+            (state, asked.unwrap_or_default(), stages)
+        }
         Some((state, now, stages)) => {
-            let trouble = trouble(pull).filter(|_| doing.busy());
+            let trouble = asked.or_else(|| trouble(pull)).filter(|_| doing.busy());
             let asks = matches!(doing, Doing::Asking);
             let now = match trouble.filter(|_| !asks) {
                 Some(trouble) => format!("{now}. {trouble}"),
@@ -394,7 +429,11 @@ fn with_pull(doing: &Doing, pull: &PullView) -> Line {
             (state, now, stages)
         }
         None => {
-            let (state, now) = standing_of(pull);
+            let (state, now) = match repair {
+                Some(("needs_you", now)) => (Standing::Blocked, now),
+                Some((_, now)) => (Standing::Waiting, now),
+                None => standing_of(pull),
+            };
             (state, now, self::stages(PLAIN, [Mark::Done; 3]))
         }
     };
@@ -1090,6 +1129,79 @@ mod tests {
                 "✓Started •Working ✓Pull request ✗CI ·Review ·Merged".into(),
                 true
             )
+        );
+    }
+
+    #[test]
+    fn what_yardbell_does_about_a_failure_is_told() {
+        let failing = |pull: PullView| PullView {
+            ci: Ci::Failing,
+            failed: vec!["lint".into()],
+            head: "abc".into(),
+            base: "main".into(),
+            ..pull
+        };
+        let told = |activity, kind: &str, repair: Value, head: &str| {
+            let mut card = json!({
+                "role": "pull", "machine": "hp", "name": "hp-app", "kind": kind,
+                "pull": failing(pull()), "repair": repair,
+            });
+            card["pull"]["head"] = json!(head);
+            let v = with(activity, |s| s.pull = Some(failing(pull())));
+            let p = alone(followed("hp", "hp-app", "idle"), &[card], &v, at(60));
+            (p.state, p.now.clone())
+        };
+        let sent = json!({ "state": "sent", "text": "Yardbell sent this to the session (1 of 2)", "tries": 1 });
+        use Activity::{Active, Blocked, Idle};
+        assert_eq!(
+            told(Active, "ci", sent.clone(), "abc"),
+            (
+                Standing::Working,
+                "Yardbell asked it to fix CI (1 of 2)".into()
+            )
+        );
+        assert_eq!(
+            told(Idle, "conflict", sent.clone(), "abc"),
+            (
+                Standing::Waiting,
+                "Yardbell asked it to solve the conflict (1 of 2)".into()
+            )
+        );
+        assert_eq!(
+            told(Blocked, "ci", sent.clone(), "abc").1,
+            "It asks you something"
+        );
+        assert_eq!(
+            told(Active, "ci", sent, "older"),
+            (Standing::Working, "Working. CI failed: lint".into()),
+            "a newer commit is there"
+        );
+        let waits = "CI / lint fails on main too. Yardbell goes on when main passes";
+        let note = |state: &str, text: &str| json!({ "state": state, "text": text });
+        assert_eq!(
+            told(Idle, "ci", note("waits", waits), "abc"),
+            (Standing::Waiting, waits.into())
+        );
+        assert_eq!(
+            told(Active, "ci", note("resumed", "main passes again"), "abc").1,
+            "Yardbell asked it to take in the newest main"
+        );
+        let gave_up = note("needs_you", "Two repairs did not fix it. It needs you");
+        assert_eq!(
+            told(Idle, "ci", gave_up.clone(), "abc"),
+            (
+                Standing::Blocked,
+                "Two repairs did not fix it. It needs you".into()
+            )
+        );
+        assert_eq!(
+            told(Active, "ci", gave_up, "abc").1,
+            "Working. CI failed: lint",
+            "someone gave it something to do"
+        );
+        assert_eq!(
+            told(Idle, "ci", note("held", "Not yet"), "abc"),
+            (Standing::Failed, "CI failed: lint".into())
         );
     }
 

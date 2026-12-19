@@ -11,6 +11,7 @@ mod prompt;
 mod pull;
 pub use pull::Place as PullPlace;
 mod read_only;
+mod repair;
 mod review;
 pub(crate) mod rules;
 mod store;
@@ -30,6 +31,7 @@ pub use group::{
 };
 pub use mcp_config::CONVERSATION_HEADER;
 pub use memory::{Memory, MemoryChange};
+pub use repair::Own;
 pub(crate) use review::{bullet, clip, is_marker, unframed, value_of};
 pub use review::{
     changed_file as review_file, changed_files as review_files, evidence_folder, file_view,
@@ -895,10 +897,11 @@ fn track(stored: &mut Stored, action: &Value) {
     t.since = now();
     let known = stored
         .sessions
-        .iter()
-        .any(|s| s.machine == t.machine && s.name == t.name);
-    if !known {
-        stored.sessions.push(t);
+        .iter_mut()
+        .find(|s| s.is(&t.machine, &t.name));
+    match known {
+        Some(earlier) => *earlier = t,
+        None => stored.sessions.push(t),
     }
 }
 

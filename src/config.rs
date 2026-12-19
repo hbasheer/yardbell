@@ -246,6 +246,8 @@ pub struct PullRequests {
     pub risk: crate::pulls::risk::RiskRules,
     #[serde(skip_serializing_if = "is_off")]
     pub auto_merge_low: bool,
+    #[serde(skip_serializing_if = "is_on")]
+    pub auto_repair: bool,
 }
 
 fn is_default_risk(risk: &crate::pulls::risk::RiskRules) -> bool {
@@ -409,6 +411,7 @@ impl Default for PullRequests {
             merge_method: MergeMethod::Merge,
             risk: crate::pulls::risk::RiskRules::default(),
             auto_merge_low: false,
+            auto_repair: true,
         }
     }
 }

@@ -553,6 +553,7 @@ pull_requests:
   enabled: true        # false: no badges, no cards; only a pipeline's Push and Wait for CI steps ask gh and GitLab
   poll_seconds: 120    # how often each branch is asked, at least 30
   cards: true          # false: badges only, no cards in Dispatch
+  auto_repair: true    # false: a failed check or a conflict only gets a card, nothing is sent by itself
   use_github: true     # false: gh is never asked for badges and cards
   use_gitlab: true     # false: GitLab hosts are kept but never asked for badges and cards
   review_sessions: off # ask or auto: review a session's pull request when it opens or gets new commits
@@ -578,6 +579,11 @@ Every key is optional. The values above, without `gitlab` and `risk`, are the de
 most once every `poll_seconds`, separately from the machine check every `poll_seconds` at the top
 level, and the branches of one machine are asked one after another. What has already been posted
 is kept in `pulls.json` in the state folder, so a restart never posts a card twice.
+
+`auto_repair` sends the instruction of a failed check or a conflict to a session that Dispatch
+started, once it is idle and at most twice in a row. It needs `cards`. What was sent is kept in
+`automatic.json` in the state folder, so a restart never sends it twice. See
+[Automatic repairs](usage.md#automatic-repairs).
 
 `review_sessions` starts a read-only reviewer on a session's pull or merge request when it opens or
 gets a new head commit, once the session's agents are idle and its folder has that commit checked

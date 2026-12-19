@@ -41,6 +41,7 @@ export type ActionEvent = {
   status: StepStatus
   by?: 'dispatch' | 'you' | 'pipeline' | 'yardbell' | 'client'
   from?: string
+  why?: string
   at?: string
   decided?: string
   rule?: { action?: string; machine?: string; folder?: string; approval?: string }
@@ -183,6 +184,7 @@ export type PullEvent = {
   resets?: string
   instruction?: string
   sent?: { at?: string; step?: string }
+  repair?: { state: string; text: string; tries?: number; at?: string }
   at?: string
 }
 

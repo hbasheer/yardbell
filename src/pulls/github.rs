@@ -1,5 +1,7 @@
 use super::risk::Changes;
-use super::{Check, Ci, Fetched, Forge, Mergeable, Note, Pull, Unsettled, UnsettledCheck};
+use super::{
+    BaseChecks, Check, Ci, Fetched, Forge, Mergeable, Note, Pull, Unsettled, UnsettledCheck,
+};
 use crate::config::{Machine, MergeMethod};
 use crate::shell::{quote, Duration, Output, Runner};
 use crate::ssh::Ssh;
@@ -215,6 +217,18 @@ impl Forge for GitHub {
                 return Vec::new();
             }
             parse_resolved(&out.stdout)
+        })
+    }
+
+    fn base_checks<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        base: &'a str,
+    ) -> BoxFuture<'a, Option<BaseChecks>> {
+        Box::pin(async move {
+            let out = self.gh(m, path, &base_command(base), VIEW_TIMEOUT).await;
+            out.ok().then(|| parse_base(&out.stdout)).flatten()
         })
     }
 }
@@ -577,6 +591,52 @@ pub fn resolved_command(number: u64) -> String {
         "gh api graphql -F owner='{{owner}}' -F name='{{repo}}' -F number={number} -f query={}",
         quote(RESOLVED_QUERY)
     )
+}
+
+pub(crate) const BASE_QUERY: &str = "query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { ... on Commit { oid statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name status conclusion checkSuite { workflowRun { workflow { name } } } } ... on StatusContext { context state } } } } } } } } }";
+
+pub fn base_ref(base: &str) -> String {
+    format!("refs/heads/{base}")
+}
+
+pub fn base_command(base: &str) -> String {
+    format!(
+        "gh api graphql -F owner='{{owner}}' -F name='{{repo}}' -f ref={} -f query={}",
+        quote(&base_ref(base)),
+        quote(BASE_QUERY)
+    )
+}
+
+pub(super) fn with_workflow(check: &serde_json::Value) -> serde_json::Value {
+    let mut named = check.clone();
+    named["workflowName"] = check["checkSuite"]["workflowRun"]["workflow"]["name"].clone();
+    named
+}
+
+// A check that was run again can be there with its earlier try, and one pass is enough.
+pub fn parse_base(json: &str) -> Option<BaseChecks> {
+    let answer: serde_json::Value = serde_json::from_str(json).ok()?;
+    let commit = &answer["data"]["repository"]["ref"]["target"];
+    let mut base = BaseChecks {
+        head: commit["oid"].as_str()?.to_string(),
+        ..BaseChecks::default()
+    };
+    let mut pending = false;
+    let contexts = commit["statusCheckRollup"]["contexts"]["nodes"].as_array();
+    for check in contexts.into_iter().flatten() {
+        let Ok(check) = serde_json::from_value::<RawCheck>(with_workflow(check)) else {
+            continue;
+        };
+        match outcome(&check) {
+            Outcome::Pass => base.passed.push(check_name(&check)),
+            Outcome::Fail => base.failed.push(check_name(&check)),
+            Outcome::Pending => pending = true,
+        }
+    }
+    let passed = base.passed.clone();
+    base.failed.retain(|name| !passed.contains(name));
+    base.settled = !pending && !(base.passed.is_empty() && base.failed.is_empty());
+    Some(base)
 }
 
 pub fn parse_resolved(json: &str) -> Vec<String> {

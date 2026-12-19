@@ -5915,6 +5915,47 @@ class Suite:
             b.pump(0.3)
         b.wait("/Sent( at|\\.)/.test(document.querySelector('#dispatch-log .pull-card').innerText)", "the card to say it was sent")
 
+    def test_pull_request_card_says_what_yardbell_did_by_itself(self):
+        b = self.b
+        at = "2026-01-01T10:00:00+00:00"
+        pull = {"forge": "github", "number": 12, "url": "https://github.com/acme/shop/pull/12", "title": "Fix the login redirect", "state": "open",
+                "draft": False, "review": "", "ci": "failing", "failed": ["CI / test"], "head": "a1", "base": "main", "mergeable": "clean"}
+        why = "Sent by Yardbell because CI failed on pull request #12"
+
+        def step(id, **more):
+            return {"role": "action", "id": id, "tool": "send_to_session", "by": "yardbell", "status": "auto", "why": why, "at": at,
+                    "input": {"machine": MACHINE, "name": "browser-pull", "text": "Fix it"}, "result": {"ok": True, "text": "{}", "at": at}, **more}
+
+        def card(state, text, **more):
+            return {"role": "pull", "kind": "ci", "key": f"ci:{state}", "machine": MACHINE, "name": "browser-pull", "path": "/p", "branch": "fix",
+                    "pull": pull, "checks": [{"name": "CI / test", "url": "", "log": "error: test failed"}], "notes": [], "more": 0,
+                    "instruction": "Fix it", "at": at, "repair": {"state": state, "text": text, "at": at}, **more}
+
+        said = {
+            "sent": "Yardbell sent this to the session (1 of 2)",
+            "needs_you": "Two repairs did not fix it. It needs you",
+            "waits": "CI / lint fails on main too. Yardbell goes on when main passes",
+            "held": "Yardbell has not sent this yet: the session asks you something",
+            "over": "This is fixed now",
+        }
+        sent = {"sent": "auto1", "needs_you": "auto2"}
+        events = [step("auto1"), step("auto2")]
+        events += [card(state, text, **({"sent": {"step": sent[state], "at": at}} if state in sent else {})) for state, text in said.items()]
+        buttons = {"sent": "", "needs_you": "Send again", "waits": "Send to session", "held": "Send to session", "over": ""}
+        for page, where in (("/dispatch", "#dispatch-log"), ("/ui/dispatch", "[aria-label=\"Dispatch conversation\"]")):
+            b.goto(self.url(f"{page}?c={PROGRESS_CHAT}"))
+            b.wait(f"document.querySelector('{where}')?.innerText.includes('Review !87 and fix the cookie')", "the conversation")
+            self.hand_progress([], events)
+            b.wait(f"document.querySelectorAll('{where} .pull-card').length === {len(said)}", f"the cards on {page}", timeout=20)
+            shown = b.js(f"[...document.querySelectorAll('{where} .pull-card')].map((c) => [c.innerText, c.querySelector('.btn.primary')?.textContent.trim() || ''])")
+            for (state, text), (words, button) in zip(said.items(), shown):
+                if f"{text}." not in words:
+                    raise Failure(f"{page}: the card does not say {text!r}:\n{words}")
+                if button != buttons[state]:
+                    raise Failure(f"{page}: a card in state {state} offers {button!r}, not {buttons[state]!r}")
+            if why not in b.js(f"document.querySelector('{where}').innerText"):
+                raise Failure(f"{page}: the step does not say why it was sent")
+
     def test_merge_request_badge_and_card_wording(self):
         b = self.b
         b.goto(self.url("/"))
@@ -8279,6 +8320,34 @@ class Suite:
         if "glpat-browser-test" in config:
             raise Failure("the token's value reached yardbell.yml")
         self.check_errors("the Pull requests section")
+
+    def test_settings_automatic_repairs(self):
+        b = self.b
+
+        def saved(words, there):
+            deadline = time.time() + 10
+            while True:
+                with open(self.y.config) as f:
+                    config = f.read()
+                if (words in config) == there:
+                    return
+                if time.time() > deadline:
+                    raise Failure(f"yardbell.yml should {'' if there else 'not '}hold {words!r}:\n{config}")
+                b.pump(0.3)
+
+        b.goto(self.url("/settings#pull-requests"))
+        b.wait("document.querySelector('#pr-form [name=auto_repair]')?.checked === true", "automatic repairs on from the start")
+        b.click("#pr-form [name=auto_repair]")
+        b.wait("!document.getElementById('pr-save').hidden", "the Save button")
+        b.click("#pr-save button[type=submit]")
+        saved("auto_repair: false", True)
+        b.goto(self.url("/ui/settings#integrations"))
+        switch = "[aria-label=\"Send failed checks and conflicts to the session\"]"
+        b.wait(f"document.querySelector('{switch}')?.getAttribute('aria-checked') === 'false'", "the same switch in the new Settings")
+        b.js(f"document.querySelector('{switch}').click()")
+        b.wait(f"document.querySelector('{switch}').getAttribute('aria-checked') === 'true'", "automatic repairs on again")
+        saved("auto_repair", False)
+        self.check_errors("the switch for automatic repairs")
 
     def test_settings_risk_rules_and_auto_merge(self):
         b = self.b

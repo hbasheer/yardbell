@@ -87,12 +87,20 @@ function sentNote(e) {
   if (sending.has(e.key)) return { text: "Sending…", again: false };
   if (!e.sent) return null;
   const step = stepOf(e);
-  if (!step) return { text: "Sent to the session.", again: false };
+  const again = e.repair?.state === "needs_you";
+  if (!step) return { text: "Sent to the session.", again };
   if (step.status === "pending") return { text: "Waiting for your approval below.", again: false };
   if (step.status === "rejected" || step.status === "withdrawn") return { text: "", again: true };
   if (step.result && step.result.ok === false) return { text: `Not sent: ${step.result.text}`, again: false };
   const at = step.result?.at || step.decided;
-  return { text: `Sent${at ? ` at ${new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}.`, again: false };
+  return { text: `Sent${at ? ` at ${new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}.`, again };
+}
+
+// What Yardbell does about it by itself, in the server's words.
+function repair(e) {
+  const { state, text } = e.repair || {};
+  if (!text) return nothing;
+  return html`<p class="pull-repair ${state === "needs_you" || state === "failed" ? "needs-you" : ""}">${text}.</p>`;
 }
 
 async function sendToSession(e, index) {
@@ -146,7 +154,7 @@ function body(e, index) {
 export function pullCard(e, index) {
   const kind = kindOf(e);
   const sent = sentNote(e);
-  const canSend = e.kind !== "merged" && (!sent || sent.again);
+  const canSend = e.kind !== "merged" && e.repair?.state !== "over" && (!sent || sent.again);
   return html`<div class="session-card pull-card ${e.kind === "ci" || (e.kind === "merged" && !e.merged) ? "failed" : e.kind === "merged" ? "done" : "blocked"}">
     <header class="session-card-head">
       <div class="session-card-id">
@@ -156,6 +164,7 @@ export function pullCard(e, index) {
       <span class="badge ${kind.badge}">${kind.word}</span>
     </header>
     ${body(e, index)}
+    ${repair(e)}
     <div class="session-card-actions">
       ${canSend ? html`<button class="btn primary" type="button" ?disabled=${!e.name} title="Type this into ${e.name}, as your Dispatch rules allow" @click=${() => sendToSession(e, index)}><span class="btn-label">${sent?.again ? "Send again" : "Send to session"}</span></button>` : nothing}
       <a class="btn quiet" href=${ctx.termUrl(e.machine, e.name)} target="_blank" rel="noopener">Open</a>

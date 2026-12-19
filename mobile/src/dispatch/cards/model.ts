@@ -157,18 +157,26 @@ export function mergedLine(e: PullEvent): string {
 export type SentNote = { text: string; again: boolean; tone: Tone }
 
 export function sendable(e: PullEvent, sent: SentNote | null): boolean {
-  return e.kind !== 'merged' && (!sent || sent.again)
+  return e.kind !== 'merged' && e.repair?.state !== 'over' && (!sent || sent.again)
+}
+
+// What Yardbell does about it by itself, in the server's words.
+export function repairNote(e: PullEvent): { text: string; tone: Tone } | null {
+  if (!e.repair?.text) return null
+  const needsYou = e.repair.state === 'needs_you' || e.repair.state === 'failed'
+  return { text: `${e.repair.text}.`, tone: needsYou ? 'warn' : 'muted' }
 }
 
 export function sentNote(e: PullEvent, step: ActionEvent | null | undefined, sending: boolean): SentNote | null {
   if (sending) return { text: 'Sending…', again: false, tone: 'muted' }
   if (!e.sent) return null
-  if (!step) return { text: 'Sent to the session.', again: false, tone: 'ok' }
+  const again = e.repair?.state === 'needs_you'
+  if (!step) return { text: 'Sent to the session.', again, tone: 'ok' }
   if (step.status === 'pending') return { text: 'Waiting for your approval below.', again: false, tone: 'warn' }
   if (step.status === 'rejected' || step.status === 'withdrawn') return { text: '', again: true, tone: 'muted' }
   if (step.result && step.result.ok === false) return { text: `Not sent: ${step.result.text}`, again: false, tone: 'error' }
   const at = step.result?.at || step.decided
-  return { text: `Sent${at ? ` at ${timeOf(at)}` : ''}.`, again: false, tone: 'ok' }
+  return { text: `Sent${at ? ` at ${timeOf(at)}` : ''}.`, again, tone: 'ok' }
 }
 
 export type LiveActivity = 'active' | 'blocked' | 'idle'

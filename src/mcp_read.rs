@@ -286,13 +286,15 @@ fn mask(text: &str) -> String {
 
 // Every saved secret value, so an answer can be checked for one that slipped into free text.
 pub fn saved_values(app: &AppState) -> Vec<String> {
-    let Ok(store) = app.secrets() else {
-        return Vec::new();
-    };
+    app.secrets()
+        .map(|store| values_in(&store))
+        .unwrap_or_default()
+}
+
+pub fn values_in(store: &crate::secrets::Secrets) -> Vec<String> {
     store
-        .list()
-        .into_iter()
-        .filter_map(|i| store.get(&i.name).map(str::to_string))
+        .values()
+        .map(|(_, value)| value.to_string())
         .filter(|v| v.len() >= 6)
         .collect()
 }

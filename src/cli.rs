@@ -141,6 +141,9 @@ pub async fn serve(
     });
     let phone = Arc::new(Phone::default());
     let stop = Arc::new(crate::stop::Stop::load(dir.join("stop.json")));
+    let automatic = Arc::new(crate::automatic::Automatic::load(
+        dir.join("automatic.json"),
+    ));
     let dispatch = Arc::new(crate::dispatch::Dispatch::new(
         runner.clone(),
         dir.join("dispatch"),
@@ -349,6 +352,7 @@ pub async fn serve(
         pulls: pulls.clone(),
         awake: awake.clone(),
         stop: stop.clone(),
+        automatic,
         releases: crate::about::github(),
         refresh: Arc::new(move |machine: Option<String>| {
             let poller = poller.clone();
@@ -365,6 +369,7 @@ pub async fn serve(
     let app = Arc::new(AppState::new(path, services, &cfg, Arc::new(Instant::now)));
     crate::health::Ledger::load(dir.join("health.json")).start_loop(app.clone());
     crate::web::review_pulls::start(app.clone(), pulls);
+    crate::web::repairs::start(app.clone());
     crate::web::limits::start_loop(app.clone());
     pipelines.clone().start_loop(
         app.clone(),

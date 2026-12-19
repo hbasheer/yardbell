@@ -1,6 +1,7 @@
 pub mod about;
 pub mod agents;
 pub mod auth;
+pub mod automatic;
 pub mod awake;
 pub mod changes;
 pub mod cli;
@@ -25,6 +26,7 @@ pub mod mcp_pipeline;
 pub mod mcp_read;
 pub mod mesh;
 pub mod models;
+pub mod moment;
 pub mod onboarding;
 pub mod phone;
 pub mod pipeline;
