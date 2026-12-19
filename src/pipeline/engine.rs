@@ -56,6 +56,7 @@ fn duration(minutes: i64) -> String {
 }
 
 pub const PERSON_CONTINUED: &str = "continued by you";
+const SENT_BACK: &str = "sent back by you with follow-ups";
 
 // Who asks to continue a waiting run: a person on the run's page, or an agent's tool call, whatever
 // a rule or an approved card says about it.
@@ -287,6 +288,7 @@ fn follow(mut run: Run, outcome: Outcome, now: &DateTime<Local>) -> (Run, Vec<Ef
         return wait(run, WaitKind::Stopped, &from, reason, "");
     };
     note_outcome(&mut run, &from, outcome, now);
+    run.state_of(&from).also.clear();
     let report = run
         .steps
         .get(&from)
@@ -834,6 +836,44 @@ fn answer(mut run: Run, text: String, now: &DateTime<Local>) -> (Run, Vec<Effect
     }
 }
 
+pub fn wrote(run: &Run) -> Option<&Step> {
+    let writes = |s: &&Step| {
+        let ran = run.steps.get(&s.id).is_some_and(|st| st.runs > 0);
+        let agent = matches!(
+            s.kind,
+            StepKind::Agent {
+                read_only: false,
+                ..
+            }
+        );
+        ran && agent
+    };
+    run.definition.as_ref()?.steps.iter().find(writes)
+}
+
+// Where a run that waits for approval takes follow-ups to: the first step that wrote code, so
+// every check after it runs again on the new code.
+pub fn takes_more(run: &Run) -> Option<String> {
+    let w = run.waiting.as_ref()?;
+    if run.state != RunState::Waiting || w.kind != WaitKind::WaitStep {
+        return None;
+    }
+    Some(wrote(run)?.id.clone())
+}
+
+fn also(mut run: Run, wanted: Vec<String>, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    let Some(step) = takes_more(&run) else {
+        return (run, vec![]);
+    };
+    if let Some(e) = run.history.last_mut() {
+        e.note = SENT_BACK.into();
+    }
+    let st = run.state_of(&step);
+    st.also = wanted;
+    st.again = true;
+    enter(run, &step, now, true)
+}
+
 pub fn start(run: Run, now: DateTime<Local>) -> (Run, Vec<Effect>) {
     let first = run.def().start.clone();
     enter(run, &first, &now, false)
@@ -990,6 +1030,7 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             (run, effects)
         }
         Seen::Answer(text) if waiting => answer(run, text, now),
+        Seen::Also(wanted) if waiting => also(run, wanted, now),
         Seen::Tick if waits_on_an_unsettled_check(&run) => tick_unsettled(run, cfg, now),
         Seen::Tick if run.goes_on_alone() => tick_paused(run, now),
         Seen::Looked { step, found } if step == id && run.goes_on_alone() => {
@@ -1213,7 +1254,7 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             st.resumed.clear();
             run.step = step;
             match result.pause {
-                Some(waits) => pause(run, waits, now),
+                Some(waits) => pause(run, *waits, now),
                 None => follow(run, result.outcome, now),
             }
         }
@@ -2330,7 +2371,7 @@ pub(crate) mod tests {
         Seen::Ended {
             step: "implement".into(),
             result: StepResult {
-                pause: Some(pause),
+                pause: Some(Box::new(pause)),
                 ..StepResult::new(Outcome::NeedsYou, "The API is missing.")
             },
         }
@@ -2454,7 +2495,7 @@ pub(crate) mod tests {
         let wait_for = |n: u32| Seen::Ended {
             step: "fix".into(),
             result: StepResult {
-                pause: Some(waits_for(&[&format!("COM-{}", n + 50)])),
+                pause: Some(Box::new(waits_for(&[&format!("COM-{}", n + 50)]))),
                 ..StepResult::new(Outcome::NeedsYou, "")
             },
         };
@@ -4061,6 +4102,79 @@ pub(crate) mod tests {
             (run.state, run.slot.as_deref()),
             (RunState::Queued, Some("hp"))
         );
+    }
+
+    fn at_approval() -> Run {
+        let mut run = run_of("Implement my tickets");
+        let def = run.definition.as_mut().unwrap();
+        let mut look = Step {
+            kind: StepKind::Wait {
+                message: "Look before pushing".into(),
+            },
+            id: "look".into(),
+            name: "Look".into(),
+            ..def.step("push").unwrap().clone()
+        };
+        look.next.pass = "push".into();
+        def.steps.push(look);
+        let qa = def.steps.iter_mut().find(|s| s.id == "qa").unwrap();
+        qa.next.pass = "look".into();
+        run.place.machine = "hp".into();
+        run.step = "implement".into();
+        run.state = RunState::Queued;
+        for id in ["implement", "review", "qa"] {
+            assert_eq!(run.step, id);
+            run.slot = Some("hp".into());
+            let (next, _) = step(run, Seen::Admitted, &cfg(), at(1));
+            run = step(next, ended(id, Outcome::Pass), &cfg(), at(2)).0;
+        }
+        assert_eq!(waiting(&run).0, WaitKind::WaitStep);
+        run
+    }
+
+    #[test]
+    fn follow_ups_go_back_to_the_writer_and_the_approval_waits_again() {
+        let mut run = at_approval();
+        assert_eq!(takes_more(&run).as_deref(), Some("implement"));
+        let wanted = vec!["the old port".to_string()];
+        let did;
+        (run, did) = step(run, Seen::Also(wanted.clone()), &cfg(), at(3));
+        assert_eq!(did, vec![]);
+        assert_eq!(
+            (run.step.as_str(), run.state),
+            ("implement", RunState::Queued)
+        );
+        assert!(run.waiting.is_none());
+        assert_eq!(run.steps["implement"].also, wanted);
+        assert_eq!(takes_more(&run), None, "not while it works");
+        for id in ["implement", "review", "qa"] {
+            assert_eq!(run.step, id, "every check runs again");
+            let (next, did) = step(run, Seen::Admitted, &cfg(), at(4));
+            assert_eq!(did, agent(id));
+            run = step(next, ended(id, Outcome::Pass), &cfg(), at(5)).0;
+            assert_eq!(run.steps["implement"].also, Vec::<String>::new());
+        }
+        assert_eq!(waiting(&run).0, WaitKind::WaitStep);
+        assert_eq!(run.steps["implement"].runs, 2);
+    }
+
+    #[test]
+    fn only_an_approval_takes_follow_ups_and_only_with_a_step_that_writes() {
+        let mut asks = at_approval();
+        asks.waiting.as_mut().unwrap().kind = WaitKind::NeedsYou;
+        assert_eq!(takes_more(&asks), None);
+        let (same, did) = step(asks.clone(), Seen::Also(vec!["x".into()]), &cfg(), at(3));
+        assert_eq!((same, did), (asks, vec![]));
+
+        let mut reads = at_approval();
+        for s in &mut reads.definition.as_mut().unwrap().steps {
+            if let StepKind::Agent { read_only, .. } = &mut s.kind {
+                *read_only = true;
+            }
+        }
+        assert_eq!(takes_more(&reads), None);
+        let (same, did) = step(reads.clone(), Seen::Also(vec!["x".into()]), &cfg(), at(3));
+        assert_eq!((same, did), (reads, vec![]));
     }
 
     #[test]

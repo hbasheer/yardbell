@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { ScrollView, Text, TextInput, View } from 'react-native'
 import { colors, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import type { Definition, Run } from './model'
@@ -14,9 +14,10 @@ type Props = {
   busy: string | null
   act: (action: NeedAction, value?: string | number) => Promise<boolean>
   onDrop: () => void
+  followUps?: ReactNode
 }
 
-export function NeedBox({ run, d, busy, act, onDrop }: Props) {
+export function NeedBox({ run, d, busy, act, onDrop, followUps }: Props) {
   useColorScheme()
   const [text, setText] = useState('')
   const [raise, setRaise] = useState('')
@@ -40,7 +41,7 @@ export function NeedBox({ run, d, busy, act, onDrop }: Props) {
         <Text style={styles.strong}>{box.title}</Text>
         {box.reason ? ` · ${box.reason}` : ''}
       </Text>
-      {run.card ? <RunCard card={run.card} /> : null}
+      {run.card ? <RunCard card={run.card} followUps={followUps} /> : null}
       {box.questions.length ? (
         <View style={styles.questions}>
           {box.questions.map((q, at) => (

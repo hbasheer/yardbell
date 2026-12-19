@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Linking, Pressable, Text, View } from 'react-native'
 import { Markdown } from '../markdown'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
@@ -7,7 +8,7 @@ import { cardParts, pullWords, type PullWords } from './screenModel'
 const toneOf = (tone: PullWords['tone']) =>
   tone === 'ok' ? colors.statusGreen : tone === 'warn' ? colors.statusAmber : tone === 'bad' ? colors.statusRed : colors.textSecondary
 
-export function RunCard({ card }: { card: Card }) {
+export function RunCard({ card, followUps }: { card: Card; followUps?: ReactNode }) {
   useColorScheme()
   const pull = card.pull ? pullWords(card.pull) : null
   return (
@@ -29,6 +30,7 @@ export function RunCard({ card }: { card: Card }) {
           {part.lines.length ? null : <Text style={[styles.note, part.warn && styles.warn]}>{part.note}</Text>}
         </View>
       ))}
+      {followUps}
       {pull ? (
         <View style={styles.part}>
           <Text style={styles.title} accessibilityRole="header">

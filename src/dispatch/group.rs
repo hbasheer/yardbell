@@ -170,7 +170,8 @@ pub fn with_request(prompt: &str, title: &str, gather: &str) -> String {
 can gather your result with the others:\n\n{START}\nstatus: done, partial, or failed\n\
 summary: one to three sentences on what you did and what you found\n\
 branch: the branch your work is on\n- one line for each detail worth knowing, such as a test \
-result or a risk\n{END}"
+result or a risk\nfollow-up: {}\n{END}",
+        crate::followups::LINE
     );
     if !gather.is_empty() {
         let stop = if gather.ends_with(['.', '!', '?']) {
@@ -218,7 +219,13 @@ fn status(word: &str) -> Option<&'static str> {
 // is not a status, so a screen that only shows the task, or a block still being written, gives
 // None.
 pub fn parse(screen: &str) -> Option<Outcome> {
-    let lines: Vec<&str> = screen.lines().map(unframed).collect();
+    let rest = crate::followups::taken(screen).map(|(_, rest)| rest);
+    let lines: Vec<&str> = rest
+        .as_deref()
+        .unwrap_or(screen)
+        .lines()
+        .map(unframed)
+        .collect();
     let start = lines.iter().rposition(|l| is_marker(l, START))?;
     let end = start + lines[start..].iter().position(|l| is_marker(l, END))?;
     let mut found = None;
@@ -704,7 +711,7 @@ fn results(events: &[Value], group: &Value, due: &Due, heard: &[Heard]) -> Value
             });
             match (outcome, heard.said()) {
                 (Some(outcome), _) => child["result"] = outcome,
-                (None, Some(said)) => child["said"] = json!(said),
+                (None, Some(said)) => child["said"] = json!(crate::followups::without(&said)),
                 (None, None) => {}
             }
             child
@@ -820,26 +827,33 @@ impl Dispatch {
         })
     }
 
-    // The input a child's step runs with: its task, with the result block asked for at the end.
+    // The input a step runs with: a child's task asks for the result block at its end, and any
+    // other session's task for what it notices.
     pub fn run_input(&self, id: &str, step: &str, mut input: Value) -> Value {
         let chats = self.shared.lock();
         let Some(events) = chats.get(id).map(|c| &c.stored.events) else {
             return input;
         };
-        let group = events
+        let Some(action) = events
             .iter()
             .find(|e| e["role"] == "action" && e["id"] == step)
-            .and_then(|a| a["group"].as_str())
+        else {
+            return input;
+        };
+        let group = action["group"]
+            .as_str()
             .and_then(|g| events.iter().find(|e| e["role"] == "group" && e["id"] == g));
-        if let Some(group) = group {
-            let prompt = with_request(
-                text(&input, "prompt"),
-                text(group, "title"),
-                text(group, "gather"),
-            );
-            if !prompt.is_empty() {
-                input["prompt"] = json!(prompt);
-            }
+        let Some(group) = group else {
+            let reviews = action["review"].is_object();
+            return crate::followups::task(text(action, "tool"), reviews, input);
+        };
+        let prompt = with_request(
+            text(&input, "prompt"),
+            text(group, "title"),
+            text(group, "gather"),
+        );
+        if !prompt.is_empty() {
+            input["prompt"] = json!(prompt);
         }
         input
     }
@@ -1239,6 +1253,10 @@ mod tests {
             ask["input"]["prompt"], "Fix it in the guard.",
             "the card keeps the task as proposed"
         );
+        assert!(
+            prompt.contains("\nfollow-up: work you noticed but did not do"),
+            "{prompt}"
+        );
         let lone = json!({ "machine": "hp", "prompt": "x" });
         assert_eq!(dispatch.run_input(&id, "zzzzzzzz", lone.clone()), lone);
 
@@ -1252,6 +1270,47 @@ mod tests {
             .siblings(&id, steps[1].as_deref().unwrap())
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_childs_follow_ups_are_kept_and_are_no_part_of_its_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let text = "YARDBELL RESULT\nstatus: done\nsummary: Guarded the redirect.\nfollow-up: The README names\nthe old port\nbranch: a\n- 12 tests pass\nfollow-ups:\n- The login page has no rate limit\nEND RESULT";
+        let outcome = parse(text).unwrap();
+        assert_eq!(
+            (outcome.summary.as_str(), outcome.branch.as_str()),
+            ("Guarded the redirect.", "a")
+        );
+        assert_eq!(outcome.details, vec!["12 tests pass"]);
+
+        let both = [("hp-a", Activity::Active), ("hp-b", Activity::Active)];
+        assert!(dispatch.observe(&view(&both)).is_empty());
+        let one = [("hp-a", Activity::Idle), ("hp-b", Activity::Active)];
+        let change = dispatch.observe(&view(&one)).pop().unwrap();
+        let heard = Heard {
+            turn: Some(crate::turns::Turn {
+                text: text.into(),
+                ..Default::default()
+            }),
+            screen: String::new(),
+        };
+        dispatch.report(&change, heard);
+        assert_eq!(last(&dispatch, &id)["role"], "action", "no card of its own");
+        let kept = dispatch.follow_ups().all();
+        let texts: Vec<&str> = kept.iter().map(|f| f.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "The README names the old port",
+                "The login page has no rate limit"
+            ]
+        );
+        let name = match &kept[0].from {
+            crate::followups::Source::Session { name, .. } => name.as_str(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(name, "hp-a");
     }
 
     #[tokio::test]
@@ -1736,6 +1795,19 @@ mod tests {
         assert!(dispatch.gathered(&due[0], &heard));
         let router = last(&dispatch, &id)["children"][1].clone();
         assert_eq!(router["result"]["status"], "done");
+    }
+
+    #[tokio::test]
+    async fn a_child_without_a_result_is_quoted_without_its_follow_ups() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let t0 = Local::now();
+        check(&dispatch, &working(), t0);
+        let (_, due) = check(&dispatch, &quiet(), t0);
+        let words = "Guarded it.\n\nFollow-ups:\n- The README names the old port";
+        assert!(dispatch.gathered(&due[0], &[DONE.into(), said(words, &[])]));
+        let router = last(&dispatch, &id)["children"][1].clone();
+        assert_eq!(router["said"], "Guarded it.");
     }
 
     #[tokio::test]

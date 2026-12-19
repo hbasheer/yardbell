@@ -144,6 +144,8 @@ pub struct Sections {
     pub tested: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub followups: Vec<String>,
 }
 
 impl Sections {
@@ -178,7 +180,7 @@ pub struct StepResult {
     pub report: String,
     pub details: Vec<String>,
     pub sections: Sections,
-    pub pause: Option<Pause>,
+    pub pause: Option<Box<Pause>>,
 }
 
 impl StepResult {
@@ -212,6 +214,9 @@ pub struct StepState {
     pub started: String,
     pub ended: String,
     pub answer: String,
+    // Follow-ups the person wants in this change too, until the step's next result.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
     // This run of the step got its task typed, so a second try only asks for its result.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub typed: bool,
@@ -683,6 +688,8 @@ pub enum Seen {
     AcceptTool,
     CommandDone(Result<String, String>),
     Answer(String),
+    // Follow-ups the person wants in the change that waits for their approval.
+    Also(Vec<String>),
     Retry,
     Continue(Outcome),
     Drop,

@@ -5,6 +5,8 @@ import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-nati
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { routeIfSignedOut } from '@/api/signedOut'
 import type { Decision } from '@/dispatch/types'
+import { listFollowUps, type FollowUpList } from '@/followups/api'
+import { FollowUpCard } from '@/followups/FollowUps'
 import type { PairedServer } from '@/servers/store'
 import { useServerState } from '@/state/useServerState'
 import { StopBanner } from '@/stop/StopBanner'
@@ -22,6 +24,10 @@ import { Segmented } from './Segmented'
 
 const REFRESH_MS = 5000
 
+type Found = { proposals: Proposal[]; followUps: FollowUpList }
+
+const NOTHING: Found = { proposals: [], followUps: { open: [], decided: [] } }
+
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 export function InboxScreen({ server, serverCount }: { server: PairedServer; serverCount: number }) {
@@ -29,7 +35,7 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
   const router = useRouter()
   const insets = useSafeAreaInsets()
   const { state } = useServerState(server)
-  const [proposals, setProposals] = useState<Proposal[] | null>(null)
+  const [found, setFound] = useState<Found | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [tab, setTab] = useState<InboxTab>('all')
@@ -43,13 +49,13 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
     async (opened: boolean) => {
       const asked = ++latest.current
       try {
-        const list = await listProposals(server, opened)
+        const [{ proposals }, followUps] = await Promise.all([listProposals(server, opened), listFollowUps(server)])
         if (asked !== latest.current) return
         setLoadError(null)
-        const key = JSON.stringify(list.proposals)
+        const key = JSON.stringify([proposals, followUps])
         if (key === seen.current) return
         seen.current = key
-        setProposals(list.proposals)
+        setFound({ proposals, followUps })
       } catch (error) {
         if (asked !== latest.current || routeIfSignedOut(error, server.id)) return
         setLoadError(messageOf(error))
@@ -68,12 +74,14 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
   )
 
   const waitingOnServer = state?.proposals
+  const followUpsOnServer = state?.follow_ups
   useEffect(() => {
     if (waitingOnServer !== undefined) void load(false)
-  }, [waitingOnServer, load])
+  }, [waitingOnServer, followUpsOnServer, load])
 
-  const counts = useMemo(() => countsOf(proposals ?? []), [proposals])
-  const sections = useMemo(() => sectionsFor(proposals ?? [], tab), [proposals, tab])
+  const { proposals, followUps } = found ?? NOTHING
+  const counts = useMemo(() => countsOf(proposals, followUps), [proposals, followUps])
+  const sections = useMemo(() => sectionsFor(proposals, followUps, tab), [proposals, followUps, tab])
   const machines = useMemo(() => state?.machines.map((machine) => machine.name), [state])
   const agents = useMemo(() => state?.agents?.map(({ name, label }) => ({ name, label })), [state])
 
@@ -134,7 +142,7 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
         }
       />
       <StopBanner server={server} stop={state?.stop} />
-      {proposals === null ? (
+      {found === null ? (
         loadError ? (
           <LoadErrorState message={loadError} onRetry={() => void load(true)} bottomInset={insets.bottom} />
         ) : (
@@ -148,6 +156,7 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
             segments={[
               { id: 'all', label: 'All' },
               { id: 'waiting', label: 'Waiting', count: counts.waiting },
+              { id: 'followups', label: 'Follow-ups', count: counts.followups },
               { id: 'decided', label: 'Decided', count: counts.decided }
             ]}
           />
@@ -162,7 +171,7 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
                   <View style={styles.heading}>
                     <Text style={styles.headingTitle} accessibilityRole="header">
                       {section.title}
-                      <Text style={styles.headingCount}>{`  ${section.proposals.length}`}</Text>
+                      <Text style={styles.headingCount}>{`  ${section.count}`}</Text>
                     </Text>
                     {section.key === 'decided' ? (
                       <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setClearing(true)}>
@@ -170,7 +179,14 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
                       </Pressable>
                     ) : null}
                   </View>
-                  {section.proposals.map((proposal) => (
+                  {'groups' in section
+                    ? section.groups.map((group) => (
+                        <View key={JSON.stringify(group.from)} style={styles.item}>
+                          <FollowUpCard server={server} group={group} reload={() => load(false)} />
+                        </View>
+                      ))
+                    : null}
+                  {('proposals' in section ? section.proposals : []).map((proposal) => (
                     <View key={proposal.id} style={styles.item}>
                       <StepCard step={proposal} onDecide={decide(proposal)} onOpenSession={openSession} machines={machines} agents={agents} />
                       <Pressable

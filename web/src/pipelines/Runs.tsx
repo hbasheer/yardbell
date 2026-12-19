@@ -44,6 +44,7 @@ import {
 
 export type RunActions = {
   busy: boolean
+  reload: () => Promise<unknown>
   act: (run: Run, what: string, body?: unknown) => void
   removeRun: (run: Run) => void
   clearRuns: () => void
@@ -139,7 +140,7 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
           </>
         )}
       </p>
-      {run.card && <RunCard card={run.card} />}
+      {run.card && <RunCard card={run.card} reload={a.reload} />}
       {w.kind === 'questions' && open.length > 0 && (
         <ol className="list-decimal pl-5 text-[13px]">
           {open.map((q) => (
@@ -505,7 +506,7 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
       {run.state === 'waiting' && (PAUSES.includes(run.waiting?.kind || '') ? <PauseBox key={run.id} run={run} d={d} a={a} /> : <NeedBox key={`${run.id} ${run.step_since}`} run={run} d={d} a={a} />)}
       {run.state !== 'waiting' && run.card && (
         <div className="rounded-lg border border-border bg-card p-3 shadow-xs">
-          <RunCard card={run.card} />
+          <RunCard card={run.card} reload={a.reload} />
         </div>
       )}
       {run.state === 'queued' && run.held && <HeldBox run={run} a={a} />}

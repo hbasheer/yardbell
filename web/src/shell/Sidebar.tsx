@@ -235,6 +235,7 @@ function OptionsMenu({ state }: { state: YardbellState | null }) {
 
 export function Sidebar({ page, go, state, live, theme, cycleTheme, onSearch, onCollapse, tree, onNewSession, width, onWidth }: Props) {
   const proposals = state?.proposals ?? 0
+  const toDecide = proposals + (state?.follow_ups ?? 0)
   const runsWaiting = state?.runs_waiting ?? 0
   const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor
   const [folded, setFolded] = useState(() => localStorage.getItem(FOLDED_KEY) === '1')
@@ -285,7 +286,7 @@ export function Sidebar({ page, go, state, live, theme, cycleTheme, onSearch, on
           <KeyCaps keys={mac ? ['⌘', 'K'] : ['Ctrl', 'K']} />
         </button>
         <nav className="flex flex-col gap-0.5" aria-label="Pages">
-          {PAGES.filter((p) => p.nav || (p.id === 'proposals' && proposals > 0)).map((p) => {
+          {PAGES.filter((p) => p.nav || (p.id === 'proposals' && toDecide > 0)).map((p) => {
             const active = page === p.id
             return (
               <button
@@ -301,7 +302,7 @@ export function Sidebar({ page, go, state, live, theme, cycleTheme, onSearch, on
                 <p.icon className={cn('size-4 shrink-0', !active && dimmedIcon)} strokeWidth={active ? 2.25 : 1.75} />
                 <span className="flex-1">{p.name}</span>
                 {p.id === 'pipeline' && runsWaiting > 0 && <span className="rounded-full bg-status-warning px-1.5 text-3xs leading-4 font-semibold text-background">{runsWaiting}</span>}
-                {p.id === 'proposals' && <span className="rounded-full bg-status-warning px-1.5 text-3xs leading-4 font-semibold text-background">{proposals}</span>}
+                {p.id === 'proposals' && proposals > 0 && <span className="rounded-full bg-status-warning px-1.5 text-3xs leading-4 font-semibold text-background">{proposals}</span>}
               </button>
             )
           })}

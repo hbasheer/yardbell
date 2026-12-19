@@ -1,5 +1,6 @@
 import { html, nothing } from "/vendor/lit-html/lit-html.js";
 import * as steps from "/dispatch-review.js";
+import { onCard } from "/followups.js";
 
 let ctx = null;
 const deciding = new Set();
@@ -273,6 +274,7 @@ function resultRow(e, index, c, i) {
       <summary>${last.summary}</summary>
       ${last.text ? html`<pre class="session-screen ${c.state === "needs input" ? "whole" : ""}">${last.text}</pre>` : nothing}
     </details>` : nothing}
+    ${c.started ? onCard(index, c) : nothing}
     ${c.started ? html`<div class="group-child-actions">
       ${running ? html`<a class="btn quiet" href=${ctx.termUrl(c.machine, c.name)} target="_blank" rel="noopener" title="Open ${c.name}">Open</a>` : nothing}
       <button class="btn" type="button" ?disabled=${reviewing.has(`${index}:${i}`)} title="Start a reviewer in the same folder that runs the tests and changes nothing" @click=${() => review(index, i, c)}>Review branch</button>

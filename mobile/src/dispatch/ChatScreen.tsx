@@ -245,6 +245,8 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
         onInsights={(machine, name) => setInsights({ machine, name })}
         source={source}
         review={reviewing}
+        followUps={chat.meta.followUps}
+        onReload={reload}
       />
     )
 

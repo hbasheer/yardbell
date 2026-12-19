@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Pressable, Text, View } from 'react-native'
 import { Activity, ScanLine, Search, SquareTerminal } from 'lucide-react-native'
 import { isAlreadyDecided } from '../api'
@@ -22,13 +22,14 @@ export type SessionCardProps = {
   onInsights?: (machine: string, name: string) => void
   onReview?: () => Promise<void>
   onScan?: (kind: 'dead_code' | 'test_gaps' | 'security') => Promise<void>
+  followUps?: ReactNode
 }
 
 function errorText(caught: unknown, fallback: string): string {
   return caught instanceof Error && caught.message ? caught.message : fallback
 }
 
-export function SessionCard({ event, line, earlier = [], onAnswer, onOpen, onInsights, onReview, onScan }: SessionCardProps) {
+export function SessionCard({ event, line, earlier = [], onAnswer, onOpen, onInsights, onReview, onScan, followUps }: SessionCardProps) {
   useColorScheme()
   const [open, setOpen] = useState(false)
   const [asking, setAsking] = useState<string | null>(null)
@@ -113,6 +114,7 @@ export function SessionCard({ event, line, earlier = [], onAnswer, onOpen, onIns
           ) : null}
         </ScreenBox>
       ) : null}
+      {followUps}
       <EarlierUpdates updates={earlier} />
       {already ? <NoteLine text="Already answered" icon /> : null}
       {event.lost ? <NoteLine text="It ended without a result." tone="error" /> : null}

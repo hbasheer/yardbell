@@ -197,7 +197,7 @@ fn session<'a>(view: &'a StateView, name: &str) -> Option<&'a SessionView> {
         .flatten()
 }
 
-fn branch(run: &Run) -> String {
+pub(crate) fn branch(run: &Run) -> String {
     match &run.subject.pr {
         Some(pr) if !pr.branch.is_empty() => pr.branch.clone(),
         _ => run.place.branch.clone(),
@@ -1512,18 +1512,18 @@ impl Live {
             Ok(key) => key,
             Err(e) => return Fate::Gone(format!("{id} cannot be read. {e}")),
         };
-        let standing = match self.linear.standing(key, id).await {
-            Ok(Some(standing)) => standing,
+        let ticket = match self.linear.linked(key, id).await {
+            Ok(Some(ticket)) => ticket,
             Ok(None) => return Fate::Gone(format!("Linear has no ticket {id}")),
             Err(e) => return Fate::Unknown(e),
         };
-        match standing.state.as_str() {
+        match ticket.state.as_str() {
             "completed" => return Fate::Done,
             "canceled" => return Fate::Gone(format!("{id} is canceled in Linear")),
             _ => {}
         }
         let mut unread = None;
-        for pr in standing.links.iter().filter_map(|l| PrRef::parse(l)) {
+        for pr in ticket.links.iter().filter_map(|l| PrRef::parse(l)) {
             match self.pull_state(run, &pr).await {
                 Ok(state) => states.extend(state),
                 Err(e) => unread = Some(e),
@@ -1947,7 +1947,11 @@ impl World for Live {
         Box::pin(async move {
             self.linear
                 .move_to(self.key()?, &ticket.item_id, state)
-                .await
+                .await?;
+            let now = chrono::Local::now().timestamp();
+            let states = self.app.pipelines.linear_states();
+            states.moved(&ticket.id.to_uppercase(), state, now);
+            Ok(())
         })
     }
 

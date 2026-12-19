@@ -4,6 +4,7 @@ import * as pulls from "/dispatch-pull.js";
 import * as scans from "/dispatch-scan.js";
 import * as groups from "/dispatch-group.js";
 import { lineKey, progressBar, progressLine, progressStrip, sessionKey, STANDINGS } from "/dispatch-progress.js";
+import * as noticed from "/followups.js";
 import { openHistory, proposedPrompt } from "/dispatch-tasks.js";
 import { repeat } from "/vendor/lit-html/directives/repeat.js";
 import { composer } from "/composer.js";
@@ -26,6 +27,7 @@ let shownUpdated = "";
 let tracked = [];
 let progress = [];
 let allProgress = false;
+let followUps = [];
 let lastState = null;
 let savedTasks = [];
 let answers = new Map();
@@ -339,6 +341,7 @@ function sessionCard(e, index, earlier = []) {
       </div>
       <span class="badge ${state.badge}" title=${state.hint}>${state.word}</span>
     </header>
+    ${noticed.onCard(index, e)}
     ${line ? progressBar(line.stages, { standing: line.state, labels: true }) : nothing}
     ${e.lost ? html`<p class="session-lost">It ended without a result.</p>` : nothing}
     ${said ? sessionWords(said, index) : nothing}
@@ -768,6 +771,7 @@ async function open(id) {
   setBusy(false);
   renderList();
   showTab("chat");
+  followUps = [];
   shownEvents = 0;
   shownUpdated = "";
   compose.show(id);
@@ -785,6 +789,7 @@ async function open(id) {
     trigger = convo.trigger || null;
     if (trigger) loadTriggerInfo();
     follow(convo);
+    showFollowUps(convo);
     setBusy(convo.busy);
     scrollDown();
     if (convo.busy) watch(id);
@@ -807,6 +812,7 @@ async function watch(id) {
       open(id);
       return;
     }
+    showFollowUps(convo);
     if (convo.updated !== shownUpdated) {
       const grew = convo.events.length > shownEvents;
       if (grew) convo.events.slice(shownEvents).forEach(voiceOut);
@@ -884,6 +890,7 @@ async function catchUp(showNew = true) {
   const convo = await api("GET", `/dispatch/conversations/${encodeURIComponent(id)}`).catch(() => null);
   if (!convo || current !== id) return;
   follow(convo);
+  showFollowUps(convo);
   if (busy) return;
   const grew = convo.events.length > shownEvents;
   if (convo.updated !== shownUpdated || grew) {
@@ -894,6 +901,20 @@ async function catchUp(showNew = true) {
   }
   shownEvents = convo.events.length;
   shownUpdated = convo.updated;
+}
+
+function showFollowUps(convo) {
+  const now = convo.followups || [];
+  if (JSON.stringify(now) === JSON.stringify(followUps)) return;
+  followUps = now;
+  draw();
+}
+
+// Dispatch may be answering when one is decided, and catchUp waits for that.
+async function loadFollowUps() {
+  const id = current;
+  const convo = await api("GET", `/dispatch/conversations/${encodeURIComponent(id)}`).catch(() => null);
+  if (convo && current === id) showFollowUps(convo);
 }
 
 function sessionWord(t, state) {
@@ -929,6 +950,15 @@ async function follow(convo) {
   if (!busy) speakTransitions(state);
   draw();
 }
+
+noticed.setup({
+  api,
+  toast,
+  draw,
+  events: () => events,
+  followUps: () => followUps,
+  reload: loadFollowUps,
+});
 
 pulls.setup({
   api,

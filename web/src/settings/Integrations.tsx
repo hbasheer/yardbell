@@ -9,6 +9,7 @@ import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/class-names'
 import { confirmAction } from '@/lib/confirm'
 import { api } from '@/pipelines/model'
+import { LinearTickets, type LinearSettings } from './LinearTickets'
 import { TokenDialog, type TokenConnector, type TokenStart } from './TokenEditor'
 import { riskRules, riskText, type RiskRules } from './risk'
 import { areaClass, Field, Group, inputClass, Pill, Row, Section, type Tone } from './ui'
@@ -48,6 +49,7 @@ export type SettingsData = {
     risk_defaults: RiskRules
     status: { github_checked: boolean; github_problem: string | null; hosts: Record<string, string | null>; machines: Record<string, string | null> }
   }
+  linear: LinearSettings
   keep_awake?: { mode: string; holding: boolean; error?: string | null; tool?: string }
   [k: string]: unknown
 }
@@ -1325,6 +1327,16 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
     }
   }
 
+  const saveLinear = async (change: object) => {
+    try {
+      await api('POST', '/api/settings/linear', change)
+      toast('Saved')
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+    reload()
+  }
+
   const act = async (key: string, work: () => Promise<unknown>) => {
     setBusy(key)
     try {
@@ -1537,6 +1549,8 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
           )}
         </ProviderRow>
       </Group>
+
+      {linearKey && <LinearTickets data={data} save={saveLinear} />}
 
       <Group
         title="Connected tools"

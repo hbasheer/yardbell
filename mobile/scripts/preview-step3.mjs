@@ -1,3 +1,5 @@
+import { followUpRun } from './preview-followups.mjs'
+
 const minutes = (n) => new Date(Date.now() - n * 60_000).toISOString()
 
 const YARDBELL = '/home/dev/Projects/yardbell'
@@ -501,6 +503,7 @@ function runs(defs) {
       place: { machine: 'hp', branch: 'yb-190-revoke-sockets' },
       terminals: [{ name: 'review-yb-190', machine: 'hp', label: 'Review and fix', current: true }]
     }),
+    base('run-follow-ups', implement, followUpRun()),
     base('run-done', implement, {
       state: 'done',
       step: 'report',

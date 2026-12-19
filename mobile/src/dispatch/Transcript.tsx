@@ -1,6 +1,8 @@
 import { ArrowDown, Check } from 'lucide-react-native'
 import { memo, useCallback, useMemo, useRef, useState } from 'react'
 import { FlatList, Pressable, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
+import { FollowUps } from '../followups/FollowUps'
+import { groupOnCard, type FollowUpGroup } from '../followups/model'
 import { Markdown } from '../markdown'
 import type { PairedServer } from '../servers/store'
 import { StepCard } from '../steps/StepCard'
@@ -60,6 +62,8 @@ export type TranscriptProps = {
   onInsights?: (machine: string, name: string) => void
   source: (file: string) => Source | null
   review?: { server: PairedServer; conversation: string | null }
+  followUps?: FollowUpGroup[]
+  onReload: () => Promise<void>
 }
 
 export function Transcript(props: TranscriptProps) {
@@ -127,6 +131,8 @@ export function Transcript(props: TranscriptProps) {
             onInsights={props.onInsights}
             source={props.source}
             review={props.review}
+            followUps={props.followUps}
+            onReload={props.onReload}
           />
         )
     }
@@ -183,9 +189,11 @@ type BlockProps = {
   onInsights?: (machine: string, name: string) => void
   source: (file: string) => Source | null
   review?: { server: PairedServer; conversation: string | null }
+  followUps?: FollowUpGroup[]
+  onReload: () => Promise<void>
 }
 
-const BlockView = memo(function BlockView({ block, running, streaming, events, progress, steps, actions, live, machines, agents, prompts, shownStep, onShowStep, onOpenSession, lineOpener, onInsights, source, review: reviewing }: BlockProps) {
+const BlockView = memo(function BlockView({ block, running, streaming, events, progress, steps, actions, live, machines, agents, prompts, shownStep, onShowStep, onOpenSession, lineOpener, onInsights, source, review: reviewing, followUps = [], onReload }: BlockProps) {
   const index = block.key
   const answer = useCallback((key: string) => actions.answer(index, key), [actions, index])
   const review = useCallback(() => actions.review(index), [actions, index])
@@ -204,6 +212,10 @@ const BlockView = memo(function BlockView({ block, running, streaming, events, p
     )
   }
   const event = block.event
+  const noticed = (session: { machine?: string; name?: string }) => {
+    const group = groupOnCard(events, followUps, index, session)
+    return group && reviewing ? <FollowUps server={reviewing.server} group={group} reload={onReload} /> : null
+  }
   let body = null
   switch (event.role) {
     case 'user':
@@ -241,7 +253,7 @@ const BlockView = memo(function BlockView({ block, running, streaming, events, p
       )
       break
     case 'results':
-      body = <ResultsCard event={event} live={live} onReview={reviewChild} onOpen={onOpenSession} />
+      body = <ResultsCard event={event} live={live} onReview={reviewChild} onOpen={onOpenSession} followUps={noticed} />
       break
     case 'session':
       body = (
@@ -254,6 +266,7 @@ const BlockView = memo(function BlockView({ block, running, streaming, events, p
           onInsights={onInsights}
           onReview={review}
           onScan={scan}
+          followUps={noticed(event)}
         />
       )
       break

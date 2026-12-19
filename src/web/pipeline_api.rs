@@ -1,4 +1,5 @@
-use super::{ApiError, AppState};
+use super::{followups_api, ApiError, AppState};
+use crate::followups::Source;
 use crate::journal::runs::Shown;
 use crate::pipeline::definition::{Definition, Outcome, Trigger};
 use crate::pipeline::engine::Who;
@@ -321,6 +322,7 @@ fn with_terminals(app: &AppState, runs: Vec<Run>) -> Result<Vec<Value>, ApiError
     let cfg = app.config()?;
     let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
     let pulls = app.state.pulls();
+    let noticed = followups_api::on_cards(app, &view, |from| matches!(from, Source::Run { .. }));
     Ok(runs
         .into_iter()
         .map(|run| {
@@ -362,8 +364,18 @@ fn with_terminals(app: &AppState, runs: Vec<Run>) -> Result<Vec<Value>, ApiError
             out["tokens_from_cache"] = json!(run.tokens.cache_read());
             let url = run.pull_url();
             let pull = pulls.iter().map(|(_, p)| p).find(|p| Some(&p.url) == url);
-            if let Some(card) = crate::pipeline::card::card(&run, pull) {
+            let mut card = crate::pipeline::card::card(&run, pull);
+            let noticed = noticed
+                .iter()
+                .find(|g| matches!(&g.from, Source::Run { run: id, .. } if *id == run.id));
+            if noticed.is_some() && run.state == RunState::Done {
+                card.get_or_insert_default();
+            }
+            if let Some(card) = card {
                 out["card"] = json!(card);
+                if let Some(noticed) = noticed {
+                    out["card"]["followups"] = json!(noticed);
+                }
             }
             out
         })

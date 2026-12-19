@@ -423,11 +423,11 @@
 
   searchButton.addEventListener("click", () => window.YardbellPalette?.open());
 
-  function badge(name, n) {
+  function badge(name, n, listed = n) {
     document.querySelectorAll(`[data-count="${name}"]`).forEach((el) => {
       el.textContent = n ? String(n) : "";
       el.hidden = !n;
-      el.parentElement.classList.toggle("has-waiting", Boolean(n));
+      el.parentElement.classList.toggle("has-waiting", Boolean(listed));
     });
   }
 
@@ -493,7 +493,7 @@
     update(state) {
       this.lastState = state;
       showStop(state.stop);
-      badge("proposals", state.proposals || 0);
+      badge("proposals", state.proposals || 0, state.proposals || state.follow_ups);
       badge("dashboard", (state.problems || []).length);
       window.YardbellStrip?.update(state);
     },

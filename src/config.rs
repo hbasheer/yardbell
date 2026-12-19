@@ -1,4 +1,5 @@
 use crate::agents::{self, Agent};
+use crate::linear_states::Moment;
 use crate::secrets::{self, Secrets, SecretsError};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -411,6 +412,79 @@ impl Pipelines {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinearTeam {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LinearTickets {
+    // Where a new ticket goes when the work it comes from has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<LinearTeam>,
+    // The team sees these moves, so only the person turns them on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub move_tickets: bool,
+    // The state for each moment. An empty one moves nothing then.
+    #[serde(skip_serializing_if = "LinearTickets::is_started")]
+    pub started: String,
+    #[serde(skip_serializing_if = "LinearTickets::is_review")]
+    pub review: String,
+    #[serde(skip_serializing_if = "LinearTickets::is_merged")]
+    pub merged: String,
+}
+
+impl Default for LinearTickets {
+    fn default() -> Self {
+        LinearTickets {
+            team: None,
+            move_tickets: false,
+            started: "In Progress".into(),
+            review: "Ready for Review".into(),
+            merged: "Ready for deploy".into(),
+        }
+    }
+}
+
+impl LinearTickets {
+    pub fn is_default(&self) -> bool {
+        *self == LinearTickets::default()
+    }
+
+    fn is_started(name: &str) -> bool {
+        name == LinearTickets::default().started
+    }
+
+    fn is_review(name: &str) -> bool {
+        name == LinearTickets::default().review
+    }
+
+    fn is_merged(name: &str) -> bool {
+        name == LinearTickets::default().merged
+    }
+
+    pub fn state_for(&self, moment: Moment) -> &str {
+        match moment {
+            Moment::Started => self.started.trim(),
+            Moment::Review => self.review.trim(),
+            Moment::Merged => self.merged.trim(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let names = [&self.started, &self.review, &self.merged];
+        let fits = |n: &&String| n.chars().count() <= 100 && !n.chars().any(char::is_control);
+        match names.iter().find(|n| !fits(n)) {
+            Some(name) => Err(format!(
+                "{name:?} is not the name of a state in Linear: use one line of up to 100 characters"
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
 fn plain_url(url: &str) -> bool {
     let Some(rest) = url
         .strip_prefix("https://")
@@ -790,6 +864,8 @@ pub struct Config {
     pub pull_requests: PullRequests,
     #[serde(default, skip_serializing_if = "Pipelines::is_default")]
     pub pipelines: Pipelines,
+    #[serde(default, skip_serializing_if = "LinearTickets::is_default")]
+    pub linear: LinearTickets,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<crate::triggers::Trigger>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -940,6 +1016,7 @@ impl Config {
         crate::connectors::validate(&self.connectors).map_err(ConfigError::Invalid)?;
         self.validate_dispatch().map_err(ConfigError::Invalid)?;
         self.validate_voice().map_err(ConfigError::Invalid)?;
+        self.linear.validate().map_err(ConfigError::Invalid)?;
         if !(1..=6).contains(&self.pipelines.per_machine) {
             return invalid("pipelines.per_machine must be from 1 to 6".into());
         }
@@ -1774,6 +1851,40 @@ mod tests {
         assert!(text.contains("cards: false"), "{text}");
         assert!(!text.contains("gitlab"), "{text}");
         assert!(!text.contains("review_sessions"), "{text}");
+    }
+
+    #[test]
+    fn the_team_for_new_tickets_is_kept_and_an_old_file_has_none() {
+        let mut cfg = load_str(BASE).unwrap();
+        assert_eq!(cfg.linear.team, None);
+        assert!(!serde_yaml::to_string(&cfg).unwrap().contains("linear"));
+        cfg.linear.team = Some(LinearTeam {
+            id: "t-1".into(),
+            name: "Commslayer".into(),
+        });
+        let saved = serde_yaml::to_string(&cfg).unwrap();
+        assert_eq!(load_str(&saved).unwrap().linear, cfg.linear, "{saved}");
+    }
+
+    #[test]
+    fn linear_tickets_stay_until_it_is_turned_on_and_defaults_are_left_out() {
+        let mut cfg = load_str(BASE).unwrap();
+        let names = [Moment::Started, Moment::Review, Moment::Merged]
+            .map(|m| cfg.linear.state_for(m).to_string());
+        assert!(!cfg.linear.move_tickets);
+        assert_eq!(
+            names,
+            ["In Progress", "Ready for Review", "Ready for deploy"]
+        );
+        cfg.linear.move_tickets = true;
+        cfg.linear.review = String::new();
+        let saved = serde_yaml::to_string(&cfg).unwrap();
+        let only = "linear:\n  move_tickets: true\n  review: ''\n";
+        assert!(saved.contains(only), "{saved}");
+        assert_eq!(load_str(&saved).unwrap().linear, cfg.linear);
+        cfg.linear.merged = "x".repeat(101);
+        let refused = cfg.validate().unwrap_err().to_string();
+        assert!(refused.contains("up to 100 characters"), "{refused}");
     }
 
     #[test]

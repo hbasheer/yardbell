@@ -927,6 +927,70 @@ You can press **Go on now** at any time, with a note for the agent if you want, 
 While the [emergency stop](usage.md#emergency-stop) is on, nothing goes on and nothing is checked. What came
 due meanwhile goes on once you let the agents work again.
 
+### Follow-ups
+
+An agent often notices work that is not part of its task, such as a test that depends on another one
+or the same bug on a second page. It does not do that work. It lists it, and you decide about each
+one, so nothing gets lost and nothing creeps into the change.
+
+Every agent step is asked for them in its result block, as a `follow-up:` line for each. A session
+that Dispatch starts, also one in a group, is asked to end its last message with a **Follow-ups:**
+list when it has any. The word `urgent` at the start marks one that cannot wait.
+
+They are on the run's card, and on the session's newest card in Dispatch. Choose one or several, then:
+
+| Choice | What happens |
+|---|---|
+| **Do it now** | The agent does it as part of this change, and tests, commits and pushes as before. A run goes back to its step that writes the code, so the steps after it run again and you approve the new result. It is offered while a run waits for your approval, or while the session is still there and asks nothing. |
+| **Linear ticket** | Makes a ticket in the team of the ticket that the work is for, with links to that ticket and to the pull request. It has no assignee and no priority. |
+| **Later** | Keeps it in the list of things to decide. |
+| **Drop** | Takes it away. **Undo** brings it back. |
+
+The list is on the **Proposals** page, and in the **Inbox** on the phone. It also gets what you did not
+decide before the run or the session was over. An urgent one is there at once, and it is the only kind
+that counts on the badge.
+
+- What an agent lists last replaces what it listed before. The same follow-up stays one entry, and one
+  that it does not list any more goes, unless you decided about it.
+- Your team sees a new ticket, so only your click makes one. No agent, rule or Dispatch can.
+- A ticket needs your Linear API key, the secret `linear`. When the work has no Linear ticket, Yardbell
+  asks once which team gets it and remembers the team. **Linear tickets** under Settings, Integrations
+  shows the team and forgets it.
+- While the [emergency stop](usage.md#emergency-stop) is on, **Do it now** is refused for a session. A
+  run takes it, and starts after **Resume**.
+- Decided ones are kept for 90 days.
+
+### Linear tickets that move by themselves
+
+With **Move Linear tickets by itself** on, under Settings, Integrations, **Linear tickets**, you do not need
+a step for it. It is off until you turn it on, because your team sees the moves. No agent and no rule can
+turn it on.
+
+| When | State |
+|---|---|
+| **Work started:** a run begins to write code, or a session opens a draft pull request | `In Progress` |
+| **Pull request ready for review:** it is not a draft, or not any more | `Ready for Review` |
+| **Merged:** and no other pull request of the ticket is open | `Ready for deploy` |
+
+Change a name there when your team uses another one, or leave it empty to do nothing then. If the team has
+no state with that name, the ticket stays where it is and the page says so beside the switch.
+
+- **Which tickets:** the one that a run works on, and the one that the branch of a session's pull request
+  names, such as `com-12-fix-login`. A session's ticket moves only when it is assigned to you. A run that
+  only reviews moves nothing.
+- Yardbell knows the pull requests of sessions only while **Show them on sessions** is on, a little
+  further down under **Pull and merge requests**.
+- **Only forward**, in the order of the team's own workflow. A ticket that is done or canceled stays.
+- **People go first.** When someone moves a ticket after Yardbell did, Yardbell leaves it there until it
+  starts new work on that ticket.
+- Turning it on moves nothing by itself. It begins with what happens from then on.
+- **Update the ticket** in a pipeline still does exactly what it says, and counts as Yardbell's move.
+- Yardbell looks every half minute and moves up to 4 tickets each time. After an error a ticket waits 10
+  minutes. While the [emergency stop](usage.md#emergency-stop) is on nothing moves, and what was due is
+  done after **Resume**.
+- A merge is also noticed after the session is gone, as long as its folder is still there. Yardbell asks
+  once an hour, for 30 days.
+
 ### Set one up
 
 1. Save your Linear API key as the secret `linear` (Settings, Connections, Secrets), for Linear

@@ -1,4 +1,5 @@
 import type { PullInfo } from '@/dashboard/model'
+import type { FollowUpGroup } from '@/followups/model'
 
 export type Outcome = 'pass' | 'fail' | 'needs_you'
 export const OUTCOMES: Outcome[] = ['pass', 'fail', 'needs_you']
@@ -52,7 +53,7 @@ export type PipelinesData = {
   [key: string]: unknown
 }
 
-export type Sections = { changes?: string; check?: string[]; tested?: string; left?: string[] }
+export type Sections = { changes?: string; check?: string[]; tested?: string; left?: string[]; followups?: string[] }
 
 export type CardItem = { step?: string; text: string }
 export type Card = {
@@ -62,6 +63,9 @@ export type Card = {
   changes: CardItem[]
   tested: CardItem[]
   left: CardItem[]
+  // What a run's person decides about, or what one step of it listed.
+  followups?: FollowUpGroup
+  noticed?: CardItem[]
   pull?: PullInfo
 }
 
@@ -299,7 +303,8 @@ export function stepCard(s: Sections): Card {
     check: items(s.check),
     changes: items(s.changes),
     tested: items(s.tested),
-    left: items(s.left)
+    left: items(s.left),
+    noticed: items(s.followups)
   }
 }
 

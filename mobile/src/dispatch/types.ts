@@ -1,3 +1,4 @@
+import type { FollowUpGroup } from '../followups/model'
 import type { Activity, PullView } from '../state/types'
 
 export type Backend = 'claude' | 'codex'
@@ -263,6 +264,7 @@ export type Conversation = {
   busy: boolean
   trigger?: Trigger | null
   backend?: Backend
+  followups?: FollowUpGroup[]
 }
 
 export type SavedPrompt = {

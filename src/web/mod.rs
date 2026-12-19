@@ -2,6 +2,7 @@ use crate::auth::{Auth, Clock, Verdict};
 use crate::config::{Config, Machine};
 use crate::dispatch::{Attachment, AttachmentKind, Dispatch, Message as DispatchMessage};
 use crate::folders::Folders;
+use crate::followups::Source;
 use crate::journal::{self, Journal, Who};
 use crate::mesh::HostMesh;
 use crate::onboarding::Onboarding;
@@ -837,6 +838,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(connectors_api::routes())
         .merge(mcp_auth_api::routes())
         .merge(proposals_api::routes())
+        .merge(followups_api::routes())
         .merge(projects_api::routes())
         .merge(files_api::routes())
         .merge(activity_api::routes())
@@ -1038,6 +1040,8 @@ struct StateReply {
     keep_awake: crate::awake::Status,
     projects: Vec<crate::projects::Project>,
     stop: Option<crate::stop::Stopped>,
+    // Follow-ups in the list of the Proposals page; only urgent ones count on its badge.
+    follow_ups: usize,
 }
 
 async fn state_json(
@@ -1050,7 +1054,8 @@ async fn state_json(
         .view(&cfg, app.ports.as_ref(), &page_host(&headers));
     view.mesh = Some(app.host_mesh.check(&cfg).await);
     view.server = Some(server_view(&cfg));
-    view.proposals = app.proposals.waiting();
+    let noticed = followups_api::counts(&app, &view);
+    view.proposals = app.proposals.waiting() + noticed.urgent;
     view.waiting = app.dispatch.waiting();
     view.runs_waiting = app.pipelines.waiting_for_person();
     with_reviews(&app, &mut view);
@@ -1061,6 +1066,7 @@ async fn state_json(
         keep_awake: app.awake.status(),
         projects,
         stop: app.stop.now(),
+        follow_ups: noticed.listed,
     };
     let mut reply = serde_json::to_value(reply)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -1584,6 +1590,9 @@ async fn dispatch_get(
         .state
         .view(&app.config()?, app.ports.as_ref(), "localhost");
     found["progress"] = json!(app.dispatch.progress(id, &app.pipelines.runs(), &view));
+    found["followups"] = json!(followups_api::on_cards(&app, &view, |from| {
+        matches!(from, Source::Session { conversation, .. } if conversation == id)
+    }));
     Ok(Json(found).into_response())
 }
 
@@ -3074,6 +3083,7 @@ mod changes_api;
 mod connectors_api;
 pub(crate) mod diagrams_api;
 mod files_api;
+mod followups_api;
 pub(crate) mod insights_api;
 pub mod limits;
 mod mcp_auth_api;
@@ -3089,6 +3099,7 @@ mod settings_api;
 mod stop_api;
 pub mod stuck;
 mod term_api;
+pub mod ticket_mover;
 mod transcript_api;
 mod triggers_api;
 mod voice_api;

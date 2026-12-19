@@ -1,5 +1,6 @@
 import { html, render, nothing } from "/vendor/lit-html/lit-html.js";
 import { markdown, inline } from "/markdown.js";
+import * as noticed from "/followups.js";
 import { canvas, settle, nodeState, goesOnAlone, lowerFirst, triggerWords, setConnectors, icon, toWorld, centreOf, NODE_W, KINDS, WORDS } from "/pipeline-canvas.js";
 
 const $ = (id) => document.getElementById(id);
@@ -455,7 +456,7 @@ function tokenLimitForm(d, redraw) {
   </fieldset>`;
 }
 
-const SAID = [["changes", "What changes"], ["tested", "Tested"], ["left", "Not done"]];
+const SAID = [["changes", "What changes"], ["tested", "Tested"], ["left", "Not done"], ["noticed", "Follow-ups"]];
 
 function pullLine(p) {
   const Pull = window.YardbellPull;
@@ -480,7 +481,8 @@ function runCard(c) {
     : html`<p class="pl-card-unsaid">The report does not say what to check.</p>`;
   return html`<div class="pl-run-card" id="pl-card">
     ${c.open || c.check.length ? part("check", "Your part", yours) : nothing}
-    ${SAID.filter(([id]) => c[id].length).map(([id, title]) => part(id, title, c[id].length === 1 ? html`<p>${line(c[id][0])}</p>` : list(c[id])))}
+    ${SAID.filter(([id]) => c[id]?.length).map(([id, title]) => part(id, title, c[id].length === 1 ? html`<p>${line(c[id][0])}</p>` : list(c[id])))}
+    ${c.followups ? part("followups", "Follow-ups", noticed.followUps(c.followups)) : nothing}
     ${c.pull ? part("pull", window.YardbellPull.noun(c.pull), pullLine(c.pull)) : nothing}
   </div>`;
 }
@@ -489,7 +491,7 @@ function runCard(c) {
 function stepCard(s) {
   const items = (said) => [said || []].flat().map((text) => ({ text }));
   const asked = s.check !== undefined;
-  return { open: asked, says_check: asked, check: items(s.check), changes: items(s.changes), tested: items(s.tested), left: items(s.left) };
+  return { open: asked, says_check: asked, check: items(s.check), changes: items(s.changes), tested: items(s.tested), left: items(s.left), noticed: items(s.followups) };
 }
 
 function needBox(run, d) {
@@ -2232,6 +2234,7 @@ window.addEventListener("popstate", async () => {
   load().catch((err) => toast(err.message));
 });
 window.YardbellLive.follow(() => { if (!busy) load().catch(() => {}); }, 5000);
+noticed.setup({ api, toast, draw, reload: () => load().catch((err) => toast(err.message)) });
 load().catch((err) => toast(err.message));
 const loadState = () => Shell.loadState().catch(() => {});
 loadState();

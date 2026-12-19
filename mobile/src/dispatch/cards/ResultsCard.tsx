@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
 import { ClipboardList, Search, SquareTerminal } from 'lucide-react-native'
 import type { ResultChild, ResultsEvent } from '../types'
@@ -11,9 +11,10 @@ export type ResultsCardProps = {
   live?: LiveLookup
   onReview: (child: number) => Promise<void>
   onOpen?: (machine: string, name: string) => void
+  followUps?: (child: ResultChild) => ReactNode
 }
 
-export function ResultsCard({ event, live, onReview, onOpen }: ResultsCardProps) {
+export function ResultsCard({ event, live, onReview, onOpen, followUps }: ResultsCardProps) {
   useColorScheme()
   const head = resultsHead(event)
   return (
@@ -21,7 +22,7 @@ export function ResultsCard({ event, live, onReview, onOpen }: ResultsCardProps)
       <CardHead icon={ClipboardList} title={head.title} where={head.summary} badge={head.badge} whereLines={2} />
       <View style={styles.children}>
         {event.children.map((child, at) => (
-          <Row key={at} child={child} index={at} live={live} onReview={onReview} onOpen={onOpen} />
+          <Row key={at} child={child} index={at} live={live} onReview={onReview} onOpen={onOpen} followUps={child.started ? followUps?.(child) : null} />
         ))}
       </View>
       <Text style={styles.trail}>{resultsTrail(event)}</Text>
@@ -29,7 +30,7 @@ export function ResultsCard({ event, live, onReview, onOpen }: ResultsCardProps)
   )
 }
 
-function Row({ child, index, live, onReview, onOpen }: { child: ResultChild; index: number; live?: LiveLookup; onReview: (child: number) => Promise<void>; onOpen?: (machine: string, name: string) => void }) {
+function Row({ child, index, live, onReview, onOpen, followUps }: { child: ResultChild; index: number; live?: LiveLookup; onReview: (child: number) => Promise<void>; onOpen?: (machine: string, name: string) => void; followUps: ReactNode }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -81,6 +82,7 @@ function Row({ child, index, live, onReview, onOpen }: { child: ResultChild; ind
           {!last.text ? null : asks ? <ScreenBox text={readable(last.text)} /> : <MonoBox text={last.text} />}
         </Fold>
       ) : null}
+      {followUps}
       {said ? <NoteLine text={said} tone="ok" /> : null}
       {error ? <NoteLine text={error} tone="error" /> : null}
       {child.started ? (

@@ -11,6 +11,8 @@ import type { YardbellState } from '@/lib/state'
 import { Composer, type Attached, type ComposerHandle } from './Composer'
 import { loadLegacy, type Legacy } from './legacy'
 import { ProgressBar, ProgressLine, ProgressStrip, STANDINGS } from './Progress'
+import { FollowUps } from '@/followups/FollowUps'
+import { newestCard, type FollowUpGroup } from '@/followups/model'
 import { openInsights } from '@/insights/Insights'
 import { pageOfPath } from '@/shell/pages'
 import {
@@ -94,6 +96,9 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
   const [trigger, setTrigger] = useState<Trigger | null>(null)
   const [triggerInfo, setTriggerInfo] = useState<{ triggers: { trigger: { name: string; enabled: boolean } }[] } | null>(null)
   const [progress, setProgress] = useState<Progress[]>([])
+  const [followUps, setFollowUps] = useState<FollowUpGroup[]>([])
+  const followUpsRef = useRef(followUps)
+  followUpsRef.current = followUps
   const [backend, setBackend] = useState('claude')
   const [tab, setTab] = useState<'chats' | 'tasks'>('chats')
   const [side, setSide] = useState(() => localStorage.getItem('yardbell.dispatch.side') !== 'hidden')
@@ -174,6 +179,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       const convo = await api<Conversation>('GET', `/dispatch/conversations/${encodeURIComponent(id)}`).catch(() => null)
       if (!convo || currentRef.current !== id) return
       setProgress(convo.progress || [])
+      setFollowUps(convo.followups || [])
       if (answering || busyRef.current) return
       const grew = convo.events.length > shown.current.count
       if (convo.updated !== shown.current.updated || grew) {
@@ -219,6 +225,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
     legacy?.groups.reset()
     setBusy(false)
     setProgress([])
+    setFollowUps([])
     shown.current = { count: 0, updated: '' }
     draw()
     if (!id) {
@@ -234,6 +241,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       setTrigger(convo.trigger || null)
       if (convo.trigger) api('GET', '/api/triggers').then(setTriggerInfo, () => {})
       setProgress(convo.progress || [])
+      setFollowUps(convo.followups || [])
       setBusy(convo.busy)
       draw()
       requestAnimationFrame(scrollDown)
@@ -388,6 +396,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       folderOf,
       conversation: () => currentRef.current,
       events: () => events.current,
+      followUps: () => followUpsRef.current,
       state: () => stateRef.current,
       loadState,
       reload: () => catchUp(false),
@@ -413,6 +422,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
     loaded.steps.setup(ctx)
     loaded.pulls.setup(ctx)
     loaded.groups.setup(ctx)
+    loaded.followups.setup(ctx)
     setLegacy(loaded)
     draw()
   }, [loaded, catchUp])
@@ -636,6 +646,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
 
   const sessionCard = (e: Event, index: number, earlier: Event[] = []) => {
     const line = progress.find((l) => !l.run && lineKey(l) === sessionKey(e as any))
+    const noticed = followUps.find((g) => newestCard(events.current, g) === index)
     const asks = e.state === 'blocked' && !e.answer && (!line || ['blocked', 'offline'].includes(line.state))
     const standing = e.answer && line?.state === 'blocked' ? undefined : line
     const st = standing
@@ -731,6 +742,12 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
                 </button>
               )}
               {screen(long && !opened)}
+            </div>
+          )}
+          {noticed && (
+            <div className="grid gap-1.5">
+              <p className="text-xs font-medium text-muted-foreground">Follow-ups</p>
+              <FollowUps group={noticed} reload={() => catchUp(false)} />
             </div>
           )}
           <Earlier updates={earlier} />

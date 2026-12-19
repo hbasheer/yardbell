@@ -485,6 +485,19 @@ def inbox_proposals():
     ]
 
 
+# What agents noticed but did not do, in sessions that are over, and nobody decided yet.
+def left_follow_ups():
+    def left(id, conversation, name, text, **work):
+        return {"id": id, "text": text, "at": "2026-01-01T10:31:00+00:00", "work": work,
+                "from": {"kind": "session", "conversation": conversation, "machine": MACHINE, "name": name, "since": ""}}
+    guard = (RESULTS_CHAT, "hp-demo-app-7")
+    return [
+        left("leftgrd1", *guard, "The README names the old port", label="the branch fix-guard", branch="fix-guard"),
+        left("leftgrd2", *guard, "Two specs of `session.js` depend on their order", label="the branch fix-guard", branch="fix-guard"),
+        left("leftcki1", PROGRESS_CHAT, "hp-demo-app-closed", "The cookie has no SameSite"),
+    ]
+
+
 # A conversation that started a run, which now waits for a person, and a session that is long over.
 def progress_chat(repo):
     name = "hp-demo-app-closed"
@@ -606,16 +619,26 @@ def linear_issue(id):
 
 class FakeLinear(BaseHTTPRequestHandler):
     filters = []
+    made = []
+
+    def answer(self, query, variables):
+        if "inverseRelations" in query:
+            return {"issue": linear_issue(variables["id"])}
+        if "issueCreate" in query:
+            FakeLinear.made.append(variables["input"])
+            id = f"WEB-{900 + len(FakeLinear.made)}"
+            return {"issueCreate": {"success": True, "issue": {"identifier": id, "url": f"https://linear.app/acme/issue/{id}"}}}
+        if "teams(" in query:
+            return {"teams": {"nodes": [{"id": "t-web", "name": "Web"}, {"id": "t-design", "name": "Design"}]}}
+        if "organization" in query:
+            return {"viewer": {"name": "Sam", "email": "sam@acme.test", "organization": {"name": "Acme", "urlKey": "acme"}}}
+        wanted = variables.get("filter", {})
+        FakeLinear.filters.append(wanted)
+        return {"viewer": {"assignedIssues": {"nodes": LINEAR_TICKETS[:1] if wanted.get("labels") else LINEAR_TICKETS}}}
 
     def do_POST(self):
         asked = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-        if "inverseRelations" in asked["query"]:
-            body = json.dumps({"data": {"issue": linear_issue(asked["variables"]["id"])}}).encode()
-        else:
-            wanted = asked.get("variables", {}).get("filter", {})
-            FakeLinear.filters.append(wanted)
-            nodes = LINEAR_TICKETS[:1] if wanted.get("labels") else LINEAR_TICKETS
-            body = json.dumps({"data": {"viewer": {"assignedIssues": {"nodes": nodes}}}}).encode()
+        body = json.dumps({"data": self.answer(asked.get("query", ""), asked.get("variables", {}))}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -839,6 +862,8 @@ class Yardbell:
             }}, f)
         with open(os.path.join(self.state, "proposals.json"), "w") as f:
             json.dump(inbox_proposals(), f)
+        with open(os.path.join(self.state, "followups.json"), "w") as f:
+            json.dump(left_follow_ups(), f)
         self.linear = ThreadingHTTPServer(("127.0.0.1", 0), FakeLinear)
         threading.Thread(target=self.linear.serve_forever, daemon=True).start()
         self.tools = ThreadingHTTPServer(("127.0.0.1", 0), FakeTools)
@@ -6688,8 +6713,7 @@ class Suite:
                          "12 tests pass", "fix-guard · newer result", "hp-demo-app-8 on hp", "Run the migration?", REFUSED, "pick the smallest fix"):
             if expected not in text:
                 raise Failure(f"the results card does not show {expected!r}:\n{text}")
-        if b.js(f"document.querySelectorAll('{card} .group-child-actions .btn').length") != 3:
-            raise Failure("each child that started has Review branch, and only those")
+        b.wait(f"document.querySelectorAll('{card} .group-child-actions .btn').length === 3", "Review branch on each child that started, and nothing to open once the page knows the sessions")
         said = b.js(f"document.querySelector('{card} .group-child:nth-child(3) details').textContent.replace(/\\s+/g, ' ').trim()")
         if said != "No result block. The last it said The cookie is fixed. The tests run now.":
             raise Failure(f"the child without a result shows {said!r}")
@@ -6716,6 +6740,39 @@ class Suite:
             })()""",
             "a review of the child's branch, waiting to be started",
         )
+
+    def choose_follow_up(self, text):
+        self.b.js(f"[...document.querySelectorAll('.fu-item, [data-follow-ups] li')].find((x) => x.textContent.includes({json.dumps(text)})).querySelector('input').click()")
+
+    def test_dispatch_cards_show_follow_ups(self):
+        b = self.b
+        part = ".results-card .group-child:first-child .fu"
+        buttons = f"[...document.querySelectorAll('{part} [data-choice]')].map((x) => `${{x.textContent}}${{x.disabled ? ' off' : ''}}`).join()"
+        for page in ("/dispatch", "/ui/dispatch"):
+            b.goto(self.url(f"{page}?c={RESULTS_CHAT}"))
+            b.wait(f"document.querySelectorAll('{part} input').length === 2", f"the follow-ups on the session's card on {page}")
+            if b.js("document.querySelectorAll('.results-card .fu').length") != 1:
+                raise Failure(f"{page} shows follow-ups on the cards of other sessions")
+            if b.js(buttons) != "Linear ticket off,Later off,Drop off":
+                raise Failure(f"{page} offers {b.js(buttons)} with nothing chosen, for a session that is gone")
+            self.choose_follow_up("README")
+            b.wait(f"{buttons} === 'Linear ticket,Later,Drop'", f"the choices once one is chosen on {page}")
+            b.click(f"{part} [data-choice=drop]")
+            b.wait(f"document.querySelector('{part} .fu-item.decided')?.textContent.includes('Dropped')", f"the dropped one on {page}")
+            b.click(f"{part} .fu-item.decided .link-btn")
+            b.wait(f"document.querySelectorAll('{part} input').length === 2", f"the dropped one back on {page}")
+
+        b.goto(self.url(f"/ui/dispatch?c={PROGRESS_CHAT}"))
+        b.wait("document.querySelector('[data-follow-ups]')?.textContent.includes('The cookie has no SameSite')", "the follow-up on the session's own card")
+        if b.js("document.querySelectorAll('[data-follow-ups]').length") != 1:
+            raise Failure("more than the newest card of the session shows its follow-ups")
+        if b.js("document.querySelector('[data-follow-ups] input') || document.querySelector('[data-follow-ups] [data-choice]:disabled')"):
+            raise Failure("one alone has to be chosen first")
+        b.click("[data-follow-ups] [data-choice=drop]")
+        b.wait("document.querySelector('[data-follow-ups]').textContent.includes('Dropped')", "it dropped")
+        b.js("[...document.querySelectorAll('[data-follow-ups] button')].find((x) => x.textContent === 'Undo').click()")
+        b.wait("document.querySelector('[data-follow-ups] [data-choice=later]')", "it back")
+        self.check_errors("follow-ups on the cards in Dispatch")
 
     STRIP = "[aria-label=\"In progress\"]"
 
@@ -8494,7 +8551,7 @@ class Suite:
         b.wait("document.querySelector('[aria-label=\"Save the task Inbox task\"].rejected')", "the task rejected")
         b.wait(f"{badge}?.textContent === '1'", "the badge down to one")
         heads = b.js("[...document.querySelectorAll('.pr-head')].map((h) => h.textContent)")
-        if heads != ["Waiting for you", "Decided"]:
+        if heads != ["Waiting for you", "Follow-ups", "Decided"]:
             raise Failure(f"the page has the sections {heads}")
         if self.wait_minutes() != 15:
             raise Failure(f"yardbell.yml waits {self.wait_minutes()} minutes")
@@ -8542,6 +8599,114 @@ class Suite:
         b.click("dialog.confirm[open] [data-answer=yes]")
         b.wait("![...document.querySelectorAll('.pr-head')].some((h) => h.textContent === 'Decided')", "the decided proposals cleared")
         self.check_errors("deleting proposals")
+
+    def test_follow_ups_become_tickets_of_the_chosen_team(self):
+        b = self.b
+        b.goto(self.url("/ui/proposals"))
+        frame = "document.querySelector('iframe')?.contentDocument"
+        b.wait(f"{frame}?.querySelector('.fu-card .step-card-title a')", "the follow-ups in the app")
+        b.js(f"[...{frame}.querySelectorAll('.fu-card .step-card-title a')].find((a) => a.textContent === 'hp-demo-app-7').click()")
+        b.wait(f"location.pathname === '/ui/dispatch' && new URLSearchParams(location.search).get('c') === '{RESULTS_CHAT}'", "the conversation that one comes from")
+
+        b.goto(self.url("/proposals"))
+        card = "[...document.querySelectorAll('.fu-card')].find((x) => x.textContent.includes('hp-demo-app-7'))"
+        b.wait(card, "what the session left over")
+        if b.js(f"{card}.querySelector('a').getAttribute('href')") != f"/dispatch?c={RESULTS_CHAT}":
+            raise Failure("the card does not open the conversation it comes from")
+        b.js("[...document.querySelectorAll('.pill-tabs button')].find((x) => x.textContent.includes('Follow-ups')).click()")
+        b.wait("!document.querySelector('.step-card:not(.fu-card)')", "only the follow-ups")
+        names = b.js(f"[...{card}.querySelectorAll('[data-choice]')].map((x) => x.dataset.choice).join()")
+        if names != "ticket,drop":
+            raise Failure(f"one in the list offers {names}")
+
+        self.api("POST", "/api/settings/secrets", {"name": "linear", "value": "lin_api_BROWSER"})
+        FakeLinear.made.clear()
+        try:
+            b.js(f"{card}.querySelector('.fu-all').click()")
+            b.wait(f"{card}.querySelector('[data-choice=ticket]').textContent === '2 Linear tickets'", "both chosen")
+            b.js(f"{card}.querySelector('[data-choice=ticket]').click()")
+            b.wait(f"{card}.querySelector('.fu-team select')", "which team gets them")
+            if FakeLinear.made:
+                raise Failure("a ticket was made before the team was chosen")
+            self.set_field(".fu-team select", "t-design")
+            b.wait("!document.querySelector('.fu-team .btn.primary').disabled", "the team chosen")
+            b.click(".fu-team .btn.primary")
+            b.wait(f"!({card})", "nothing left to decide for that session")
+            b.js("[...document.querySelectorAll('.pill-tabs button')].find((x) => x.textContent.includes('Decided')).click()")
+            links = "[...document.querySelectorAll('.fu-card .fu-state a')].map((a) => a.getAttribute('href')).join()"
+            b.wait(f"{links} === 'https://linear.app/acme/issue/WEB-901,https://linear.app/acme/issue/WEB-902'", "the tickets with their links")
+            made = FakeLinear.made
+            if [m["teamId"] for m in made] != ["t-design"] * 2 or made[0]["title"] != "The README names the old port":
+                raise Failure(f"Linear was asked for {made}")
+
+            team = "document.getElementById('linear-team').textContent"
+            b.goto(self.url("/settings#connections"))
+            b.wait(f"!document.getElementById('linear-tickets').hidden && {team}.includes('goes to Design')", "the team in the old Settings")
+            b.goto(self.url("/ui/settings#integrations"))
+            text = "document.body.textContent"
+            b.wait(f"{text}.includes('it goes to Design')", "the team in Settings")
+            b.js("[...document.querySelectorAll('button')].find((x) => x.textContent === 'Ask me again').click()")
+            b.wait(f"{text}.includes('Yardbell asks you once')", "the team forgotten")
+        finally:
+            self.api("POST", "/api/settings/secrets/delete", {"name": "linear"})
+        self.check_errors("follow-ups that become tickets")
+
+    # Hands both Settings pages what the server says when a team has no state with that name.
+    def with_linear_trouble(self):
+        self.b.js("""(() => {
+          const real = window.fetch;
+          window.fetch = async (url, init) => {
+            const res = await real(url, init);
+            if (String(url) !== '/api/settings') return res;
+            const body = await res.json();
+            Object.assign(body.linear, { missing: [{ team: 'Web', state: 'Ready for deploy' }], problem: 'Linear answered 503' });
+            return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          };
+        })()""")
+
+    def test_linear_tickets_move_only_once_it_is_turned_on(self):
+        b = self.b
+        kept = lambda: self.api("GET", "/api/settings")["linear"]
+        trouble = "Web has no state named Ready for deploy"
+        b.goto(self.url("/proposals"))
+        self.api("POST", "/api/settings/secrets", {"name": "linear", "value": "lin_api_BROWSER"})
+        try:
+            if kept()["move_tickets"]:
+                raise Failure("tickets move before anybody turned it on")
+            b.goto(self.url("/settings#connections"))
+            names = "[...document.querySelectorAll('#linear-settings [data-moment]:not([hidden]) input')].map((x) => x.value).join()"
+            b.wait("!document.getElementById('linear-tickets').hidden", "the Linear settings")
+            if b.js(names) != "":
+                raise Failure("the states show while nothing moves")
+            self.with_linear_trouble()
+            b.click("#linear-settings [name=move_tickets]")
+            b.wait(f"{names} === 'In Progress,Ready for Review,Ready for deploy'", "the states that each moment uses")
+            b.wait(f"document.getElementById('linear-trouble').textContent.includes({json.dumps(trouble)})", "the name that the team does not have")
+            self.set_field("#linear-settings [name=merged]", "")
+            b.wait(f"{names} === 'In Progress,Ready for Review,'", "one that does nothing")
+            if not kept()["move_tickets"] or kept()["names"]["merged"] != "":
+                raise Failure(f"the old Settings saved {kept()}")
+
+            b.goto(self.url("/ui/settings#integrations"))
+            state = lambda label: f"document.querySelector('[aria-label=\"State for {label}\"]')"
+            b.wait(f"{state('Merged')}?.value === ''", "the same in Settings")
+            self.with_linear_trouble()
+            b.click("[aria-label='State for Work started']")
+            b.key("a", "Control")
+            b.type("Doing")
+            # This window never has the focus, so leaving a field sends no event by itself.
+            b.js(f"{state('Work started')}.dispatchEvent(new FocusEvent('focusout', {{ bubbles: true }}))")
+            b.wait(f"document.body.textContent.includes({json.dumps(trouble)})", "the name that the team does not have in Settings")
+            if kept()["names"]["started"] != "Doing":
+                raise Failure(f"Settings saved {kept()}")
+            b.click("[aria-label='Move Linear tickets by itself']")
+            b.wait(f"!{state('Merged')}", "the states gone with the switch off")
+            if kept()["move_tickets"]:
+                raise Failure("the switch is still on")
+        finally:
+            self.api("POST", "/api/settings/linear", {"move_tickets": False, "started": "In Progress", "merged": "Ready for deploy"})
+            self.api("POST", "/api/settings/secrets/delete", {"name": "linear"})
+        self.check_errors("the settings for Linear tickets")
 
     def test_settings_saves_a_teardown_command(self):
         b = self.b
@@ -10313,6 +10478,52 @@ class Suite:
             self.api("DELETE", f"/api/runs/{run}")
             b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone")
         self.check_errors("the approval card")
+
+    def test_pipeline_card_decides_follow_ups(self):
+        b = self.b
+        b.goto(self.url("/pipeline"))
+        pipeline, run = self.waiting_for_approval()
+        item = lambda id, text, **more: {"id": id, "text": text, "urgent": False, "at": ago_stamp(3), "choice": None, "decided": "", "busy": False, **more}
+        group = {"from": {"kind": "run", "run": run, "pipeline": pipeline, "name": "Look first"}, "work": {}, "now": True, "there": True, "items": [
+            item("aaaaaaa1", "The export has no limit", urgent=True), item("aaaaaaa2", "The README names the old port"),
+            item("aaaaaaa3", "Two specs depend on their order", choice="ticket", made={"id": "COM-41", "url": "https://linear.app/acme/issue/COM-41"})]}
+        card = {"open": True, "says_check": True, "check": [{"step": "Implement", "text": "The total"}], "changes": [], "tested": [], "left": [],
+                "pull": None, "followups": group}
+        part = "#pl-card [data-part=followups]"
+        try:
+            for page in self.RUN_PAGES:
+                b.goto(self.url(f"{page}?p={pipeline}&run={run}"))
+                b.wait("document.querySelector('#pl-need #pl-card')", f"the card on {page}")
+                self.with_run(run, {"card": card})
+                b.js("""(() => {
+                  const real = window.fetch;
+                  window.__decided = [];
+                  window.fetch = async (url, init) => {
+                    if (!String(url).startsWith('/api/follow-ups/')) return real(url, init);
+                    window.__decided.push([String(url), JSON.parse(init.body)]);
+                    return new Response('{"ok":true}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+                  };
+                })()""")
+                b.wait(f"document.querySelectorAll('{part} input').length === 2", f"the two to decide on {page}")
+                text = self.said(part)
+                for want in ("Urgent", "COM-41"):
+                    if want not in text:
+                        raise Failure(f"the follow-ups on {page} do not say {want!r}: {text}")
+                choices = b.js(f"[...document.querySelectorAll('{part} [data-choice]')].map((x) => x.dataset.choice).join()")
+                if choices != "now,ticket,later,drop":
+                    raise Failure(f"{page} offers {choices}")
+                self.choose_follow_up("README")
+                b.wait(f"!document.querySelector('{part} [data-choice=now]').disabled", f"Do it now on {page}")
+                b.click(f"{part} [data-choice=now]")
+                b.wait("window.__decided.length === 1", f"the choice sent from {page}")
+                if b.js("window.__decided[0]") != ["/api/follow-ups/decide", {"ids": ["aaaaaaa2"], "choice": "now"}]:
+                    raise Failure(f"{page} sent {b.js('window.__decided[0]')}")
+                b.wait("document.body.textContent.includes('You approve the new result')", f"what happens next on {page}")
+        finally:
+            self.api("POST", f"/api/runs/{run}/drop", {})
+            self.api("DELETE", f"/api/runs/{run}")
+            b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone")
+        self.check_errors("follow-ups on a run's card")
 
     def test_an_approval_keeps_the_commit_on_the_card(self):
         b = self.b

@@ -2472,6 +2472,37 @@ mod pipelines {
     }
 
     #[tokio::test]
+    async fn follow_ups_are_kept_with_the_work_they_come_from() {
+        for (source, team_of) in [("", "COM-1"), ("jira", "")] {
+            let (p, _dir) = pipelines();
+            let (id, marker, fake) = quiet_review(&p);
+            let mut run = p.run(&id).unwrap();
+            run.subject.ticket.as_mut().unwrap().source = source.into();
+            p.put(run);
+            let said = result(&marker, "pass", "Reviewed it.").replace(
+                "END RESULT",
+                "follow-up:\n- The retry has no limit\n- urgent: the key is in the log\nEND RESULT",
+            );
+            reports(&fake, reported(&said, &[]));
+            tick(&p, &fake, None, chrono::Local::now()).await;
+            let kept = p.followups.all();
+            let texts: Vec<_> = kept.iter().map(|f| (f.text.as_str(), f.urgent)).collect();
+            assert_eq!(
+                texts,
+                [
+                    ("The retry has no limit", false),
+                    ("the key is in the log", true)
+                ]
+            );
+            assert_eq!(kept[0].work.label, "COM-1 Fix");
+            assert_eq!(
+                kept[0].work.ticket, team_of,
+                "only a Linear ticket has a Linear team"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_later_turn_does_not_hide_a_result_given_before_it() {
         let (p, _dir) = pipelines();
         let (id, marker, fake) = quiet_review(&p);

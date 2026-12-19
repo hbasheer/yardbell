@@ -5,6 +5,19 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Agents list work that they noticed but did not do, and you decide about it.** Pipeline steps and
+  the sessions that Dispatch starts now end with their **Follow-ups**, on the run's card and on the
+  session's card. Choose one or several: **Do it now** gives them to the same agent as part of this
+  change, **Linear ticket** makes a ticket in the team of the work's own ticket, **Later** keeps them,
+  and **Drop** takes them away, with **Undo**. What you did not decide when the work is over waits in
+  a list on the **Proposals** page and in the phone's **Inbox**, and only urgent ones count on the
+  badge. Only your click makes a ticket.
+- **Linear tickets can move by themselves.** With **Move Linear tickets by itself** on, under
+  Settings, Integrations, a ticket goes to In Progress when work on it starts, to Ready for Review
+  when its pull request is ready, and to Ready for deploy when it is merged, for pipeline runs and
+  for sessions. You can change each state or leave it empty. Tickets only move forward, never when
+  they are done, and never after someone else moved them. It is off until you turn it on, because your
+  team sees it.
 - **Pipeline runs wait for something else and go on by themselves.** An agent that cannot go on can
   name tickets, pull requests or a date, and the run shows **Waits for COM-123** or **Goes on Thu 24
   Dec, 09:00**. Yardbell looks every five minutes, and the same step goes on in its session once the

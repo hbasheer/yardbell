@@ -199,6 +199,7 @@ pub async fn serve(
             &crate::ended::followed(&changes),
         );
         after_phone.inbox.add(&pushes);
+        after_dispatch.place_follow_ups(&view);
         for change in changes {
             let Some(m) = cfg.machine(&change.machine).cloned() else {
                 continue;
@@ -271,7 +272,8 @@ pub async fn serve(
     let pipelines = Arc::new(
         crate::pipeline::Pipelines::new(dir.clone())
             .with_stop(stop.clone())
-            .with_journal(journal.clone()),
+            .with_journal(journal.clone())
+            .with_follow_ups(dispatch.follow_ups().clone()),
     );
     let (runs, reviews) = (pipelines.clone(), dispatch.clone());
     insights.log_to(
@@ -397,6 +399,10 @@ pub async fn serve(
     crate::web::stuck::start(app.clone());
     crate::web::limits::start_loop(app.clone());
     crate::shipped::Shipped::load(dir.join("shipped.json")).start_loop(app.clone());
+    crate::web::ticket_mover::start_loop(
+        app.clone(),
+        crate::pipeline::forge::Forge::new(runner.clone(), ssh.clone()),
+    );
     pipelines.clone().start_loop(
         app.clone(),
         crate::pipeline::forge::Forge::new(runner.clone(), ssh.clone()),

@@ -18,6 +18,7 @@ mod connectors;
 mod diagrams;
 mod ended;
 mod files;
+mod followups;
 mod health;
 mod insights;
 mod integrations;
@@ -35,6 +36,7 @@ mod shipped;
 mod stop;
 mod stuck;
 mod term;
+mod ticket_mover;
 mod transcript;
 mod worktrees;
 
@@ -159,6 +161,10 @@ fn rig() -> Rig {
     let stop = Arc::new(crate::stop::Stop::load(dir.path().join("stop.json")));
     let journal = Journal::start(dir.path().join("activity"), Box::new(Vec::new));
     let releases_asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dispatch = Arc::new(
+        crate::dispatch::Dispatch::new(fake.clone(), dir.path().join("dispatch"))
+            .with_journal(journal.clone()),
+    );
     let services = Services {
         state,
         ports: Arc::new(FakePorts),
@@ -179,10 +185,7 @@ fn rig() -> Rig {
             .with_journal(journal.clone()),
         ),
         phone: Arc::new(Phone::default()),
-        dispatch: Arc::new(
-            crate::dispatch::Dispatch::new(fake.clone(), dir.path().join("dispatch"))
-                .with_journal(journal.clone()),
-        ),
+        dispatch: dispatch.clone(),
         usage: Arc::new(crate::usage::Usage::new(crate::usage::tests::config(
             &dir.path().join("agents"),
         ))),
@@ -200,7 +203,8 @@ fn rig() -> Rig {
         pipelines: Arc::new(
             crate::pipeline::Pipelines::new(dir.path().join("pipelines-state"))
                 .with_stop(stop.clone())
-                .with_journal(journal.clone()),
+                .with_journal(journal.clone())
+                .with_follow_ups(dispatch.follow_ups().clone()),
         ),
         proposals: Arc::new(crate::proposals::Proposals::load(
             dir.path().join("proposals.json"),
