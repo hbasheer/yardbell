@@ -1,6 +1,28 @@
 import { describe, expect, it } from 'vitest'
-import type { Insights } from '../types'
-import { aboutOf, amount, duration, factsOf, fromLine, improveMark, parseSuggestion, partLines, pullWord, shares, spentCards, statusOf, suggestHref, suggestionOf, timelineOf, times } from './model'
+import type { InsightRequest, Insights } from '../types'
+import {
+  dayOf,
+  duration,
+  earlierLabel,
+  factsOf,
+  firstLine,
+  fromLine,
+  improveMark,
+  leftOf,
+  listed,
+  parseSuggestion,
+  pullWord,
+  requestLine,
+  seenElse,
+  statusOf,
+  suggestHref,
+  suggestionOf,
+  testRuns,
+  times,
+  toldOf,
+  totalsLine,
+  whereLine
+} from './model'
 
 const base = {
   machine: 'hp',
@@ -8,8 +30,9 @@ const base = {
   live: true,
   attachable: true,
   activity: 'idle',
-  work: { title: 'Fix the webhook bug', first_prompt: 'Find why' },
-  parts: null,
+  work: { title: 'Fix the webhook bug', screen: '', partial: false, shared: false },
+  requests: [],
+  older: 0,
   timeline: {
     machine: 'hp',
     name: 'yardbell-2',
@@ -41,53 +64,115 @@ const base = {
   from: { name: 'Fix a bug', version: 1, current: 2 }
 } as unknown as Insights
 
+const timeline = base.timeline!
+const spent = (working: number, waiting: number, oks: boolean[] = []) => ({
+  ...timeline,
+  totals: { working, waiting, idle: 9000 },
+  runs: [
+    { at: timeline.since, kind: 'tool', text: 'Bash: ls' },
+    { at: timeline.since, kind: 'test', text: 'Bash: cargo test', ok: null },
+    ...oks.map((ok) => ({ at: timeline.since, kind: 'test', text: 'test result', ok }))
+  ]
+})
+const request = (more: Partial<InsightRequest> = {}): InsightRequest => ({
+  at: timeline.since,
+  asked: ['Fix the login'],
+  answer: '',
+  question: '',
+  summary: '',
+  did: [],
+  more: 0,
+  files: [],
+  seconds: 0,
+  news: [],
+  open: false,
+  ...more
+})
+
 describe('insights model', () => {
   it('words durations as the web does', () => {
     expect(duration(30)).toBe('under a minute')
     expect(duration(600)).toBe('10 min')
     expect(duration(3600)).toBe('1 h')
     expect(duration(5400)).toBe('1 h 30 min')
-    expect(amount(0)).toBe('0 min')
-    expect(amount(40)).toBe('<1 min')
     expect(times(1, 'step')).toBe('1 step')
     expect(times(2, 'step')).toBe('2 steps')
   })
 
-  it('makes shares that add up to 100', () => {
-    expect(shares([1, 1, 1]).reduce((a, b) => a + b, 0)).toBe(100)
-    expect(shares([0, 0, 0])).toEqual([0, 0, 0])
-  })
-
   it('reads the status', () => {
-    expect(statusOf(base)).toEqual({ word: 'Running, idle now', tone: 'muted' })
-    expect(statusOf({ ...base, activity: 'blocked' }).tone).toBe('warn')
-    expect(statusOf({ ...base, live: false }).word).toBe('No longer running')
-    expect(statusOf({ ...base, timeline: { ...base.timeline!, ended: '2026-11-28T10:00:00Z' } }).word).toBe('Ended')
+    expect(statusOf(base)).toBe('Running, idle now')
+    expect(statusOf({ ...base, activity: 'blocked' })).toBe('Running, waiting for you now')
+    expect(statusOf({ ...base, live: false })).toBe('No longer running')
+    expect(statusOf({ ...base, timeline: { ...base.timeline!, ended: '2026-11-28T10:00:00Z' } })).toBe('Ended')
   })
 
-  it('picks the about line and the facts', () => {
-    expect(aboutOf(base)).toBe('Fix the webhook bug')
-    expect(aboutOf({ ...base, work: { first_prompt: 'Find why' }, task: 'x' })).toBe('')
-    expect(factsOf(base, new Date('2026-11-28T12:00:00Z')).map((f) => f.name)).toEqual(['Started', 'Machine', 'Folder', 'Branch', 'Agent'])
+  it('says in one line how long it worked and waited and how the tests went', () => {
+    expect(totalsLine(spent(6000, 1200, [true, false]))).toBe('Worked 1 h 40 min, waited for you 20 min. 2 test runs, 1 failed.')
+    expect(totalsLine(spent(6000, 30, [true]))).toBe('Worked 1 h 40 min. 1 test run passed.')
+    expect(totalsLine(spent(40, 0, [false, false]))).toBe('Worked under a minute. 2 test runs failed.')
+    expect(totalsLine(spent(0, 600))).toBe('Waited for you 10 min.')
+    expect(totalsLine(spent(0, 0))).toBe('')
   })
 
-  it('counts waits and test results', () => {
-    const { cards, tests } = spentCards(base.timeline!)
-    expect(cards.map((c) => c.state)).toEqual(['working', 'waiting', 'idle'])
-    expect(cards[1].sub).toContain('1 time')
-    expect(tests).toMatchObject({ amount: '2 runs', sub: '1 passed, 1 failed' })
+  it('says how long a request took and what it needed', () => {
+    expect(requestLine(request({ seconds: 750, summary: '6 commands, 2 files' }))).toBe('12 min, 6 commands, 2 files')
+    expect(requestLine(request({ seconds: 20 }))).toBe('Under a minute')
+    expect(requestLine(request({ summary: '1 command' }))).toBe('1 command')
+    expect(requestLine(request())).toBe('')
   })
 
-  it('merges periods and runs by time and hides tool runs once the transcript tells it', () => {
-    const plain = timelineOf(base)
-    expect(plain.items.map((i) => i.kind)).toEqual(['period', 'run', 'run', 'run', 'period', 'period'])
-    const told = timelineOf({ ...base, parts: { periods: [{ did: [{ tool: 'Bash', what: 'x' }] }, { did: [] }, { did: [] }] } })
-    expect(told.told).toBe(true)
-    expect(told.items.some((i) => i.kind === 'run' && i.run.kind === 'tool')).toBe(false)
+  it('reads the first line of an answer that says something', () => {
+    expect(firstLine('## Done\n\nThe **login** keeps `error.text`, see [the docs](https://example.com/a).\nMore.')).toBe('The login keeps error.text, see the docs.')
+    expect(firstLine('```\ncargo test\n```\n- **`src/auth.rs`** is fixed')).toBe('src/auth.rs is fixed')
+    expect(firstLine('| a | b |\n|---|---|\n\n---\n2. Both work')).toBe('Both work')
+    expect(firstLine('It edits `__init__.py` and 2 * 3 * 4 stays')).toBe('It edits __init__.py and 2 * 3 * 4 stays')
+    expect(firstLine('# Only a title')).toBe('Only a title')
+    expect(firstLine('\n \n')).toBe('')
   })
 
-  it('lists what a part said', () => {
-    expect(partLines({ asked: ['go'], question: 'ok?', summary: 'did it', did: [] }).map((l) => l.who)).toEqual(['You said', 'It asked', 'Did'])
+  it('says under a request how it ended or where it stands', () => {
+    expect(toldOf(request({ answer: '# Done\nIt works.' }), 'idle')).toEqual({ text: 'It works.', tone: 'plain' })
+    expect(toldOf(request(), 'idle')).toEqual({ text: 'No answer.', tone: 'muted' })
+    expect(toldOf(request({ open: true, answer: 'I look at the tests now.' }), 'active')).toEqual({ text: 'Working now', tone: 'ok' })
+    expect(toldOf(request({ open: true }), 'blocked')).toEqual({ text: 'Waiting for you', tone: 'warn' })
+    const asks = { question: 'Which **database**?\nOne of two.' }
+    expect(toldOf(request({ ...asks, open: true }), 'blocked')).toEqual({ text: 'Waiting for you: Which database?', tone: 'warn' })
+    expect(toldOf(request({ ...asks, answer: 'One question.' }), 'idle')).toEqual({ text: 'It asked: Which database?', tone: 'plain' })
+  })
+
+  it('lists requests newest first, ten at a time, with a heading where the day changes', () => {
+    const now = new Date(2026, 10, 28, 12)
+    const at = (day: number, hour: number) => new Date(2026, 10, day, hour).toISOString()
+    const some = [request({ at: at(26, 9) }), request({ at: at(27, 8) }), request({ at: at(27, 9) }), request({ at: at(28, 8) }), request({ at: at(28, 9) })]
+    expect(listed(some, 10, now).map((row) => [new Date(row.request.at).getDate(), row.day])).toEqual([
+      [28, ''],
+      [28, ''],
+      [27, 'Yesterday'],
+      [27, ''],
+      [26, dayOf(at(26, 9), now)]
+    ])
+    expect(listed(some, 2, now).map((row) => row.request.at)).toEqual([at(28, 9), at(28, 8)])
+    expect(leftOf({ requests: some, older: 0 }, 2)).toBe(3)
+    expect(leftOf({ requests: Array.from({ length: 10 }, () => request()), older: 4 }, 10)).toBe(4)
+    expect(leftOf({ requests: null, older: 0 }, 10)).toBe(0)
+    expect(earlierLabel(2)).toBe('Show 2 earlier')
+    expect(earlierLabel(32)).toBe('Show 10 of 32 earlier')
+  })
+
+  it('puts where the session runs in one line and its facts under Details', () => {
+    const now = new Date('2026-11-28T12:00:00Z')
+    const start = factsOf(base, now).find((f) => f.name === 'Started')!.value
+    expect(whereLine(base, now)).toBe(`hp · yardbell · fix · claude · started ${start}`)
+    expect(whereLine({ ...base, timeline: { ...timeline, started: false, branch: '' } }, now)).toBe(`hp · yardbell · claude · watched since ${start}`)
+    expect(whereLine({ ...base, timeline: null }, now)).toBe('hp')
+    expect(factsOf(base, now).map((f) => f.name)).toEqual(['Title', 'Started', 'Machine', 'Folder', 'Branch', 'Agent'])
+  })
+
+  it('shows test runs with a result, and the rest of what it saw under Details', () => {
+    const data = { ...base, earlier: [{ kind: 'tool', text: 'Bash: ls' }], timeline: { ...timeline, runs: [...timeline.runs, { at: '2026-11-28T08:55:00Z', kind: 'test', text: 'Bash: cargo test', ok: null }] } }
+    expect(testRuns(data).map((r) => r.text)).toEqual(['1 failed', '3 passed'])
+    expect(seenElse(data).map((r) => r.text)).toEqual(['Bash: cargo test', 'cargo test', 'Bash: ls'])
+    expect(testRuns({ ...data, timeline: null })).toEqual([])
   })
 
   it('describes a pull request and the task it came from', () => {

@@ -120,8 +120,12 @@ fn tool_and_test_runs_are_recorded_once_while_they_stay_on_screen() {
     let two = "⏺ Bash(cargo test)\ntest result: FAILED. 2 passed; 1 failed; 0 ignored\n";
     let three = "test result: FAILED. 2 passed; 1 failed; 0 ignored\n⏺ Update(src/lib.rs)\n";
     insights.observe("hp", &snap(vec![], &[]), at(0, 0));
+    let other = Session {
+        agent: "opencode".into(),
+        ..session("hp-app", Activity::Active)
+    };
     for (min, screen) in [(1, one), (2, two), (3, three), (4, three)] {
-        let s = snap(vec![session("hp-app", Activity::Active)], &[(id, screen)]);
+        let s = snap(vec![other.clone()], &[(id, screen)]);
         insights.observe("hp", &s, at(min, 0));
     }
     let t = insights.record("hp", "hp-app").unwrap().timeline(at(5, 0));
@@ -144,6 +148,74 @@ fn tool_and_test_runs_are_recorded_once_while_they_stay_on_screen() {
     );
     assert_eq!(t.runs[0].kind, Kind::Test);
     assert_eq!(t.runs[2].kind, Kind::Tool);
+}
+
+#[test]
+fn a_claude_session_records_no_tool_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let insights = Insights::load(dir.path().join("insights.json"));
+    let screen = "⏺ Bash(cargo test)\n⏺ Update(src/lib.rs)\n";
+    let sessions = ["claude", "opencode"].map(|agent| Session {
+        agent: agent.into(),
+        ..session(agent, Activity::Active)
+    });
+    let shown = [("hp:claude", screen), ("hp:opencode", screen)];
+    insights.observe("hp", &snap(sessions.to_vec(), &shown), at(0, 0));
+    let seen = |name: &str| {
+        let rec = insights.record("hp", name).unwrap();
+        rec.timeline(at(1, 0))
+            .runs
+            .into_iter()
+            .map(|m| m.text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        seen("claude"),
+        ["Bash: cargo test"],
+        "its transcript has the rest"
+    );
+    assert_eq!(seen("opencode"), ["Bash: cargo test", "Update: src/lib.rs"]);
+}
+
+#[test]
+fn dispatchs_own_runs_are_not_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(home.join("state")).unwrap();
+    std::os::unix::fs::symlink(home.join("state"), home.join("link")).unwrap();
+    let file = home.join("link/insights.json");
+    let inside = |folder: &str| home.join(folder).to_string_lossy().into_owned();
+    let own = [
+        ("1", inside("link/dispatch")),
+        ("2", inside("state/dispatch")),
+        ("3", "/Users/ana/.local/state/yardbell/dispatch".to_string()),
+    ];
+    let running = |name: &str, cwd: &str| Session {
+        cwd: cwd.into(),
+        ..session(name, Activity::Active)
+    };
+    let mut live: Vec<Session> = own.iter().map(|(name, cwd)| running(name, cwd)).collect();
+    live.push(running("hp-app", &inside("state-of-things/yardbell")));
+    let names = |insights: &Insights| -> Vec<String> {
+        let seen = insights.timelines("hp", at(1, 0));
+        seen.into_iter().map(|t| t.name).collect()
+    };
+    let insights = Insights::load(file.clone());
+    insights.observe("hp", &snap(live, &[]), at(0, 0));
+    assert_eq!(names(&insights), ["hp-app"]);
+
+    let mut saved: BTreeMap<String, Record> =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for (name, cwd) in own {
+        let record = Record {
+            name: name.into(),
+            cwd,
+            ..saved["hp:hp-app"].clone()
+        };
+        saved.insert(format!("hp:{name}"), record);
+    }
+    std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert_eq!(names(&Insights::load(file)), ["hp-app"], "saved before");
 }
 
 #[test]

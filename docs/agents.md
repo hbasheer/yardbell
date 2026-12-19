@@ -98,7 +98,7 @@ that uses one shows its `${secret:NAME}` reference, and any other credential sho
 | `list_tasks`, `read_task` | saved Dispatch tasks and their versions |
 | `list_pipelines`, `read_pipeline` | pipelines with their run counts; one definition and its versions |
 | `list_runs`, `read_run` | pipeline runs as summaries, newest first; one run in full |
-| `read_insights` | a session's working, waiting and idle time and its commands, or every session seen on a machine |
+| `read_insights` | a session's working, waiting and idle time, its steps and its test runs, or every session seen on a machine |
 | `list_pulls` | pull and merge requests for watched branches, with review state, CI and failing jobs |
 | `read_usage` | Claude and Codex usage as the sidebar shows it |
 

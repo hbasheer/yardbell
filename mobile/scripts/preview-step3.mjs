@@ -765,7 +765,62 @@ function reviewApi(path, method, body, json, res) {
   return json(res, 200, { conversation: 'roles00000000001', step: { role: 'action', id: 'review-1', tool: 'review_session', input: { machine: body.machine, name: body.name }, status: 'approved' } }), true
 }
 
-function insightsApi(path, json, res) {
+const insightRequest = (ago, asked, answer, more = {}) => ({
+  at: minutes(ago),
+  asked: [asked].flat(),
+  answer,
+  question: '',
+  summary: '2 commands, 1 file',
+  did: [
+    { tool: 'Read', what: 'Read src/webhooks.rs' },
+    { tool: 'Bash', what: 'Ran cargo test webhooks' },
+    { tool: 'Edit', what: 'Edited src/webhooks.rs' },
+    { tool: 'Bash', what: 'Ran cargo test' }
+  ],
+  more: 0,
+  files: ['src/webhooks.rs'],
+  seconds: 420,
+  news: [],
+  open: false,
+  ...more
+})
+
+const insightRequests = () => [
+  insightRequest(1900, 'Find why webhooks are processed twice.', 'The dedup key ignored the event id, so two shops could share one key.'),
+  insightRequest(1840, 'Is the old key still used anywhere?', 'Only in the nightly report. It reads the same table, so it needs no change.', { summary: '3 commands', files: [], seconds: 50 }),
+  insightRequest(1700, 'Add a test that fails without the fix.', '`dedup_uses_the_event_id` fails on main and passes on this branch.'),
+  ...[300, 280, 260, 240, 220, 200].map((ago, i) =>
+    insightRequest(ago, `Review comment ${i + 1}: use the shared helper here.`, `It uses the helper now. Comment ${i + 1} is done.`, { summary: '1 command, 1 file', seconds: 180 })
+  ),
+  insightRequest(150, ['Migrate the 12 old events too.', 'Keep a copy of the table first.'], '## Migrated\n\nAll **12 old events** have the new key, and the copy is in `webhook_events_before`.\n\n- The script can run twice without harm.\n- It took 4 seconds on the test data.', {
+    summary: '9 commands, 3 files',
+    files: ['bin/migrate-events', 'src/webhooks.rs', 'tests/webhooks.rs'],
+    seconds: 5040,
+    more: 12,
+    news: [
+      { at: minutes(120), kind: 'test', text: 'test result: FAILED. 41 passed; 1 failed', ok: false },
+      { at: minutes(110), kind: 'test', text: 'test result: ok. 42 passed; 0 failed', ok: true },
+      { at: minutes(90), kind: 'pull', text: 'Opened pull request 412', url: 'https://github.com/acme/yardbell/pull/412' }
+    ]
+  }),
+  insightRequest(60, 'What is left before we can merge?', 'Nothing. The checks pass and the review is done.', { summary: '', did: [], files: [], seconds: 25 }),
+  insightRequest(45, 'Write the changelog line in plain words, without the internal names, and keep it under two lines so that it fits on the release page.', 'Webhooks are no longer processed twice when two shops send the same event.', { seconds: 95 })
+]
+
+const INSIGHT_STATES = {
+  'yardbell-1': (requests) => ({
+    activity: 'blocked',
+    requests: [...requests, insightRequest(9, 'Remove the old key as well.', 'I checked who reads it.', { question: 'The nightly report still reads it. Should I change the report too?', open: true, summary: '4 commands', files: [], seconds: 240 })]
+  }),
+  'yardbell-orca-style-ui-2': (requests) => ({ activity: 'active', requests: [...requests, insightRequest(6, 'Use the theme colours on the sign in page.', '', { open: true, seconds: 360 })] }),
+  'yardbell-3': () => ({
+    requests: null,
+    work: { title: '', partial: false, shared: false, screen: '$ cargo test\ntest result: ok. 42 passed; 0 failed\n\nRevoking a phone closes its open connection now.\n\n> ' }
+  }),
+  'eitjar-1': () => ({ requests: [], pull: null, timeline: null, task: '', from: null })
+}
+
+function insightsApi(path, url, json, res) {
   const match = path.match(/^\/sessions\/([^/]+)\/([^/]+)\/insights$/)
   if (!match) return false
   const [machine, name] = [decodeURIComponent(match[1]), decodeURIComponent(match[2])]
@@ -776,48 +831,44 @@ function insightsApi(path, json, res) {
     { state: 'working', from: minutes(130), to: minutes(40), seconds: 5400 },
     { state: 'idle', from: minutes(40), to: null, seconds: 2400 }
   ]
-  return json(res, 200, {
+  const data = {
     machine,
     name,
     live: true,
     attachable: true,
     activity: 'idle',
-    work: { title: 'Fix the webhook dedup bug', first_prompt: 'Find why webhooks are processed twice.', partial: false, shared: false, screen: '' },
-    parts: {
-      before: { asked: [], question: '', stopped_at: '', summary: 'Read the webhook handler', said: '', did: [{ tool: 'Read', what: 'Read src/webhooks.rs' }], more: 0 },
-      periods: [
-        { asked: ['Find why webhooks are processed twice.'], question: '', stopped_at: '', summary: 'Edited 2 files and ran the tests', said: 'The dedup key ignored the event id.', did: [{ tool: 'Edit', what: 'Edited src/webhooks.rs' }, { tool: 'Bash', what: 'Ran cargo test' }], more: 4 },
-        { asked: [], question: 'Should the old events be migrated?', stopped_at: 'Permission prompt: run migration', summary: '', said: '', did: [], more: 0 },
-        { asked: ['Yes, migrate them.'], question: '', stopped_at: '', summary: 'Ran the migration', said: 'Migrated 12 events.', did: [{ tool: 'Bash', what: 'Ran bin/migrate' }], more: 0 },
-        { asked: [], question: '', stopped_at: '', summary: '', said: '', did: [], more: 0 }
-      ]
-    },
+    work: { title: 'Fix the webhook dedup bug', partial: false, shared: false, screen: '$ cargo test\ntest result: ok. 42 passed; 0 failed\n\n> ' },
     timeline: {
       machine,
       name,
-      agent: 'claude',
+      agent: name === 'yardbell-3' ? 'codex' : 'claude',
       folder: 'yardbell',
       branch: 'fix-webhook-dedup',
-      since: minutes(200),
+      since: minutes(1900),
       started: true,
       ended: null,
       periods,
       totals: { working: 8400, waiting: 600, idle: 2400 },
       runs: [
-        { at: minutes(150), kind: 'tool', text: 'cargo test' },
-        { at: minutes(120), kind: 'test', text: '42 passed', ok: true },
+        ...(name === 'yardbell-3' ? [{ at: minutes(150), kind: 'tool', text: 'Ran rg revoke src' }] : []),
+        { at: minutes(120), kind: 'test', text: 'test result: FAILED. 41 passed; 1 failed', ok: false },
+        { at: minutes(110), kind: 'test', text: 'test result: ok. 42 passed; 0 failed', ok: true },
         { at: minutes(90), kind: 'pull', text: 'Opened pull request 412', url: 'https://github.com/acme/yardbell/pull/412' }
       ],
       dropped: 0
     },
-    earlier: [{ kind: 'tool', text: 'Read src/webhooks.rs' }, { kind: 'test', text: '3 failed', ok: false }],
+    earlier: name === 'yardbell-3' ? [{ kind: 'tool', text: 'Read src/phone.rs' }] : [],
     scrollback_error: null,
     task: 'Fix a bug: find the failing test first. Change the smallest amount of code that makes it pass.',
     conversation: 'roles00000000001',
     pull: { forge: 'github', number: 412, url: 'https://github.com/acme/yardbell/pull/412', title: 'Fix webhook dedup', state: 'open', draft: false, review: 'none', ci: 'passing' },
     suggest: `Look at session ${name} on ${machine} and suggest a better prompt for the task Fix a bug.`,
-    from: { name: 'Fix a bug', version: 1, current: 2 }
-  }), true
+    from: { name: 'Fix a bug', version: 1, current: 2 },
+    requests: insightRequests(),
+    ...INSIGHT_STATES[name]?.(insightRequests())
+  }
+  const older = url.searchParams.get('all') === '1' ? 0 : Math.max(0, (data.requests?.length ?? 0) - 10)
+  return json(res, 200, { ...data, requests: data.requests?.slice(older) ?? null, older }), true
 }
 
 export function step3Fixtures(dispatch, serverName) {
@@ -884,6 +935,6 @@ export async function step3Api(req, res, fx, { json }) {
     memoryApi(fx, path, method, body, json, res) ||
     reviewApi(path, method, body, json, res) ||
     promptHistoryApi(fx, path, url, method, body, json, res) ||
-    insightsApi(path, json, res)
+    insightsApi(path, url, json, res)
   )
 }

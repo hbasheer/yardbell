@@ -509,6 +509,70 @@ async fn a_conversation_read_stays_within_its_budget() {
 }
 
 #[tokio::test]
+async fn a_claude_sessions_commands_come_from_its_transcript() {
+    let r = rig();
+    mcp_on(&r);
+    let now = chrono::Local::now();
+    let ago = |minutes: i64| (now - chrono::Duration::minutes(minutes)).to_rfc3339();
+    let mut snap = r.app.state.snapshot("hp").unwrap();
+    for (minutes, screen) in [
+        (30, "⏺ Update(src/old.rs)\n"),
+        (10, "test result: FAILED. 1 passed; 1 failed\n"),
+    ] {
+        let runs = crate::insights::runs::runs(screen);
+        snap.runs.insert("hp:hp-eng-1301".into(), runs);
+        let at = now - chrono::Duration::minutes(minutes);
+        r.app.insights.observe("hp", &snap, at);
+    }
+    let step = |minutes: i64, name: &str, input: Value| {
+        json!({ "type": "assistant", "timestamp": ago(minutes), "message": { "content": [
+            { "type": "tool_use", "name": name, "input": input },
+        ] } })
+        .to_string()
+    };
+    let lines = [
+        "100 own".to_string(),
+        step(
+            20,
+            "Edit",
+            json!({ "file_path": "/r/slots/slot2/src/lib.rs" }),
+        ),
+        step(5, "Bash", json!({ "command": "cargo test" })),
+    ];
+    r.fake
+        .stub("/projects/", Output::ok_with(&lines.join("\n")));
+    let ask = json!({ "machine": "hp", "session": "hp-eng-1301" });
+    let one = answer(&tool_call(&r, "read_insights", ask.clone()).await);
+    let runs = |one: &Value| -> Vec<(String, String)> {
+        let runs = one["runs"].as_array().unwrap().iter();
+        runs.map(|r| {
+            (
+                r["kind"].as_str().unwrap().into(),
+                r["text"].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+    };
+    let pair = |kind: &str, text: &str| (kind.to_string(), text.to_string());
+    assert_eq!(
+        runs(&one),
+        [
+            pair("tool", "Edited src/lib.rs"),
+            pair("test", "test result: FAILED. 1 passed; 1 failed"),
+            pair("tool", "Ran cargo test"),
+        ],
+        "{one}"
+    );
+    r.fake.restub("/projects/", Output::failed(1, "no route"));
+    let one = answer(&tool_call(&r, "read_insights", ask).await);
+    assert_eq!(
+        runs(&one),
+        [pair("test", "test result: FAILED. 1 passed; 1 failed")],
+        "it still answers when the machine does not"
+    );
+}
+
+#[tokio::test]
 async fn a_machine_wide_insights_read_is_a_summary() {
     let r = rig();
     mcp_on(&r);

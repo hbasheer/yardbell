@@ -348,7 +348,7 @@ function sessionCard(e, index, earlier = []) {
       ${options}
       ${reviewable ? html`<button class="btn" type="button" title="Start a reviewer in the same folder that runs the tests and changes nothing" @click=${() => requestReview(index)}>Review branch</button>` : nothing}
       ${reviewable && e.path ? html`<button class="btn scan-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="Start a scanner in the same folder that reads all of its code and changes nothing" @click=${(ev) => scans.toggleMenu(ev.currentTarget, (kind) => requestScan({ card: index, kind }))}>Scan<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg></button>` : nothing}
-      <button class="btn quiet" type="button" title="When it worked, waited and idled, and the tools and tests it ran" @click=${() => insights(e.machine, e.name, true)}>Insights</button>
+      <button class="btn quiet" type="button" title="What you asked for and how each request ended" @click=${() => insights(e.machine, e.name, true)}>Insights</button>
       ${e.state === "ended" ? nothing : html`<a class="btn quiet" href=${termUrl(e.machine, e.name)} target="_blank" rel="noopener">Open</a>`}
       ${e.answer ? html`<span class="session-card-answer">You answered ${optionLabel(e.answer.label)}${e.answer.at ? ` at ${new Date(e.answer.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}</span>` : nothing}
     </div>

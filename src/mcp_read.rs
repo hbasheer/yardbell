@@ -171,7 +171,7 @@ async fn answer(app: &AppState, name: &str, args: &Value) -> Option<Result<Value
         "read_pipeline" => Some(pipeline(app, args["id"].as_str().unwrap_or_default())),
         "list_runs" => Some(Ok(capped("runs", runs(app, args)))),
         "read_run" => Some(run(app, args["id"].as_str().unwrap_or_default())),
-        "read_insights" => Some(insights(app, args)),
+        "read_insights" => Some(insights(app, args).await),
         "list_diagrams" => Some(diagrams(app).await),
         "read_diagram" => Some(diagram(app, args).await),
         "list_pulls" => Some(Ok(pulls(app, args["machine"].as_str().unwrap_or_default()))),
@@ -693,7 +693,7 @@ fn run(app: &AppState, id: &str) -> Result<Value, ApiError> {
     Ok(clipped(value, &mut count))
 }
 
-fn insights(app: &AppState, args: &Value) -> Result<Value, ApiError> {
+async fn insights(app: &AppState, args: &Value) -> Result<Value, ApiError> {
     let machine = args["machine"].as_str().unwrap_or_default();
     let now = chrono::Local::now();
     match args["session"].as_str().filter(|s| !s.is_empty()) {
@@ -701,9 +701,13 @@ fn insights(app: &AppState, args: &Value) -> Result<Value, ApiError> {
             let record = app.insights.record(machine, name).ok_or_else(|| {
                 ApiError(StatusCode::NOT_FOUND, format!("Yardbell has seen no session {name} on {machine}; read_insights without a session lists the ones it has seen"))
             })?;
+            let mut timeline = record.timeline(now);
+            if let Some(steps) = crate::web::insights_api::steps_of(app, machine, name).await {
+                timeline.take_steps(steps);
+            }
             let mut count = 0;
             Ok(clipped(
-                serde_json::to_value(record.timeline(now)).unwrap_or(Value::Null),
+                serde_json::to_value(timeline).unwrap_or(Value::Null),
                 &mut count,
             ))
         }

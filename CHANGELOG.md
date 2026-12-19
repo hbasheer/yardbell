@@ -39,6 +39,18 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **Groups show their progress.** A group's card has a bar with one part for each session, and a
   session that gave its result says **Done**, **Partly done** or **Failed**. The card says **Running**
   instead of Gathering.
+- **Insights say what you asked and how it ended.** For a Claude Code session, **Insights** now lists
+  your requests, newest first, ten at a time: the time, what you asked, the first line of the answer,
+  and how long it took with the commands it ran and the files it changed. Click one for the whole
+  answer, the files, the test runs and every step. The rows that only said Working, Idle or Waiting
+  are gone, one line gives the totals, and everything else is folded under **Details**. The phone
+  shows the same.
+- **Insights look much further back.** They used to read only the end of a long session. Now they read
+  up to 4 MB of your messages, the answers and the steps alone, with the messages you typed while the
+  agent was working and those that start with pasted text. A very long session opens as fast as a
+  short one, and Insights says so when its oldest requests are left out.
+- **Dispatch's own runs no longer fill Insights.** They are not your sessions, so they no longer push
+  yours out of the 100 that are kept.
 - **Risk levels on pull requests.** An open pull or merge request shows low, medium or high risk
   from the files it changes, with the reason on hover. A low-risk one merges with one tap, without
   an approval on GitHub or GitLab. **Merge low-risk pull requests by themselves**, off by default,
