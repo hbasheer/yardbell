@@ -109,32 +109,37 @@ restart, and a note that it continued from the first machine. Both clones must h
 original keeps running unless you tick **Stop the original**, and the dialog offers to stop it once
 the new session runs.
 
-**Insights** on a session, also on one that ended, shows what Yardbell saw of it: its status,
-machine, folder, branch and agent, when it started (or that it was already running when Yardbell
-started watching), and how long it worked, waited for you and sat idle, each with its share of the
-time and a line on what it means, then a bar and a timeline grouped by day, and the tool calls and
-test runs its screen showed, such as Claude Code's `Bash(cargo test)` or Codex's `Ran npm test`,
-with **Passed** or **Failed** for a test runner's summary line. Runs still in the scrollback from
-before Yardbell recorded them are listed under **Earlier, from the scrollback**, without times.
+**Insights** on a session, also on one that ended, shows what you asked it for and how each request
+ended, newest first, ten at a time. Each request has its time, what you asked, the first line of the
+answer, and how long it took with the commands it ran and the files it changed, such as "12 min,
+6 commands, 2 files". Click one for the whole answer, the files, the test runs and every step. A
+request still being worked on says **Working now**, and one that waits for you shows the question.
+**Show earlier** at the end of the list opens the older ones.
 
-For a Claude Code session, each stretch of the timeline also says what happened in it: what you said,
-what the agent did (such as "Edited 3 files, ran 12 commands"), and the last thing it said. **Show steps**
-opens every step. A wait says what the agent asked you, or the step it stopped at. This comes from the
-session's transcript on its machine, with saved secrets removed. Other agents show the end of their
-terminal instead. When two sessions run in one folder, Insights says the detail may be from the other one.
+Above the list are the machine, folder, branch and agent, when the session started (or when
+Yardbell started watching it), its pull request, and one line of totals, such as "Worked 1 h 40 min,
+waited for you 20 min. 2 test runs, 1 failed." Everything else is folded under **Details**: the exact
+times, the task it was started with, and the end of its terminal.
 
-When the session's branch has a pull request or a GitLab merge request, Insights shows it under the
-facts: its number and title as a link, the same state as the badge, and where CI and the review
-stand. Its timeline also says what happened to it while the session ran: when it was opened (or
-that it was already open), marked ready for review, approved and by whom, when someone asked for
-changes or commented (with the file and line of a comment on the code, and several comments at once
-as one entry), and when it was merged or closed. Each entry links to the pull request or the
-comment. Yardbell takes these from the checks it already makes for the badge, so they come within a
-couple of minutes.
+The requests come from the transcript that Claude Code keeps on the session's machine, with saved
+secrets removed. A very long session is read from its end, so it opens as fast as a short one, and
+Insights says so when older requests are left out. When two sessions run in one folder and Yardbell
+cannot tell their transcripts apart, Insights says that the requests may be from the other one.
+Other agents, such as Codex, show the totals, the test runs and the end of their terminal instead.
 
-Yardbell records each change from the checks it already makes, keeps up to 300 changes for each of
-the last 100 sessions, and keeps them across restarts in `insights.json` in its state folder. None
-of this asks an AI. The same **Insights** is in a Workspace pane's **⋯** menu and on a Dispatch session card.
+When the session's branch has a pull request or a GitLab merge request, Insights shows its number
+and title as a link, the same state as the badge, and where CI and the review stand. What happened
+to it while a request was worked on is in that request: when it was opened (or that it was already
+open), marked ready for review, approved and by whom, when someone asked for changes or commented
+(with the file and line of a comment on the code, and several comments at once as one entry), and
+when it was merged or closed. Each entry links to the pull request or the comment. Yardbell takes
+these from the checks it already makes for the badge, so they come within a couple of minutes.
+
+Yardbell records when a session works, waits and sits idle, and its test runs, from the checks it
+already makes. It keeps up to 300 changes for each of the last 100 sessions, across restarts, in
+`insights.json` in its state folder. Dispatch's own runs are not sessions and are not kept there.
+None of this asks an AI. The same **Insights** is in a Workspace pane's **⋯** menu and on a Dispatch
+session card.
 
 **Suggest a better prompt**, in Insights and in the pane's menu, asks Dispatch, as a message you
 send, to read the session's task and scrollback and propose a clearer, more complete prompt for the
