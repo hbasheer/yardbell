@@ -28,6 +28,11 @@ and the project uses [Semantic Versioning](https://semver.org).
   from outside your team are left out of what agents read. A legacy Linear trigger skips such a
   ticket and says so. **Ticket safety** under Pipelines, Settings turns the hold off and limits
   your team to its email domains.
+- **The desktop app no longer grows in memory with every tab you open.** The Workspace keeps
+  only the terminal, Dispatch and browser tabs on screen and the 4 you used last loaded, in every
+  layout. Any other tab loads again when you show it, and its terminal comes back with the
+  session's screen. A Dispatch tab remembers its conversation, so it reopens the same one.
+  When you leave the Workspace or a classic page for 5 minutes, its tabs are let go too.
 
 ## [0.11.113] - 2026-12-19
 
