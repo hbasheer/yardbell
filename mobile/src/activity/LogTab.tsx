@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useRouter } from 'expo-router'
 import { useEffect, useMemo, useState } from 'react'
-import { Linking, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native'
+import { Linking, Pressable, Text, View } from 'react-native'
 import { routeIfSignedOut } from '../api/signedOut'
 import { HomeSectionHeading } from '../home/HomeSectionHeading'
 import type { PairedServer } from '../servers/store'
@@ -11,10 +11,9 @@ import { LoadErrorState, NoMatchState, StateView } from '../ui/StateView'
 import { colors, feedback, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { readLog } from './api'
 import { byDay, dayName, details, logQuery, refreshed, targetOf, timeOf, withOlder, type Entry, type Filter, type LogPage } from './model'
+import { Clock, messageOf, Problem, ShowOlder, TabScroll } from './parts'
 
 const REFRESH_MS = 15000
-
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : 'Could not read the log.')
 
 type Props = {
   server: PairedServer
@@ -32,7 +31,6 @@ export function LogTab({ server, state, filter, onClear, poll, bottom }: Props) 
   const [page, setPage] = useState<LogPage | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [pulling, setPulling] = useState(false)
   const newest = useQuery({
     queryKey: ['activity', server.id, 'log', asked],
     queryFn: () => readLog(server, filter),
@@ -65,11 +63,6 @@ export function LogTab({ server, state, filter, onClear, poll, bottom }: Props) 
     }
     setBusy(false)
   }
-  const pull = async () => {
-    setPulling(true)
-    await newest.refetch().catch(() => {})
-    setPulling(false)
-  }
   const open = (entry: Entry) => {
     const to = targetOf(server.id, entry, live)
     if (to?.kind === 'screen') router.push(to.href as never)
@@ -84,27 +77,11 @@ export function LogTab({ server, state, filter, onClear, poll, bottom }: Props) 
 
   const now = new Date()
   return (
-    <ScrollView
-      style={styles.fill}
-      contentContainerStyle={[styles.content, { paddingBottom: bottom }]}
-      keyboardShouldPersistTaps="handled"
-      keyboardDismissMode="on-drag"
-      refreshControl={
-        <RefreshControl
-          refreshing={pulling}
-          onRefresh={() => void pull()}
-          tintColor={colors.textSecondary}
-          colors={[colors.textSecondary]}
-          progressBackgroundColor={colors.bgRaised}
-        />
-      }
-    >
-      {shown.problem ? (
-        <Text style={styles.problem} accessibilityRole="alert">
-          {`The log can't be written on ${server.machine}: ${shown.problem.why}. What happens now is added when it works again.`}
-        </Text>
-      ) : null}
-      {newest.isError ? <Text style={styles.problem}>{`Not updating: ${messageOf(newest.error)}`}</Text> : null}
+    <TabScroll bottom={bottom} refresh={newest.refetch}>
+      <Problem
+        text={shown.problem ? `The log can't be written on ${server.machine}: ${shown.problem.why}. What happens now is added when it works again.` : null}
+      />
+      <Problem text={newest.isError ? `Not updating: ${messageOf(newest.error)}` : null} />
       {byDay(shown.entries, (entry) => entry.at).map(([day, entries], index) => (
         <View key={day}>
           <HomeSectionHeading title={dayName(day, now)} first={index === 0} />
@@ -115,17 +92,9 @@ export function LogTab({ server, state, filter, onClear, poll, bottom }: Props) 
           </ListGroup>
         </View>
       ))}
-      {problem ? (
-        <Text style={styles.problem} accessibilityRole="alert">
-          {problem}
-        </Text>
-      ) : null}
-      {shown.cursor ? (
-        <Pressable onPress={() => void more()} disabled={busy} accessibilityRole="button" style={({ pressed }) => [styles.more, pressed && styles.pressed]}>
-          <Text style={styles.moreText}>{busy ? 'Reading…' : 'Show older'}</Text>
-        </Pressable>
-      ) : null}
-    </ScrollView>
+      <Problem text={problem} />
+      {shown.cursor ? <ShowOlder busy={busy} onPress={() => void more()} /> : null}
+    </TabScroll>
   )
 }
 
@@ -141,7 +110,7 @@ function EntryRow({ entry, opens, onOpen }: { entry: Entry; opens: boolean; onOp
       accessibilityLabel={`${timeOf(entry.at)}, ${entry.text}, ${details(entry)}`}
       style={({ pressed }) => [styles.row, pressed && styles.pressed]}
     >
-      <Text style={styles.time}>{timeOf(entry.at)}</Text>
+      <Clock at={entry.at} />
       <View style={styles.main}>
         <Text style={[styles.text, failed(entry.what) && styles.failed]}>
           {entry.text}
@@ -159,18 +128,12 @@ function EntryRow({ entry, opens, onOpen }: { entry: Entry; opens: boolean; onOp
 }
 
 const styles = themedStyleSheet(() => ({
-  fill: { flex: 1 },
-  content: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm },
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
   pressed: { opacity: feedback.pressedOpacity },
-  time: { width: 38, paddingTop: 2, fontSize: typography.metaSize, color: colors.textMuted, fontVariant: ['tabular-nums'] },
   main: { flex: 1, minWidth: 0, gap: 3 },
   text: { fontSize: 14, lineHeight: 20, color: colors.textPrimary },
   failed: { color: colors.statusRed },
   count: { fontSize: typography.metaSize, color: colors.textMuted },
   outside: { fontSize: 13, lineHeight: 18, color: colors.textSecondary },
-  details: { fontSize: typography.metaSize, lineHeight: 17, color: colors.textMuted },
-  problem: { marginTop: spacing.sm, paddingHorizontal: spacing.xs, fontSize: 13, lineHeight: 18, color: colors.statusAmber },
-  more: { alignSelf: 'center', minHeight: 44, justifyContent: 'center', paddingHorizontal: spacing.lg, marginTop: spacing.md },
-  moreText: { fontSize: 14, fontWeight: '600', color: colors.accentBlue }
+  details: { fontSize: typography.metaSize, lineHeight: 17, color: colors.textMuted }
 }))

@@ -1,5 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { byDay, dayName, details, logQuery, NO_FILTER, refreshed, targetOf, withOlder, type Entry, type LogPage } from './model'
+import {
+  byDay,
+  byRepo,
+  dayName,
+  details,
+  logQuery,
+  NO_FILTER,
+  refreshed,
+  shippedAgain,
+  shippedText,
+  targetOf,
+  withOlder,
+  type Entry,
+  type LogPage,
+  type Merged,
+  type Shipped
+} from './model'
 
 const entry = (id: string, more: Partial<Entry> = {}): Entry => ({
   id,
@@ -89,5 +105,61 @@ describe('days', () => {
       ['Yesterday', 1],
       [new Date('2026-12-01T12:00:00').toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }), 1]
     ])
+  })
+})
+
+describe('what shipped', () => {
+  const now = new Date('2026-12-19T15:00:00')
+  const merged = (number: number, repo: string, at: string, more: Partial<Merged> = {}): Merged => ({
+    forge: 'github',
+    number,
+    url: `https://github.com/${repo}/pull/${number}`,
+    title: `Change ${number}`,
+    repo,
+    merged: at,
+    ...more
+  })
+  const named = (day: string, weekday?: 'long') => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday, day: 'numeric', month: 'long' })
+
+  it('groups a day by repository and keeps the newest first in each', () => {
+    const pulls = [merged(3, 'acme/web', '2026-12-19T12:00:00'), merged(2, 'acme/app', '2026-12-19T11:00:00'), merged(1, 'acme/web', '2026-12-19T10:00:00')]
+    expect(byRepo(pulls).map(([repo, of]) => [repo, of.map((p) => p.number)])).toEqual([
+      ['acme/app', [2]],
+      ['acme/web', [3, 1]]
+    ])
+  })
+
+  it('copies one day with what each change does, where it is live and its address', () => {
+    const pulls = [
+      merged(77, 'acme/app', '2026-12-18T12:00:00', { says: 'An import no longer runs twice.', release: 'v2.7.3' }),
+      merged(12, 'acme/app', '2026-12-18T11:00:00', { forge: 'gitlab' })
+    ]
+    expect(shippedText(pulls, now)).toBe(
+      [
+        `Shipped on ${named('2026-12-18', 'long')}`,
+        '',
+        'acme/app',
+        '- #77 Change 77: An import no longer runs twice. Live in v2.7.3 https://github.com/acme/app/pull/77',
+        '- !12 Change 12 https://github.com/acme/app/pull/12'
+      ].join('\n')
+    )
+  })
+
+  it('copies several days under their dates, never as today or yesterday', () => {
+    const pulls = [merged(2, 'acme/app', '2026-12-19T12:00:00'), merged(1, 'acme/app', '2026-12-18T11:00:00')]
+    expect(shippedText(pulls, now).split('\n\n')).toEqual([
+      `Shipped from ${named('2026-12-18')} to ${named('2026-12-19')}`,
+      `${named('2026-12-19', 'long')}\nacme/app\n- #2 Change 2 https://github.com/acme/app/pull/2`,
+      `${named('2026-12-18', 'long')}\nacme/app\n- #1 Change 1 https://github.com/acme/app/pull/1`
+    ])
+  })
+
+  it('keeps older days below the newest ones only while the two join', () => {
+    const week = (older: string | null): Shipped => ({ pulls: [], older })
+    const old = [week('2026-12-12T00:00:00+02:00'), week(null)]
+    const fresh = week('2026-12-12T00:00:00+02:00')
+    expect(shippedAgain(old, fresh)).toEqual([fresh, week(null)])
+    expect(shippedAgain(old, week('2026-12-13T00:00:00+02:00'))).toHaveLength(1)
+    expect(shippedAgain([], fresh)).toEqual([fresh])
   })
 })

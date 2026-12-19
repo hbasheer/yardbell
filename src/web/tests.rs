@@ -28,6 +28,7 @@ mod pipeline;
 mod progress;
 mod projects;
 mod proposals;
+mod shipped;
 mod stop;
 mod term;
 mod transcript;

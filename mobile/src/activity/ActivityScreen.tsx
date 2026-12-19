@@ -4,6 +4,7 @@ import { ChevronLeft, ListFilter, Search } from 'lucide-react-native'
 import { useEffect, useState } from 'react'
 import { View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Segmented, type Segment } from '../inbox/Segmented'
 import type { PairedServer } from '../servers/store'
 import { useServerState } from '../state/useServerState'
 import { NavBar } from '../ui/NavBar'
@@ -15,8 +16,15 @@ import { readPlaces } from './api'
 import { FilterSheet } from './FilterSheet'
 import { LogTab } from './LogTab'
 import { filtersOn, NO_FILTER, type Filter } from './model'
+import { ShippedTab } from './ShippedTab'
 
 const TYPED_MS = 300
+
+type Tab = 'shipped' | 'log'
+const TABS: Segment<Tab>[] = [
+  { id: 'shipped', label: 'Shipped' },
+  { id: 'log', label: 'Log' }
+]
 
 export function ActivityScreen({ server, multipleServers }: { server: PairedServer; multipleServers: boolean }) {
   useColorScheme()
@@ -25,6 +33,7 @@ export function ActivityScreen({ server, multipleServers }: { server: PairedServ
   const focused = useIsFocused()
   const appActive = useAppActive()
   const { state } = useServerState(server)
+  const [tab, setTab] = useState<Tab>('shipped')
   const [filter, setFilter] = useState<Filter>(NO_FILTER)
   const [typed, setTyped] = useState('')
   const [searching, setSearching] = useState(false)
@@ -48,6 +57,7 @@ export function ActivityScreen({ server, multipleServers }: { server: PairedServ
     setTyped('')
     setFilter({ ...NO_FILTER, all: filter.all })
   }
+  const shared = { server, poll: focused && appActive, bottom: insets.bottom + spacing.xl }
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
@@ -56,24 +66,28 @@ export function ActivityScreen({ server, multipleServers }: { server: PairedServ
         title="Activity"
         subtitle={multipleServers ? server.machine : undefined}
         trailing={
-          <>
-            <NavBarButton icon={Search} accessibilityLabel="Search the log" active={searching} onPress={toggleSearch} />
-            <NavBarButton
-              icon={ListFilter}
-              accessibilityLabel="Filter the log"
-              onPress={() => setFiltering(true)}
-              badge={{ count: filtersOn(filter), color: colors.accentBlue }}
-            />
-          </>
+          tab === 'log' ? (
+            <>
+              <NavBarButton icon={Search} accessibilityLabel="Search the log" active={searching} onPress={toggleSearch} />
+              <NavBarButton
+                icon={ListFilter}
+                accessibilityLabel="Filter the log"
+                onPress={() => setFiltering(true)}
+                badge={{ count: filtersOn(filter), color: colors.accentBlue }}
+              />
+            </>
+          ) : undefined
         }
       />
-      {searching ? (
+      <Segmented segments={TABS} value={tab} onChange={setTab} />
+      {tab === 'log' && searching ? (
         <View style={styles.search}>
           <SearchField value={typed} onChangeText={setTyped} placeholder="Search the log" autoFocus onClear={() => setTyped('')} />
         </View>
       ) : null}
       <View style={styles.fill}>
-        <LogTab server={server} state={state} filter={filter} onClear={clear} poll={focused && appActive} bottom={insets.bottom + spacing.xl} />
+        {tab === 'shipped' ? <ShippedTab {...shared} /> : null}
+        {tab === 'log' ? <LogTab {...shared} state={state} filter={filter} onClear={clear} /> : null}
       </View>
       <FilterSheet visible={filtering} filter={filter} places={places.data} onChange={setFilter} onClose={() => setFiltering(false)} />
     </View>

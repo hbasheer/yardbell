@@ -1,6 +1,6 @@
 import { ApiClient, ServerError } from '../api/client'
 import type { PairedServer } from '../servers/store'
-import { logQuery, type Filter, type LogPage, type Places } from './model'
+import { logQuery, type Filter, type LogPage, type Places, type Shipped } from './model'
 
 async function read<T>(server: PairedServer, path: string): Promise<T> {
   try {
@@ -17,3 +17,6 @@ export const readLog = (server: PairedServer, filter: Filter, cursor?: string | 
   read<LogPage>(server, asked('/api/activity', logQuery(filter, cursor)))
 
 export const readPlaces = (server: PairedServer) => read<Places>(server, '/api/activity/places')
+
+export const readShipped = (server: PairedServer, before?: string | null) =>
+  read<Shipped>(server, asked('/api/activity/shipped', before ? `before=${encodeURIComponent(before)}` : ''))

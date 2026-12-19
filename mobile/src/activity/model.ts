@@ -30,6 +30,8 @@ export type Entry = {
 export type Problem = { since: string; why: string; waiting: number; lost: number }
 export type LogPage = { entries: Entry[]; cursor?: string | null; unread?: string[]; problem?: Problem | null }
 export type Places = { machines: string[]; repositories: string[] }
+export type Merged = PullNote & { merged: string; says?: string; release?: string }
+export type Shipped = { pulls: Merged[]; older?: string | null }
 export type Filter = { who: string; kind: string; place: string; text: string; all: boolean }
 
 export const NO_FILTER: Filter = { who: '', kind: '', place: '', text: '', all: false }
@@ -121,9 +123,12 @@ export const dayOf = (at: string | Date) => {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`
 }
 
-export const timeOf = (at: string) => {
-  const d = new Date(at)
-  return `${two(d.getHours())}:${two(d.getMinutes())}`
+export const timeOf = (at: string) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+function dateName(day: string, now: Date, weekday?: 'long'): string {
+  const d = new Date(`${day}T12:00:00`)
+  const year = d.getFullYear() === now.getFullYear() ? undefined : 'numeric'
+  return d.toLocaleDateString(undefined, { weekday, day: 'numeric', month: 'long', year })
 }
 
 export function dayName(day: string, now: Date): string {
@@ -131,9 +136,7 @@ export function dayName(day: string, now: Date): string {
   before.setDate(now.getDate() - 1)
   if (day === dayOf(now)) return 'Today'
   if (day === dayOf(before)) return 'Yesterday'
-  const d = new Date(`${day}T12:00:00`)
-  const year = d.getFullYear() === now.getFullYear() ? undefined : 'numeric'
-  return d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year })
+  return dateName(day, now, 'long')
 }
 
 export function byDay<T>(items: readonly T[], at: (item: T) => string): [string, T[]][] {
@@ -168,3 +171,31 @@ export const withOlder = (page: LogPage, next: LogPage): LogPage => ({
   problem: page.problem,
   entries: [...page.entries, ...next.entries]
 })
+
+export function byRepo(pulls: readonly Merged[]): [string, Merged[]][] {
+  const repos = new Map<string, Merged[]>()
+  for (const pull of pulls) repos.set(pull.repo ?? '', [...(repos.get(pull.repo ?? '') ?? []), pull])
+  return [...repos].sort(([a], [b]) => a.localeCompare(b))
+}
+
+function shippedLine(pull: Merged): string {
+  const said = [`${pullRef(pull)} ${pull.title ?? ''}${pull.says ? `: ${pull.says}` : ''}`, pull.release ? `Live in ${pull.release}` : '']
+  const sentences = said.filter(Boolean).map((part) => part.trim().replace(/\.$/, ''))
+  return `- ${sentences.join('. ')} ${pull.url}`
+}
+
+const repoLines = (pulls: readonly Merged[]) => byRepo(pulls).flatMap(([repo, of]) => [repo, ...of.map(shippedLine)])
+
+// Plain text for a standup message. It names dates, because it is read on another day.
+export function shippedText(pulls: readonly Merged[], now: Date): string {
+  const days = byDay(pulls, (pull) => pull.merged)
+  const [last, first] = [days[0][0], days[days.length - 1][0]]
+  if (first === last) return [`Shipped on ${dateName(last, now, 'long')}`, '', ...repoLines(pulls)].join('\n')
+  const parts = days.map(([day, of]) => [dateName(day, now, 'long'), ...repoLines(of)].join('\n'))
+  return [`Shipped from ${dateName(first, now)} to ${dateName(last, now)}`, ...parts].join('\n\n')
+}
+
+// The newest days again, above the older ones that were loaded. When the days have moved on, the
+// two no longer join, so the list starts over.
+export const shippedAgain = (old: Shipped[], fresh: Shipped): Shipped[] =>
+  old[0]?.older === fresh.older ? [fresh, ...old.slice(1)] : [fresh]

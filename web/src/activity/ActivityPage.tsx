@@ -3,10 +3,16 @@ import { cn } from '@/lib/class-names'
 import type { Session } from '@/lib/state'
 import { useQuery } from '@/pipelines/PipelinesPage'
 import { LogTab } from './LogTab'
+import { ShippedTab } from './ShippedTab'
 
-const TABS: [string, string][] = [['log', 'Log']]
+const TABS: [string, string][] = [
+  ['shipped', 'Shipped'],
+  ['log', 'Log']
+]
 
-export function ActivityPage({ sessions, onOpenSession }: { sessions: Session[]; onOpenSession: (machine: string, name: string) => void }) {
+type Props = { sessions: Session[]; collapsed: boolean; onOpenSession: (machine: string, name: string) => void }
+
+export function ActivityPage({ sessions, collapsed, onOpenSession }: Props) {
   const [query, setQuery] = useQuery()
   const asked = query.get('tab') || ''
   const tab = TABS.some(([id]) => id === asked) ? asked : TABS[0][0]
@@ -14,7 +20,7 @@ export function ActivityPage({ sessions, onOpenSession }: { sessions: Session[];
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <header className="shrink-0 border-b border-border/60">
-        <div className="flex min-h-12 w-full items-center gap-3 px-3 md:px-5">
+        <div className={cn('flex min-h-12 w-full items-center gap-3 px-3 md:px-5', collapsed && 'pl-8 md:pl-8')}>
           <nav aria-label="Activity" className="flex min-w-0 flex-1 items-center gap-1">
             {TABS.map(([id, name]) => (
               <button
@@ -33,6 +39,7 @@ export function ActivityPage({ sessions, onOpenSession }: { sessions: Session[];
           </nav>
         </div>
       </header>
+      {tab === 'shipped' && <ShippedTab />}
       {tab === 'log' && <LogTab query={query} setQuery={setQuery} live={live} onOpenSession={onOpenSession} />}
     </div>
   )

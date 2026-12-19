@@ -18,6 +18,7 @@ pub mod read;
 pub mod runs;
 pub mod sessions;
 pub mod settings;
+pub mod shipped;
 pub mod steps;
 #[cfg(test)]
 mod tests;
@@ -31,11 +32,12 @@ const MAX_TEXT: usize = 500;
 const STOPPED_FOR: Duration = Duration::from_secs(600);
 
 // True, but not worth a line of their own to somebody who looks at what happened.
-const QUIET: [&str; 4] = [
+const QUIET: [&str; 5] = [
     "session.idle",
     "pull.checks",
     "pull.ready",
     "pull.shipped",
+    "pull.live",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

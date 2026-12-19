@@ -424,6 +424,16 @@ async fn a_run_started_by_hand_and_dropped_names_the_person() {
 }
 
 #[tokio::test]
+async fn what_happened_is_only_for_who_is_signed_in() {
+    let r = rig();
+    for path in ["", "/places", "/shipped"] {
+        let url = format!("/api/activity{path}");
+        let (status, _) = get_json(&r, url, String::new()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn the_log_is_read_by_page_and_filter() {
     let r = rig();
     let c = cookie(&r.app).await;

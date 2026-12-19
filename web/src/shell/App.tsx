@@ -225,7 +225,7 @@ export function App() {
               )}
               {page === 'activity' && (
                 <div className="absolute inset-0 flex flex-col">
-                  <ActivityPage sessions={state?.sessions || []} onOpenSession={(machine, name) => openKey(`${machine}/${name}`)} />
+                  <ActivityPage sessions={state?.sessions || []} collapsed={collapsed} onOpenSession={(machine, name) => openKey(`${machine}/${name}`)} />
                 </div>
               )}
               {page === 'settings' && (

@@ -1,10 +1,12 @@
 use super::{ApiError, AppState};
+use crate::journal::read::time;
 use crate::journal::{Cursor, Filter};
 use axum::extract::{Query, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use chrono::Local;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -16,6 +18,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/activity", get(log))
         .route("/api/activity/places", get(places))
+        .route("/api/activity/shipped", get(shipped))
 }
 
 #[derive(Deserialize)]
@@ -32,6 +35,12 @@ struct LogQuery {
     all: String,
     #[serde(default)]
     cursor: String,
+}
+
+#[derive(Deserialize)]
+struct ShippedQuery {
+    #[serde(default)]
+    before: String,
 }
 
 fn bad(message: String) -> ApiError {
@@ -92,4 +101,23 @@ async fn places(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiErr
     let journal = app.journal.clone();
     let repositories = reading(move || journal.places()).await?;
     Ok(Json(json!({ "machines": machines, "repositories": repositories })).into_response())
+}
+
+async fn shipped(
+    AxState(app): AxState<Arc<AppState>>,
+    Query(q): Query<ShippedQuery>,
+) -> Result<Response, ApiError> {
+    let end = match q.before.as_str() {
+        "" => Local::now(),
+        text => time(text)
+            .ok_or_else(|| bad(format!("{text:?} is not a time")))?
+            .with_timezone(&Local),
+    };
+    let journal = app.journal.clone();
+    let shipped = reading(move || {
+        journal.flush();
+        journal.shipped(end)
+    })
+    .await?;
+    Ok(Json(shipped).into_response())
 }

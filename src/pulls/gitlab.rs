@@ -518,7 +518,7 @@ impl GitLab {
         }
     }
 
-    async fn text(
+    pub(super) async fn text(
         &self,
         access: &GitLabAccess,
         segments: &[&str],
@@ -1473,6 +1473,8 @@ pub(crate) mod stub {
         pub bridges: (u16, String),
         pub next_page: bool,
         pub diffs: Vec<String>,
+        pub refs: String,
+        pub tags: String,
     }
 
     impl Default for Answers {
@@ -1490,6 +1492,8 @@ pub(crate) mod stub {
                 bridges: ok("[]"),
                 next_page: false,
                 diffs: Vec::new(),
+                refs: "[]".into(),
+                tags: "[]".into(),
             }
         }
     }
@@ -1558,6 +1562,12 @@ pub(crate) mod stub {
                 .cloned()
                 .unwrap_or_else(|| "[]".into());
             return (StatusCode::OK, body).into_response();
+        }
+        if path.ends_with("/refs") {
+            return (StatusCode::OK, a.refs.clone()).into_response();
+        }
+        if path.ends_with("/repository/tags") {
+            return (StatusCode::OK, a.tags.clone()).into_response();
         }
         let (status, body) = if path.ends_with("/trace") {
             &a.trace

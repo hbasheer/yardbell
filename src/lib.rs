@@ -39,6 +39,7 @@ pub mod service;
 pub mod sessions;
 pub mod settings;
 pub mod shell;
+pub mod shipped;
 pub mod snapshot;
 pub mod ssh;
 pub mod state;

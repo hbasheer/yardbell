@@ -358,7 +358,7 @@ impl Journal {
 }
 
 // Entries are written in the order they happen, give or take one that waited for the disk.
-fn long_before(e: &Entry, from: DateTime<Local>) -> bool {
+pub(super) fn long_before(e: &Entry, from: DateTime<Local>) -> bool {
     time(&e.at).is_some_and(|at| at < from - Duration::hours(1))
 }
 

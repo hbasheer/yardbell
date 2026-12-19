@@ -172,8 +172,8 @@ function Row({ e, live, onOpenSession }: { e: Entry; live: Set<string>; onOpenSe
   const Icon = iconOf(e.what)
   const to = linkOf(e)
   return (
-    <li data-what={e.what} className="grid grid-cols-[2.75rem_1rem_minmax(0,1fr)] gap-x-3 px-3 py-2">
-      <time dateTime={e.at} title={new Date(e.at).toLocaleString()} className="pt-px text-right text-xs text-muted-foreground tabular-nums">
+    <li data-what={e.what} className="grid grid-cols-[3.5rem_1rem_minmax(0,1fr)] gap-x-2 px-3 py-2">
+      <time dateTime={e.at} title={new Date(e.at).toLocaleString()} className="pt-px text-xs whitespace-nowrap text-muted-foreground tabular-nums">
         {timeOf(e.at)}
       </time>
       <Icon aria-hidden className={cn('mt-0.5 size-3.5', failed(e.what) ? 'text-destructive' : 'text-muted-foreground')} strokeWidth={1.75} />

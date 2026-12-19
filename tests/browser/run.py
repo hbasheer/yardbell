@@ -8848,6 +8848,60 @@ class Suite:
             shutil.rmtree(os.path.join(self.y.state, "activity"))
         self.check_errors("the activity log")
 
+    def test_activity_shows_what_shipped_and_copies_it(self):
+        b = self.b
+        day = 24 * 60
+
+        def merged(days, number, title, repo, says="", release=""):
+            pull = {"forge": "github", "number": number, "url": f"https://github.com/{repo}/pull/{number}", "title": title, "repo": repo}
+            at = ago_stamp(days * day)
+            yield days * day, {"who": "you", "what": "pull.merged", "text": f"Merged #{number}", "pull": pull, "how": "one_tap"}
+            if says:
+                yield days * day, {"who": "outside tool", "what": "pull.shipped", "text": "x", "outside": says, "pull": pull, "merged": at}
+            if release:
+                yield days * day, {"who": "outside tool", "what": "pull.live", "text": "x", "release": release, "pull": pull, "merged": at}
+
+        self.seed_log(
+            *merged(3, 75, "Dedup imports", "acme/quokka", "An import that runs twice shows each entry once.", "v2.7.3"),
+            *merged(3, 12, "Add <b>tabs</b>", "acme/numbat"),
+            *merged(2, 13, "Keep the tab open", "acme/numbat"),
+            *merged(12, 60, "Old quokka change", "acme/quokka"),
+        )
+        try:
+            b.goto(self.url("/ui/activity"))
+            b.wait("document.querySelector('[data-pull=\"#75\"]')", "what shipped")
+            line = b.js("document.querySelector('[data-pull=\"#75\"]').innerText.replace(/\\s+/g, ' ')")
+            for want in ("#75 Dedup imports", "Live in v2.7.3", "An import that runs twice shows each entry once."):
+                if want not in line:
+                    raise Failure(f"the pull request does not say {want!r}: {line}")
+            release = b.js("[...document.querySelectorAll('[data-pull=\"#75\"] a')].find((x) => x.textContent.startsWith('Live in')).href")
+            if release != "https://github.com/acme/quokka/releases/tag/v2.7.3":
+                raise Failure(f"the release links to {release}")
+            other = b.js("document.querySelector('[data-pull=\"#12\"]').innerText")
+            if "live" in other.lower() or "Add <b>tabs</b>" not in other:
+                raise Failure(f"a pull request without a known release reads {other}")
+            repos = b.js("[...document.querySelector('[data-pull=\"#75\"]').closest('section[aria-label]').parentElement.querySelectorAll('h3')].map((x) => x.textContent)")
+            if repos != ["acme/numbat", "acme/quokka"]:
+                raise Failure(f"the day is grouped by {repos}")
+
+            b.js("window.__copied = []; navigator.clipboard.writeText = async (t) => { window.__copied.push(t); }; true")
+            b.js("document.querySelector('[data-pull=\"#75\"]').closest('section[aria-label]').parentElement.closest('section').querySelector('button[aria-label^=Copy]').click()")
+            b.click("[aria-label='Copy the last 7 days']")
+            b.wait("window.__copied.length === 2", "two copied texts")
+            one_day, week = b.js("window.__copied")
+            want = "- #75 Dedup imports: An import that runs twice shows each entry once. Live in v2.7.3 https://github.com/acme/quokka/pull/75"
+            if not one_day.startswith("Shipped on ") or want not in one_day or "#13" in one_day or "#12" not in one_day:
+                raise Failure(f"the copied day reads {one_day}")
+            if not week.startswith("Shipped from ") or "#13" not in week or want not in week or "#60" in week:
+                raise Failure(f"the copied week reads {week}")
+
+            b.js("[...document.querySelectorAll('main button')].find((x) => x.textContent === 'Show older').click()")
+            b.wait("document.querySelector('[data-pull=\"#60\"]')", "what shipped before")
+            b.wait("![...document.querySelectorAll('main button')].some((x) => x.textContent === 'Show older')", "the end of the list")
+        finally:
+            shutil.rmtree(os.path.join(self.y.state, "activity"))
+        self.check_errors("what shipped")
+
     def test_a_diagram_can_start_a_pipeline_run(self):
         b = self.b
         folder = self.seed_diagram("<!doctype html><title>x</title>drawn")
