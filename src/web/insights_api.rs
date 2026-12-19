@@ -1,7 +1,7 @@
 use super::{asset, find_machine, ApiError, AppState};
 use crate::config::Machine;
 use crate::insights::work::{self, Work};
-use crate::insights::{runs::runs, suggest_message, Ask, Record};
+use crate::insights::{runs::runs, suggest_message, Ask, Mark, Record};
 use crate::sessions::Ran;
 use crate::snapshot::Session;
 use axum::extract::{Path as UrlPath, Query, State as AxState};
@@ -31,6 +31,22 @@ fn screen_end(text: &str) -> String {
     lines[from..].join("\n")
 }
 
+fn live_session(app: &AppState, machine: &str, name: &str) -> Option<Session> {
+    let snap = app.state.snapshot(machine)?;
+    snap.sessions.into_iter().find(|s| {
+        s.tmux.as_deref() == Some(name) || (s.tmux.is_none() && s.pid.to_string() == name)
+    })
+}
+
+// What a session did by its transcript, or None when Yardbell cannot read one.
+pub(crate) async fn steps_of(app: &AppState, machine: &str, name: &str) -> Option<Vec<Mark>> {
+    let m = find_machine(&app.config().ok()?, machine).ok()?;
+    let live = live_session(app, machine, name);
+    let record = app.insights.record(machine, name);
+    let read = transcript_of(app, &m, live.as_ref(), record.as_ref()).await?;
+    Some(read.steps())
+}
+
 // What the session's transcript says, or None when Yardbell cannot read one.
 async fn transcript_of(
     app: &AppState,
@@ -41,7 +57,7 @@ async fn transcript_of(
     let (agent, cwd) = live
         .map(|s| (&s.agent, &s.cwd))
         .or_else(|| record.map(|r| (&r.agent, &r.cwd)))?;
-    if !agent.contains("claude") || cwd.is_empty() {
+    if !work::has_transcript(agent) || cwd.is_empty() {
         return None;
     }
     let now = chrono::Local::now();
@@ -76,12 +92,7 @@ async fn insights_route(
 ) -> Result<Response, ApiError> {
     let cfg = app.config()?;
     let m = find_machine(&cfg, &machine)?;
-    let live = app.state.snapshot(&m.name).and_then(|snap| {
-        snap.sessions.into_iter().find(|s| {
-            s.tmux.as_deref() == Some(name.as_str())
-                || (s.tmux.is_none() && s.pid.to_string() == name)
-        })
-    });
+    let live = live_session(&app, &m.name, &name);
     let record = app.insights.record(&m.name, &name);
     let mut timeline = record.as_ref().map(|r| r.timeline(chrono::Local::now()));
     if live.is_none() && timeline.is_none() {

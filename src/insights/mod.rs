@@ -8,13 +8,15 @@ use chrono::{DateTime, FixedOffset, Local};
 use runs::{Run, RunKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 // A session keeps this many marks, its first one always among them.
 pub const MAX_MARKS: usize = 300;
 // Sessions kept at once; the ones seen longest ago go first.
 pub const MAX_SESSIONS: usize = 100;
+// Where Yardbell keeps its state unless told otherwise, also on another machine that runs its own.
+const STATE_FOLDER: &str = ".local/state/yardbell";
 // A blip of another state this short between two stretches of the same state is part of them.
 const BLIP_SECS: i64 = 15;
 // Runs of the same text recorded this recently are the same run seen again after a restart.
@@ -142,23 +144,40 @@ impl Record {
 }
 
 // What Yardbell saw of each session while it ran: when it appeared, each change between working,
-// waiting and idle, the tool calls and test runs its screen showed, and when it went away. Kept in
-// a file so a restart carries on with the same timelines.
+// waiting and idle, the test runs its screen showed, the tool calls too when no transcript has
+// them, and when it went away. Kept in a file so a restart carries on with the same timelines.
 pub struct Insights {
     file: PathBuf,
+    // The folder of that file as given and as a process there reports it.
+    state: Vec<PathBuf>,
     records: Mutex<BTreeMap<String, Record>>,
     watched: Mutex<HashSet<String>>,
     screens: Mutex<HashMap<String, Vec<String>>>,
 }
 
+// Dispatch runs its own agent in the state folder. Those runs are not sessions of the person's.
+fn runs_in_state(state: &[PathBuf], cwd: &str) -> bool {
+    let cwd = Path::new(cwd);
+    state.iter().any(|folder| cwd.starts_with(folder))
+        || cwd.ancestors().any(|at| at.ends_with(STATE_FOLDER))
+}
+
 impl Insights {
     pub fn load(file: PathBuf) -> Insights {
-        let records = std::fs::read(&file)
+        let mut records: BTreeMap<String, Record> = std::fs::read(&file)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        let folder = file.parent().filter(|p| !p.as_os_str().is_empty());
+        let state: Vec<PathBuf> = folder
+            .into_iter()
+            .flat_map(|p| [Some(p.to_path_buf()), p.canonicalize().ok()])
+            .flatten()
+            .collect();
+        records.retain(|_, r| !runs_in_state(&state, &r.cwd));
         Insights {
             file,
+            state,
             records: Mutex::new(records),
             watched: Mutex::new(HashSet::new()),
             screens: Mutex::new(HashMap::new()),
@@ -197,6 +216,9 @@ impl Insights {
         let mut changed = false;
         let mut live = HashSet::new();
         for s in &snap.sessions {
+            if runs_in_state(&self.state, &s.cwd) {
+                continue;
+            }
             let id = s.id();
             live.insert(id.clone());
             let name = s.tmux.clone().unwrap_or_else(|| s.pid.to_string());
@@ -232,6 +254,7 @@ impl Insights {
             };
             for run in shown.iter().filter(|r| !before.contains(&r.text)) {
                 let kind = match run.kind {
+                    RunKind::Tool if work::has_transcript(&s.agent) => continue,
                     RunKind::Tool => Kind::Tool,
                     RunKind::Test => Kind::Test,
                 };
@@ -327,6 +350,18 @@ pub struct Timeline {
     pub totals: Totals,
     pub runs: Vec<Mark>,
     pub dropped: usize,
+}
+
+impl Timeline {
+    // The steps of the session's transcript, in place of the tool calls its screen showed.
+    pub fn take_steps(&mut self, steps: Vec<Mark>) {
+        self.runs.retain(|m| m.kind != Kind::Tool);
+        self.runs.extend(steps);
+        self.runs.sort_by_key(|m| parse(&m.at));
+        let over = self.runs.len().saturating_sub(MAX_MARKS);
+        self.runs.drain(..over);
+        self.dropped += over;
+    }
 }
 
 fn parse(at: &str) -> Option<DateTime<FixedOffset>> {

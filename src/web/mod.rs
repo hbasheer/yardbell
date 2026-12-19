@@ -2979,7 +2979,7 @@ mod changes_api;
 mod connectors_api;
 pub(crate) mod diagrams_api;
 mod files_api;
-mod insights_api;
+pub(crate) mod insights_api;
 pub mod limits;
 mod mcp_auth_api;
 pub(crate) mod pipeline_api;

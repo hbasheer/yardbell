@@ -1,5 +1,5 @@
 use super::{parse, Kind, Mark, Period};
-use chrono::{DateTime, Duration, FixedOffset};
+use chrono::{DateTime, Duration, FixedOffset, Local};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
@@ -12,6 +12,10 @@ const STEPS_KEPT: usize = 100;
 // Yardbell notices a change of state at its next check, so what the transcript times just before
 // or after a change can belong to the other side of it.
 pub const LAG_SECS: i64 = 60;
+
+pub fn has_transcript(agent: &str) -> bool {
+    agent.contains("claude")
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Action {
@@ -62,6 +66,21 @@ impl Work {
         if older && !self.own {
             self.moments.clear();
         }
+    }
+
+    pub fn steps(&self) -> Vec<Mark> {
+        let did = self.moments.iter().filter_map(|m| match &m.said {
+            Said::Did(action) => Some((m.at, action)),
+            _ => None,
+        });
+        did.map(|(at, action)| Mark {
+            at: at.with_timezone(&Local).to_rfc3339(),
+            kind: Kind::Tool,
+            text: action.what.clone(),
+            ok: None,
+            url: String::new(),
+        })
+        .collect()
     }
 }
 
