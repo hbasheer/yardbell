@@ -164,7 +164,8 @@ export type PullNote = { kind?: string; author?: string; body?: string; url?: st
 
 export type PullEvent = {
   role: 'pull'
-  kind: 'ci' | 'conflict' | 'comments' | 'limit'
+  kind: 'ci' | 'conflict' | 'comments' | 'limit' | 'merged'
+  merged?: boolean
   key?: string
   machine: string
   name: string

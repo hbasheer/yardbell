@@ -1,3 +1,4 @@
+use super::risk::Changes;
 use super::{Check, Ci, Fetched, Forge, Mergeable, Note, Pull, Unsettled, UnsettledCheck};
 use crate::config::{Machine, MergeMethod};
 use crate::shell::{quote, Duration, Output, Runner};
@@ -72,6 +73,30 @@ pub fn merge_error(out: &Output, machine: &str) -> String {
     format!("gh could not merge it: {said}")
 }
 
+// GitHub lists at most 3000 files of a pull request; past that the rest go unseen.
+const FILES_MAX: usize = 3000;
+const FILES_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub fn files_command(number: u64) -> String {
+    format!(
+        "gh api --paginate 'repos/{{owner}}/{{repo}}/pulls/{number}/files?per_page=100' --jq '.[] | [.filename, (.additions + .deletions)], (select(.previous_filename) | [.previous_filename, 0]) | @tsv'"
+    )
+}
+
+pub fn parse_files(tsv: &str) -> Changes {
+    let files: Vec<(String, u32)> = tsv
+        .lines()
+        .filter_map(|l| {
+            let (path, lines) = l.rsplit_once('\t')?;
+            Some((path.to_string(), lines.trim().parse().unwrap_or(0)))
+        })
+        .collect();
+    Changes {
+        hidden: files.len() >= FILES_MAX,
+        files,
+    }
+}
+
 pub fn view_command(branch: &str) -> String {
     format!("gh pr view {} --json {FIELDS}", quote(branch))
 }
@@ -86,6 +111,39 @@ impl Forge for GitHub {
         Box::pin(async move {
             let out = self.gh(m, path, &view_command(branch), VIEW_TIMEOUT).await;
             classify(&out)
+        })
+    }
+
+    fn changes<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        _branch: &'a str,
+        number: u64,
+    ) -> BoxFuture<'a, Result<Changes, String>> {
+        Box::pin(async move {
+            let out = self
+                .gh(m, path, &files_command(number), FILES_TIMEOUT)
+                .await;
+            if out.ok() {
+                return Ok(parse_files(&out.stdout));
+            }
+            if out.status == Some(NO_GH) {
+                return Err(super::no_gh(&m.name));
+            }
+            if out.timed_out {
+                return Err(format!(
+                    "gh did not list the changed files in time on {}",
+                    m.name
+                ));
+            }
+            let said = out
+                .stderr
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("no reason given");
+            Err(format!("gh could not list the changed files: {said}"))
         })
     }
 

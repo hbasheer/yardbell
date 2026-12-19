@@ -120,6 +120,8 @@ const pullNotes: PullEvent = {
 }
 const pullLimit: PullEvent = { role: 'pull', kind: 'limit', machine: 'hp', name: 'yardbell-6', folder: 'yardbell', error: 'usage limit reached for this window', resets: new Date(Date.now() - 20 * 60_000).toISOString(), instruction: 'Carry on where you stopped.', at: ago(10) }
 const pullSent: PullEvent = { ...pullConflict, sent: { step: 'p1' } }
+const pullMerged: PullEvent = { ...pullCi, kind: 'merged', merged: true, checks: undefined, instruction: undefined }
+const pullUnmerged: PullEvent = { ...pullMerged, merged: false, error: 'gh could not merge it: the base branch policy prohibits the merge' }
 
 const group: GroupEvent = {
   role: 'group',
@@ -277,7 +279,7 @@ export function CardsGallery({ group: which }: { group: CardGroup }) {
   }
   if (which === 'pull') {
     return (
-      <Group title="Pull cards: CI failed (tap a check), conflict on GitLab, comments, limit reset, sent and waiting, already sent">
+      <Group title="Pull cards: CI failed (tap a check), conflict on GitLab, comments, limit reset, sent and waiting, rejected, merged by itself, not merged">
         <Slot>
           <PullCard event={pullCi} onSend={later(700)} onOpen={open} />
         </Slot>
@@ -295,6 +297,12 @@ export function CardsGallery({ group: which }: { group: CardGroup }) {
         </Slot>
         <Slot>
           <PullCard event={pullSent} step={step('p1', { tool: 'send_to_session', status: 'rejected' })} onSend={later(1)} onOpen={open} />
+        </Slot>
+        <Slot>
+          <PullCard event={pullMerged} onSend={later(1)} onOpen={open} />
+        </Slot>
+        <Slot>
+          <PullCard event={pullUnmerged} onSend={later(1)} onOpen={open} />
         </Slot>
       </Group>
     )

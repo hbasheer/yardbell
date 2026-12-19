@@ -12,6 +12,8 @@ export type PullInfo = {
   review?: string
   base?: string
   head?: string
+  risk?: { level: string; reasons?: string[] }
+  risk_why?: string
 }
 export type Port = { service: string; local?: number; remote: number; status: string; url?: string }
 export type Setup = { ok: boolean; timed_out?: boolean; command: string; path: string; seconds: number; exit?: number | null; output?: string; log?: string }
@@ -199,16 +201,34 @@ export function reviewMark(s: Sess): Mark | null {
   }
 }
 
+// How risky the changed files are, from the rules in Settings.
+export function riskMark(p?: PullInfo | null): { word: string; tone: string; title: string } | null {
+  if (!p || p.state !== 'open') return null
+  if (p.risk_why) return { word: 'risk unknown', tone: '', title: `Yardbell could not read the changed files: ${p.risk_why}` }
+  if (!p.risk) return null
+  const reasons = p.risk.reasons || []
+  return {
+    word: `${p.risk.level} risk`,
+    tone: ({ high: 'bad', medium: 'warn', low: '' } as Record<string, string>)[p.risk.level] ?? '',
+    title: reasons.length ? reasons.join('. ') : 'Nothing in the changed files is on the risky list.'
+  }
+}
+
+// A low-risk change nobody asked to change needs no approval on the forge: the tap is it.
+const tapApproves = (p: PullInfo) => p.review !== 'approved' && p.review !== 'changes_requested' && p.risk?.level === 'low'
+
 export const reviewable = (s: Sess) => Boolean(s.tmux && s.pull?.state === 'open' && !s.stale)
 
 // GitHub can take a moment to say whether a pull request merges cleanly, so only a known conflict
 // keeps an approved, green one out of Ready to merge.
-export const ready = (p: PullInfo) => !p.draft && p.review === 'approved' && (p.ci === 'passing' || p.ci === 'none') && p.mergeable !== 'conflicting'
+export const ready = (p: PullInfo) => !p.draft && (p.review === 'approved' || tapApproves(p)) && (p.ci === 'passing' || p.ci === 'none') && p.mergeable !== 'conflicting'
 
 export function mergeText(p: PullInfo) {
+  const forge = p.forge === 'gitlab' ? 'GitLab' : 'GitHub'
+  const tap = tapApproves(p) ? ` Nobody approved it on ${forge}. It is low risk, so your tap approves it.` : ''
   return {
     title: `Merge ${ref(p)}?`,
-    body: `${p.title ? `${p.title}. ` : ''}It merges into ${p.base || 'its base branch'} on ${p.forge === 'gitlab' ? 'GitLab' : 'GitHub'}, the way Settings says, and only if nothing was pushed to the ${noun(p).toLowerCase()} since this page showed it. The branch is kept.`
+    body: `${p.title ? `${p.title}. ` : ''}It merges into ${p.base || 'its base branch'} on ${forge}, the way Settings says, and only if nothing was pushed to the ${noun(p).toLowerCase()} since this page showed it. The branch is kept.${tap}`
   }
 }
 

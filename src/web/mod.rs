@@ -2969,6 +2969,7 @@ async fn remove_machine(
     Json(app.onboarding.remove(&name).await).into_response()
 }
 
+pub mod auto_merge;
 mod changes_api;
 mod connectors_api;
 pub(crate) mod diagrams_api;

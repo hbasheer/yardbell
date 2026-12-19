@@ -259,7 +259,7 @@ mod tests {
             tmux: Some("acme-api".into()),
             folder: "acme/api".into(),
             change: PullChange::Merged,
-            pull: PullView {
+            pull: Box::new(PullView {
                 forge: "github".into(),
                 number: 12,
                 url: "https://github.com/acme/api/pull/12".into(),
@@ -272,7 +272,9 @@ mod tests {
                 head: "a".into(),
                 base: "main".into(),
                 mergeable: Mergeable::Clean,
-            },
+                risk: None,
+                risk_why: None,
+            }),
         }
     }
 

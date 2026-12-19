@@ -67,6 +67,7 @@ import {
   pullStatus,
   ref,
   reviewMark,
+  riskMark,
   reviewable,
   short,
   tone,
@@ -166,9 +167,15 @@ function PullBadge({ p }: { p?: PullInfo | null }) {
 
 function Marks({ s, onSetup }: { s: Sess; onSetup: (r: Setup) => void }) {
   const m = reviewMark(s)
+  const risk = riskMark(s.pull)
   return (
     <>
       <PullBadge p={s.pull} />
+      {risk && (
+        <span title={risk.title} className={cn(pill, TONE[risk.tone])}>
+          {risk.word}
+        </span>
+      )}
       {m && (
         <button
           type="button"

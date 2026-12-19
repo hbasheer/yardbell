@@ -41,7 +41,7 @@ pub enum Event {
         tmux: Option<String>,
         folder: String,
         change: PullChange,
-        pull: PullView,
+        pull: Box<PullView>,
     },
     LimitReset {
         machine: String,
@@ -197,7 +197,7 @@ struct PullState {
 fn ready(p: &PullView) -> bool {
     p.state == "open"
         && !p.draft
-        && p.review == "approved"
+        && (p.review == "approved" || p.tap_approves())
         && matches!(p.ci, Ci::Passing | Ci::None)
         && p.mergeable == Mergeable::Clean
 }
@@ -384,7 +384,7 @@ impl Tracker {
                 tmux: s.tmux.clone(),
                 folder: s.folder.clone(),
                 change,
-                pull: pull.clone(),
+                pull: Box::new(pull.clone()),
             }));
         }
         self.pulls.retain(|url, _| seen.contains(url.as_str()));
@@ -1170,6 +1170,8 @@ mod tests {
             head: head.into(),
             base: "main".into(),
             mergeable: Mergeable::Unknown,
+            risk: None,
+            risk_why: None,
         }
     }
 
@@ -1254,6 +1256,37 @@ mod tests {
         assert_eq!(
             kinds(&t.observe(&with(Mergeable::Conflicting), t0)),
             [PullChange::Conflicts]
+        );
+    }
+
+    #[test]
+    fn a_low_risk_pull_request_is_ready_without_an_approval() {
+        use crate::pulls::risk::{Level, Risk};
+        let (mut t, t0) = primed(pr("open", Ci::Pending, "a"));
+        let green = |review: &str, level: Option<Level>| {
+            let mut p = pr("open", Ci::Passing, "a");
+            p.review = review.into();
+            p.mergeable = Mergeable::Clean;
+            p.risk = level.map(|level| Risk {
+                level,
+                reasons: vec![],
+            });
+            with_pull(p)
+        };
+        for (review, level) in [
+            ("review_required", None),
+            ("review_required", Some(Level::Medium)),
+            ("changes_requested", Some(Level::Low)),
+        ] {
+            assert_eq!(
+                t.observe(&green(review, level), t0),
+                vec![],
+                "{review} {level:?}"
+            );
+        }
+        assert_eq!(
+            kinds(&t.observe(&green("review_required", Some(Level::Low)), t0)),
+            [PullChange::Ready]
         );
     }
 
@@ -1350,7 +1383,7 @@ mod tests {
                 tmux: None,
                 folder: "acme/api".into(),
                 change,
-                pull,
+                pull: Box::new(pull),
             }
         };
         let said = |change, forge| texts(&event(change, forge), 0);

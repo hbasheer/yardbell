@@ -5,6 +5,12 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Risk levels on pull requests.** An open pull or merge request shows low, medium or high risk
+  from the files it changes, with the reason on hover. A low-risk one merges with one tap, without
+  an approval on GitHub or GitLab. **Merge low-risk pull requests by themselves**, off by default,
+  merges one when CI passed and Yardbell's review of that commit found nothing, and says so in
+  Dispatch. The risky files are a list you edit in Settings, GitHub and GitLab, and Dispatch never
+  changes it, or auto-merge, without your approval.
 - **An emergency stop.** The stop button in the sidebar ends every agent working in a Yardbell
   session on every machine, stops Dispatch's reply, holds the pipeline runs it interrupted, and
   pauses triggers, pipelines, pull request reviews and Dispatch's steps until you press

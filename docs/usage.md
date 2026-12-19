@@ -54,6 +54,8 @@ and a session you stop leaves the list at once.
   **3 review findings** (red when one is high, amber when the worst is medium), or **reviewed an
   older commit** once the pull request has moved past what was reviewed. Click it to open the
   conversation. See [Reviewing your sessions' pull requests](#reviewing-your-sessions-pull-requests).
+- **Risk:** beside an open pull request's badge, **low risk**, **medium risk** (amber) or **high
+  risk** (red), from the files it changes. Hover it for why. See [Risk levels](#risk-levels).
 
 **Board** (beside **Machines** in the top bar) lays the sessions of every machine side by side in
 five lanes, by what each needs next:
@@ -63,7 +65,7 @@ five lanes, by what each needs next:
 | **Needs you** | An agent waiting for your answer or stopped on an error, or an idle one whose pull request failed CI, has merge conflicts or has changes requested. |
 | **Working** | The agent is working, whatever its pull request says. |
 | **In review** | An idle agent with an open pull request that is a draft, has CI running or waits for a review. |
-| **Ready to merge** | Approved, CI green (or no CI) and no known merge conflict. |
+| **Ready to merge** | Approved, or low risk with nobody asking for changes, CI green (or no CI) and no known merge conflict. |
 | **Idle** | An idle agent with no open pull request, including one whose pull request was merged or closed. |
 
 ![The Board, with six sessions in lanes: Needs you, Working, In review, Ready to merge and Idle](screenshots/board.png)
@@ -73,8 +75,10 @@ in **Ready to merge** has a **Merge** button, as does the session's row on **Mac
 first, then merges on GitHub or GitLab the way **Merge with** in Settings, GitHub and GitLab says (a
 merge commit unless you pick squash or rebase). It reads the pull request again and merges only if it
 is still open, approved, green and free of conflicts, at the commit the page showed, so a push since
-is never merged unseen. The branch is kept. Dispatch can merge too, with its `merge_pull` step, which
-asks unless a rule allows it. Click a card (or tap it on a phone) to open its terminal; `j`, `k` and `Enter` work as on the list. Search, the
+is never merged unseen. A low-risk pull request nobody approved merges too: your tap is the
+approval, and the question says so. The branch is kept. Dispatch can merge too, with its
+`merge_pull` step, which asks unless a rule allows it, and always needs an approval on GitHub or
+GitLab. Click a card (or tap it on a phone) to open its terminal; `j`, `k` and `Enter` work as on the list. Search, the
 All, Working and Idle switch and a machine picked in the sidebar filter the board too. The choice
 is kept in the address (`?view=board`) and in this browser, so the dashboard opens the way you left
 it. Sessions outside tmux and ended ones stay on **Machines**.
@@ -826,6 +830,41 @@ there, and with **Automatically**, one that asks makes it wait for you. A pull r
 pipeline run is waiting on is left to the run. Each review uses your agent's tokens. Like any step
 waiting in a conversation, a waiting review is withdrawn when you send that conversation a new
 message, and that head is not proposed again.
+
+#### Risk levels
+
+Yardbell reads the files each open pull or merge request changes, once per pushed commit, and
+gives it a level:
+
+- **High risk:** it changes, or moves, a file on the risky list: migrations, routes and config,
+  dependencies, CI and containers, agent settings such as `CLAUDE.md`, auth and secrets, billing, or
+  webhooks.
+- **Medium risk:** nothing on that list, but more than 600 changed lines of code (tests, docs and
+  lock files do not count), or files too large for GitHub or GitLab to show.
+- **Low risk:** neither.
+
+When the files cannot be read, the badge says **risk unknown** and why. Only low risk changes what
+you can do: **Merge** works without an approval on GitHub or GitLab, unless a reviewer asked for
+changes. Medium, high and unknown still need one, and Merge says why.
+
+**Settings, GitHub and GitLab** holds the rules. **High-risk files** has one rule per line: what it
+is, a colon, then file patterns, where `*` matches anything, folders too, and case does not matter.
+A pattern that starts with `!` leaves files out, as `auth and secrets` leaves out `*author*`.
+**A big change** sets the line count for medium. **Use the defaults** puts the list back. The list
+goes by file name alone, so in a project with a file such as `sessions.rs` that has nothing to do
+with signing in, or where every release changes the version in `Cargo.toml`, take that pattern out.
+
+**Merge low-risk pull requests by themselves** (off by default) merges one without you when it is
+low risk, CI passed, nothing conflicts and Yardbell's review of that very commit found nothing. It
+needs a review, so it goes with **Review my sessions' pull requests** or a review you start. The
+review counts only when it read the pushed commit as it is: with changes not committed or not pushed
+in the folder, or when the folder changed while it read, the pull request waits for your tap. Each
+commit is tried once, and a card in Dispatch says it merged, or why it could not. It skips a pull
+request a pipeline run is waiting on, and the emergency stop pauses it. It does not look at who
+opened the pull request, so one from a teammate whose branch you review here can merge too.
+
+Dispatch can propose a change to the risk rules or to this switch, and it always waits for you,
+whatever your Dispatch rules allow.
 
 #### Triggers
 

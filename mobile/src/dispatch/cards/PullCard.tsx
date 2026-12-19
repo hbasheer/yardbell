@@ -4,7 +4,7 @@ import { GitPullRequest, Send, SquareTerminal } from 'lucide-react-native'
 import { isAlreadyDecided } from '../api'
 import type { ActionEvent, PullEvent } from '../types'
 import { colors, spacing, themedStyleSheet, typography, useColorScheme } from '../../ui/theme'
-import { conflictLine, firstError, limitLine, noteSaid, pullKind, pullNoun, pullRef, pullTitle, sentNote } from './model'
+import { conflictLine, firstError, limitLine, mergedLine, noteSaid, pullKind, pullNoun, pullRef, pullTitle, sendable, sentNote } from './model'
 import { Buttons, CardButton, CardFrame, CardHead, ClampedText, Fold, MonoBox, NoteLine } from './parts'
 
 export type PullCardProps = {
@@ -24,7 +24,7 @@ export function PullCard({ event, step, onSend, onOpen }: PullCardProps) {
   const badge = pullKind(event)
   const title = pullTitle(event)
   const sent = sentNote(event, step, sending)
-  const canSend = !sent || sent.again
+  const canSend = sendable(event, sent)
 
   async function send() {
     setSending(true)
@@ -40,10 +40,10 @@ export function PullCard({ event, step, onSend, onOpen }: PullCardProps) {
   }
 
   return (
-    <CardFrame accent={event.kind === 'ci' ? 'error' : 'warn'}>
+    <CardFrame accent={badge.tone}>
       <CardHead
         icon={GitPullRequest}
-        tint={event.kind === 'ci' ? 'error' : 'warn'}
+        tint={badge.tone}
         title={`${title.ref} ${title.text}`.trim()}
         where={`${event.name} on ${event.machine}${event.branch ? ` · ${event.branch}` : ''}`}
         badge={badge}
@@ -106,6 +106,7 @@ function Body({ event }: { event: PullEvent }) {
   }
   if (event.kind === 'conflict') return <Text style={styles.line}>{conflictLine(event)}</Text>
   if (event.kind === 'limit') return <Text style={styles.line}>{limitLine(event)}</Text>
+  if (event.kind === 'merged') return <Text style={styles.line}>{mergedLine(event)}</Text>
   return (
     <View style={styles.list}>
       {(event.notes ?? []).map((note, at) => (

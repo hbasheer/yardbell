@@ -242,6 +242,14 @@ pub struct PullRequests {
     pub review_sessions: ReviewSessions,
     #[serde(skip_serializing_if = "is_merge_commit")]
     pub merge_method: MergeMethod,
+    #[serde(skip_serializing_if = "is_default_risk")]
+    pub risk: crate::pulls::risk::RiskRules,
+    #[serde(skip_serializing_if = "is_off")]
+    pub auto_merge_low: bool,
+}
+
+fn is_default_risk(risk: &crate::pulls::risk::RiskRules) -> bool {
+    *risk == crate::pulls::risk::RiskRules::default()
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -399,6 +407,8 @@ impl Default for PullRequests {
             gitlab_via: GitlabVia::Token,
             review_sessions: ReviewSessions::Off,
             merge_method: MergeMethod::Merge,
+            risk: crate::pulls::risk::RiskRules::default(),
+            auto_merge_low: false,
         }
     }
 }
@@ -891,6 +901,10 @@ impl Config {
         }
         self.pull_requests
             .validate_gitlab()
+            .map_err(ConfigError::Invalid)?;
+        self.pull_requests
+            .risk
+            .validate()
             .map_err(ConfigError::Invalid)?;
         self.validate_mcp_servers().map_err(ConfigError::Invalid)?;
         crate::connectors::validate(&self.connectors).map_err(ConfigError::Invalid)?;
@@ -1557,6 +1571,47 @@ mod tests {
                 assert_eq!(got, "pull_requests.poll_seconds must be at least 30")
             }
             other => panic!("5 seconds was not refused: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pull_request_risk_rules_default_and_are_checked() {
+        let cfg = load_str(BASE).unwrap();
+        assert_eq!(
+            cfg.pull_requests.risk,
+            crate::pulls::risk::RiskRules::default()
+        );
+        assert!(!cfg.pull_requests.auto_merge_low);
+        assert!(cfg.pull_requests.is_default());
+        let own = load_str(&format!(
+            "{BASE}pull_requests:\n  auto_merge_low: true\n  risk:\n    big_lines: 300\n    high:\n      - reason: payments\n        patterns: [\"lib/pay/*\"]\n"
+        ))
+        .unwrap();
+        assert!(own.pull_requests.auto_merge_low);
+        assert_eq!(own.pull_requests.risk.big_lines, 300);
+        assert_eq!(own.pull_requests.risk.high.len(), 1);
+        for (yaml, why) in [
+            (
+                "    big_lines: 0\n",
+                "pull_requests.risk.big_lines must be at least 1",
+            ),
+            (
+                "    high:\n      - reason: \"\"\n        patterns: [\"x\"]\n",
+                "pull_requests.risk.high rule 1 needs a reason",
+            ),
+            (
+                "    high:\n      - reason: payments\n        patterns: []\n",
+                "pull_requests.risk.high rule 1 (payments) needs at least one pattern",
+            ),
+            (
+                "    high:\n      - reason: payments\n        patterns: [\" \"]\n",
+                "pull_requests.risk.high rule 1 (payments) has an empty pattern",
+            ),
+        ] {
+            match load_str(&format!("{BASE}pull_requests:\n  risk:\n{yaml}")) {
+                Err(ConfigError::Invalid(got)) => assert_eq!(got, why),
+                other => panic!("{yaml} was not refused: {other:?}"),
+            }
         }
     }
 

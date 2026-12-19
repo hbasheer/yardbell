@@ -1325,6 +1325,7 @@ dialog.shot-view { width: fit-content; min-width: min(320px, calc(100vw - 32px))
 .session-card.answered { border-left-color: var(--line-strong); }
 .session-card-answer { align-self: center; color: var(--muted); font-size: 12px; }
 .session-card.failed { border-left-color: var(--bad); }
+.session-card.done { border-left-color: var(--ok); }
 .pull-card .session-card-id strong a { color: inherit; }
 .pull-checks, .pull-notes { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; min-width: 0; }
 .pull-checks { gap: 4px; }
@@ -1368,6 +1369,8 @@ dialog.shot-view { width: fit-content; min-width: min(320px, calc(100vw - 32px))
 .pr-badge.ok::after { background: var(--ok); }
 .pr-badge.done::after { background: var(--accent); }
 .pr-badge.pending::after { background: var(--warn); opacity: 0.6; }
+.pr-badge.risk-mark { cursor: default; }
+.pr-badge.risk-mark:hover { text-decoration: none; }
 .group-children { list-style: none; display: grid; min-width: 0; margin: 10px 14px 0 52px; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; }
 .group-child { display: grid; gap: 6px; min-width: 0; padding: 10px 12px; }
 .group-child + .group-child { border-top: 1px solid var(--line); }
@@ -2605,6 +2608,9 @@ label.conn-setting + label.conn-setting { border-top: 1px solid var(--line); }
 .conn-setting > select { width: auto; flex: none; margin: 0; }
 .conn-seconds { display: inline-flex; align-items: center; gap: 8px; flex: none; color: var(--ink-2); font-size: 13px; }
 .conn-seconds input { width: 84px; }
+label.conn-setting.risk-rules { display: grid; grid-template-columns: 1fr; align-items: start; cursor: default; }
+.risk-rules textarea { width: 100%; margin: 0; font: 12px/1.5 var(--mono); }
+.risk-rules #risk-defaults { justify-self: start; }
 .conn-settings-foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--line); }
 .conn-settings-foot[hidden], .secret-all[hidden] { display: none; }
 .conn-settings-foot .help { flex: 1; margin: 0; }

@@ -139,6 +139,7 @@ async fn show(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
                         "pull_requests": {
             "value": crate::mcp_read::shown_area(&app, &cfg, "pull_requests"),
             "status": app.state.pull_health(),
+            "risk_defaults": crate::pulls::risk::RiskRules::default(),
         },
         "can_undo": app.settings.can_undo(),
         "undo_note": app.settings.undo_note(),

@@ -984,6 +984,23 @@ function serviceLine(why, fine) {
   return fine ? { cls: "pr-ok", text: fine } : { cls: "pr-wait", text: "Not checked yet. It is checked once a session has a branch here." };
 }
 
+// One rule per line, as Settings shows them: "reason: pattern, pattern, !left out".
+function riskText(rules) {
+  return (rules?.high || [])
+    .map((r) => `${r.reason}: ${[...r.patterns, ...(r.except || []).map((e) => `!${e}`)].join(", ")}`)
+    .join("\n");
+}
+
+function riskRules(text) {
+  return text.split("\n").map((line) => line.trim()).filter(Boolean).map((line, i) => {
+    const at = line.indexOf(":");
+    if (at < 1) throw new Error(`High-risk files, line ${i + 1}: write what it is, a colon, then the patterns`);
+    const items = line.slice(at + 1).split(",").map((p) => p.trim()).filter(Boolean);
+    const except = items.filter((p) => p.startsWith("!")).map((p) => p.slice(1).trim()).filter(Boolean);
+    return { reason: line.slice(0, at).trim(), patterns: items.filter((p) => !p.startsWith("!")), ...(except.length ? { except } : {}) };
+  });
+}
+
 function renderPullRequests() {
   const { value, status } = data.pull_requests;
   const f = $("pr-form");
@@ -992,6 +1009,10 @@ function renderPullRequests() {
   f.elements.review_sessions.value = value.review_sessions || "off";
   f.elements.poll_seconds.value = value.poll_seconds;
   f.elements.merge_method.value = value.merge_method || "merge";
+  const risk = value.risk || data.pull_requests.risk_defaults;
+  f.elements.auto_merge_low.checked = Boolean(value.auto_merge_low);
+  f.elements.big_lines.value = risk.big_lines;
+  f.elements.risk_rules.value = riskText(risk);
   f.elements.use_github.checked = value.use_github !== false;
   f.elements.use_gitlab.checked = value.use_gitlab !== false;
   f.elements.github_via.value = value.github_via || "gh";
@@ -1117,6 +1138,14 @@ function pullFoldersWanted() {
 window.addEventListener("hashchange", pullFoldersWanted);
 
 $("pr-folders-refresh").addEventListener("click", loadPullFolders);
+
+$("risk-defaults").addEventListener("click", () => {
+  const f = $("pr-form");
+  const defaults = data.pull_requests.risk_defaults;
+  f.elements.big_lines.value = defaults.big_lines;
+  f.elements.risk_rules.value = riskText(defaults);
+  $("pr-save").hidden = false;
+});
 
 for (const type of ["input", "change"]) {
   $("pr-form").addEventListener(type, () => { $("pr-save").hidden = false; });
@@ -1257,6 +1286,7 @@ $("pr-form").addEventListener("submit", async (e) => {
     use_gitlab: f.elements.use_gitlab.checked,
     poll_seconds: Number(f.elements.poll_seconds.value),
     merge_method: f.elements.merge_method.value,
+    auto_merge_low: f.elements.auto_merge_low.checked,
     github_via: f.elements.github_via.value,
     github_token: f.elements.github_token.value,
     gitlab_via: f.elements.gitlab_via.value,
@@ -1264,6 +1294,7 @@ $("pr-form").addEventListener("submit", async (e) => {
   };
   const paste = $("forge-github").querySelector("[name=github_paste]");
   try {
+    body.risk = { big_lines: Number(f.elements.big_lines.value), high: riskRules(f.elements.risk_rules.value) };
     for (const [i, g] of gitlabHosts.entries()) {
       if (!g.paste?.trim()) continue;
       body.gitlab[i].token = await keptAsSecret(`gitlab_${g.host.trim()}`, g.paste.trim());

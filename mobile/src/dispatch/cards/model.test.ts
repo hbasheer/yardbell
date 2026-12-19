@@ -10,6 +10,7 @@ import {
   groupBadge,
   groupGather,
   isLate,
+  mergedLine,
   optionLabel,
   pendingSteps,
   pickedOf,
@@ -18,6 +19,7 @@ import {
   resultBadge,
   resultsHead,
   screenView,
+  sendable,
   sentNote,
   serverTime,
   sessionBadge,
@@ -60,8 +62,23 @@ describe('pull cards', () => {
     expect(pullKind(pull()).label).toBe('CI failed')
     expect(pullKind(pull({ kind: 'conflict' })).label).toBe('Merge conflicts')
     expect(pullKind(pull({ kind: 'limit' })).label).toBe('Limit reset')
+    expect(pullKind(pull({ kind: 'merged', merged: true }))).toEqual({ label: 'Merged by itself', tone: 'ok' })
+    expect(pullKind(pull({ kind: 'merged', merged: false }))).toEqual({ label: 'Not merged', tone: 'error' })
     expect(pullKind(pull({ kind: 'comments', notes: [{ kind: 'changes_requested' }] })).label).toBe('Changes requested')
     expect(pullKind(pull({ kind: 'comments', notes: [{ kind: 'inline' }] })).label).toBe('New comments')
+  })
+
+  it('says why a pull request merged by itself, or why it did not', () => {
+    const card = pull({ kind: 'merged', merged: true, pull: { number: 7, base: 'main' } })
+    expect(mergedLine(card)).toBe("It merged into main without asking, as Settings allows: it is low risk, CI passed and Yardbell's review of that commit found nothing.")
+    expect(mergedLine({ ...card, merged: false, error: 'gh could not merge it: not allowed' })).toBe('It was ready to merge by itself, but did not merge: gh could not merge it: not allowed')
+  })
+
+  it('offers nothing to send for one that merged by itself', () => {
+    expect(sendable(pull(), null)).toBe(true)
+    expect(sendable(pull({ kind: 'merged', merged: false }), null)).toBe(false)
+    expect(sendable(pull(), { text: 'Sent.', again: false, tone: 'ok' })).toBe(false)
+    expect(sendable(pull(), { text: '', again: true, tone: 'muted' })).toBe(true)
   })
 
   it('finds the line of a log that says what broke', () => {

@@ -1,3 +1,4 @@
+use super::risk::{self, Changes};
 use super::{
     last_lines, Check, Ci, Mergeable, Note, Pull, Unsettled, UnsettledCheck, LOG_BYTES, LOG_LINES,
     SEEN_NOTES,
@@ -127,6 +128,30 @@ impl From<Problem> for Answer {
             Problem::Forbidden => Answer::Failed("GitLab answered 403".into()),
             Problem::NotFound => Answer::Failed("GitLab answered 404".into()),
         }
+    }
+}
+
+#[derive(Deserialize)]
+struct Diff {
+    new_path: String,
+    #[serde(default)]
+    old_path: Option<String>,
+    #[serde(default)]
+    diff: String,
+    #[serde(default)]
+    too_large: bool,
+    #[serde(default)]
+    collapsed: bool,
+}
+
+impl Diff {
+    fn changed_lines(&self) -> u32 {
+        let changed = self
+            .diff
+            .lines()
+            .filter(|l| l.starts_with('+') || l.starts_with('-'))
+            .count();
+        u32::try_from(changed).unwrap_or(u32::MAX)
     }
 }
 
@@ -407,6 +432,47 @@ impl GitLab {
             StatusCode::FORBIDDEN => Err(forbidden(access, project)),
             s => Err(not_merged(s.as_str())),
         }
+    }
+
+    pub async fn changes(
+        &self,
+        access: &GitLabAccess,
+        project: &str,
+        iid: u64,
+    ) -> Result<Changes, String> {
+        let iid = iid.to_string();
+        let segments = ["projects", project, "merge_requests", iid.as_str(), "diffs"];
+        let mut changes = Changes::default();
+        for page in 1..=risk::PAGES {
+            let page = page.to_string();
+            let body = self
+                .text(
+                    access,
+                    &segments,
+                    &[("per_page", PAGE), ("page", page.as_str())],
+                )
+                .await
+                .map_err(|p| match p {
+                    Problem::Refused(why) | Problem::Failed(why) => why,
+                    Problem::Forbidden => forbidden(access, project),
+                    Problem::NotFound => {
+                        format!("{} has no merge request {iid} in {project}", access.host)
+                    }
+                })?;
+            let diffs: Vec<Diff> = serde_json::from_str(&body)
+                .map_err(|_| "GitLab sent a list of changes Yardbell cannot read".to_string())?;
+            let full = diffs.len() >= risk::PER_PAGE;
+            for d in diffs {
+                let lines = d.changed_lines();
+                changes.hidden |= d.too_large || d.collapsed;
+                changes.add(d.new_path, d.old_path, lines);
+            }
+            if !full {
+                return Ok(changes);
+            }
+        }
+        changes.hidden = true;
+        Ok(changes)
     }
 
     async fn get(
@@ -1322,6 +1388,69 @@ mod tests {
         assert!(e.ends_with("ERROR: Job failed: exit code 1"), "{e:?}");
         assert_eq!(super::super::telling_line(&e), "2 examples, 1 failure");
     }
+
+    #[tokio::test]
+    async fn the_changed_files_are_read_with_their_lines() {
+        use serde_json::json;
+        let diff = |path: &str, lines: usize| {
+            let body: String = (0..lines).map(|i| format!("+line {i}\n")).collect();
+            json!({ "new_path": path, "old_path": path, "diff": format!("@@ -0,0 +1,{lines} @@\n{body}"), "too_large": false, "collapsed": false })
+        };
+        let full: Vec<serde_json::Value> =
+            (0..100).map(|i| diff(&format!("app/f{i}.rb"), 1)).collect();
+        let mut big = diff("app/huge.rb", 0);
+        big["too_large"] = json!(true);
+        big["diff"] = json!("");
+        let stub = stub::serve(stub::Answers {
+            diffs: vec![
+                serde_json::Value::Array(full).to_string(),
+                json!([diff("db/migrate/1_x.rb", 3), big]).to_string(),
+            ],
+            ..Default::default()
+        })
+        .await;
+        let got = GitLab::new()
+            .changes(&stub.access("glpat-good"), "acme/app", 12)
+            .await
+            .unwrap();
+        assert_eq!(got.files.len(), 102);
+        assert_eq!(got.files[100], ("db/migrate/1_x.rb".to_string(), 3));
+        assert!(got.hidden, "a diff too large to show");
+        assert_eq!(stub.asked("/diffs"), 2);
+        let refused = GitLab::new()
+            .changes(&stub.access("glpat-wrong"), "acme/app", 12)
+            .await;
+        assert!(refused.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_renamed_file_is_listed_under_both_names() {
+        use serde_json::json;
+        let mut moved: Vec<serde_json::Value> = (0..60)
+            .map(|i| json!({ "new_path": format!("app/b{i}.rb"), "old_path": format!("app/a{i}.rb"), "diff": "" }))
+            .collect();
+        moved.push(
+            json!({ "new_path": "docs/ci.yml", "old_path": ".gitlab-ci.yml", "diff": "@@ -1 +1 @@\n-a\n+b\n" }),
+        );
+        let stub = stub::serve(stub::Answers {
+            diffs: vec![serde_json::Value::Array(moved).to_string()],
+            ..Default::default()
+        })
+        .await;
+        let got = GitLab::new()
+            .changes(&stub.access("glpat-good"), "acme/app", 12)
+            .await
+            .unwrap();
+        assert_eq!(got.files.len(), 122);
+        assert_eq!(
+            got.files[120..],
+            [
+                ("docs/ci.yml".to_string(), 2),
+                (".gitlab-ci.yml".to_string(), 0),
+            ]
+        );
+        assert_eq!(stub.asked("/diffs"), 1, "61 files are one page");
+    }
 }
 
 #[cfg(test)]
@@ -1343,6 +1472,7 @@ pub(crate) mod stub {
         pub user: (u16, String),
         pub bridges: (u16, String),
         pub next_page: bool,
+        pub diffs: Vec<String>,
     }
 
     impl Default for Answers {
@@ -1359,6 +1489,7 @@ pub(crate) mod stub {
                 user: ok(r#"{"id":1,"username":"me-bot"}"#),
                 bridges: ok("[]"),
                 next_page: false,
+                diffs: Vec::new(),
             }
         }
     }
@@ -1415,6 +1546,19 @@ pub(crate) mod stub {
             }
         }
         let a = s.answers.lock().unwrap();
+        if path.ends_with("/diffs") {
+            let page: usize = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("page="))
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(1);
+            let body = a
+                .diffs
+                .get(page - 1)
+                .cloned()
+                .unwrap_or_else(|| "[]".into());
+            return (StatusCode::OK, body).into_response();
+        }
         let (status, body) = if path.ends_with("/trace") {
             &a.trace
         } else if path.ends_with("/bridges") {

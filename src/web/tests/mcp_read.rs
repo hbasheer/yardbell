@@ -436,6 +436,8 @@ async fn pulls_from_the_cards() {
                 head: String::new(),
                 base: String::new(),
                 mergeable: crate::pulls::Mergeable::Unknown,
+                risk: None,
+                risk_why: None,
             },
         )]
         .into(),

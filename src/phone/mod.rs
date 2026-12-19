@@ -692,6 +692,8 @@ mod tests {
             head: "a".into(),
             base: "main".into(),
             mergeable: Mergeable::Unknown,
+            risk: None,
+            risk_why: None,
         };
         view(
             vec![machine("devbox", true)],

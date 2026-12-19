@@ -231,18 +231,25 @@ pub fn untold(card: &mut Value) -> Option<String> {
         found.dedup();
         found
     };
+    let base = match text(pull, "base") {
+        "" => "its base branch",
+        base => base,
+    };
     Some(match text(card, "kind") {
+        "merged" if card["merged"] == true => format!(
+            "{subject} merged into {base} by itself, because it is low risk, CI passed and Yardbell's review found nothing."
+        ),
+        "merged" => format!(
+            "{subject} was ready to merge by itself but did not: {}",
+            text(card, "error")
+        ),
         "ci" => format!(
             "{subject} failed CI on {}. Yardbell offers to send: {}",
             names("checks", "name").join(", "),
             text(card, "instruction")
         ),
         "conflict" => format!(
-            "{subject} has merge conflicts with {}. Yardbell offers to send: {}",
-            match text(pull, "base") {
-                "" => "its base branch",
-                base => base,
-            },
+            "{subject} has merge conflicts with {base}. Yardbell offers to send: {}",
             text(card, "instruction")
         ),
         _ => format!(
@@ -380,6 +387,28 @@ mod tests {
             "{told}"
         );
         assert_eq!(super::untold(&mut c), None);
+    }
+
+    #[test]
+    fn dispatch_hears_what_became_of_one_that_merges_by_itself() {
+        let merged = |fields: serde_json::Value| {
+            let mut c = card("merged:u:abc");
+            c["kind"] = json!("merged");
+            c["instruction"] = json!("");
+            c["pull"]["base"] = json!("main");
+            for (k, v) in fields.as_object().unwrap() {
+                c[k] = v.clone();
+            }
+            super::untold(&mut c).unwrap()
+        };
+        assert_eq!(
+            merged(json!({ "merged": true })),
+            "Pull request #7 (Fix login) of hp-app on hp merged into main by itself, because it is low risk, CI passed and Yardbell's review found nothing."
+        );
+        assert_eq!(
+            merged(json!({ "merged": false, "error": "gh could not merge it: not allowed" })),
+            "Pull request #7 (Fix login) of hp-app on hp was ready to merge by itself but did not: gh could not merge it: not allowed"
+        );
     }
 
     #[test]

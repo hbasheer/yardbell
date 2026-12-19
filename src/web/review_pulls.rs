@@ -15,11 +15,13 @@ const RECHECK: Duration = Duration::from_secs(60);
 pub fn start(app: Arc<AppState>, pulls: Arc<Pulls>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut checked = HashMap::new();
+        let mut tried = std::collections::HashSet::new();
         let mut every = tokio::time::interval(TICK);
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
             round(&app, &pulls, &mut checked, Instant::now()).await;
+            super::auto_merge::round(&app, &pulls, &mut tried).await;
         }
     })
 }

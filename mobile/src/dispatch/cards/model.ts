@@ -112,6 +112,7 @@ export function pullKind(e: PullEvent): Badge {
   if (e.kind === 'ci') return { label: 'CI failed', tone: 'error' }
   if (e.kind === 'conflict') return { label: 'Merge conflicts', tone: 'warn' }
   if (e.kind === 'limit') return { label: 'Limit reset', tone: 'warn' }
+  if (e.kind === 'merged') return e.merged ? { label: 'Merged by itself', tone: 'ok' } : { label: 'Not merged', tone: 'error' }
   return { label: (e.notes ?? []).some((n) => n.kind === 'changes_requested') ? 'Changes requested' : 'New comments', tone: 'warn' }
 }
 
@@ -147,7 +148,17 @@ export function limitLine(e: PullEvent): string {
   return `It stopped at its usage limit${e.error ? `: ${e.error}` : ''}. The limit reset${at ? ` at ${at}` : ''}, so it can go on.`
 }
 
+export function mergedLine(e: PullEvent): string {
+  if (!e.merged) return `It was ready to merge by itself, but did not merge: ${e.error}`
+  const base = e.pull?.base ? e.pull.base : 'its base branch'
+  return `It merged into ${base} without asking, as Settings allows: it is low risk, CI passed and Yardbell's review of that commit found nothing.`
+}
+
 export type SentNote = { text: string; again: boolean; tone: Tone }
+
+export function sendable(e: PullEvent, sent: SentNote | null): boolean {
+  return e.kind !== 'merged' && (!sent || sent.again)
+}
 
 export function sentNote(e: PullEvent, step: ActionEvent | null | undefined, sending: boolean): SentNote | null {
   if (sending) return { text: 'Sending…', again: false, tone: 'muted' }

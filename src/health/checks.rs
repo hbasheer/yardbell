@@ -392,6 +392,8 @@ mod tests {
                 head: head.into(),
                 base: String::new(),
                 mergeable: Mergeable::Unknown,
+                risk: None,
+                risk_why: None,
             },
         )
     }

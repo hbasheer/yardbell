@@ -19,6 +19,10 @@ pub struct Mark {
     // commit it read. A pull request whose head is something else has moved on since.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub commit: String,
+    // The commit a finished review read as it is: nothing uncommitted beside it, and the folder
+    // did not change while it read. Empty when it read anything else.
+    #[serde(skip)]
+    pub read: String,
     pub conversation: String,
     pub at: String,
 }
@@ -71,6 +75,7 @@ fn mark(of: &Value, state: &'static str, conversation: &str, at: &str) -> Option
         findings: 0,
         top: String::new(),
         commit: commit_of(of),
+        read: String::new(),
         conversation: conversation.to_string(),
         at: at.to_string(),
     })
@@ -111,6 +116,10 @@ fn from_card(e: &Value, conversation: &str) -> Option<Mark> {
     )?;
     m.findings = findings.len();
     m.top = top_severity(&findings);
+    let pin = &e["of"]["pin"];
+    if e["read_changed"] == "same" && text(pin, "changes").is_empty() {
+        m.read = text(pin, "head").to_string();
+    }
     Some(m)
 }
 

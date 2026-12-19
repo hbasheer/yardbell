@@ -156,6 +156,62 @@ fn the_failed_log_is_read_for_actions_checks_only() {
     );
 }
 
+#[tokio::test]
+async fn gh_reads_the_changed_files_with_their_lines() {
+    let fake = Arc::new(FakeRunner::default());
+    fake.stub(
+        "pulls/12/files",
+        Output::ok_with("db/migrate/1_x.rb\t30\napp/a.rb\t7\n"),
+    );
+    let gh = GitHub::new(fake.clone(), Ssh::new(std::path::PathBuf::from("/tmp/ssh")));
+    let m: crate::config::Machine =
+        serde_yaml::from_str("name: hp\nlocal: true\nroot: /r\n").unwrap();
+    let got = gh.changes(&m, "/r/app", "eng-1", 12).await.unwrap();
+    assert_eq!(
+        got,
+        risk::Changes {
+            files: vec![("db/migrate/1_x.rb".into(), 30), ("app/a.rb".into(), 7)],
+            hidden: false,
+        }
+    );
+    let asked = fake.calls().concat().join(" ");
+    assert!(asked.contains("gh api --paginate"), "{asked}");
+    fake.restub("pulls/12/files", Output::failed(1, "HTTP 404: Not Found"));
+    assert_eq!(
+        gh.changes(&m, "/r/app", "eng-1", 12).await,
+        Err("gh could not list the changed files: HTTP 404: Not Found".into())
+    );
+}
+
+#[test]
+fn gh_lists_both_names_of_a_renamed_file() {
+    let command = github::files_command(12);
+    let filter = command
+        .split_once("--jq '")
+        .and_then(|(_, rest)| rest.strip_suffix('\''))
+        .unwrap();
+    let page = json!([
+        { "filename": "docs/ci.yml", "previous_filename": ".github/workflows/ci.yml", "additions": 0, "deletions": 0 },
+        { "filename": "app/a.rb", "additions": 4, "deletions": 3 },
+    ]);
+    let mut jq = std::process::Command::new("jq")
+        .args(["-r", filter])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("jq, to run the filter gh is given");
+    std::io::Write::write_all(jq.stdin.as_mut().unwrap(), page.to_string().as_bytes()).unwrap();
+    let out = jq.wait_with_output().unwrap();
+    assert_eq!(
+        github::parse_files(&String::from_utf8(out.stdout).unwrap()).files,
+        [
+            ("docs/ci.yml".to_string(), 0),
+            (".github/workflows/ci.yml".to_string(), 0),
+            ("app/a.rb".to_string(), 7),
+        ]
+    );
+}
+
 #[test]
 fn review_comments_on_lines_are_read() {
     let json = r#"{"data":{"node":{"comments":{"nodes":[
@@ -469,7 +525,7 @@ async fn without_gh_there_is_no_badge_and_no_card_and_gh_is_not_asked_again_soon
         )
         .await;
     assert_eq!(rig.gh_calls(), 1);
-    assert!(pulls.views().is_empty());
+    assert!(pulls.views(&rig.cfg.pull_requests.risk).is_empty());
     assert!(rig.badge(0).is_none());
     assert!(dispatch.list().as_array().unwrap().is_empty());
     pulls
@@ -1901,6 +1957,15 @@ fn the_timeline_says_when_a_conflict_appears() {
     assert_eq!(texts(&events), ["Merge conflicts with main"]);
 }
 
+fn at(head: &'static str, tap: bool) -> MergeAt<'static> {
+    MergeAt {
+        path: "/r/app",
+        branch: "eng-1",
+        head,
+        tap,
+    }
+}
+
 fn ready_view(sha: &str) -> String {
     let mut v: Value = serde_json::from_str(&view_with("passing", sha, &[])).unwrap();
     v["reviewDecision"] = json!("APPROVED");
@@ -1912,19 +1977,19 @@ fn ready_view(sha: &str) -> String {
 #[test]
 fn only_an_approved_green_conflict_free_pull_request_at_the_seen_commit_merges() {
     let ready = parse_view(&ready_view("abc")).unwrap();
-    assert_eq!(merge_refusal(&ready, "abc"), None);
+    assert_eq!(merge_refusal(&ready, "abc", None), None);
     assert_eq!(
-        merge_refusal(&ready, ""),
+        merge_refusal(&ready, "", None),
         None,
         "no commit given takes the current one"
     );
     let with = |change: &dyn Fn(&mut Pull)| {
         let mut p = ready.clone();
         change(&mut p);
-        merge_refusal(&p, "abc")
+        merge_refusal(&p, "abc", None)
     };
     assert_eq!(
-        merge_refusal(&ready, "old").as_deref(),
+        merge_refusal(&ready, "old", None).as_deref(),
         Some("The pull request #12 has new commits since you looked, so look again before merging")
     );
     assert_eq!(
@@ -1969,7 +2034,7 @@ async fn merge_reads_the_pull_request_again_and_merges_at_that_commit() {
     let pulls = rig.pulls();
     let m = rig.cfg.machine("hp").unwrap().clone();
     let merged = pulls
-        .merge(&rig.cfg, &rig.secrets(), &m, "/r/app", "eng-1", "abc")
+        .merge(&rig.cfg, &rig.secrets(), &m, at("abc", false))
         .await
         .unwrap();
     assert_eq!(merged.number, 12);
@@ -1984,7 +2049,7 @@ async fn merge_reads_the_pull_request_again_and_merges_at_that_commit() {
     moved.fake.stub(BRANCH, Output::ok_with(&ready_view("def")));
     let refused = moved
         .pulls()
-        .merge(&moved.cfg, &moved.secrets(), &m, "/r/app", "eng-1", "abc")
+        .merge(&moved.cfg, &moved.secrets(), &m, at("abc", false))
         .await
         .unwrap_err();
     assert!(
@@ -2016,7 +2081,7 @@ async fn a_merge_gh_refuses_says_why() {
     let m = rig.cfg.machine("hp").unwrap().clone();
     let why = rig
         .pulls()
-        .merge(&rig.cfg, &rig.secrets(), &m, "/r/app", "eng-1", "")
+        .merge(&rig.cfg, &rig.secrets(), &m, at("", false))
         .await
         .unwrap_err();
     assert_eq!(
@@ -2068,5 +2133,247 @@ async fn gitlab_merges_with_the_token_at_the_commit_it_was_checked_at() {
     assert_eq!(
         why,
         "the branch has new commits since Yardbell checked it, so it was not merged"
+    );
+}
+
+fn files(list: &[(&str, u32)]) -> Output {
+    Output::ok_with(
+        &list
+            .iter()
+            .map(|(path, lines)| format!("{path}\t{lines}\n"))
+            .collect::<String>(),
+    )
+}
+
+fn files_calls(rig: &Rig) -> usize {
+    rig.fake
+        .calls()
+        .iter()
+        .filter(|argv| argv.join(" ").contains("/files?"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_badge_carries_the_risk_of_its_changed_files_read_once_per_commit() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&view_with("passing", "a", &[])));
+    rig.fake.stub(
+        "pulls/12/files",
+        files(&[("db/migrate/1_x.rb", 30), ("app/a.rb", 7)]),
+    );
+    let (pulls, dispatch) = (rig.pulls(), rig.dispatch());
+    let start = Instant::now();
+    pulls
+        .round(&rig.cfg, &rig.secrets(), &rig.state, &dispatch, start)
+        .await;
+    let risk = rig.badge(0).unwrap().risk.unwrap();
+    assert_eq!(risk.level, risk::Level::High);
+    assert_eq!(risk.reasons, ["migration: db/migrate/1_x.rb"]);
+    pulls
+        .round(
+            &rig.cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            later(start, 200),
+        )
+        .await;
+    assert_eq!(files_calls(&rig), 1, "the same commit is not read again");
+
+    let mut cfg = rig.cfg.clone();
+    cfg.pull_requests
+        .risk
+        .high
+        .retain(|r| r.reason != "migration");
+    pulls
+        .round(
+            &cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            later(start, 201),
+        )
+        .await;
+    assert_eq!(rig.badge(0).unwrap().risk.unwrap().level, risk::Level::Low);
+    assert_eq!(files_calls(&rig), 1, "edited rules need no new read");
+
+    rig.fake
+        .restub(BRANCH, Output::ok_with(&view_with("passing", "b", &[])));
+    pulls
+        .round(
+            &rig.cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            later(start, 400),
+        )
+        .await;
+    assert_eq!(files_calls(&rig), 2, "a new commit is read");
+}
+
+#[tokio::test]
+async fn a_failed_read_leaves_the_risk_unknown_and_says_why() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&view_with("passing", "a", &[])));
+    rig.fake
+        .stub("pulls/12/files", Output::failed(1, "HTTP 502: Bad Gateway"));
+    let (pulls, dispatch) = (rig.pulls(), rig.dispatch());
+    let start = Instant::now();
+    pulls
+        .round(&rig.cfg, &rig.secrets(), &rig.state, &dispatch, start)
+        .await;
+    let badge = rig.badge(0).unwrap();
+    assert_eq!(badge.risk, None);
+    assert_eq!(
+        badge.risk_why.as_deref(),
+        Some("gh could not list the changed files: HTTP 502: Bad Gateway")
+    );
+    pulls
+        .round(
+            &rig.cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            later(start, 5),
+        )
+        .await;
+    assert_eq!(files_calls(&rig), 1, "not asked again at once");
+    pulls
+        .round(
+            &rig.cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            later(start, 601),
+        )
+        .await;
+    assert_eq!(files_calls(&rig), 2, "asked again after a while");
+}
+
+#[tokio::test]
+async fn no_changed_files_is_not_low_risk() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&unapproved_view("abc")));
+    rig.fake.stub("pulls/12/files", Output::ok_with(""));
+    rig.fake.stub("gh pr merge", Output::ok_with("merged"));
+    let (pulls, dispatch) = (rig.pulls(), rig.dispatch());
+    pulls
+        .round(
+            &rig.cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            Instant::now(),
+        )
+        .await;
+    let badge = rig.badge(0).unwrap();
+    assert_eq!(badge.risk, None);
+    assert_eq!(
+        badge.risk_why.as_deref(),
+        Some("GitHub lists no changed files yet")
+    );
+    let m = rig.cfg.machine("hp").unwrap().clone();
+    let why = pulls
+        .merge(&rig.cfg, &rig.secrets(), &m, at("abc", true))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        why,
+        "The pull request #12 is not approved, and its risk is not known (GitHub lists no changed files yet), so it needs an approval on GitHub first"
+    );
+}
+
+#[test]
+fn a_tap_approves_a_low_risk_pull_request_only() {
+    let mut p = parse_view(&ready_view("abc")).unwrap();
+    p.review = "review_required".into();
+    let low = risk::Risk {
+        level: risk::Level::Low,
+        reasons: vec![],
+    };
+    let high = risk::Risk {
+        level: risk::Level::High,
+        reasons: vec!["migration: db/migrate/1_x.rb".into()],
+    };
+    assert_eq!(merge_refusal(&p, "abc", Some(&Ok(low.clone()))), None);
+    assert_eq!(
+        merge_refusal(&p, "abc", None).as_deref(),
+        Some("The pull request #12 is not approved")
+    );
+    assert_eq!(
+        merge_refusal(&p, "abc", Some(&Ok(high))).as_deref(),
+        Some("The pull request #12 is not approved, and it is high risk (migration: db/migrate/1_x.rb), so it needs an approval on GitHub first")
+    );
+    assert_eq!(
+        merge_refusal(&p, "abc", Some(&Err("gh could not list the changed files: HTTP 502".into()))).as_deref(),
+        Some("The pull request #12 is not approved, and its risk is not known (gh could not list the changed files: HTTP 502), so it needs an approval on GitHub first")
+    );
+    p.review = "changes_requested".into();
+    assert_eq!(
+        merge_refusal(&p, "abc", Some(&Ok(low.clone()))).as_deref(),
+        Some("The pull request #12 is not approved: a reviewer asked for changes")
+    );
+    p.review = "review_required".into();
+    p.ci = Ci::Pending;
+    assert_eq!(
+        merge_refusal(&p, "abc", Some(&Ok(low))).as_deref(),
+        Some("CI is still running on the pull request #12"),
+        "the tap stands in for the approval and nothing else"
+    );
+}
+
+fn unapproved_view(sha: &str) -> String {
+    let mut v: Value = serde_json::from_str(&ready_view(sha)).unwrap();
+    v["reviewDecision"] = json!("REVIEW_REQUIRED");
+    v.to_string()
+}
+
+#[tokio::test]
+async fn a_tap_merges_a_low_risk_pull_request_without_an_approval() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&unapproved_view("abc")));
+    rig.fake.stub("pulls/12/files", files(&[("app/a.rb", 7)]));
+    rig.fake.stub("gh pr merge", Output::ok_with("merged"));
+    let m = rig.cfg.machine("hp").unwrap().clone();
+    let pulls = rig.pulls();
+    let not_a_tap = pulls
+        .merge(&rig.cfg, &rig.secrets(), &m, at("abc", false))
+        .await
+        .unwrap_err();
+    assert_eq!(not_a_tap, "The pull request #12 is not approved");
+    let merged = pulls
+        .merge(&rig.cfg, &rig.secrets(), &m, at("abc", true))
+        .await
+        .unwrap();
+    assert_eq!(merged.number, 12);
+    assert_eq!(merged.risk.unwrap().level, risk::Level::Low);
+
+    let risky = Rig::new("");
+    risky
+        .fake
+        .stub(BRANCH, Output::ok_with(&unapproved_view("abc")));
+    risky
+        .fake
+        .stub("pulls/12/files", files(&[("config/routes.rb", 2)]));
+    let why = risky
+        .pulls()
+        .merge(&risky.cfg, &risky.secrets(), &m, at("abc", true))
+        .await
+        .unwrap_err();
+    assert!(
+        why.contains("high risk (routes and config: config/routes.rb)"),
+        "{why}"
+    );
+    assert!(
+        !risky
+            .fake
+            .calls()
+            .iter()
+            .any(|c| c.join(" ").contains("gh pr merge")),
+        "nothing merged"
     );
 }

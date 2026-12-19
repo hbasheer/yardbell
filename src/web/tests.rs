@@ -11,6 +11,7 @@ use http_body_util::BodyExt;
 use std::path::Path;
 use tower::ServiceExt;
 
+mod auto_merge;
 mod changes;
 mod connectors;
 mod diagrams;
@@ -4160,6 +4161,34 @@ async fn merge_on_a_session_merges_its_pull_request_at_the_commit_shown() {
 }
 
 #[tokio::test]
+async fn a_tap_merges_a_low_risk_pull_request_and_dispatch_still_needs_an_approval() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let mut unapproved: serde_json::Value = serde_json::from_str(&ready_pull_json("abc")).unwrap();
+    unapproved["reviewDecision"] = json!("REVIEW_REQUIRED");
+    r.fake.stub(
+        "gh pr view 'eng-1301-inbox'",
+        Output::ok_with(&unapproved.to_string()),
+    );
+    r.fake
+        .stub("pulls/12/files", Output::ok_with("app/inbox.rb\t12\n"));
+    r.fake.stub("gh pr merge", Output::ok_with(""));
+
+    let asked = json!({ "machine": "hp", "name": "hp-eng-1301", "tap": true });
+    let refused = crate::web::worktrees_api::run_tool(&r.app, "merge_pull", asked)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.1, "The pull request #12 is not approved");
+    assert!(!ran(&r, "gh pr merge"));
+
+    let url = "/sessions/hp/hp-eng-1301/merge";
+    let (status, body) = step_post(&r, &c, url, json!({ "head": "abc" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pull"]["risk"]["level"], "low");
+    assert!(ran(&r, "gh pr merge 12"));
+}
+
+#[tokio::test]
 async fn dispatch_asks_before_merging_unless_a_rule_allows_it() {
     let r = rig();
     set_rules(&r, "ask", json!([]));
@@ -4858,6 +4887,48 @@ async fn an_approved_review_stays_read_only_even_when_edited() {
 }
 
 #[tokio::test]
+async fn risk_rules_and_auto_merge_are_shown_and_saved_from_settings() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let (data, _) = get_settings(&r, &c).await;
+    let defaults = &data["pull_requests"]["risk_defaults"];
+    assert_eq!(defaults["big_lines"], 600);
+    assert_eq!(defaults["high"][0]["reason"], "migration");
+    let mut value = data["pull_requests"]["value"].clone();
+    value["auto_merge_low"] = json!(true);
+    value["risk"] =
+        json!({ "big_lines": 300, "high": [{ "reason": "payments", "patterns": ["lib/pay/*"] }] });
+    let (status, _, body) = post_json(
+        &r.app,
+        &c,
+        "/api/settings/pull-requests",
+        &value.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = r.app.config().unwrap().pull_requests;
+    assert!(saved.auto_merge_low);
+    assert_eq!(saved.risk.big_lines, 300);
+    assert_eq!(saved.risk.high[0].patterns, ["lib/pay/*"]);
+    let (data, _) = get_settings(&r, &c).await;
+    assert_eq!(
+        data["pull_requests"]["value"]["risk"]["high"][0]["reason"],
+        "payments"
+    );
+
+    value["risk"]["high"][0]["patterns"] = json!([]);
+    let (status, _, body) = post_json(
+        &r.app,
+        &c,
+        "/api/settings/pull-requests",
+        &value.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("needs at least one pattern"), "{body}");
+}
+
+#[tokio::test]
 async fn pull_request_settings_are_saved_with_tokens_kept_hidden() {
     let r = rig();
     let c = cookie(&r.app).await;
@@ -5192,6 +5263,8 @@ fn merge_request(head: &str) -> crate::pulls::PullView {
         head: head.into(),
         base: "develop".into(),
         mergeable: crate::pulls::Mergeable::Clean,
+        risk: None,
+        risk_why: None,
     }
 }
 
@@ -5396,7 +5469,9 @@ impl Watch {
         let cfg = r.app.config().unwrap();
         let targets = crate::pulls::targets(&cfg, &r.app.state);
         self.pulls.poll(&cfg, &[], &targets, self.now).await;
-        r.app.state.set_pulls(self.pulls.views());
+        r.app
+            .state
+            .set_pulls(self.pulls.views(&cfg.pull_requests.risk));
     }
 
     async fn round(&mut self, r: &Rig) {

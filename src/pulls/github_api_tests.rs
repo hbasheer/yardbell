@@ -263,3 +263,56 @@ async fn a_token_merges_at_the_commit_it_was_checked_at() {
         "GitHub will not merge it: Required status check \"test\" is expected."
     );
 }
+
+#[tokio::test]
+async fn a_token_reads_the_changed_files_page_by_page() {
+    let s = stub().await;
+    let page = |range: std::ops::Range<u32>| {
+        json!(range
+            .map(|i| json!({ "filename": format!("app/f{i}.rb"), "additions": 1, "deletions": 1 }))
+            .collect::<Vec<_>>())
+        .to_string()
+    };
+    s.answer(
+        "/repos/acme/app/pulls/12/files?per_page=100&page=1",
+        200,
+        &page(0..100),
+    );
+    s.answer(
+        "/repos/acme/app/pulls/12/files?per_page=100&page=2",
+        200,
+        &page(100..101),
+    );
+    let fake = Arc::new(FakeRunner::default());
+    let got = api(&fake, &s.base, "git@github.com:acme/app.git")
+        .changes(&machine(), "/r/app", "fix", 12)
+        .await
+        .unwrap();
+    assert_eq!(got.files.len(), 101);
+    assert_eq!(got.files[100], ("app/f100.rb".to_string(), 2));
+    assert!(!got.hidden);
+    assert!(!s.urls().iter().any(|u| u.contains("page=3")));
+}
+
+#[tokio::test]
+async fn a_token_lists_both_names_of_a_renamed_file() {
+    let s = stub().await;
+    s.answer(
+        "/repos/acme/app/pulls/12/files?per_page=100&page=1",
+        200,
+        &json!([{ "filename": "docs/ci.yml", "previous_filename": ".github/workflows/ci.yml", "additions": 2, "deletions": 1 }])
+            .to_string(),
+    );
+    let fake = Arc::new(FakeRunner::default());
+    let got = api(&fake, &s.base, "git@github.com:acme/app.git")
+        .changes(&machine(), "/r/app", "fix", 12)
+        .await
+        .unwrap();
+    assert_eq!(
+        got.files,
+        [
+            ("docs/ci.yml".to_string(), 3),
+            (".github/workflows/ci.yml".to_string(), 0),
+        ]
+    );
+}

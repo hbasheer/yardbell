@@ -300,6 +300,12 @@ function reviewBadge(s) {
   return html`<a class="pr-badge review-mark ${m.tone}" href=${m.href} title=${m.title}>${m.word}</a>`;
 }
 
+function riskBadge(p) {
+  const m = window.YardbellPull.riskMark(p);
+  if (!m) return "";
+  return html`<span class="pr-badge risk-mark ${m.tone}" title=${m.title}>${m.word}</span>`;
+}
+
 function pullWhy(s) {
   if (s.pull || !s.pull_why) return "";
   return html`<a class="pr-why" href="/settings#pull-requests" title=${s.pull_why}>No PR info</a>`;
@@ -316,7 +322,7 @@ function identity(s, extra = "") {
   const branch = s.branch ? html`<span class="branch">${s.branch}</span>` : "";
   const agent = s.agent ? html`<span class="agent">${agentLabel(s.agent)}</span>` : "";
   return html`<div class="s-line"><span class="folder">${short(s.folder)}</span>${ticket}${extra}</div>
-    <div class="s-sub">${branch}${pullBadge(s.pull)}${reviewBadge(s)}${pullWhy(s)}${setupFlag(s)}${agent}</div>`;
+    <div class="s-sub">${branch}${pullBadge(s.pull)}${riskBadge(s.pull)}${reviewBadge(s)}${pullWhy(s)}${setupFlag(s)}${agent}</div>`;
 }
 
 function sessionRow(s) {
@@ -416,7 +422,7 @@ function group(state, m) {
 
 function boardCard(s) {
   const ticket = s.ticket !== "-" ? html`<span class="ticket">${s.ticket}</span>` : "";
-  const marks = [pullBadge(s.pull), reviewBadge(s), pullWhy(s), setupFlag(s)].filter((m) => m !== "");
+  const marks = [pullBadge(s.pull), riskBadge(s.pull), reviewBadge(s), pullWhy(s), setupFlag(s)].filter((m) => m !== "");
   const where = [s.machine, s.agent ? agentLabel(s.agent) : ""].filter(Boolean).join(" · ");
   const body = html`<div class="s-line"><span class="folder">${short(s.folder)}</span>${ticket}</div>
     ${s.branch ? html`<div class="b-branch branch">${s.branch}</div>` : ""}

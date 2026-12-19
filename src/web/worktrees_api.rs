@@ -1,5 +1,6 @@
 use super::{asset, find_machine, label_of, mcp_config, ApiError, AppState};
 use crate::config::{Config, Machine};
+use crate::pulls::MergeAt;
 use crate::sessions::{Launch, Start};
 use crate::worktrees::cleanup::RemoveError;
 use crate::worktrees::integrate::Integration;
@@ -137,6 +138,8 @@ pub struct MergePull {
     // The commit the person looked at; empty means the one the badge shows now.
     #[serde(default)]
     pub head: String,
+    #[serde(skip)]
+    pub tap: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -637,7 +640,10 @@ async fn merge_route(
 ) -> Result<Response, ApiError> {
     let mut body = with_machine(body, &machine);
     body["name"] = json!(name);
-    let r: MergePull = arg(body)?;
+    let r = MergePull {
+        tap: true,
+        ..arg(body)?
+    };
     Ok(Json(merge_pull(&app, &r).await?).into_response())
 }
 
@@ -668,7 +674,17 @@ pub async fn merge_pull(app: &AppState, r: &MergePull) -> Result<Value, ApiError
     let secrets = crate::secrets::Secrets::for_config(&app.cfg_path).map_err(|e| e.to_string());
     let pull = app
         .pulls
-        .merge(&cfg, &secrets, &m, &s.path, &s.branch, &head)
+        .merge(
+            &cfg,
+            &secrets,
+            &m,
+            MergeAt {
+                path: &s.path,
+                branch: &s.branch,
+                head: &head,
+                tap: r.tap,
+            },
+        )
         .await
         .map_err(|why| ApiError(StatusCode::CONFLICT, why))?;
     app.state.touch();

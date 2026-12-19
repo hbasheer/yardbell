@@ -10,6 +10,7 @@ import { cn } from '@/lib/class-names'
 import { confirmAction } from '@/lib/confirm'
 import { api } from '@/pipelines/model'
 import { TokenDialog, type TokenConnector, type TokenStart } from './TokenEditor'
+import { riskRules, riskText, type RiskRules } from './risk'
 import { areaClass, Field, Group, inputClass, Pill, Row, Section, type Tone } from './ui'
 
 type Server = {
@@ -40,7 +41,10 @@ export type SettingsData = {
       github_token?: string
       gitlab_via?: string
       gitlab?: Gitlab[]
+      risk?: RiskRules
+      auto_merge_low?: boolean
     }
+    risk_defaults: RiskRules
     status: { github_checked: boolean; github_problem: string | null; hosts: Record<string, string | null>; machines: Record<string, string | null> }
   }
   keep_awake?: { mode: string; holding: boolean; error?: string | null; tool?: string }
@@ -300,6 +304,8 @@ function pullBody(data: SettingsData) {
     use_gitlab: v.use_gitlab !== false,
     poll_seconds: v.poll_seconds,
     merge_method: v.merge_method || 'merge',
+    ...(v.risk ? { risk: v.risk } : {}),
+    auto_merge_low: Boolean(v.auto_merge_low),
     github_via: v.github_via || 'gh',
     github_token: v.github_token || '',
     gitlab_via: v.gitlab_via || 'token',
@@ -1716,6 +1722,12 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
             </span>
           }
         />
+        <Row
+          label="Merge low-risk pull requests by themselves"
+          description="Only when CI passed, nothing conflicts and Yardbell's review of that very commit found nothing, whoever opened it. Each one gets a card in Dispatch, and the emergency stop pauses it. A low-risk one can always be merged with one tap, without an approval."
+          control={<Switch checked={Boolean(v.auto_merge_low)} onCheckedChange={(on) => savePull({ auto_merge_low: on })} aria-label="Merge low-risk pull requests by themselves" />}
+        />
+        <RiskSettings rules={v.risk || data.pull_requests.risk_defaults} defaults={data.pull_requests.risk_defaults} save={(risk) => savePull({ risk })} />
       </Group>
 
       <Group title="Your folders" description="Which service each folder's origin remote is on.">
@@ -1818,5 +1830,56 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
       )}
       {dialog && typeof dialog === 'object' && !('flow' in dialog) && !('token' in dialog) && <SecretDialog name={dialog.secret} onClose={() => setDialog(null)} onSaved={refresh} />}
     </Section>
+  )
+}
+
+function RiskSettings({ rules, defaults, save }: { rules: RiskRules; defaults: RiskRules; save: (risk: RiskRules) => Promise<void> }) {
+  const saved = riskText(rules)
+  const savedLines = String(rules.big_lines)
+  const [text, setText] = useState(saved)
+  const [lines, setLines] = useState(savedLines)
+  useEffect(() => setText(saved), [saved])
+  useEffect(() => setLines(savedLines), [savedLines])
+  const changed = text !== saved || lines !== savedLines
+  const submit = () => {
+    try {
+      save({ big_lines: Number(lines), high: riskRules(text) })
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
+  return (
+    <>
+      <Row
+        label="A big change"
+        description="More changed lines of code than this makes a pull request medium risk. Tests, docs and lock files do not count."
+        control={
+          <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+            <input type="number" min={1} value={lines} onChange={(e) => setLines(e.target.value)} aria-label="A big change" className={cn(inputClass, 'w-24')} />
+            lines
+          </span>
+        }
+      />
+      <div className="space-y-2 py-3">
+        <div className="space-y-1">
+          <div className="text-[13px] font-medium">High-risk files</div>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            One rule per line: what it is, a colon, then file patterns. <code>*</code> matches anything, folders too, and case does not matter. Start a pattern with <code>!</code> to leave those
+            files out. A pull request that changes a matching file is high risk and needs an approval on GitHub or GitLab before Merge.
+          </p>
+        </div>
+        <textarea rows={9} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} aria-label="High-risk files" className={cn(areaClass, 'font-mono text-xs')} />
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" size="sm" onClick={() => { setText(riskText(defaults)); setLines(String(defaults.big_lines)) }}>
+            Use the defaults
+          </Button>
+          {changed && (
+            <Button size="sm" className="ml-auto" onClick={submit} aria-label="Save the risk rules">
+              Save
+            </Button>
+          )}
+        </div>
+      </div>
+    </>
   )
 }

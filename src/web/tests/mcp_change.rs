@@ -145,6 +145,52 @@ async fn the_dispatch_area_always_waits() {
 }
 
 #[tokio::test]
+async fn what_merges_without_an_approval_is_never_changed_alone() {
+    let r = rig();
+    let id = dispatch_conversation(&r).await;
+    set_rules(
+        &r,
+        "allow",
+        json!([{ "action": "change_settings", "approval": "allow" }]),
+    );
+    let mut looser = crate::pulls::risk::RiskRules::default();
+    looser.high.clear();
+    for (key, loosened) in [("auto_merge_low", json!(true)), ("risk", json!(looser))] {
+        let read = dispatch_tool(
+            &r,
+            Some(&id),
+            "read_settings",
+            json!({ "area": "pull_requests" }),
+        )
+        .await;
+        let mut value = answer(&read)["value"].clone();
+        value[key] = loosened;
+        let result = change(&r, &id, "pull_requests", value).await;
+        assert_eq!(result["isError"], false, "{key}: {result}");
+        assert!(text(&result).starts_with("Not run yet"), "{key}: {result}");
+    }
+    assert!(!saved(&r).pull_requests.auto_merge_low);
+    assert!(!saved(&r).pull_requests.risk.high.is_empty());
+    assert_eq!(r.app.dispatch.pending(&id).len(), 2);
+
+    let read = dispatch_tool(
+        &r,
+        Some(&id),
+        "read_settings",
+        json!({ "area": "pull_requests" }),
+    )
+    .await;
+    let mut value = answer(&read)["value"].clone();
+    value["poll_seconds"] = json!(240);
+    change(&r, &id, "pull_requests", value).await;
+    assert_eq!(
+        saved(&r).pull_requests.poll_seconds,
+        240,
+        "the rest of the area still follows the rule"
+    );
+}
+
+#[tokio::test]
 async fn a_deny_rule_refuses_change_settings() {
     let r = rig();
     let id = dispatch_conversation(&r).await;

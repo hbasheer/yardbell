@@ -60,6 +60,7 @@ SHOT_FILE = "shotbrowsertest1.png"
 PULL_CHAT = "browsertestpull0"
 GITLAB_CHAT = "browsergitlab001"
 LIMIT_CHAT = "browserlimit0001"
+MERGED_CHAT = "browsermerged001"
 GROUP_CHAT = "browsergroup0001"
 RESULTS_CHAT = "browserresults01"
 MEMORY_CHAT = "browsermemory001"
@@ -707,6 +708,11 @@ class Yardbell:
                 f"if [ \"$1 $2 $3\" = \"pr view {MERGE_BRANCH}\" ]; then\ncat <<'EOF'\n{json.dumps(READY_PR)}\nEOF\nexit 0\nfi\n"
                 f"if [ \"$1 $2\" = \"pr view\" ]; then\ncat <<'EOF'\n{json.dumps(FAKE_PR)}\nEOF\nexit 0\nfi\n"
                 f"if [ \"$1 $2\" = \"pr merge\" ]; then\necho \"$*\" >> {self.merges}\nexit 0\nfi\n"
+                # The files of a pull request: #12 changes a migration, the ready #34 only code.
+                "if [ \"$1\" = api ]; then\ncase \"$3\" in\n"
+                "*/pulls/12/files*) printf 'db/migrate/1_fix_login.rb\\t20\\napp/login.rb\\t8\\n'; exit 0 ;;\n"
+                "*/pulls/34/files*) printf 'app/merge.rb\\t12\\n'; exit 0 ;;\n"
+                "esac\nfi\n"
                 "exit 1\n"
             )
         os.chmod(os.path.join(fake_bin, "gh"), 0o755)
@@ -898,7 +904,15 @@ cookie_key: {base64.b64encode(os.urandom(64)).decode()}
              "review": {"machine": MACHINE, "name": "hp-demo-app", "path": repo, "branch": "fix-login"},
              "already": {"text": "Commit ab12cd3 already has a finished review, which said ready, by hp-demo-app-2.", "conversation": REVIEW_CHAT}},
         ])
-        for chat in (short, long, review, review_again, pull, merge_request, limit, scan, group_chat(self.root), results_chat(self.root), memory_chat(), insight,
+        merged = conversation(MERGED_CHAT, "Pull request #34: Ready", [{
+            "role": "pull", "kind": "merged", "key": "merged:browser", "merged": True, "error": None,
+            "machine": MACHINE, "name": PULL_SESSION, "path": os.path.join(self.root, "demo-app"), "branch": MERGE_BRANCH,
+            "pull": {"forge": "github", "number": 34, "url": "https://github.com/acme/app/pull/34", "title": "Ready",
+                     "state": "merged", "draft": False, "review": "review_required", "ci": "passing", "base": "main",
+                     "risk": {"level": "low"}},
+            "checks": [], "notes": [], "more": 0, "instruction": "", "at": "2026-01-01T11:00:00+00:00",
+        }])
+        for chat in (short, long, review, review_again, pull, merge_request, limit, merged, scan, group_chat(self.root), results_chat(self.root), memory_chat(), insight,
                      settings_chat(SETTINGS_CHAT, "setstep1", 7), settings_chat(SETTINGS_EDIT_CHAT, "setstep2", 9), task_chat(),
                      review_card_chat(), run_steps_chat(),
                      proposed_pipeline(PROPOSAL_CHAT, (("propstp1", "Built in the builder"),
@@ -5889,6 +5903,51 @@ class Suite:
         if "#12" in text or "pull request" in text.lower():
             raise Failure(f"the merge request card still says pull request:\n{text}")
 
+    def test_pull_request_risk_and_one_tap_merge(self):
+        b = self.b
+        self.pull_session()
+        b.goto(self.url("/"))
+        b.wait("window.YardbellPull", "the pull request helpers")
+        got = b.js(
+            """(() => {
+              const P = window.YardbellPull;
+              const pr = (more) => ({forge: 'github', number: 7, title: 'Fix', state: 'open', ci: 'passing', review: 'review_required', mergeable: 'clean', draft: false, ...more});
+              const low = pr({risk: {level: 'low'}});
+              return {
+                high: P.riskMark(pr({risk: {level: 'high', reasons: ['migration: db/migrate/1_x.rb']}})),
+                unknown: P.riskMark(pr({risk_why: 'gh could not list the changed files: HTTP 502'})).word,
+                lowReady: P.ready(low),
+                asked: P.ready(pr({risk: {level: 'low'}, review: 'changes_requested'})),
+                medium: P.ready(pr({risk: {level: 'medium', reasons: ['big change']}})),
+                tap: P.mergeText(low).body,
+                approved: P.mergeText(pr({review: 'approved', risk: {level: 'low'}})).body,
+              };
+            })()"""
+        )
+        if got["high"] != {"word": "high risk", "tone": "bad", "title": "migration: db/migrate/1_x.rb"}:
+            raise Failure(f"the high risk mark is {got['high']}")
+        if got["unknown"] != "risk unknown":
+            raise Failure(f"a failed read shows {got['unknown']!r}")
+        if not got["lowReady"] or got["asked"] or got["medium"]:
+            raise Failure(f"ready() is wrong: {got}")
+        if not got["tap"].endswith("Nobody approved it on GitHub. It is low risk, so your tap approves it."):
+            raise Failure(f"the merge question says {got['tap']!r}")
+        if "your tap" in got["approved"]:
+            raise Failure("an approved pull request still says the tap approves it")
+        row = f"document.querySelector('.s-row [data-name={json.dumps(PULL_SESSION)}]')?.closest('.s-row')"
+        b.wait(f"{row}?.querySelector('.risk-mark')?.textContent === 'high risk'", "the high risk mark on the session row", timeout=45)
+        title = b.js(f"{row}.querySelector('.risk-mark').title")
+        if title != "migration: db/migrate/1_fix_login.rb":
+            raise Failure(f"the risk mark says why as {title!r}")
+        b.goto(self.url(f"/dispatch?c={MERGED_CHAT}"))
+        b.wait("document.querySelector('#dispatch-log .pull-card .badge.done')?.textContent === 'Merged by itself'", "the merged card")
+        text = b.js("document.querySelector('#dispatch-log .pull-card').innerText")
+        for expected in ("#34", "merged into main", "found nothing", "as Settings allows"):
+            if expected not in text:
+                raise Failure(f"the merged card does not show {expected!r}:\n{text}")
+        if "Send to session" in text or "What it sends" in text:
+            raise Failure(f"the merged card offers to send something:\n{text}")
+
     def test_a_usage_limit_card_offers_to_resume(self):
         b = self.b
         b.goto(self.url(f"/dispatch?c={LIMIT_CHAT}"))
@@ -8030,6 +8089,52 @@ class Suite:
         if "glpat-browser-test" in config:
             raise Failure("the token's value reached yardbell.yml")
         self.check_errors("the Pull requests section")
+
+    def test_settings_risk_rules_and_auto_merge(self):
+        b = self.b
+        b.goto(self.url("/settings#pull-requests"))
+        b.wait("document.querySelector('#pr-form [name=risk_rules]')?.value.startsWith('migration: db/migrate/*')", "the default high-risk rules")
+        if b.js("document.querySelector('#pr-form [name=big_lines]').value") != "600":
+            raise Failure("a big change does not start at 600 lines")
+        if b.js("!document.querySelector('#pr-form [name=risk_rules]').value.includes('auth and secrets: *auth*') || !document.querySelector('#pr-form [name=risk_rules]').value.includes('!*author*')"):
+            raise Failure("the auth rule or its exception is missing")
+        self.set_field("#pr-form [name=risk_rules]", "payments: lib/pay/*, !lib/pay/docs/*")
+        self.set_field("#pr-form [name=big_lines]", "300")
+        b.click("#pr-form [name=auto_merge_low]")
+        b.wait("!document.getElementById('pr-save').hidden", "the Save button")
+        b.click("#pr-save button[type=submit]")
+        b.wait("document.querySelector('#pr-form [name=risk_rules]').value === 'payments: lib/pay/*, !lib/pay/docs/*' && document.getElementById('pr-save').hidden", "the rules saved")
+        with open(self.y.config) as f:
+            config = f.read()
+        for want in ("auto_merge_low: true", "big_lines: 300", "reason: payments", "lib/pay/docs/*"):
+            if want not in config:
+                raise Failure(f"yardbell.yml does not hold {want}:\n{config}")
+        b.goto(self.url("/ui/settings#integrations"))
+        b.wait("document.querySelector('textarea[aria-label=\"High-risk files\"]')?.value === 'payments: lib/pay/*, !lib/pay/docs/*'", "the rules in the new Settings")
+        if b.js("document.querySelector('[aria-label=\"Merge low-risk pull requests by themselves\"]').getAttribute('aria-checked')") != "true":
+            raise Failure("the new Settings does not show auto-merge on")
+        rules = "document.querySelector('textarea[aria-label=\"High-risk files\"]')"
+        b.js(f"{rules}.focus(); {rules}.setSelectionRange(9999, 9999)")
+        b.type(", lib/bank/*")
+        b.wait("document.querySelector('button[aria-label=\"Save the risk rules\"]')", "Save after an edit")
+        b.click("[aria-label='Merge low-risk pull requests by themselves']")
+        b.wait("document.querySelector('[aria-label=\"Merge low-risk pull requests by themselves\"]').getAttribute('aria-checked') === 'false'", "auto-merge off")
+        if not b.js(f"{rules}.value").endswith(", lib/bank/*"):
+            raise Failure("saving another setting threw away the rules being edited")
+        b.js("[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Use the defaults').click()")
+        b.wait("document.querySelector('button[aria-label=\"Save the risk rules\"]')", "Save after the defaults")
+        b.click("button[aria-label='Save the risk rules']")
+        deadline = time.time() + 10
+        while True:
+            with open(self.y.config) as f:
+                config = f.read()
+            if "payments" not in config and "risk:" not in config:
+                break
+            if time.time() > deadline:
+                raise Failure(f"the defaults were not saved:\n{config}")
+            b.pump(0.3)
+        self.api("POST", "/api/settings/pull-requests", {**self.api("GET", "/api/settings")["pull_requests"]["value"], "auto_merge_low": False})
+        self.check_errors("the risk settings")
 
     def stub_sign_in(self, reply):
         self.b.js("""window.__real = window.__real || window.fetch; window.__posted = []; window.fetch = (u, o) => {

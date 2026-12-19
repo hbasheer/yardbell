@@ -221,7 +221,7 @@ Every key is optional. The values above are the defaults. Older configs may stil
 | `proposals` | `true` | Notify when a proposal waits in the Proposals inbox. |
 | `pull_ci_failed` | `true` | Notify when CI fails on a session's pull or merge request, once per commit. |
 | `pull_conflicts` | `true` | Notify when a session's pull or merge request gets merge conflicts with its base branch. |
-| `pull_ready` | `true` | Notify when it is approved, green and free of conflicts. |
+| `pull_ready` | `true` | Notify when it is approved or low risk, green and free of conflicts. |
 | `pull_merged` | `true` | Notify when it is merged. |
 | `pull_closed` | `true` | Notify when it is closed without merging. |
 | `limit_reset` | `true` | Notify when an agent that stopped at its usage limit can go on, because the reset time it printed has passed. |
@@ -557,6 +557,15 @@ pull_requests:
   use_gitlab: true     # false: GitLab hosts are kept but never asked for badges and cards
   review_sessions: off # ask or auto: review a session's pull request when it opens or gets new commits
   merge_method: merge  # how Merge merges: merge, squash or rebase
+  auto_merge_low: false  # true: merge a low-risk, green pull request whose review found nothing
+  risk:                # optional; leave it out for the built-in list, shown in Settings
+    big_lines: 600     # more changed lines of code than this is medium risk
+    high:
+      - reason: migration
+        patterns: ["db/migrate/*", "*/migrations/*", "db/schema.rb"]
+      - reason: auth and secrets
+        patterns: ["*auth*", "*token*", "*secret*"]
+        except: ["*author*"]
   gitlab:              # optional
     - host: git.example.com               # the host as the remote URL names it
       token: '${secret:gitlab}'           # a personal access token with read_api
@@ -565,7 +574,7 @@ pull_requests:
       token: '${secret:gitlab-example}'
 ```
 
-Every key is optional. The values above, without `gitlab`, are the defaults. A branch is asked at
+Every key is optional. The values above, without `gitlab` and `risk`, are the defaults. A branch is asked at
 most once every `poll_seconds`, separately from the machine check every `poll_seconds` at the top
 level, and the branches of one machine are asked one after another. What has already been posted
 is kept in `pulls.json` in the state folder, so a restart never posts a card twice.
@@ -576,6 +585,14 @@ out: `ask` proposes it in Dispatch for you to approve, `auto` starts it. Each he
 remembered in `pulls.json`. Requests already open when it is turned on wait for their next push.
 Dispatch rules for `review_session` still apply. See
 [Reviewing your sessions' pull requests](usage.md#reviewing-your-sessions-pull-requests).
+
+`risk` decides each open pull request's level from the files it changes: a file matching a `high`
+rule's `patterns`, and none of its `except`, makes it high risk, with the rule's `reason` as why.
+Patterns match the whole path, `*` crosses folders, and case does not matter. More than `big_lines`
+changed lines of code, or diffs the forge will not show, make it medium. Leave `risk` out to use the
+built-in list; set it and only your rules count. A low-risk pull request merges with one tap
+without an approval, and `auto_merge_low` merges it without the tap once CI passed and Yardbell's
+review of that commit found nothing. Dispatch never changes either alone. See [Risk levels](usage.md#risk-levels).
 
 A GitLab token needs only the `read_api` scope to show badges and cards. Merging from Yardbell
 (**Merge** on a ready session, or Dispatch's `merge_pull`) needs the `api` scope, and so does a

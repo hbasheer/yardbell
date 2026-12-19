@@ -16,12 +16,15 @@ const KINDS = {
   review: { word: "New comments", badge: "blocked" },
   conflict: { word: "Merge conflicts", badge: "blocked" },
   limit: { word: "Limit reset", badge: "blocked" },
+  merged: { word: "Merged by itself", badge: "done" },
+  unmerged: { word: "Not merged", badge: "failed" },
 };
 
 function kindOf(e) {
   if (e.kind === "ci") return KINDS.ci;
   if (e.kind === "conflict") return KINDS.conflict;
   if (e.kind === "limit") return KINDS.limit;
+  if (e.kind === "merged") return e.merged ? KINDS.merged : KINDS.unmerged;
   return (e.notes || []).some((n) => n.kind === "changes_requested") ? KINDS.changes_requested : KINDS.review;
 }
 
@@ -119,6 +122,13 @@ function limit(e) {
   return html`<p class="pull-conflict">It stopped at its usage limit${e.error ? html`: <code>${e.error}</code>` : nothing}. The limit reset${at ? ` at ${at}` : ""}, so it can go on.</p>`;
 }
 
+function merged(e) {
+  const pull = e.pull || {};
+  const reviewed = "Yardbell's review of that commit found nothing, CI passed and it is low risk, so it merged without asking, as Settings allows.";
+  if (e.merged) return html`<p class="pull-conflict">${window.YardbellPull.noun(pull)} ${window.YardbellPull.ref(pull)} merged into ${pull.base ? html`<code>${pull.base}</code>` : "its base branch"}. ${reviewed}</p>`;
+  return html`<p class="pull-conflict">It was ready to merge by itself, but did not merge: <code>${e.error}</code>. Merge it from the session when it can.</p>`;
+}
+
 function title(e) {
   const pull = e.pull || {};
   if (e.kind === "limit") return html`${e.folder || e.name}`;
@@ -129,14 +139,15 @@ function body(e, index) {
   if (e.kind === "ci") return checks(e, index);
   if (e.kind === "conflict") return conflict(e);
   if (e.kind === "limit") return limit(e);
+  if (e.kind === "merged") return merged(e);
   return notes(e, index);
 }
 
 export function pullCard(e, index) {
   const kind = kindOf(e);
   const sent = sentNote(e);
-  const canSend = !sent || sent.again;
-  return html`<div class="session-card pull-card ${e.kind === "ci" ? "failed" : "blocked"}">
+  const canSend = e.kind !== "merged" && (!sent || sent.again);
+  return html`<div class="session-card pull-card ${e.kind === "ci" || (e.kind === "merged" && !e.merged) ? "failed" : e.kind === "merged" ? "done" : "blocked"}">
     <header class="session-card-head">
       <div class="session-card-id">
         <strong>${title(e)}</strong>
@@ -149,7 +160,7 @@ export function pullCard(e, index) {
       ${canSend ? html`<button class="btn primary" type="button" ?disabled=${!e.name} title="Type this into ${e.name}, as your Dispatch rules allow" @click=${() => sendToSession(e, index)}><span class="btn-label">${sent?.again ? "Send again" : "Send to session"}</span></button>` : nothing}
       <a class="btn quiet" href=${ctx.termUrl(e.machine, e.name)} target="_blank" rel="noopener">Open</a>
       ${sent?.text ? html`<span class="session-card-answer">${sent.text}</span>` : nothing}
-      <details class="pull-sends"><summary>What it sends</summary><p class="step-card-text">${e.instruction}</p></details>
+      ${e.instruction ? html`<details class="pull-sends"><summary>What it sends</summary><p class="step-card-text">${e.instruction}</p></details>` : nothing}
     </div>
   </div>`;
 }

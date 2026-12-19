@@ -4,6 +4,7 @@ pub mod github_api;
 mod github_api_tests;
 mod gitlab;
 mod remote;
+pub mod risk;
 
 pub use github::GitHub;
 #[cfg(test)]
@@ -137,6 +138,10 @@ pub struct PullView {
     pub base: String,
     #[serde(default)]
     pub mergeable: Mergeable,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<risk::Risk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_why: Option<String>,
 }
 
 impl From<&Pull> for PullView {
@@ -154,7 +159,34 @@ impl From<&Pull> for PullView {
             head: p.head.clone(),
             base: p.base.clone(),
             mergeable: p.mergeable,
+            risk: None,
+            risk_why: None,
         }
+    }
+}
+
+impl PullView {
+    // A low-risk change nobody asked to change needs no approval on the forge: the person's tap
+    // in Yardbell is it.
+    pub fn tap_approves(&self) -> bool {
+        self.review != "changes_requested"
+            && self
+                .risk
+                .as_ref()
+                .is_some_and(|r| r.level == risk::Level::Low)
+    }
+
+    fn with_risk(
+        mut self,
+        read: Option<&Result<risk::Changes, String>>,
+        rules: &risk::RiskRules,
+    ) -> PullView {
+        match read {
+            Some(Ok(changes)) => self.risk = Some(risk::classify(changes, rules)),
+            Some(Err(why)) => self.risk_why = Some(why.clone()),
+            None => {}
+        }
+        self
     }
 }
 
@@ -203,6 +235,15 @@ pub trait Forge: Send + Sync {
         _number: u64,
     ) -> BoxFuture<'a, Vec<String>> {
         Box::pin(async { Vec::new() })
+    }
+    fn changes<'a>(
+        &'a self,
+        _m: &'a Machine,
+        _path: &'a str,
+        _branch: &'a str,
+        _number: u64,
+    ) -> BoxFuture<'a, Result<risk::Changes, String>> {
+        Box::pin(async { Err("Yardbell cannot read the changes on this forge".into()) })
     }
     fn configure(
         &self,
@@ -399,7 +440,13 @@ pub fn observe(seen: Option<&Seen>, pull: &Pull, day: &str) -> (Seen, Vec<Change
 
 // A merge goes ahead only on what the board calls ready, and only on the commit the person looked
 // at: anything pushed since then has not been seen by anyone.
-pub fn merge_refusal(pull: &Pull, head: &str) -> Option<String> {
+// A tap in Yardbell stands in for the forge's approval of a low-risk change nobody asked to
+// change; `tap` is that tap's view of the risk, or None when nobody tapped.
+pub fn merge_refusal(
+    pull: &Pull,
+    head: &str,
+    tap: Option<&Result<risk::Risk, String>>,
+) -> Option<String> {
     let it = format!("The {}", noun(pull));
     if pull.state != "open" {
         return Some(format!("{it} is {}", pull.state));
@@ -418,7 +465,26 @@ pub fn merge_refusal(pull: &Pull, head: &str) -> Option<String> {
         Ci::Passing | Ci::None => {}
     }
     if pull.review != "approved" {
-        return Some(format!("{it} is not approved"));
+        let forge = match pull.forge.as_str() {
+            "gitlab" => "GitLab",
+            _ => "GitHub",
+        };
+        let needs = format!("so it needs an approval on {forge} first");
+        return match tap {
+            None => Some(format!("{it} is not approved")),
+            Some(_) if pull.review == "changes_requested" => Some(format!(
+                "{it} is not approved: a reviewer asked for changes"
+            )),
+            Some(Ok(r)) if r.level == risk::Level::Low => None,
+            Some(Ok(r)) => Some(format!(
+                "{it} is not approved, and it is {} risk ({}), {needs}",
+                r.level.word(),
+                r.reasons.join("; ")
+            )),
+            Some(Err(why)) => Some(format!(
+                "{it} is not approved, and its risk is not known ({why}), {needs}"
+            )),
+        };
     }
     if pull.mergeable == Mergeable::Conflicting {
         return Some(format!(
@@ -434,6 +500,15 @@ pub fn merge_refusal(pull: &Pull, head: &str) -> Option<String> {
 
 fn conflict_of(pull: &Pull) -> Option<String> {
     (pull.mergeable == Mergeable::Conflicting).then(|| pull.head.clone())
+}
+
+// What to merge: a branch's pull request in a folder, at the commit that was looked at. A tap is
+// the person merging it in Yardbell, or the rule they turned on.
+pub struct MergeAt<'a> {
+    pub path: &'a str,
+    pub branch: &'a str,
+    pub head: &'a str,
+    pub tap: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -817,8 +892,16 @@ enum Got {
     Refused(String, String),
 }
 
+// The changed files of a pull request's head, read once per commit; a failed read waits a while.
+struct Read {
+    head: String,
+    changes: Result<risk::Changes, String>,
+    again: Instant,
+}
+
 #[derive(Default)]
 struct Inner {
+    risks: HashMap<String, Read>,
     entries: HashMap<Key, Entry>,
     away: HashMap<Away, Instant>,
     seen: BTreeMap<String, Seen>,
@@ -903,12 +986,93 @@ impl Pulls {
         }
     }
 
-    pub fn views(&self) -> HashMap<Key, PullView> {
-        self.lock()
+    pub fn views(&self, rules: &risk::RiskRules) -> HashMap<Key, PullView> {
+        let inner = self.lock();
+        inner
             .entries
             .iter()
-            .filter_map(|(k, e)| e.pull.as_ref().map(|p| (k.clone(), PullView::from(p))))
+            .filter_map(|(k, e)| {
+                let p = e.pull.as_ref()?;
+                let read = inner
+                    .risks
+                    .get(&p.url)
+                    .filter(|r| r.head == p.head)
+                    .map(|r| &r.changes);
+                Some((k.clone(), PullView::from(p).with_risk(read, rules)))
+            })
             .collect()
+    }
+
+    async fn read_changes(
+        &self,
+        m: &Machine,
+        t: &Target,
+        hosts: &[GitLabAccess],
+        pull: &Pull,
+        now: Instant,
+    ) -> Result<risk::Changes, String> {
+        let (forge, changes) = match self.on_gitlab(m, t, hosts, now).await {
+            Some((access, repo)) => {
+                let read = self.gitlab.changes(&access, &repo.project, pull.number);
+                ("GitLab", read.await?)
+            }
+            None => {
+                let read = self.github.changes(m, &t.path, &t.branch, pull.number);
+                ("GitHub", read.await?)
+            }
+        };
+        // GitLab lists nothing while it still prepares a new merge request.
+        if changes.files.is_empty() {
+            return Err(format!("{forge} lists no changed files yet"));
+        }
+        Ok(changes)
+    }
+
+    async fn read_risks(
+        &self,
+        cfg: &Config,
+        hosts: &[GitLabAccess],
+        targets: &[Target],
+        now: Instant,
+    ) {
+        let due: Vec<(&Target, Pull)> = {
+            let mut inner = self.lock();
+            let open: HashSet<String> = inner
+                .entries
+                .values()
+                .filter_map(|e| e.pull.as_ref().map(|p| p.url.clone()))
+                .collect();
+            inner.risks.retain(|url, _| open.contains(url));
+            targets
+                .iter()
+                .filter_map(|t| {
+                    let p = inner.entries.get(&t.key())?.pull.as_ref()?;
+                    let known = inner.risks.get(&p.url);
+                    let fresh = known
+                        .is_some_and(|r| r.head == p.head && (r.changes.is_ok() || r.again > now));
+                    (p.state == "open" && !fresh).then(|| (t, p.clone()))
+                })
+                .collect()
+        };
+        let read = futures::future::join_all(due.into_iter().map(|(t, pull)| async move {
+            let changes = match cfg.machine(&t.machine) {
+                Some(m) => self.read_changes(m, t, hosts, &pull, now).await,
+                None => Err(format!("{} is not in yardbell.yml", t.machine)),
+            };
+            (pull, changes)
+        }))
+        .await;
+        let mut inner = self.lock();
+        for (pull, changes) in read {
+            inner.risks.insert(
+                pull.url.clone(),
+                Read {
+                    head: pull.head.clone(),
+                    changes,
+                    again: now + AWAY,
+                },
+            );
+        }
     }
 
     pub fn health(&self) -> PullHealth {
@@ -990,6 +1154,7 @@ impl Pulls {
         inner.entries.clear();
         inner.away.clear();
         inner.remotes.clear();
+        inner.risks.clear();
     }
 
     fn is_away(&self, away: &Away) -> bool {
@@ -1273,10 +1438,14 @@ impl Pulls {
         cfg: &Config,
         secrets: &Result<Secrets, String>,
         m: &Machine,
-        path: &str,
-        branch: &str,
-        head: &str,
+        at: MergeAt<'_>,
     ) -> Result<PullView, String> {
+        let MergeAt {
+            path,
+            branch,
+            head,
+            tap,
+        } = at;
         self.github.configure(&cfg.pull_requests, secrets);
         let hosts = match cfg.pull_requests.use_gitlab {
             true => accesses_for(cfg, secrets),
@@ -1289,6 +1458,7 @@ impl Pulls {
             sessions: Vec::new(),
         };
         let method = cfg.pull_requests.merge_method;
+        let rules = &cfg.pull_requests.risk;
         let pull = match self.on_gitlab(m, &target, &hosts, Instant::now()).await {
             Some((access, repo)) => {
                 let pull = match self.gitlab.fetch(&access, &repo.project, branch).await {
@@ -1302,7 +1472,8 @@ impl Pulls {
                     Answer::NoPull => return Err(format!("{branch} has no open merge request")),
                     Answer::Refused(why) | Answer::Failed(why) => return Err(why),
                 };
-                if let Some(why) = merge_refusal(&pull, head) {
+                let risk = self.risk_at(m, &target, &hosts, &pull, rules, tap).await;
+                if let Some(why) = merge_refusal(&pull, head, risk.as_ref()) {
                     return Err(why);
                 }
                 self.gitlab
@@ -1320,7 +1491,8 @@ impl Pulls {
                     Fetched::NoTool => return Err(no_gh(&m.name)),
                     Fetched::Failed(why) => return Err(gh_failed(&why)),
                 };
-                if let Some(why) = merge_refusal(&pull, head) {
+                let risk = self.risk_at(m, &target, &hosts, &pull, rules, tap).await;
+                if let Some(why) = merge_refusal(&pull, head, risk.as_ref()) {
                     return Err(why);
                 }
                 self.github.merge(m, path, branch, &pull, method).await?;
@@ -1330,7 +1502,53 @@ impl Pulls {
         if let Some(entry) = self.lock().entries.get_mut(&target.key()) {
             entry.next = Instant::now();
         }
-        Ok(PullView::from(&pull))
+        let read = self
+            .lock()
+            .risks
+            .get(&pull.url)
+            .filter(|r| r.head == pull.head)
+            .map(|r| r.changes.clone());
+        Ok(PullView::from(&pull).with_risk(read.as_ref(), rules))
+    }
+
+    // Only a tap is told the risk, and only of the commit it merges: the one kept is used when it
+    // is of that commit, or the files are read again.
+    async fn risk_at(
+        &self,
+        m: &Machine,
+        target: &Target,
+        hosts: &[GitLabAccess],
+        pull: &Pull,
+        rules: &risk::RiskRules,
+        tap: bool,
+    ) -> Option<Result<risk::Risk, String>> {
+        if !tap || pull.review == "approved" {
+            return None;
+        }
+        let kept = self
+            .lock()
+            .risks
+            .get(&pull.url)
+            .filter(|r| r.head == pull.head && r.changes.is_ok())
+            .map(|r| r.changes.clone());
+        let changes = match kept {
+            Some(changes) => changes,
+            None => {
+                let changes = self
+                    .read_changes(m, target, hosts, pull, Instant::now())
+                    .await;
+                self.lock().risks.insert(
+                    pull.url.clone(),
+                    Read {
+                        head: pull.head.clone(),
+                        changes: changes.clone(),
+                        again: Instant::now() + AWAY,
+                    },
+                );
+                changes
+            }
+        };
+        Some(changes.map(|c| risk::classify(&c, rules)))
     }
 
     pub async fn round(
@@ -1354,12 +1572,13 @@ impl Pulls {
         };
         let targets = targets(cfg, state);
         let notices = self.poll(cfg, &hosts, &targets, now).await;
+        self.read_risks(cfg, &hosts, &targets, now).await;
         {
             let mut inner = self.lock();
             inner.health.github_checked = self.github.checked();
             inner.health.github_problem = self.github.problem();
         }
-        state.set_pulls(self.views());
+        state.set_pulls(self.views(&cfg.pull_requests.risk));
         state.set_pull_status(self.whys(&targets), self.health());
         if !cfg.pull_requests.cards {
             return;

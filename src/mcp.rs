@@ -567,7 +567,8 @@ pipelines or runs. Report what you found instead."
         }
         "change_settings"
             if input["area"] == "dispatch"
-                || input["secrets"].as_array().is_some_and(|s| !s.is_empty()) =>
+                || input["secrets"].as_array().is_some_and(|s| !s.is_empty())
+                || crate::mcp_change::moves_merge_rules(&cfg, &input) =>
         {
             crate::dispatch::decide_always_wait(default, rules, &step)
         }

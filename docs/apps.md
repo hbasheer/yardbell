@@ -156,8 +156,9 @@ they arrive within a couple of minutes, and each has its own switch:
 
 - **CI failed:** once per commit, so running the same commit again says nothing new.
 - **Merge conflicts:** once per commit, and again if the conflict comes back after it was cleared.
-- **Ready to merge:** approved, CI green or no CI, no conflicts, and not a draft. Once per commit.
-  A repository that does not ask for reviews has no approval, so it never says this.
+- **Ready to merge:** approved, or [low risk](usage.md#risk-levels) with nobody asking for changes,
+  and CI green or no CI, no conflicts, and not a draft. Once per commit. In a repository that does
+  not ask for reviews, only low-risk ones say this.
 - **Merged** and **Closed without merging:** when the state changes.
 
 **Usage limit reset:** an agent stopped at a usage limit that printed when it resets, such as

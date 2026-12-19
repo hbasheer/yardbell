@@ -2,6 +2,7 @@ use super::github::{
     actions_url, excerpt, parse_resolved, parse_review_comments, parse_view, review_comments_query,
     RESOLVED_QUERY,
 };
+use super::risk::{self, Changes};
 use super::{Check, Fetched, Forge, Note, Pull, Remotes};
 use crate::config::{GithubVia, Machine, MergeMethod, PullRequests};
 use crate::secrets::Secrets;
@@ -223,6 +224,49 @@ impl GitHubApi {
 }
 
 impl Forge for GitHubApi {
+    fn changes<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        branch: &'a str,
+        number: u64,
+    ) -> BoxFuture<'a, Result<Changes, String>> {
+        Box::pin(async move {
+            #[derive(serde::Deserialize)]
+            struct File {
+                filename: String,
+                previous_filename: Option<String>,
+                #[serde(default)]
+                additions: u32,
+                #[serde(default)]
+                deletions: u32,
+            }
+            let (owner, name) = self.repo_of(m, path, branch).await?;
+            let mut changes = Changes::default();
+            for page in 1..=risk::PAGES {
+                let list: Vec<File> = self
+                    .rest(&format!(
+                        "/repos/{owner}/{name}/pulls/{number}/files?per_page={}&page={page}",
+                        risk::PER_PAGE
+                    ))
+                    .await?
+                    .json()
+                    .await
+                    .map_err(|_| "GitHub sent a list of files Yardbell cannot read".to_string())?;
+                let full = list.len() >= risk::PER_PAGE;
+                for f in list {
+                    let lines = f.additions.saturating_add(f.deletions);
+                    changes.add(f.filename, f.previous_filename, lines);
+                }
+                if !full {
+                    return Ok(changes);
+                }
+            }
+            changes.hidden = true;
+            Ok(changes)
+        })
+    }
+
     // The sha makes GitHub refuse the merge when the branch moved on since it was checked.
     fn merge<'a>(
         &'a self,
@@ -419,6 +463,16 @@ impl Forge for GitHubEither {
         method: MergeMethod,
     ) -> BoxFuture<'a, Result<(), String>> {
         self.current().merge(m, path, branch, pull, method)
+    }
+
+    fn changes<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        branch: &'a str,
+        number: u64,
+    ) -> BoxFuture<'a, Result<Changes, String>> {
+        self.current().changes(m, path, branch, number)
     }
 
     fn failure_log<'a>(
