@@ -543,7 +543,9 @@ mod tests {
         let labels = card["options"].as_array().unwrap().iter();
         (
             card["screen"].as_str().unwrap().to_string(),
-            labels.map(|o| o["label"].as_str().unwrap().into()).collect(),
+            labels
+                .map(|o| o["label"].as_str().unwrap().into())
+                .collect(),
         )
     }
 
