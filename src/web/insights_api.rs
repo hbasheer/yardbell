@@ -1,11 +1,15 @@
 use super::{asset, find_machine, ApiError, AppState};
+use crate::config::Machine;
 use crate::insights::work::{self, Work};
-use crate::insights::{runs::runs, suggest_message, Ask};
-use axum::extract::{Path as UrlPath, State as AxState};
+use crate::insights::{runs::runs, suggest_message, Ask, Record};
+use crate::sessions::Ran;
+use crate::snapshot::Session;
+use axum::extract::{Path as UrlPath, Query, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -13,6 +17,7 @@ use std::sync::Arc;
 // How far back the scrollback is read for runs from before Yardbell recorded them.
 const SCROLLBACK: u32 = 2000;
 const SCREEN_END_LINES: usize = 30;
+const REQUESTS_SHOWN: usize = 10;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -26,43 +31,48 @@ fn screen_end(text: &str) -> String {
     lines[from..].join("\n")
 }
 
-async fn work_of(
+// What the session's transcript says, or None when Yardbell cannot read one.
+async fn transcript_of(
     app: &AppState,
-    m: &crate::config::Machine,
-    name: &str,
-    live: Option<&crate::snapshot::Session>,
-    screen: String,
+    m: &Machine,
+    live: Option<&Session>,
+    record: Option<&Record>,
 ) -> Option<Work> {
-    let record = app.insights.record(&m.name, name);
-    let (agent, cwd) = match (live, &record) {
-        (Some(s), _) => (s.agent.clone(), s.cwd.clone()),
-        (None, Some(r)) => (r.agent.clone(), r.cwd.clone()),
-        (None, None) => return None,
-    };
-    let read = if agent.contains("claude") && !cwd.is_empty() {
-        let lines = app.sessions.work_lines(m, &cwd).await;
-        lines.and_then(|text| work::of_transcript(&text, &cwd))
-    } else {
-        None
-    };
-    let mut found = read.or_else(|| {
-        (!screen.trim().is_empty()).then(|| Work {
-            screen,
-            ..Work::default()
-        })
-    })?;
-    found.shared = found.screen.is_empty()
+    let (agent, cwd) = live
+        .map(|s| (&s.agent, &s.cwd))
+        .or_else(|| record.map(|r| (&r.agent, &r.cwd)))?;
+    if !agent.contains("claude") || cwd.is_empty() {
+        return None;
+    }
+    let now = chrono::Local::now();
+    let seen = record.map(|r| r.timeline(now));
+    let lag = chrono::Duration::seconds(work::LAG_SECS);
+    let time = |at: &str| chrono::DateTime::parse_from_rfc3339(at).ok();
+    let ended = seen.as_ref().and_then(|t| time(t.ended.as_ref()?));
+    let until = ended.unwrap_or(now.fixed_offset()) + lag;
+    let until_text = until.to_utc().format("%Y-%m-%dT%H:%M:%S.000Z").to_string();
+    let ran = live.map_or(Ran::Until(&until_text), |s| Ran::Now(s.pid));
+    let lines = app.sessions.work_lines(m, cwd, ran).await?;
+    let mut found = work::of_transcript(&lines, cwd)?;
+    let since = seen.filter(|t| t.started).and_then(|t| time(&t.since));
+    found.keep_one_session(since.map(|at| at - lag), live.is_none().then_some(until));
+    found.shared = !found.own
         && app
             .state
             .snapshot(&m.name)
-            .is_some_and(|snap| snap.sessions.iter().filter(|s| s.cwd == cwd).count() > 1);
-    work::scrub(&mut found, &crate::mcp_read::saved_values(app));
+            .is_some_and(|snap| snap.sessions.iter().filter(|s| &s.cwd == cwd).count() > 1);
     Some(found)
+}
+
+#[derive(Deserialize)]
+struct InsightsQuery {
+    all: Option<String>,
 }
 
 async fn insights_route(
     AxState(app): AxState<Arc<AppState>>,
     UrlPath((machine, name)): UrlPath<(String, String)>,
+    Query(q): Query<InsightsQuery>,
 ) -> Result<Response, ApiError> {
     let cfg = app.config()?;
     let m = find_machine(&cfg, &machine)?;
@@ -72,10 +82,8 @@ async fn insights_route(
                 || (s.tmux.is_none() && s.pid.to_string() == name)
         })
     });
-    let timeline = app
-        .insights
-        .record(&m.name, &name)
-        .map(|r| r.timeline(chrono::Local::now()));
+    let record = app.insights.record(&m.name, &name);
+    let mut timeline = record.as_ref().map(|r| r.timeline(chrono::Local::now()));
     if live.is_none() && timeline.is_none() {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
@@ -84,7 +92,7 @@ async fn insights_route(
     }
     let attachable = live.as_ref().is_some_and(|s| s.attachable());
     let mut screen = String::new();
-    let (earlier, scrollback) = if attachable {
+    let (mut earlier, scrollback) = if attachable {
         match app.sessions.read(&m, &name, SCROLLBACK).await {
             Ok(text) => {
                 screen = screen_end(&text);
@@ -104,7 +112,36 @@ async fn insights_route(
     } else {
         (Vec::new(), None)
     };
-    let work = work_of(&app, &m, &name, live.as_ref(), screen).await;
+    let hidden = crate::mcp_read::saved_values(&app);
+    let hide = |text: &mut String| *text = crate::mcp_read::scrubbed(text, &hidden);
+    earlier.iter_mut().for_each(|run| hide(&mut run.text));
+    for run in timeline.iter_mut().flat_map(|t| &mut t.runs) {
+        hide(&mut run.text);
+    }
+    let read = transcript_of(&app, &m, live.as_ref(), record.as_ref()).await;
+    let readable = read.is_some();
+    let mut work = read.or_else(|| {
+        (!screen.trim().is_empty()).then(|| Work {
+            screen,
+            ..Work::default()
+        })
+    });
+    if let Some(work) = &mut work {
+        work::scrub(work, &hidden);
+    }
+    let (periods, marks) = timeline
+        .as_ref()
+        .map_or((&[][..], &[][..]), |t| (&t.periods, &t.runs));
+    let mut requests = work
+        .as_ref()
+        .filter(|_| readable)
+        .map(|w| work::requests(&w.moments, periods, marks));
+    let all = q.all.as_deref().is_some_and(|a| matches!(a, "1" | "true"));
+    let mut older = 0;
+    if let Some(requests) = requests.as_mut().filter(|_| !all) {
+        older = requests.len().saturating_sub(REQUESTS_SHOWN);
+        requests.drain(..older);
+    }
     let parts = match (&work, &timeline) {
         (Some(w), Some(t)) if w.screen.is_empty() => Some(work::parts(&t.periods, &w.moments)),
         _ => None,
@@ -149,6 +186,8 @@ async fn insights_route(
         "activity": live.as_ref().map(|s| s.activity),
         "work": work,
         "parts": parts,
+        "requests": requests,
+        "older": older,
         "timeline": timeline,
         "earlier": earlier,
         "scrollback_error": scrollback,
