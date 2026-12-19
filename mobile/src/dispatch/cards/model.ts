@@ -4,6 +4,7 @@ import type {
   Finding,
   GroupChild,
   GroupEvent,
+  Progress,
   PullEvent,
   PullRef,
   ResultChild,
@@ -54,9 +55,9 @@ export function readable(screen: string): string {
     .replace(/^\n+|\n+$/g, '')
 }
 
-export function screenView(screen: string, open: boolean): { text: string; total: number; long: boolean } {
+export function screenView(screen: string, open: boolean, whole = false): { text: string; total: number; long: boolean } {
   const lines = readable(screen).split('\n')
-  const long = lines.length > SCREEN_TAIL
+  const long = !whole && lines.length > SCREEN_TAIL
   return { text: (long && !open ? lines.slice(-SCREEN_TAIL) : lines).join('\n'), total: lines.length, long }
 }
 
@@ -87,7 +88,21 @@ const SESSION_STATES: Record<string, Badge> = {
   ended: { label: 'Ended', tone: 'muted' }
 }
 
-export function sessionBadge(e: SessionEvent): Badge {
+const STANDINGS: Record<Progress['state'], Badge> = {
+  blocked: { label: 'Waiting for you', tone: 'warn' },
+  failed: { label: 'Needs a look', tone: 'error' },
+  working: { label: 'Working', tone: 'muted' },
+  waiting: { label: 'Waiting', tone: 'muted' },
+  offline: { label: 'Offline', tone: 'muted' },
+  done: { label: 'Finished', tone: 'ok' },
+  ended: { label: 'Closed', tone: 'muted' }
+}
+
+export function sessionBadge(e: SessionEvent, line?: Progress): Badge {
+  if (line && !(e.answer && line.state === 'blocked')) {
+    const standing = STANDINGS[line.state]
+    return line.open && line.state !== 'blocked' ? { ...standing, label: line.now } : standing
+  }
   if (e.answer) return { label: 'Answered', tone: 'ok' }
   return SESSION_STATES[e.state] ?? { label: e.state, tone: 'muted' }
 }

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { stepTitle, whereLine } from '../steps/model'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
-import { elapsed, introFooter, userCaption, type TrackedRow, type TrackedTone } from './chatModel'
+import { elapsed, introFooter, userCaption } from './chatModel'
 import type { ActionEvent, RunsOn, SavedPrompt, StoredAttachment, UserEvent } from './types'
 
 type Source = { uri: string; headers: { Authorization: string } }
@@ -153,49 +153,6 @@ export function Intro({ prompts, runsOn, onPick }: { prompts: SavedPrompt[]; run
   )
 }
 
-const toneOf = (tone: TrackedTone) => {
-  switch (tone) {
-    case 'blocked':
-      return colors.statusAmber
-    case 'active':
-      return colors.statusGreen
-    case 'stopped':
-      return colors.statusRed
-    case 'idle':
-      return colors.textMuted
-    default:
-      return colors.borderSubtle
-  }
-}
-
-export function SessionsStrip({ rows, onOpen }: { rows: TrackedRow[]; onOpen: (machine: string, name: string) => void }) {
-  useColorScheme()
-  if (!rows.length) return null
-  return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.strip} contentContainerStyle={styles.stripContent}>
-      <Text style={styles.stripLabel}>Sessions</Text>
-      {rows.map((row) => (
-        <Pressable
-          key={`${row.machine}/${row.name}`}
-          onPress={() => onOpen(row.machine, row.name)}
-          disabled={!row.live}
-          accessibilityRole="button"
-          accessibilityLabel={`${row.name} on ${row.machine}, ${row.word}`}
-          style={({ pressed }) => [styles.chip, pressed && styles.pressed]}
-        >
-          <View style={[styles.dot, { backgroundColor: toneOf(row.tone) }]} />
-          <Text style={styles.chipName} numberOfLines={1}>
-            {row.name}
-          </Text>
-          <Text style={styles.chipMeta} numberOfLines={1}>
-            {`${row.machine} · ${row.word}`}
-          </Text>
-        </Pressable>
-      ))}
-    </ScrollView>
-  )
-}
-
 const styles = themedStyleSheet(() => ({
   pressed: { opacity: feedback.pressedOpacity },
   userRow: { alignItems: 'flex-end', gap: spacing.xs },
@@ -266,12 +223,5 @@ const styles = themedStyleSheet(() => ({
   starterHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   starterName: { flexShrink: 1, fontSize: 14, fontWeight: '500', color: colors.textPrimary },
   starterText: { fontSize: 12.5, lineHeight: 17, color: colors.textMuted },
-  introFooter: { fontSize: 11.5, lineHeight: 16, color: colors.textMuted, textAlign: 'center' },
-  strip: { flexGrow: 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.borderSubtle },
-  stripContent: { alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: 6 },
-  stripLabel: { fontSize: 12, fontWeight: '500', color: colors.textMuted },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 32, maxWidth: 260 },
-  dot: { width: 6, height: 6, borderRadius: 3 },
-  chipName: { flexShrink: 1, fontSize: 12, fontWeight: '500', color: colors.textPrimary },
-  chipMeta: { flexShrink: 1, fontSize: 12, color: colors.textMuted }
+  introFooter: { fontSize: 11.5, lineHeight: 16, color: colors.textMuted, textAlign: 'center' }
 }))

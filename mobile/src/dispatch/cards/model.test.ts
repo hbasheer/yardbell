@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ActionEvent, GroupEvent, PullEvent, ResultsEvent, ReviewEvent, SessionEvent } from '../types'
+import type { ActionEvent, GroupEvent, Progress, PullEvent, ResultsEvent, ReviewEvent, SessionEvent } from '../types'
 import {
   childNote,
   childState,
@@ -51,11 +51,27 @@ describe('session text', () => {
     expect(screenView('a\nb', false).long).toBe(false)
   })
 
+  it('never cuts a question that waits', () => {
+    const question = ['Delete the old builds?', 'build', 'dist', 'tmp', '1. Yes', '2. No'].join('\n')
+    expect(screenView(question, false, true)).toEqual({ text: question, total: 6, long: false })
+  })
+
   it('badges a blocked, answered and ended session', () => {
     const base: SessionEvent = { role: 'session', machine: 'hp', name: 'a', state: 'blocked' }
     expect(sessionBadge(base).label).toBe('Waiting for you')
     expect(sessionBadge({ ...base, answer: { key: '1', label: 'Yes' } }).label).toBe('Answered')
     expect(sessionBadge({ ...base, state: 'ended' }).label).toBe('Ended')
+  })
+
+  it('badges a session by how it goes now, when the server says so', () => {
+    const base: SessionEvent = { role: 'session', machine: 'hp', name: 'a', state: 'idle' }
+    const line = (state: Progress['state'], now: string, open = true) => ({ kind: 'session', machine: 'hp', name: 'a', title: '', state, now, stages: [], open, since: '' }) as Progress
+    expect(sessionBadge(base, line('waiting', 'CI running'))).toEqual({ label: 'CI running', tone: 'muted' })
+    expect(sessionBadge(base, line('failed', 'CI failed: lint'))).toEqual({ label: 'CI failed: lint', tone: 'error' })
+    expect(sessionBadge(base, line('done', 'Merged', false))).toEqual({ label: 'Finished', tone: 'ok' })
+    const blocked = line('blocked', 'It asks you something')
+    expect(sessionBadge({ ...base, state: 'blocked' }, blocked)).toEqual({ label: 'Waiting for you', tone: 'warn' })
+    expect(sessionBadge({ ...base, state: 'blocked', answer: { key: '1', label: 'Yes' } }, blocked).label).toBe('Answered')
   })
 })
 

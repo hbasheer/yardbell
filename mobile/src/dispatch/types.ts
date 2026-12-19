@@ -118,9 +118,27 @@ export type SessionEvent = {
   path?: string
   state: SessionState
   screen?: string
+  said?: string
+  at?: string
   options?: SessionOption[]
   answer?: { key: string; label: string; at?: string }
   review?: unknown
+}
+
+export type Stage = { name: string; state: 'done' | 'now' | 'failed' | 'next' }
+
+export type Progress = {
+  kind: 'session' | 'run'
+  machine: string
+  name: string
+  title: string
+  state: 'blocked' | 'failed' | 'working' | 'waiting' | 'offline' | 'done' | 'ended'
+  now: string
+  stages: Stage[]
+  open: boolean
+  since: string
+  run?: string
+  pipeline?: string
 }
 
 export type PullRef = { number: number; url?: string; title?: string; base?: string; forge?: string; head?: string }
@@ -233,6 +251,7 @@ export type Conversation = {
   updated: string
   events: DispatchEvent[]
   sessions: TrackedSession[]
+  progress?: Progress[]
   busy: boolean
   trigger?: Trigger | null
   backend?: Backend

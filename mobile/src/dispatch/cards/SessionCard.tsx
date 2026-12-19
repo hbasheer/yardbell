@@ -2,14 +2,21 @@ import { useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { Activity, ScanLine, Search, SquareTerminal } from 'lucide-react-native'
 import { isAlreadyDecided } from '../api'
-import type { SessionEvent } from '../types'
+import { Markdown } from '../../markdown'
+import { asksNow, lastSaid } from '../progress'
+import type { Progress, SessionEvent } from '../types'
 import { ActionSheet } from '../../ui/ActionSheet'
 import { colors, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../../ui/theme'
-import { answeredLine, canReview, folderOf, optionLabel, SCAN_KINDS, screenView, sessionBadge } from './model'
-import { Buttons, CardButton, CardFrame, CardHead, NoteLine } from './parts'
+import { answeredLine, canReview, folderOf, optionLabel, readable, SCAN_KINDS, screenView, sessionBadge } from './model'
+import { Buttons, CardButton, CardFrame, CardHead, Fold, NoteLine } from './parts'
+import { EarlierUpdates, StageBar } from './ProgressStrip'
+
+const LONG_WORDS = 600
 
 export type SessionCardProps = {
   event: SessionEvent
+  line?: Progress
+  earlier?: SessionEvent[]
   onAnswer: (key: string) => Promise<void>
   onOpen?: (machine: string, name: string) => void
   onInsights?: (machine: string, name: string) => void
@@ -21,7 +28,7 @@ function errorText(caught: unknown, fallback: string): string {
   return caught instanceof Error && caught.message ? caught.message : fallback
 }
 
-export function SessionCard({ event, onAnswer, onOpen, onInsights, onReview, onScan }: SessionCardProps) {
+export function SessionCard({ event, line, earlier = [], onAnswer, onOpen, onInsights, onReview, onScan }: SessionCardProps) {
   useColorScheme()
   const [open, setOpen] = useState(false)
   const [asking, setAsking] = useState<string | null>(null)
@@ -33,9 +40,14 @@ export function SessionCard({ event, onAnswer, onOpen, onInsights, onReview, onS
   const [asked, setAsked] = useState('')
   const answered = Boolean(event.answer) || chosen !== null || asking !== null
   const pickedKey = event.answer?.key ?? chosen
-  const screen = event.screen ? screenView(event.screen, open) : null
+  const asks = asksNow(event, line)
+  const options = asks || event.answer || chosen !== null ? (event.options ?? []) : []
+  const said = asks ? '' : lastSaid(event, earlier)
+  const wordy = said.length > LONG_WORDS
+  const screen = event.screen && !said ? screenView(event.screen, open, asks) : null
   const reviewable = canReview(event)
-  const badge = already ? { label: 'Answered', tone: 'muted' as const } : sessionBadge(event)
+  const badge = already ? { label: 'Answered', tone: 'muted' as const } : sessionBadge(event, line)
+  const folder = event.path && !event.name.endsWith(folderOf(event.path)) ? ` · ${folderOf(event.path)}` : ''
 
   async function answer(key: string) {
     setAsking(key)
@@ -65,14 +77,37 @@ export function SessionCard({ event, onAnswer, onOpen, onInsights, onReview, onS
   }
 
   return (
-    <CardFrame accent={event.state === 'blocked' && !event.answer ? 'warn' : undefined}>
+    <CardFrame accent={asks ? 'warn' : line?.state === 'failed' ? 'error' : undefined}>
       <CardHead
         icon={SquareTerminal}
-        tint={event.state === 'blocked' && !event.answer ? 'warn' : undefined}
-        title={event.name}
-        where={`on ${event.machine}${event.path ? ` · ${folderOf(event.path)}` : ''}`}
+        tint={asks ? 'warn' : undefined}
+        title={line?.title || event.name}
+        where={`${line?.title ? `${event.name} ` : ''}on ${event.machine}${folder}`}
         badge={badge}
+        whereLines={2}
       />
+      {line ? <StageBar stages={line.stages} standing={line.state} labels /> : null}
+      {said ? (
+        <View>
+          <View style={wordy && !open ? styles.clamped : undefined}>
+            <Markdown text={said} />
+          </View>
+          {wordy ? (
+            <Pressable onPress={() => setOpen(!open)} accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={8} style={styles.more}>
+              <Text style={styles.moreText}>{open ? 'Show less' : 'Show all of it'}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+      {event.screen && said ? (
+        <Fold summary="Where its screen ended">
+          <View style={styles.screen}>
+            <Text style={styles.screenText} selectable>
+              {readable(event.screen)}
+            </Text>
+          </View>
+        </Fold>
+      ) : null}
       {screen ? (
         <View style={styles.screen}>
           {screen.long ? (
@@ -85,14 +120,16 @@ export function SessionCard({ event, onAnswer, onOpen, onInsights, onReview, onS
           </Text>
         </View>
       ) : null}
+      <EarlierUpdates updates={earlier} />
       {already ? <NoteLine text="Already answered" icon /> : null}
       {error ? <NoteLine text={error} tone="error" /> : null}
       {asked ? <NoteLine text={asked} /> : null}
       <Buttons>
-        {(event.options ?? []).map((option) => (
+        {options.map((option) => (
           <CardButton
             key={option.key}
             label={optionLabel(option.label)}
+            whole
             primary={option.key === '1' && !pickedKey}
             picked={pickedKey === option.key}
             busy={asking === option.key}
@@ -129,6 +166,7 @@ const styles = themedStyleSheet(() => ({
     gap: spacing.xs
   },
   screenText: { fontFamily: typography.monoFamily, fontSize: 12, lineHeight: 18, color: colors.textPrimary },
+  clamped: { maxHeight: 220, overflow: 'hidden' },
   more: { alignSelf: 'flex-start' },
   moreText: { fontSize: 13, fontWeight: '600', color: colors.accentBlue }
 }))

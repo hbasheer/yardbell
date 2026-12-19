@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { StateView } from '../state/types'
 import {
   backendNote,
+  catchesUp,
   dockOf,
   elapsed,
   hasNews,
@@ -19,7 +20,6 @@ import {
   settledText,
   shownPending,
   starters,
-  trackedRows,
   userCaption,
   waitingText,
   withdrawnCount,
@@ -120,6 +120,19 @@ describe('hasNews', () => {
   })
 })
 
+describe('catchesUp', () => {
+  it('asks the server again between turns, and while Dispatch writes, so what is in progress moves on', () => {
+    expect(catchesUp('idle', false)).toBe(true)
+    expect(catchesUp('streaming', true)).toBe(true)
+  })
+
+  it('leaves it to the turn that is sent or followed already', () => {
+    expect(catchesUp('sending', true)).toBe(false)
+    expect(catchesUp('following', true)).toBe(false)
+    expect(catchesUp('idle', true)).toBe(false)
+  })
+})
+
 describe('isOlder', () => {
   it('spots a reply older than what is shown, across time zones', () => {
     expect(isOlder('2026-11-27T21:10:05+03:00', '2026-11-27T21:10:01+03:00')).toBe(true)
@@ -205,17 +218,6 @@ describe('tracked sessions and live lookup', () => {
     stopped
   })
   const state = { machines: [], sessions: [session('a', 'blocked'), session('b', 'active'), session('c', 'idle', 'error'), session('d', 'idle')] } as StateView
-
-  it('words each tracked session from the live state', () => {
-    const rows = trackedRows(['a', 'b', 'c', 'd', 'e'].map((name) => ({ machine: 'hp', name })), state)
-    expect(rows.map((r) => [r.word, r.tone, r.live])).toEqual([
-      ['needs you', 'blocked', true],
-      ['working', 'active', true],
-      ['stopped on an error', 'stopped', true],
-      ['idle', 'idle', true],
-      ['ended', 'ended', false]
-    ])
-  })
 
   it('looks sessions up for the cards, or leaves them to the stored state', () => {
     expect(liveLookup(undefined)).toBeUndefined()
