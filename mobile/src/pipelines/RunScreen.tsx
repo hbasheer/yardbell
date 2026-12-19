@@ -88,7 +88,7 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
       else if (action === 'retry') reply = await retryRun(server, id)
       else if (action === 'accept-tool') reply = await acceptTool(server, id)
       else if (action === 'token-limit') reply = await setTokenLimit(server, id, Number(value))
-      else reply = await continueRun(server, id, action)
+      else reply = await continueRun(server, id, action, { head: r?.card?.pull?.head, read: Number(value) })
       keep(reply)
       return true
     })
@@ -179,7 +179,7 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
             <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} />
           </View>
         ) : null}
-        {r.state === 'waiting' ? <NeedBox run={r} d={d} busy={busy} act={act} onDrop={() => setAsking({ kind: 'drop' })} /> : null}
+        {r.state === 'waiting' ? <NeedBox key={`${r.id} ${r.step_since}`} run={r} d={d} busy={busy} act={act} onDrop={() => setAsking({ kind: 'drop' })} /> : null}
         {r.state !== 'waiting' && r.card ? (
           <View style={styles.card}>
             <RunCard card={r.card} />

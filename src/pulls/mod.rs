@@ -3,6 +3,7 @@ pub mod github_api;
 #[cfg(test)]
 mod github_api_tests;
 mod gitlab;
+pub mod merged;
 mod remote;
 pub mod risk;
 
@@ -16,6 +17,7 @@ pub use remote::{folder_remotes_command, parse_folder_remotes, service_of, Remot
 use crate::config::{Config, Machine, MergeMethod, ReviewSessions};
 use crate::dispatch::Dispatch;
 use crate::insights::{Event, Insights};
+use crate::pipeline::record::PrRef;
 use crate::secrets::Secrets;
 use crate::state::State;
 use futures::future::BoxFuture;
@@ -244,6 +246,25 @@ pub trait Forge: Send + Sync {
         _number: u64,
     ) -> BoxFuture<'a, Result<risk::Changes, String>> {
         Box::pin(async { Err("Yardbell cannot read the changes on this forge".into()) })
+    }
+    fn query<'a>(
+        &'a self,
+        _m: &'a Machine,
+        _host: &'a str,
+        _query: &'a str,
+        _with: Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("Yardbell cannot ask this forge".into()) })
+    }
+    // Whether the commit of a release has another commit in its history.
+    fn holds<'a>(
+        &'a self,
+        _m: &'a Machine,
+        _pr: &'a PrRef,
+        _release: &'a str,
+        _commit: &'a str,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Err("Yardbell cannot compare commits on this forge".into()) })
     }
     fn configure(
         &self,

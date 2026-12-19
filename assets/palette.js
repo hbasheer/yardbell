@@ -6,6 +6,7 @@
     { name: "Pipelines", href: "/pipeline" },
     { name: "Diagrams", href: "/diagrams" },
     { name: "Dispatch", href: "/dispatch" },
+    { name: "Activity", href: "/ui/activity" },
     { name: "Proposals", href: "/proposals" },
     { name: "Settings", href: "/settings" },
   ];

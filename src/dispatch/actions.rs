@@ -401,7 +401,7 @@ Propose it again only if it still fits.",
     }
 }
 
-fn subject(action: &Value) -> String {
+pub(crate) fn subject(action: &Value) -> String {
     let of = &action["review"];
     if !of.is_object() {
         return what(action);
@@ -435,14 +435,24 @@ fn issues(n: usize) -> String {
     }
 }
 
-fn review_finished(review: &Value) -> String {
+fn verdict(review: &Value) -> String {
     let count = review["findings"].as_array().map_or(0, Vec::len);
-    let verdict = match (review["verdict"].as_str(), count) {
+    match (review["verdict"].as_str(), count) {
         (Some("ready"), _) => "ready".to_string(),
         (Some("clean"), _) | (Some("issues"), 0) => "clean".to_string(),
         (Some("issues"), n) => issues(n),
         _ => "changes needed".to_string(),
-    };
+    }
+}
+
+// "The review of branch eng-1 finished: clean", for where the findings are not shown.
+pub(crate) fn review_told(review: &Value) -> String {
+    let work = capital(&work(&review["of"], "the"));
+    format!("{work} finished: {}", verdict(review))
+}
+
+fn review_finished(review: &Value) -> String {
+    let verdict = verdict(review);
     let findings: Vec<String> = review["findings"]
         .as_array()
         .into_iter()

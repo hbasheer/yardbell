@@ -29,6 +29,8 @@ use std::sync::{Arc, Mutex};
 use store::Store;
 use tokio::task::JoinHandle;
 
+use crate::journal::{self, runs::Shown, Journal};
+use crate::pulls::PullView;
 use crate::turns::Turn;
 
 const HOOKS_PER_MINUTE: u32 = 30;
@@ -87,6 +89,7 @@ pub struct Pipelines {
     due_limit: Mutex<std::time::Duration>,
     hook_window: Mutex<std::collections::HashMap<String, (chrono::DateTime<chrono::Local>, u32)>>,
     stop: Arc<crate::stop::Stop>,
+    journal: Journal,
 }
 
 fn first_step(effects: Vec<Effect>) -> (Option<Effect>, Vec<String>) {
@@ -128,6 +131,7 @@ impl Pipelines {
             due_limit: Mutex::new(DUE_LIMIT),
             hook_window: Mutex::new(Default::default()),
             stop: Arc::new(crate::stop::Stop::load(dir.join("stop.json"))),
+            journal: Journal::default(),
         }
     }
 
@@ -138,6 +142,11 @@ impl Pipelines {
 
     pub fn stop(&self) -> &Arc<crate::stop::Stop> {
         &self.stop
+    }
+
+    pub fn with_journal(mut self, journal: Journal) -> Pipelines {
+        self.journal = journal;
+        self
     }
 
     // Steps in other states have no agent at work: a queued one waits for the resume, and a
@@ -252,6 +261,14 @@ impl Pipelines {
         })
     }
 
+    pub fn has_session(&self, machine: &str, name: &str) -> bool {
+        let mine = |st: &record::StepState| st.session == name && st.machine == machine;
+        self.store
+            .all()
+            .iter()
+            .any(|run| run.steps.values().any(mine))
+    }
+
     pub fn linear(&self) -> Arc<linear::Linear> {
         self.linear.lock().expect("pipelines linear").clone()
     }
@@ -321,6 +338,7 @@ impl Pipelines {
                     let (mut run, effects) = engine::start(run, now);
                     run.pending = first_step(effects).0;
                     self.store.put(run.clone());
+                    self.journal.record(journal::runs::started(&run));
                     started.push(run);
                 }
                 Err(e) => refused.push(e),
@@ -387,8 +405,12 @@ impl Pipelines {
                 run.pending = Some(Effect::StopSessions);
                 return Vec::new();
             }
-            let (next, effects) = engine::step(run.clone(), seen, &cfg, now);
+            let before = run.clone();
+            let (next, effects) = engine::step(run.clone(), seen.clone(), &cfg, now);
             *run = next;
+            for entry in journal::runs::changed(&before, run, &seen) {
+                self.journal.record(entry);
+            }
             let (step, notes) = first_step(effects);
             if step.is_some() {
                 run.pending = step;
@@ -409,12 +431,28 @@ impl Pipelines {
         seen: Seen,
         allowed: impl Fn(&Run) -> Result<(), String>,
     ) -> Result<Run, String> {
+        self.shown(id, seen, allowed, |entry, _| entry)
+    }
+
+    // `told` completes the entry of the log with what only the caller knows.
+    fn shown(
+        &self,
+        id: &str,
+        seen: Seen,
+        allowed: impl Fn(&Run) -> Result<(), String>,
+        told: impl Fn(journal::Entry, &Run) -> journal::Entry,
+    ) -> Result<Run, String> {
         let cfg = self.cfg.lock().expect("pipelines cfg").clone();
         self.store
             .update(id, |run| {
                 allowed(run)?;
-                let (next, effects) = engine::step(run.clone(), seen, &cfg, chrono::Local::now());
+                let before = run.clone();
+                let (next, effects) =
+                    engine::step(run.clone(), seen.clone(), &cfg, chrono::Local::now());
                 *run = next;
+                for entry in journal::runs::changed(&before, run, &seen) {
+                    self.journal.record(told(entry, run));
+                }
                 if let Some(step) = first_step(effects).0 {
                     run.pending = Some(step);
                 }
@@ -484,10 +522,31 @@ impl Pipelines {
     }
 
     pub fn continue_on(&self, id: &str, outcome: Outcome, who: engine::Who) -> Result<Run, String> {
-        self.person(id, Seen::Continue(outcome), |r| {
-            Self::waiting(r)?;
-            engine::continue_refused(r, outcome, who).map_or(Ok(()), Err)
-        })
+        self.decide(id, outcome, who, None, &Shown::default())
+    }
+
+    // Continues a run, and keeps in the log which commit was approved or sent back and how long
+    // the card of it was open.
+    pub fn decide(
+        &self,
+        id: &str,
+        outcome: Outcome,
+        who: engine::Who,
+        pull: Option<&PullView>,
+        shown: &Shown,
+    ) -> Result<Run, String> {
+        self.shown(
+            id,
+            Seen::Continue(outcome),
+            |r| {
+                Self::waiting(r)?;
+                engine::continue_refused(r, outcome, who).map_or(Ok(()), Err)
+            },
+            |entry, run| match entry.what.as_str() {
+                "run.approved" | "run.rejected" => journal::runs::approved(entry, run, pull, shown),
+                _ => entry,
+            },
+        )
     }
 
     // Only the record goes: sessions, worktrees, branches and pull requests stay. A run whose

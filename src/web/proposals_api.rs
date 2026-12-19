@@ -1,10 +1,11 @@
 use super::{detached, refused, ApiError, AppState, Decision};
+use crate::journal::{steps, Entry};
 use axum::extract::{Path, Query, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -57,6 +58,11 @@ async fn clear(AxState(app): AxState<Arc<AppState>>) -> Response {
     Json(json!({ "cleared": cleared })).into_response()
 }
 
+fn log(app: &AppState, entry: Entry, proposal: &Value) {
+    let from = proposal["from"].as_str().unwrap_or_default();
+    app.journal.record(entry.from(from));
+}
+
 async fn decide(
     AxState(app): AxState<Arc<AppState>>,
     Path(id): Path<String>,
@@ -64,7 +70,11 @@ async fn decide(
 ) -> Result<Response, ApiError> {
     let now = chrono::Local::now();
     let decided = match req.decision.as_str() {
-        "reject" => app.proposals.reject(&id, now).map_err(refused)?,
+        "reject" => {
+            let rejected = app.proposals.reject(&id, now).map_err(refused)?;
+            log(&app, steps::refused("", &rejected), &rejected);
+            rejected
+        }
         "approve" => {
             let proposal = app.proposals.get(&id).ok_or_else(missing)?;
             if let Some(input) = &req.input {
@@ -75,11 +85,16 @@ async fn decide(
                 .proposals
                 .approve(&id, req.input.clone(), now)
                 .map_err(refused)?;
+            let approved = app.proposals.get(&id).unwrap_or(proposal);
+            log(&app, steps::approved("", &approved), &approved);
             let app = app.clone();
             detached(async move {
                 let outcome = crate::mcp::perform(&app, &tool, input)
                     .await
                     .map_err(|ApiError(_, message)| message);
+                if let Err(why) = &outcome {
+                    log(&app, steps::failed("", &approved, why), &approved);
+                }
                 app.proposals.ran(&id, &outcome).map_err(refused)
             })
             .await?

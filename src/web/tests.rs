@@ -11,6 +11,7 @@ use http_body_util::BodyExt;
 use std::path::Path;
 use tower::ServiceExt;
 
+mod activity;
 mod auto_merge;
 mod changes;
 mod connectors;
@@ -28,6 +29,7 @@ mod pipeline;
 mod progress;
 mod projects;
 mod proposals;
+mod shipped;
 mod stop;
 mod term;
 mod transcript;
@@ -152,11 +154,12 @@ fn rig() -> Rig {
     ));
     let refreshes = Arc::new(std::sync::Mutex::new(Vec::new()));
     let stop = Arc::new(crate::stop::Stop::load(dir.path().join("stop.json")));
+    let journal = Journal::start(dir.path().join("activity"), Box::new(Vec::new));
     let releases_asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let services = Services {
         state,
         ports: Arc::new(FakePorts),
-        sessions: Sessions::new(fake.clone(), ssh),
+        sessions: Sessions::new(fake.clone(), ssh).with_journal(journal.clone()),
         onboarding,
         host_mesh: crate::mesh::HostMesh::new(fake.clone()),
         folders: crate::folders::Folders::new(fake.clone(), Ssh::new(dir.path().join("state2"))),
@@ -164,16 +167,19 @@ fn rig() -> Rig {
             fake.clone(),
             Ssh::new(dir.path().join("state3")),
         ),
-        settings: Arc::new(crate::settings::Settings::new(
-            cfg_path.clone(),
-            dir.path().join("ssh_config"),
-            Arc::new(chrono::Local::now),
-        )),
+        settings: Arc::new(
+            crate::settings::Settings::new(
+                cfg_path.clone(),
+                dir.path().join("ssh_config"),
+                Arc::new(chrono::Local::now),
+            )
+            .with_journal(journal.clone()),
+        ),
         phone: Arc::new(Phone::default()),
-        dispatch: Arc::new(crate::dispatch::Dispatch::new(
-            fake.clone(),
-            dir.path().join("dispatch"),
-        )),
+        dispatch: Arc::new(
+            crate::dispatch::Dispatch::new(fake.clone(), dir.path().join("dispatch"))
+                .with_journal(journal.clone()),
+        ),
         usage: Arc::new(crate::usage::Usage::new(crate::usage::tests::config(
             &dir.path().join("agents"),
         ))),
@@ -182,14 +188,16 @@ fn rig() -> Rig {
                 Arc::new(crate::triggers::Live::new(fake.clone())),
                 dir.path().join("triggers.json"),
             )
-            .with_stop(stop.clone()),
+            .with_stop(stop.clone())
+            .with_journal(journal.clone()),
         ),
         insights: Arc::new(crate::insights::Insights::load(
             dir.path().join("insights.json"),
         )),
         pipelines: Arc::new(
             crate::pipeline::Pipelines::new(dir.path().join("pipelines-state"))
-                .with_stop(stop.clone()),
+                .with_stop(stop.clone())
+                .with_journal(journal.clone()),
         ),
         proposals: Arc::new(crate::proposals::Proposals::load(
             dir.path().join("proposals.json"),
@@ -205,6 +213,7 @@ fn rig() -> Rig {
         )),
         awake: Arc::new(crate::awake::Awake::new(Box::new(crate::awake::Pretend))),
         stop,
+        journal,
         refresh: {
             let refreshes = refreshes.clone();
             Arc::new(move |machine: Option<String>| {
@@ -1931,6 +1940,7 @@ async fn mcp_initialize_lists_tools_and_accepts_notifications() {
             "list_runs",
             "read_run",
             "read_insights",
+            "read_activity",
             "list_pulls",
             "read_usage"
         ]

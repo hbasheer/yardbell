@@ -1,4 +1,4 @@
-import { Inbox, Plus, Settings, Workflow } from 'lucide-react-native'
+import { History, Inbox, Plus, Settings, Workflow } from 'lucide-react-native'
 import { RefreshControl, ScrollView, Text, View } from 'react-native'
 import { ChatRow } from '@/dispatch/ChatRow'
 import type { ConversationRow } from '@/dispatch/listModel'
@@ -19,6 +19,7 @@ type Props = {
   refreshing: boolean
   onRefresh: () => void
   onOpenSettings: () => void
+  onOpenActivity: () => void
   onOpenSession: (session: ServerSession) => void
   onOpenMachine: (row: MachineRow) => void
   onMachineMenu: (row: MachineRow) => void
@@ -45,6 +46,7 @@ export function FeedTab(props: Props) {
   return (
     <View style={styles.fill}>
       <HomeHeader title="Feed">
+        <HeaderIconButton icon={History} label="Activity" onPress={props.onOpenActivity} />
         <HeaderIconButton icon={Settings} label="Settings" onPress={props.onOpenSettings} />
       </HomeHeader>
       <ScrollView

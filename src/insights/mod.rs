@@ -3,13 +3,14 @@ pub mod runs;
 mod tests;
 pub mod work;
 
+use crate::journal::{sessions as lines, Journal};
 use crate::snapshot::{Activity, Snapshot};
 use chrono::{DateTime, FixedOffset, Local};
 use runs::{Run, RunKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 // A session keeps this many marks, its first one always among them.
 pub const MAX_MARKS: usize = 300;
@@ -113,6 +114,11 @@ impl Record {
         self.marks.last().map_or("", |m| m.at.as_str())
     }
 
+    // One outside tmux goes by its process id.
+    fn in_tmux(&self) -> bool {
+        self.name.parse::<u32>().is_err()
+    }
+
     fn push(&mut self, at: &str, kind: Kind, run: Option<&Run>) {
         self.keep(Mark {
             at: at.to_string(),
@@ -153,7 +159,11 @@ pub struct Insights {
     records: Mutex<BTreeMap<String, Record>>,
     watched: Mutex<HashSet<String>>,
     screens: Mutex<HashMap<String, Vec<String>>>,
+    log: OnceLock<(Journal, Helper)>,
 }
+
+// Whether a session on a machine belongs to a run or a review, which tell its end themselves.
+pub type Helper = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
 // Dispatch runs its own agent in the state folder. Those runs are not sessions of the person's.
 fn runs_in_state(state: &[PathBuf], cwd: &str) -> bool {
@@ -181,6 +191,27 @@ impl Insights {
             records: Mutex::new(records),
             watched: Mutex::new(HashSet::new()),
             screens: Mutex::new(HashMap::new()),
+            log: OnceLock::new(),
+        }
+    }
+
+    // Given once the parts that know whose session it is exist.
+    pub fn log_to(&self, journal: Journal, helper: Helper) {
+        let _ = self.log.set((journal, helper));
+    }
+
+    fn tell(&self, ended: &[Record], idle: &[Record], now: DateTime<Local>) {
+        let Some((journal, helper)) = self.log.get() else {
+            return;
+        };
+        for rec in idle.iter().filter(|r| r.in_tmux()) {
+            journal.record(lines::idle(rec, now));
+        }
+        for rec in ended.iter().filter(|r| r.in_tmux()) {
+            if !journal.stopped_lately(&rec.machine, &rec.name) {
+                let quiet = helper(&rec.machine, &rec.name);
+                journal.record(lines::finished(rec, now).quiet(quiet));
+            }
         }
     }
 
@@ -213,6 +244,7 @@ impl Insights {
             .insert(machine.to_string());
         let mut screens = self.screens.lock().expect("insights lock");
         let mut records = self.lock();
+        let (mut ended, mut idle) = (Vec::new(), Vec::new());
         let mut changed = false;
         let mut live = HashSet::new();
         for s in &snap.sessions {
@@ -244,6 +276,10 @@ impl Insights {
             }
             let state = Kind::of(s.activity);
             if rec.last_state() != Some(state) {
+                let was = rec.last_state();
+                if state == Kind::Idle && matches!(was, Some(Kind::Active | Kind::Blocked)) {
+                    idle.push(rec.clone());
+                }
                 rec.push(&at, state, None);
                 changed = true;
             }
@@ -267,6 +303,7 @@ impl Insights {
             if rec.machine == machine && !live.contains(id) && rec.last_state() != Some(Kind::Ended)
             {
                 rec.push(&at, Kind::Ended, None);
+                ended.push(rec.clone());
                 screens.remove(id);
                 changed = true;
             }
@@ -286,6 +323,9 @@ impl Insights {
         if changed {
             self.save(&records);
         }
+        drop(records);
+        drop(screens);
+        self.tell(&ended, &idle, now);
     }
 
     pub fn note(&self, machine: &str, name: &str, event: &Event, now: DateTime<Local>) {

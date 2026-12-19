@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ScrollView, Text, TextInput, View } from 'react-native'
 import { colors, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import type { Definition, Run } from './model'
@@ -20,11 +20,13 @@ export function NeedBox({ run, d, busy, act, onDrop }: Props) {
   useColorScheme()
   const [text, setText] = useState('')
   const [raise, setRaise] = useState('')
+  const opened = useRef(Date.now())
   const box = needBox(run, d)
   const primary = box.primary
   const inert = busy !== null
   const limit = parseLimit(raise)
 
+  const decide = (outcome: 'pass' | 'fail') => void act(outcome, Math.round((Date.now() - opened.current) / 1000))
   const send = async () => {
     if (await act('answer', text)) setText('')
   }
@@ -104,10 +106,10 @@ export function NeedBox({ run, d, busy, act, onDrop }: Props) {
             variant={box.approval ? 'primary' : 'outline'}
             busy={busy === 'pass'}
             disabled={inert}
-            onPress={() => void act('pass')}
+            onPress={() => decide('pass')}
           />
         ) : null}
-        {box.fail ? <Button label={box.approval ? 'Reject' : 'Continue on fail'} busy={busy === 'fail'} disabled={inert} onPress={() => void act('fail')} /> : null}
+        {box.fail ? <Button label={box.approval ? 'Reject' : 'Continue on fail'} busy={busy === 'fail'} disabled={inert} onPress={() => decide('fail')} /> : null}
         <Button label="Drop" variant="destructive" busy={busy === 'drop'} disabled={inert} onPress={onDrop} />
       </View>
     </View>

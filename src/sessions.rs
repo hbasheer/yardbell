@@ -1,5 +1,6 @@
 use crate::agents::Agent;
 use crate::config::{HostTerminal, Machine};
+use crate::journal::{self, Journal};
 use crate::shell::{expand_home, login_shell, quote, without_shell_noise, Duration, Runner};
 use crate::ssh::Ssh;
 use crate::turns::{self, Turn};
@@ -401,11 +402,21 @@ pub fn upload_script(folder: &str, file: &str) -> String {
 pub struct Sessions {
     runner: Arc<dyn Runner>,
     ssh: Ssh,
+    journal: Journal,
 }
 
 impl Sessions {
     pub fn new(runner: Arc<dyn Runner>, ssh: Ssh) -> Sessions {
-        Sessions { runner, ssh }
+        Sessions {
+            runner,
+            ssh,
+            journal: Journal::default(),
+        }
+    }
+
+    pub fn with_journal(mut self, journal: Journal) -> Sessions {
+        self.journal = journal;
+        self
     }
 
     pub async fn create(&self, m: &Machine, launch: Launch<'_>) -> Result<String, String> {
@@ -458,7 +469,10 @@ impl Sessions {
 
     pub async fn stop(&self, m: &Machine, name: &str) -> Result<(), String> {
         self.exec(m, &format!("tmux kill-session -t {}", quote(&exact(name))))
-            .await
+            .await?;
+        self.journal
+            .record(journal::sessions::stopped(&m.name, name));
+        Ok(())
     }
 
     pub async fn open_shell(&self, m: &Machine) -> Result<String, String> {

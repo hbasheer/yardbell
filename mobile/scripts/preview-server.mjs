@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
+import { activityApi } from './preview-activity.mjs'
 import { counts, dispatchApi, dispatchFixtures } from './preview-dispatch.mjs'
 import { addReviewChat, reviewApi } from './preview-review.mjs'
 import { runsWaiting, step3Api, step3Fixtures } from './preview-step3.mjs'
@@ -307,6 +308,7 @@ function handler(server) {
     }
     if (path === '/sessions' && req.method === 'POST') return startSession(req, res, server)
     if (path === '/dispatch/usage' || path === '/dispatch/usage/refresh') return json(res, 200, usage)
+    if (activityApi(req, res, { json })) return
     if (await step3Api(req, res, server.step3, { json })) return
     if (await reviewApi(req, res, { json, cors })) return
     if (await dispatchApi(req, res, server.dispatch, { json, cors })) return

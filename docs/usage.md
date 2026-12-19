@@ -652,9 +652,10 @@ mutes it at once. The same switch is under Settings, Voice, and is saved per dev
 
 Dispatch also reads Yardbell itself, so you can ask about it in the same words: "which triggers
 run on weekdays?", "what did the review pipeline find on !87?", "why did that run stop?", "how
-much Claude usage is left?" or "which pull requests have failing CI?". It reads Settings, its
-other conversations, your saved tasks, pipelines and their runs, Insights, pull and merge requests
-and usage; these reads change nothing and never show a secret.
+much Claude usage is left?", "which pull requests have failing CI?" or "what happened while I was
+away?". It reads Settings, its other conversations, your saved tasks, pipelines and their runs,
+Insights, the [action log](#activity), pull and merge requests and usage; these reads change nothing
+and never show a secret.
 
 It can change Yardbell too: "phone me only after 10 minutes", "add a trigger that runs Morning
 summary on weekdays at 08:30", "save this as a task" or "run the Tickets trigger now". Each change
@@ -1154,3 +1155,53 @@ agents** is in the menu of a machine and of a chat. It asks first too, and names
 machines. When the phone is paired with more than one server, the button on the home screen asks which
 one to stop, and the menus stop the one you are looking at. The others go on. The banner names the
 server and is on the home screen, a machine, a chat, the inbox and the pipelines.
+
+### Activity
+
+**Activity** in the sidebar (under **More** on a phone) keeps a permanent record of what Yardbell
+did and what you decided. Nothing in Yardbell deletes it. In the phone app it opens with the clock
+at the top of the Feed, or from the menu of Dispatch. It has three tabs.
+
+**Shipped** lists the pull and merge requests that were merged in the last seven days, by day and
+repository, and **Show older** goes further back. It has the ones Yardbell saw on the branch of a
+session and the ones a pipeline run opened, whether they were merged in Yardbell or on GitHub and
+GitLab. Each has one sentence on what it changes, from the report of its run or the last answer of
+its session, or its title alone when there is neither.
+
+- **Live in v2.7.3** names the first release that has the change, or the first tag in a repository
+  without releases. Yardbell asks GitHub or GitLab which release contains the merge commit, every
+  hour on the first day and every six hours after that, for 30 days. When nothing is shown, the
+  change is not released yet or Yardbell does not know.
+- **Copy** beside a day, or **Copy 7 days**, copies the list as plain text, for a standup message.
+- A merge that happened while Yardbell was off, or after its session was closed, is found later, for
+  up to 30 days after the session was last seen.
+
+**Log** shows by day, newest first, what happened: the steps you approved or refused in Dispatch,
+sessions that started, stopped or ended, the messages Yardbell sent to sessions by itself, pipeline
+runs, reviews, merges, triggers that fired, the emergency stop, tickets moved in Linear, and which
+settings changed, never with the value of a secret. Each entry says who did it: you, Dispatch, a
+pipeline, a trigger, Yardbell by itself, or an outside tool by its name. Click the text to open the
+run, the conversation or the part of Settings it is about.
+
+- **Which commit was approved:** an approval or a merge has the pull request, the commit, its risk
+  and how it was approved: with one tap, after the card (and for how long the card was open), on
+  GitHub or GitLab, or automatically. Click the short commit id to copy the full one.
+- **Find an entry:** pick a kind, who did it, or a repository or machine, or search for words, a
+  ticket, `#12` or a commit id. The address keeps the filters, so you can bookmark them.
+- **Show all** adds what says little and is left out otherwise, such as a session that went idle or
+  checks that finished. Equal entries in a row are one line with a count.
+- **Show older** reads on, fifty entries at a time.
+
+The log is in `activity/` in the state folder (`~/.local/state/yardbell`), one file for each month
+with one line of JSON for each entry. When it cannot be written, such as on a full disk, your action
+still goes through, the page says so, and the entries are added once it works again.
+
+**Numbers** counts the last 7 or 30 days of the log: what was merged, the time from ready to
+approved, work that was sent back, runs that waited for your answer, sessions that got stuck or
+ended without a result, repairs and how many helped, how you approved, and what became of
+follow-ups. What never happened is left out. **Suggestions** look at the last 30 days. One appears
+only with enough cases, says the numbers it comes from and opens the setting it is about, such as
+merging low-risk pull requests by themselves after you merged five of them with one tap.
+
+Dispatch reads the log too: ask "what happened while I was away?" or "who approved the commit of
+#77?".

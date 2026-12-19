@@ -1,4 +1,5 @@
 use super::{find_machine, ApiError, AppState};
+use crate::journal::{self, Entry};
 use crate::snapshot::Activity;
 use axum::extract::State as AxState;
 use axum::http::StatusCode;
@@ -60,7 +61,8 @@ async fn stop(
             ))
         })
         .collect();
-    let ended = futures::future::join_all(working.iter().map(|(m, name)| end(&app, m, name))).await;
+    let ended = working.iter().map(|(m, name)| end(&app, m, name));
+    let ended = journal::in_step(futures::future::join_all(ended)).await;
     let (mut agents, mut failed) = (Vec::new(), Vec::new());
     for ((machine, name), outcome) in working.iter().zip(ended) {
         match outcome {
@@ -72,6 +74,14 @@ async fn stop(
         app.recheck(&m.name);
     }
     app.state.touch();
+    let text = format!(
+        "Stopped everything: {}, {}, {}",
+        count(agents.len(), "agent"),
+        count(runs, "run"),
+        count(dispatch, "answer of Dispatch"),
+    );
+    app.journal
+        .record(Entry::acted("stop.on", text).outside(stopped.why.as_str()));
     Ok(Json(json!({
         "since": stopped.since,
         "why": stopped.why,
@@ -83,10 +93,23 @@ async fn stop(
     .into_response())
 }
 
+fn count(n: usize, what: &str) -> String {
+    match (n, what) {
+        (1, what) => format!("1 {what}"),
+        (n, "answer of Dispatch") => format!("{n} answers of Dispatch"),
+        (n, what) => format!("{n} {what}s"),
+    }
+}
+
 async fn resume(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+    let was_on = app.stop.is_on();
     app.stop
         .clear()
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if was_on {
+        app.journal
+            .record(Entry::acted("stop.off", "Resumed after the emergency stop"));
+    }
     app.state.touch();
     Ok(Json(json!({ "ok": true })).into_response())
 }

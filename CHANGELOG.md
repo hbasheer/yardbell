@@ -5,6 +5,20 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **An Activity page that keeps what happened, for good.** A permanent log of what Yardbell did and
+  what you decided, by day, with filters and a search: merges, approvals, sessions, runs, repairs,
+  reviews, follow-ups, triggers, changed settings and the emergency stop, each with who did it. An
+  approval says which commit it was for, its risk and how it was given: with one tap, after the card
+  and how long that was read, on GitHub or GitLab, or automatically. The files are in the state
+  folder, one for each month, and nothing in Yardbell deletes them. The phone has it too, and you can
+  ask Dispatch "what happened while I was away?".
+- **What shipped, by day and repository.** The first tab of Activity lists the pull and merge
+  requests that were merged, also the ones merged on GitHub or GitLab, with one sentence on what
+  each changes and **Live in v2.7.3** once a release contains the merge commit. **Copy** gives a day
+  or the last 7 days as plain text for a standup.
+- **Numbers, with suggestions.** How many pull requests were merged, how long they waited for your
+  approval, how often work was sent back, how you approved, and more, for the last 7 or 30 days. A
+  suggestion appears only with enough cases, says which, and opens the setting it is about.
 - **Yardbell hears it from the agent when its turn is over.** Claude Code and Codex now report their
   whole last answer themselves, in every session Yardbell starts, and Claude Code says which commands
   it left running. A pipeline step ends when its result is there, so an agent that waits for its own

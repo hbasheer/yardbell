@@ -101,6 +101,27 @@ async fn a_low_risk_green_pull_request_with_a_clean_review_merges_by_itself_once
 
     auto(&r, &mut tried).await;
     assert_eq!(merges(&r), 1, "a commit is tried once");
+
+    r.app.journal.flush();
+    let day = chrono::Local::now() - chrono::Duration::days(1);
+    let merged: Vec<_> = r
+        .app
+        .journal
+        .since(day)
+        .into_iter()
+        .filter(|e| e.what.starts_with("pull."))
+        .collect();
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    let e = &merged[0];
+    assert_eq!(
+        (e.who, e.what.as_str()),
+        (Who::Yardbell, "pull.auto_merged")
+    );
+    assert_eq!(e.how, Some(crate::journal::How::Automatic));
+    assert_eq!(
+        (e.commit.as_str(), e.session.as_str()),
+        (HEAD, "hp-eng-1301")
+    );
 }
 
 #[tokio::test]

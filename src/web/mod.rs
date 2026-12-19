@@ -2,6 +2,7 @@ use crate::auth::{Auth, Clock, Verdict};
 use crate::config::{Config, Machine};
 use crate::dispatch::{Attachment, AttachmentKind, Dispatch, Message as DispatchMessage};
 use crate::folders::Folders;
+use crate::journal::{self, Journal, Who};
 use crate::mesh::HostMesh;
 use crate::onboarding::Onboarding;
 use crate::phone::Phone;
@@ -90,6 +91,7 @@ pub struct AppState {
     pub pulls: Arc<crate::pulls::Pulls>,
     pub awake: Arc<crate::awake::Awake>,
     pub stop: Arc<crate::stop::Stop>,
+    pub journal: Journal,
     tasks: std::sync::Mutex<HashMap<(String, String), String>>,
     installed: std::sync::Mutex<HashMap<String, (Instant, Vec<String>)>>,
     models: std::sync::Mutex<HashMap<(String, String), ListedModels>>,
@@ -124,6 +126,7 @@ pub struct Services {
     pub pulls: Arc<crate::pulls::Pulls>,
     pub awake: Arc<crate::awake::Awake>,
     pub stop: Arc<crate::stop::Stop>,
+    pub journal: Journal,
     pub refresh: Refresh,
     pub releases: crate::about::Fetch,
 }
@@ -184,6 +187,7 @@ impl AppState {
             pulls,
             awake,
             stop,
+            journal,
             refresh,
             releases,
         } = services;
@@ -224,6 +228,7 @@ impl AppState {
             pulls,
             awake,
             stop,
+            journal,
             tasks: std::sync::Mutex::new(HashMap::new()),
             installed: std::sync::Mutex::new(HashMap::new()),
             models: std::sync::Mutex::new(HashMap::new()),
@@ -470,6 +475,14 @@ async fn guard(AxState(app): AxState<Arc<AppState>>, mut req: Request, next: Nex
         return error(StatusCode::UNAUTHORIZED, "log in first");
     }
     (StatusCode::FOUND, [(header::LOCATION, "/login")]).into_response()
+}
+
+async fn for_the_person(req: Request, next: Next) -> Response {
+    let who = match req.uri().path().starts_with("/hooks/pipeline/") {
+        true => Who::OutsideTool,
+        false => Who::You,
+    };
+    journal::acting(who, next.run(req)).await
 }
 
 pub fn asset(name: &str) -> Response {
@@ -799,7 +812,9 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(proposals_api::routes())
         .merge(projects_api::routes())
         .merge(files_api::routes())
+        .merge(activity_api::routes())
         .merge(term_api::routes())
+        .layer(middleware::from_fn(for_the_person))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -897,6 +912,8 @@ async fn pair_redeem(
     };
     match app.devices.issue(&name, now_secs()) {
         Ok((view, token)) => {
+            app.settings
+                .log("devices", &format!("Paired the phone {}", view.name));
             Json(json!({ "ok": true, "token": token, "device": view })).into_response()
         }
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -933,6 +950,8 @@ async fn app_sign_in(
         Verdict::Wrong => error(StatusCode::UNAUTHORIZED, "wrong passcode"),
         Verdict::Ok => match app.devices.issue(&form.device, now_secs()) {
             Ok((view, token)) => {
+                app.settings
+                    .log("devices", &format!("Paired the phone {}", view.name));
                 Json(json!({ "ok": true, "token": token, "device": view })).into_response()
             }
             Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -1294,6 +1313,8 @@ async fn dispatch_change_memory(
         .memory()
         .apply(&req, crate::dispatch::By::You)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    app.settings
+        .log("memory", "Changed what Dispatch remembers about you");
     Ok(Json(app.dispatch.memory().view()).into_response())
 }
 
@@ -1318,6 +1339,8 @@ async fn dispatch_save_task(
         .dispatch
         .save_task(&req.name, &req.text, req.replacing.as_deref())
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    let name = req.name.trim();
+    app.settings.log("tasks", &format!("Saved the task {name}"));
     Ok(Json(tasks).into_response())
 }
 
@@ -1328,6 +1351,7 @@ async fn dispatch_restore_tasks(
         .dispatch
         .restore_default_tasks()
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    app.settings.log("tasks", "Brought back the built-in tasks");
     Ok(Json(tasks).into_response())
 }
 
@@ -1339,6 +1363,8 @@ async fn dispatch_delete_task(
         .dispatch
         .delete_task(&req.name)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    app.settings
+        .log("tasks", &format!("Deleted the task {}", req.name));
     Ok(Json(tasks).into_response())
 }
 
@@ -1387,6 +1413,11 @@ async fn dispatch_restore_task_version(
         .dispatch
         .restore_task_version(&req.name, req.version)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    let text = format!(
+        "Went back to version {} of the task {}",
+        req.version, req.name
+    );
+    app.settings.log("tasks", &text);
     let history = app
         .dispatch
         .task_history(&req.name)
@@ -1717,7 +1748,7 @@ pub(super) struct Decision {
 pub(super) async fn detached<T: Send + 'static>(
     work: impl std::future::Future<Output = Result<T, ApiError>> + Send + 'static,
 ) -> Result<T, ApiError> {
-    tokio::spawn(work)
+    tokio::spawn(journal::inherited(work))
         .await
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
@@ -2329,6 +2360,19 @@ pub async fn start_session(app: &AppState, req: NewSession) -> Result<Value, Api
         )
         .await
         .map_err(ApiError::gateway)?;
+    let known = snap.folder_paths.iter().find(|(_, p)| **p == path);
+    let folder = known.map_or_else(|| label_of(&path), |(label, _)| label.clone());
+    let logged = journal::sessions::Started {
+        machine: &m.name,
+        name: &name,
+        agent: &agent.display(),
+        folder: &folder,
+        branch: &branch,
+        ticket: &snapshot::ticket(&branch, cfg.ticket_regex().as_ref()),
+        task: req.prompt.trim(),
+        resumed: resuming,
+    };
+    app.journal.record(journal::sessions::started(&logged));
     if !resuming {
         app.dispatch
             .started_in(&m.name, &path, &agent.name, read_only);
@@ -2601,11 +2645,15 @@ async fn stop_process(
     UrlPath((machine, pid)): UrlPath<(String, u32)>,
 ) -> Result<Response, ApiError> {
     let cfg = app.config()?;
-    let (m, _) = loose_session(&app, &cfg, &machine, pid)?;
+    let (m, s) = loose_session(&app, &cfg, &machine, pid)?;
     app.sessions
         .stop_pid(&m, pid)
         .await
         .map_err(ApiError::gateway)?;
+    let agent = cfg.agent(&s.agent).map_or(s.agent, |a| a.display());
+    let stopped = journal::sessions::stopped(&m.name, &format!("{agent} in {}", s.folder));
+    app.journal
+        .record(stopped.session(&m.name, "").folder(&s.folder));
     app.recheck(&m.name);
     Ok(Json(json!({ "ok": true })).into_response())
 }
@@ -2649,6 +2697,13 @@ async fn move_to_tmux(
             agent.display()
         ))
     })?;
+    let text = format!("Moved {} in {} into tmux", agent.display(), s.folder);
+    app.journal.record(
+        journal::Entry::acted("session.moved", text)
+            .session(&m.name, &name)
+            .folder(&s.folder)
+            .branch(&s.branch),
+    );
     Ok(Json(json!({ "name": name, "path": s.cwd })).into_response())
 }
 
@@ -2925,7 +2980,14 @@ async fn onboarding_step(
         "write_ssh_config" => ob.write_ssh_config(&name, &user, &ip).await,
         "alias_check" => ob.alias_check(&alias).await,
         "detect" => ob.detect(&name, &alias).await,
-        "save" => ob.save(&name, &ip, &root, &alias).await,
+        "save" => {
+            let saved = ob.save(&name, &ip, &root, &alias).await;
+            if saved.ok {
+                app.settings
+                    .log("machines", &format!("Added the machine {name}"));
+            }
+            saved
+        }
         _ => {
             return Err(ApiError(
                 StatusCode::NOT_FOUND,
@@ -2969,9 +3031,15 @@ async fn remove_machine(
     AxState(app): AxState<Arc<AppState>>,
     UrlPath(name): UrlPath<String>,
 ) -> Response {
-    Json(app.onboarding.remove(&name).await).into_response()
+    let step = app.onboarding.remove(&name).await;
+    if step.ok {
+        app.settings
+            .log("machines", &format!("Removed the machine {name}"));
+    }
+    Json(step).into_response()
 }
 
+pub(crate) mod activity_api;
 pub mod auto_merge;
 mod changes_api;
 mod connectors_api;

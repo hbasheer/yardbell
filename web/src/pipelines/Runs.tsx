@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { AlertCircle, Check, ChevronLeft, ChevronRight, ExternalLink, Loader2, MessageSquare, MoreHorizontal, Server, Square, Trash2, X } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { later } from '@/components/ui/menu-items'
@@ -28,6 +28,7 @@ import {
   took,
   WORDS,
   type Definition,
+  type Outcome,
   type PipelinesData,
   type Run,
   type Step
@@ -96,6 +97,7 @@ function TokenUse({ run }: { run: Run }) {
 function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
   const [text, setText] = useState('')
   const [raise, setRaise] = useState('')
+  const opened = useRef(Date.now())
   const w = run.waiting || { kind: '', step: '' }
   const tokenWait = w.kind === 'token_limit' || w.kind === 'token_unknown'
   const outside = w.kind === 'outside'
@@ -106,6 +108,7 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
   const command = step?.kind === 'command'
   const ran = run.steps?.[w.step]?.ran
   const didRun = Boolean(ran) && ran!.command === step?.command && step?.approved === step?.command
+  const goOn = (outcome: Outcome) => a.act(run, 'continue', { outcome, head: run.card?.pull?.head, read: Math.round((Date.now() - opened.current) / 1000) })
   return (
     <div className="grid gap-2 rounded-lg border border-status-warning/50 bg-status-warning/8 p-3" id="pl-need">
       <p className="text-[13px]">
@@ -185,11 +188,11 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
         )}
         {!tokenWait && !outside && (
           <>
-            <Button size="sm" variant="outline" disabled={a.busy} onClick={() => a.act(run, 'continue', { outcome: 'fail' })}>
+            <Button size="sm" variant="outline" disabled={a.busy} onClick={() => goOn('fail')}>
               {approval ? 'Reject' : 'Continue on fail'}
             </Button>
             {!(command && !didRun) && (
-              <Button size="sm" variant={approval ? 'default' : 'outline'} disabled={a.busy} onClick={() => a.act(run, 'continue', { outcome: 'pass' })}>
+              <Button size="sm" variant={approval ? 'default' : 'outline'} disabled={a.busy} onClick={() => goOn('pass')}>
                 {approval ? 'Approve' : 'Continue on pass'}
               </Button>
             )}
@@ -396,7 +399,7 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
           )}
         </div>
       </div>
-      {run.state === 'waiting' && <NeedBox run={run} d={d} a={a} />}
+      {run.state === 'waiting' && <NeedBox key={`${run.id} ${run.step_since}`} run={run} d={d} a={a} />}
       {run.state !== 'waiting' && run.card && (
         <div className="rounded-lg border border-border bg-card p-3 shadow-xs">
           <RunCard card={run.card} />

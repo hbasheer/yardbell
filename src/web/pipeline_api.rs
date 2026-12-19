@@ -1,5 +1,7 @@
 use super::{ApiError, AppState};
+use crate::journal::runs::Shown;
 use crate::pipeline::definition::{Definition, Outcome, Trigger};
+use crate::pipeline::engine::Who;
 use crate::pipeline::linear::Ticket;
 use crate::pipeline::record::{PrRef, Run, RunState, Subject, TicketRef};
 use crate::pipeline::Refusal;
@@ -69,9 +71,16 @@ fn problems(list: Vec<String>) -> Response {
         .into_response()
 }
 
-fn saved(app: &AppState, out: Result<Definition, Vec<String>>) -> Result<Response, ApiError> {
+fn saved(
+    app: &AppState,
+    did: &str,
+    out: Result<Definition, Vec<String>>,
+) -> Result<Response, ApiError> {
     Ok(match out {
         Ok(def) => {
+            let text = format!("{did} the pipeline \"{}\"", def.name);
+            let note = crate::journal::settings::note("pipelines", &text);
+            app.journal.record(note.run("", &def.id));
             app.state.touch();
             Json(json!(def)).into_response()
         }
@@ -183,7 +192,7 @@ async fn create(
         }
         _ => return Err(bad("send empty, a template name or a definition".into())),
     };
-    saved(&app, out)
+    saved(&app, "Made", out)
 }
 
 async fn show(
@@ -201,14 +210,17 @@ async fn save(
     found(&app, &id)?;
     def.id = id;
     let cfg = app.config()?;
-    saved(&app, app.pipelines.library().save(def, &cfg))
+    saved(&app, "Changed", app.pipelines.library().save(def, &cfg))
 }
 
 async fn delete(
     AxState(app): AxState<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
+    let name = app.pipelines.library().get(&id).map(|d| d.name);
     app.pipelines.delete(&id).map_err(refused)?;
+    let text = format!("Deleted the pipeline \"{}\"", name.unwrap_or_default());
+    app.settings.log("pipelines", &text);
     app.state.touch();
     Ok(Json(json!({ "deleted": id })).into_response())
 }
@@ -225,8 +237,13 @@ async fn enabled(
 ) -> Result<Response, ApiError> {
     found(&app, &id)?;
     let cfg = app.config()?;
+    let did = match req.enabled {
+        true => "Turned on",
+        false => "Turned off",
+    };
     saved(
         &app,
+        did,
         app.pipelines.library().set_enabled(&id, req.enabled, &cfg),
     )
 }
@@ -288,6 +305,7 @@ async fn restore(
     let cfg = app.config()?;
     saved(
         &app,
+        "Restored an earlier version of",
         app.pipelines.library().restore(&id, req.version, &cfg),
     )
 }
@@ -835,6 +853,11 @@ async fn retry(
 #[derive(Deserialize)]
 struct ContinueReq {
     outcome: Outcome,
+    // The commit on the card and how many seconds it was on the screen, kept in the action log.
+    #[serde(default)]
+    head: String,
+    #[serde(default)]
+    read: Option<u32>,
 }
 
 async fn continue_on(
@@ -842,10 +865,22 @@ async fn continue_on(
     Path(id): Path<String>,
     Json(req): Json<ContinueReq>,
 ) -> Result<Response, ApiError> {
+    let head = req.head.trim();
+    if head.len() > 64 || !head.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(bad("head is not a commit".into()));
+    }
+    let shown = Shown {
+        head: head.to_string(),
+        seconds: req.read,
+    };
+    let run = app.pipelines.run(&id);
+    let url = run.as_ref().and_then(|r| r.pull_url());
+    let pulls = app.state.pulls();
+    let pull = pulls.iter().map(|(_, p)| p).find(|p| Some(&p.url) == url);
     acted(
         &app,
         app.pipelines
-            .continue_on(&id, req.outcome, crate::pipeline::engine::Who::Person),
+            .decide(&id, req.outcome, Who::Person, pull, &shown),
     )
 }
 
@@ -922,6 +957,11 @@ async fn webhook_token(
     app.settings
         .set_reserved_secrets(&[(hook_secret(&def.id), token.clone())])
         .map_err(bad)?;
+    let text = format!(
+        "Made a new webhook address for the pipeline \"{}\"",
+        def.name
+    );
+    app.settings.log("pipelines", &text);
     let cfg = app.config()?;
     let url = crate::phone::base_url(&cfg)
         .map(|base| format!("{base}/hooks/pipeline/{}/{token}", def.id));

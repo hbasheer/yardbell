@@ -1,11 +1,14 @@
+use super::merged::{compare_path, holds};
 use super::risk::Changes;
 use super::{Check, Ci, Fetched, Forge, Mergeable, Note, Pull, Unsettled, UnsettledCheck};
 use crate::config::{Machine, MergeMethod};
+use crate::pipeline::record::PrRef;
 use crate::shell::{quote, Duration, Output, Runner};
 use crate::ssh::Ssh;
 use futures::future::BoxFuture;
 use regex::Regex;
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
@@ -99,6 +102,48 @@ pub fn parse_files(tsv: &str) -> Changes {
 
 pub fn view_command(branch: &str) -> String {
     format!("gh pr view {} --json {FIELDS}", quote(branch))
+}
+
+// With the whole address in the call, gh needs no checkout of the repository.
+const ANYWHERE: &str = "/";
+
+fn api_command(host: &str) -> String {
+    match host {
+        "github.com" => "gh api".into(),
+        host => format!("gh api --hostname {}", quote(host)),
+    }
+}
+
+pub fn query_command(host: &str, query: &str, with: &Value) -> String {
+    let given: String = with
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| match value {
+            Value::String(text) => format!(" -f {key}={}", quote(text)),
+            other => format!(" -F {key}={other}"),
+        })
+        .collect();
+    format!(
+        "{} graphql{given} -f query={}",
+        api_command(host),
+        quote(query)
+    )
+}
+
+pub fn compare_command(host: &str, path: &str) -> String {
+    format!("{} {} --jq .status", api_command(host), quote(path))
+}
+
+fn refused(out: &Output, m: &Machine) -> String {
+    if matches!(out.status, Some(NO_GH | NOT_LOGGED_IN)) {
+        return super::no_gh(&m.name);
+    }
+    if out.timed_out {
+        return format!("gh did not answer in time on {}", m.name);
+    }
+    let said = out.stderr.lines().map(str::trim).find(|l| !l.is_empty());
+    format!("gh could not answer: {}", said.unwrap_or("no reason given"))
 }
 
 impl Forge for GitHub {
@@ -215,6 +260,41 @@ impl Forge for GitHub {
                 return Vec::new();
             }
             parse_resolved(&out.stdout)
+        })
+    }
+
+    fn query<'a>(
+        &'a self,
+        m: &'a Machine,
+        host: &'a str,
+        query: &'a str,
+        with: Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let command = query_command(host, query, &with);
+            let out = self.gh(m, ANYWHERE, &command, VIEW_TIMEOUT).await;
+            if !out.ok() {
+                return Err(refused(&out, m));
+            }
+            serde_json::from_str(&out.stdout).map_err(|e| format!("unexpected gh output: {e}"))
+        })
+    }
+
+    fn holds<'a>(
+        &'a self,
+        m: &'a Machine,
+        pr: &'a PrRef,
+        release: &'a str,
+        commit: &'a str,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let path = compare_path(pr, release, commit)?;
+            let command = compare_command(&pr.host, &path);
+            let out = self.gh(m, ANYWHERE, &command, VIEW_TIMEOUT).await;
+            if !out.ok() && !out.stderr.contains("HTTP 404") {
+                return Err(refused(&out, m));
+            }
+            Ok(out.ok() && holds(out.stdout.trim()))
         })
     }
 }

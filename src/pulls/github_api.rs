@@ -2,9 +2,11 @@ use super::github::{
     actions_url, excerpt, parse_resolved, parse_review_comments, parse_view, review_comments_query,
     RESOLVED_QUERY,
 };
+use super::merged::{compare_path, holds};
 use super::risk::{self, Changes};
 use super::{Check, Fetched, Forge, Note, Pull, Remotes};
 use crate::config::{GithubVia, Machine, MergeMethod, PullRequests};
+use crate::pipeline::record::PrRef;
 use crate::secrets::Secrets;
 use futures::future::BoxFuture;
 use reqwest::StatusCode;
@@ -40,6 +42,15 @@ fn as_gh_prints(pull: &Value) -> Value {
     out["reviews"] = nodes(&pull["reviews"]);
     out["statusCheckRollup"] = json!(checks);
     out
+}
+
+fn only_here(host: &str) -> Result<(), String> {
+    match host {
+        HOST => Ok(()),
+        _ => Err(format!(
+            "{host} is not github.com, so the GitHub token is not sent there"
+        )),
+    }
 }
 
 pub struct GitHubApi {
@@ -104,12 +115,7 @@ impl GitHubApi {
             .read(m, path, branch)
             .await
             .ok_or_else(|| format!("the branch {branch} has no remote Yardbell can read"))?;
-        if repo.host != HOST {
-            return Err(format!(
-                "{} is not github.com, so the GitHub token is not sent there",
-                repo.host
-            ));
-        }
+        only_here(&repo.host)?;
         repo.project
             .split_once('/')
             .map(|(owner, name)| (owner.to_string(), name.to_string()))
@@ -410,6 +416,41 @@ impl Forge for GitHubApi {
         })
     }
 
+    fn query<'a>(
+        &'a self,
+        _m: &'a Machine,
+        host: &'a str,
+        query: &'a str,
+        with: Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            only_here(host)?;
+            self.graphql(query, with).await
+        })
+    }
+
+    fn holds<'a>(
+        &'a self,
+        _m: &'a Machine,
+        pr: &'a PrRef,
+        release: &'a str,
+        commit: &'a str,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            only_here(&pr.host)?;
+            let path = compare_path(pr, release, commit)?;
+            let compared: Value = match self.rest(&format!("/{path}")).await {
+                Ok(answer) => answer
+                    .json()
+                    .await
+                    .map_err(|_| "GitHub sent an answer Yardbell cannot read".to_string())?,
+                Err(why) if why == Self::refused(StatusCode::NOT_FOUND) => return Ok(false),
+                Err(why) => return Err(why),
+            };
+            Ok(holds(compared["status"].as_str().unwrap_or_default()))
+        })
+    }
+
     fn problem(&self) -> Option<String> {
         self.problem.lock().expect("github problem").clone()
     }
@@ -500,6 +541,26 @@ impl Forge for GitHubEither {
         number: u64,
     ) -> BoxFuture<'a, Vec<String>> {
         self.current().resolved_comments(m, path, number)
+    }
+
+    fn query<'a>(
+        &'a self,
+        m: &'a Machine,
+        host: &'a str,
+        query: &'a str,
+        with: Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        self.current().query(m, host, query, with)
+    }
+
+    fn holds<'a>(
+        &'a self,
+        m: &'a Machine,
+        pr: &'a PrRef,
+        release: &'a str,
+        commit: &'a str,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        self.current().holds(m, pr, release, commit)
     }
 
     fn configure(&self, cfg: &PullRequests, secrets: &Result<Secrets, String>) {

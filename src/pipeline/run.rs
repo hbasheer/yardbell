@@ -8,6 +8,7 @@ use super::tokens::{self, Tokens};
 use super::watch::Heard;
 use crate::config::{Approval, Config, Pipelines as Cfg};
 use crate::dispatch::{By, ReviewOf, ReviewPin};
+use crate::journal;
 use crate::phone::Push;
 use crate::secrets::Secrets;
 use crate::snapshot::Activity;
@@ -1662,9 +1663,12 @@ impl World for Live {
 
     fn perform<'a>(&'a self, tool: &'a str, input: Value) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
-            crate::mcp::perform(&self.app, tool, input)
-                .await
-                .map_err(|e| e.1)
+            journal::acting(
+                journal::Who::Pipeline,
+                crate::mcp::perform(&self.app, tool, input),
+            )
+            .await
+            .map_err(|e| e.1)
         })
     }
 
