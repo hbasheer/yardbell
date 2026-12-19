@@ -917,8 +917,9 @@ You can press **Go on now** at any time, with a note for the agent if you want, 
   waiting and its page says why.
 - A ticket that was canceled, or a pull request that was closed without a merge, asks you what to do. So
   does a ticket that Linear does not have, or any ticket when no Linear key is saved.
-- A pull request counts as being about a ticket when Linear has it attached to the ticket, or when a branch
-  on one of your machines names the ticket. With several, one has to be merged and none may still be open.
+- A pull request counts as being about a ticket when Linear has it attached to the ticket, or when it belongs
+  to a branch on one of your machines and the branch or the title names the ticket. With several, one has to
+  be merged and none may still be open.
 - A line that cannot be read, such as `continue on: after the release`, is a normal question to you.
 - An agent that says three times in a row that it waits for something that was over already asks you, so a
   step never goes round for good.
