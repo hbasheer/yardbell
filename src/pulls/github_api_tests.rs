@@ -87,6 +87,27 @@ async fn an_open_pull_request_comes_before_a_closed_one() {
 }
 
 #[tokio::test]
+async fn a_token_reads_the_checks_of_the_base_branch() {
+    let s = stub().await;
+    let checks = json!([{
+        "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE",
+        "checkSuite": { "workflowRun": { "workflow": { "name": "CI" } } },
+    }]);
+    let commit = json!({ "oid": "m1", "statusCheckRollup": { "contexts": { "nodes": checks } } });
+    let body = json!({ "data": { "repository": { "ref": { "target": commit } } } });
+    s.answer("/graphql", 200, &body.to_string());
+    let fake = Arc::new(FakeRunner::default());
+    let api = api(&fake, &s.base, "git@github.com:acme/app.git");
+    let base = api.base_checks(&machine(), "/r/app", "main").await.unwrap();
+    assert_eq!(
+        (base.head.as_str(), base.failed, base.settled),
+        ("m1", vec!["CI / test".to_string()], true)
+    );
+    s.answer("/graphql", 502, "");
+    assert_eq!(api.base_checks(&machine(), "/r/app", "main").await, None);
+}
+
+#[tokio::test]
 async fn no_pull_request_is_said_so() {
     let s = stub().await;
     s.answer("/graphql", 200, &answer(vec![]));

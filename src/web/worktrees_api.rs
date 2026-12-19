@@ -572,6 +572,7 @@ pub async fn move_session(app: &AppState, r: &MoveSession) -> Result<Value, ApiE
             .branch(&src.branch),
     );
     let stopped = if r.stop_original {
+        app.state.hand_on(&from.name, &r.name);
         app.sessions.stop(&from, &r.name).await.is_ok()
     } else {
         false

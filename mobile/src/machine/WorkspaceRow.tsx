@@ -1,7 +1,7 @@
 import { GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft } from 'lucide-react-native'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
-import { STATE_WORD, stateColor } from '@/home/AgentRow'
-import { prBadge, statusOf, type PrState, type ServerSession } from '@/state/views'
+import { stateColor } from '@/home/AgentRow'
+import { prBadge, stateWord, statusOf, type PrState, type ServerSession } from '@/state/views'
 import { AgentGlyph } from '@/ui/AgentGlyph'
 import { colors, radii, spacing, themedStyleSheet, typography, useColorScheme } from '@/ui/theme'
 
@@ -49,7 +49,7 @@ export function WorkspaceRow({
       onLongPress={() => onMenu(session)}
       delayLongPress={400}
       accessibilityRole="button"
-      accessibilityLabel={`${title}, ${STATE_WORD[status]}`}
+      accessibilityLabel={`${title}, ${stateWord(session)}`}
       accessibilityHint="Long press for more actions"
       style={({ pressed }) => [styles.row, status === 'stopped' && styles.dimmed, pressed && styles.pressed]}
     >
@@ -84,7 +84,7 @@ export function WorkspaceRow({
         ) : null}
         <Text style={styles.agent} numberOfLines={1}>
           {session.agent ? `${session.agent} · ` : ''}
-          <Text style={{ color: stateColor(status), fontWeight: '600' }}>{STATE_WORD[status]}</Text>
+          <Text style={{ color: stateColor(status), fontWeight: '600' }}>{stateWord(session)}</Text>
           {stoppedReason}
         </Text>
       </View>

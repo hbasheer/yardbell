@@ -5,6 +5,27 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Failed checks and conflicts go to the session by themselves.** When a check fails or a conflict
+  appears on the pull or merge request of a session that Dispatch started, Yardbell types the card's
+  instruction into it, with the end of the failed log, at most twice in a row and only when the
+  session is idle and nobody is typing there. The card says what was sent, and after two tries it
+  says **It needs you** and your phone rings. When the same check fails on main too, nothing is sent
+  until main passes, and then the session is told to take it in. A Dispatch rule about typing into
+  the session still wins. **Send failed checks and conflicts to the session** under Pull and merge
+  requests turns it off.
+- **Yardbell notices a session that got stuck.** When nothing moves on the screen of a session that
+  Dispatch started for 20 minutes while it works, it gets one short message to go on. If that does
+  not help, you get a **Stuck** card with its last lines, **Send a message**, **Open** and **Stop**,
+  and one notification. A session whose agent is gone before it answered says **It ended without a
+  result**. The minutes, the message and the notification are in Settings, under Health checks and
+  Phone notifications.
+- **"Ready to merge" waits for the review.** When Yardbell reviews your sessions' pull requests by
+  itself, the notification comes after the review of that commit and says what it found.
+- **A session that did its task says Finished** instead of Idle when it has no pull request.
+- **Smaller fixes around sessions:** text that Yardbell types into a session no longer holds control
+  characters that a terminal would take as keys, the log of a failed GitLab job is read through
+  `glab` too, a session started again under an old name is followed again, and the health check for a
+  step with an unchanged screen is no longer fooled by a running timer.
 - **An Activity page that keeps what happened, for good.** A permanent log of what Yardbell did and
   what you decided, by day, with filters and a search: merges, approvals, sessions, runs, repairs,
   reviews, follow-ups, triggers, changed settings and the emergency stop, each with who did it. An

@@ -88,6 +88,7 @@ const hpSessions = [
   session('hp', 8, { folder: 'feedgest', branch: 'inl-90-search', activity: 'active', attachable: false, tmux: null, path: '/home/dev/Projects/feedgest/app' }),
   session('hp', 9, { folder: 'notes', branch: '', agent: 'codex', activity: 'idle', attachable: false, tmux: null, path: '/home/dev/Projects/notes' }),
   session('hp', 6, { folder: 'eitjar', branch: 'main', activity: 'idle', stale: true }),
+  session('hp', 10, { folder: 'feedgest', branch: 'inl-92-tidy-imports', finished: true, path: '/home/dev/Projects/feedgest/app' }),
   session('hp', 7, {
     folder: 'commslayer-checkout-flow-rewrite-with-a-long-name',
     ticket: 'COM-1234',

@@ -1,5 +1,7 @@
 use super::follow::Tracked;
 use super::group;
+use super::lost::NO_RESULT;
+use crate::automatic::MOST_REPAIRS;
 use crate::pipeline::definition::Outcome;
 use crate::pipeline::record::{Run, RunState};
 use crate::pulls::{clip, Ci, Mergeable, PullView};
@@ -165,7 +167,11 @@ struct Told<'a> {
     said: String,
     review: Option<&'a Value>,
     pull: Option<PullView>,
+    repair: Option<&'a Value>,
     title: String,
+    lost: bool,
+    nudged: bool,
+    stuck: Option<&'a Value>,
 }
 
 impl Told<'_> {
@@ -184,13 +190,26 @@ impl Told<'_> {
             .map(|e| text(e, "said"))
             .find(|said| !said.trim().is_empty())
             .map(headline)
-            .or_else(|| child.as_ref().map(|c| headline(&c.said)));
+            .or_else(|| child.as_ref().map(|c| headline(&c.said)))
+            .unwrap_or_default();
+        let is_stuck = |e: &&&Value| e["kind"] == "stuck";
+        let heard = events.iter().rev().find(|e| {
+            let nudge =
+                e["nudge"] == true && t.is(text(&e["input"], "machine"), text(&e["input"], "name"));
+            nudge || (e["role"] == "session" && t.is(text(e, "machine"), text(e, "name")))
+        });
         Told {
+            lost: about("session").next().is_some_and(|e| e["lost"] == true) || said == NO_RESULT,
+            nudged: heard.is_some_and(|e| e["nudge"] == true),
+            stuck: about("pull")
+                .find(|e| is_stuck(&e))
+                .filter(|e| e["repair"]["state"] != "over"),
             seen: about("session").next().is_some() || child.as_ref().is_some_and(|c| c.seen),
             finished: state == Some("idle") || child.is_some_and(|c| c.finished),
-            said: said.unwrap_or_default(),
+            said,
             review: about("review").next(),
             pull: about("pull").find_map(|e| serde_json::from_value(e["pull"].clone()).ok()),
+            repair: about("pull").find(|e| e["repair"].is_object() && !is_stuck(&e)),
             title: task_of(events, t),
         }
     }
@@ -210,6 +229,19 @@ fn task_of(events: &[Value], t: &Tracked) -> String {
         .find(|l| !l.is_empty());
     let label = start["label"].as_str().filter(|l| !l.is_empty());
     clip(label.or(task).unwrap_or_default(), TITLE_CHARS)
+}
+
+// Whether an idle session is done with what it was asked. One that ended its turn with a question
+// or waits for a command is not.
+pub(super) fn is_finished(events: &[Value], t: &Tracked) -> bool {
+    if t.last != "idle" || t.paused.is_some() || t.review.is_some() {
+        return false;
+    }
+    let cards = events.iter().rev().filter(|e| e["role"] == "session");
+    let said = cards
+        .filter(|e| t.is(text(e, "machine"), text(e, "name")))
+        .find_map(|e| e["said"].as_str());
+    !said.is_some_and(crate::moment::asks) && Told::of(events, t).finished
 }
 
 // The first words of an agent's last message, without its marks for bold text, code and lists.
@@ -241,13 +273,23 @@ fn session_line(events: &[Value], t: &Tracked, view: &StateView, at: DateTime<Lo
     let pull = pull_of(t, live, &told, &doing, up);
     let (mut state, mut now, stages) = match (&t.review, &pull) {
         (Some(_), _) => reviewing(&doing, &told),
-        (None, Some(pull)) => with_pull(&doing, pull),
+        (None, Some(pull)) => with_pull(&doing, pull, told.repair),
         (None, None) => plain(&doing, &told, t),
     };
+    match &told.stuck {
+        _ if !matches!(doing, Doing::Working) => {}
+        Some(card) => {
+            state = Standing::Failed;
+            now = format!("Nothing has moved for {} minutes", card["minutes"]);
+        }
+        None if told.nudged => now = "Yardbell asked it to go on".into(),
+        None => {}
+    }
     if !up && !over(state) {
         state = Standing::Offline;
         now = format!("{} is offline", t.machine);
     }
+    let gone = told.lost && matches!(doing, Doing::Closed);
     let title = match (&t.review, &pull) {
         (Some(of), _) => {
             let what = if of.scan.is_empty() { "Review" } else { "Scan" };
@@ -268,7 +310,7 @@ fn session_line(events: &[Value], t: &Tracked, view: &StateView, at: DateTime<Lo
         state,
         now,
         stages,
-        open: !over(state),
+        open: !over(state) && !gone,
         since: t.since.clone(),
         run: String::new(),
         pipeline: String::new(),
@@ -327,6 +369,7 @@ fn plain(doing: &Doing, told: &Told, t: &Tracked) -> Line {
     }
     let closed = matches!(doing, Doing::Closed);
     let (state, now, marks) = match () {
+        _ if closed && told.lost => (Standing::Failed, NO_RESULT, [Done, Failed, Next]),
         _ if told.finished && told.said.is_empty() => (Standing::Done, "Finished", [Done; 3]),
         _ if told.finished => (Standing::Done, told.said.as_str(), [Done; 3]),
         _ if !closed => (Standing::Waiting, "Idle", [Done, Now, Next]),
@@ -381,11 +424,43 @@ fn verdict(report: &Value) -> String {
     }
 }
 
-fn with_pull(doing: &Doing, pull: &PullView) -> Line {
+// What Yardbell does by itself about the commit that is there now.
+fn repair<'a>(card: Option<&'a Value>, pull: &PullView) -> Option<(&'a str, String)> {
+    let card = card.filter(|card| {
+        let at = &card["pull"];
+        pull.state == "open" && text(at, "url") == pull.url && text(at, "head") == pull.head
+    })?;
+    let what = match text(card, "kind") {
+        "conflict" => "solve the conflict",
+        _ => "fix CI",
+    };
+    let done = &card["repair"];
+    let state = text(done, "state");
+    let now = match state {
+        "sent" => format!(
+            "Yardbell asked it to {what} ({} of {MOST_REPAIRS})",
+            done["tries"]
+        ),
+        "resumed" => format!("Yardbell asked it to take in the newest {}", pull.base),
+        "waits" | "needs_you" => clip(text(done, "text"), NOW_CHARS),
+        _ => return None,
+    };
+    Some((state, now))
+}
+
+fn with_pull(doing: &Doing, pull: &PullView, card: Option<&Value>) -> Line {
     let line = common(doing, PLAIN);
+    let repair = repair(card, pull);
+    let asked = repair
+        .clone()
+        .filter(|(state, _)| matches!(*state, "sent" | "resumed"))
+        .map(|(_, now)| now);
     let (state, now, mut stages) = match line {
+        Some((state, _, stages)) if asked.is_some() && matches!(doing, Doing::Working) => {
+            (state, asked.unwrap_or_default(), stages)
+        }
         Some((state, now, stages)) => {
-            let trouble = trouble(pull).filter(|_| doing.busy());
+            let trouble = asked.or_else(|| trouble(pull)).filter(|_| doing.busy());
             let asks = matches!(doing, Doing::Asking);
             let now = match trouble.filter(|_| !asks) {
                 Some(trouble) => format!("{now}. {trouble}"),
@@ -394,7 +469,11 @@ fn with_pull(doing: &Doing, pull: &PullView) -> Line {
             (state, now, stages)
         }
         None => {
-            let (state, now) = standing_of(pull);
+            let (state, now) = match repair {
+                Some(("needs_you", now)) => (Standing::Blocked, now),
+                Some((_, now)) => (Standing::Waiting, now),
+                None => standing_of(pull),
+            };
             (state, now, self::stages(PLAIN, [Mark::Done; 3]))
         }
     };
@@ -1094,6 +1173,79 @@ mod tests {
     }
 
     #[test]
+    fn what_yardbell_does_about_a_failure_is_told() {
+        let failing = |pull: PullView| PullView {
+            ci: Ci::Failing,
+            failed: vec!["lint".into()],
+            head: "abc".into(),
+            base: "main".into(),
+            ..pull
+        };
+        let told = |activity, kind: &str, repair: Value, head: &str| {
+            let mut card = json!({
+                "role": "pull", "machine": "hp", "name": "hp-app", "kind": kind,
+                "pull": failing(pull()), "repair": repair,
+            });
+            card["pull"]["head"] = json!(head);
+            let v = with(activity, |s| s.pull = Some(failing(pull())));
+            let p = alone(followed("hp", "hp-app", "idle"), &[card], &v, at(60));
+            (p.state, p.now.clone())
+        };
+        let sent = json!({ "state": "sent", "text": "Yardbell sent this to the session (1 of 2)", "tries": 1 });
+        use Activity::{Active, Blocked, Idle};
+        assert_eq!(
+            told(Active, "ci", sent.clone(), "abc"),
+            (
+                Standing::Working,
+                "Yardbell asked it to fix CI (1 of 2)".into()
+            )
+        );
+        assert_eq!(
+            told(Idle, "conflict", sent.clone(), "abc"),
+            (
+                Standing::Waiting,
+                "Yardbell asked it to solve the conflict (1 of 2)".into()
+            )
+        );
+        assert_eq!(
+            told(Blocked, "ci", sent.clone(), "abc").1,
+            "It asks you something"
+        );
+        assert_eq!(
+            told(Active, "ci", sent, "older"),
+            (Standing::Working, "Working. CI failed: lint".into()),
+            "a newer commit is there"
+        );
+        let waits = "CI / lint fails on main too. Yardbell goes on when main passes";
+        let note = |state: &str, text: &str| json!({ "state": state, "text": text });
+        assert_eq!(
+            told(Idle, "ci", note("waits", waits), "abc"),
+            (Standing::Waiting, waits.into())
+        );
+        assert_eq!(
+            told(Active, "ci", note("resumed", "main passes again"), "abc").1,
+            "Yardbell asked it to take in the newest main"
+        );
+        let gave_up = note("needs_you", "Two repairs did not fix it. It needs you");
+        assert_eq!(
+            told(Idle, "ci", gave_up.clone(), "abc"),
+            (
+                Standing::Blocked,
+                "Two repairs did not fix it. It needs you".into()
+            )
+        );
+        assert_eq!(
+            told(Active, "ci", gave_up, "abc").1,
+            "Working. CI failed: lint",
+            "someone gave it something to do"
+        );
+        assert_eq!(
+            told(Idle, "ci", note("held", "Not yet"), "abc"),
+            (Standing::Failed, "CI failed: lint".into())
+        );
+    }
+
+    #[test]
     fn a_merge_request_is_named_the_way_gitlab_does() {
         let v = with(Activity::Active, |s| {
             s.pull = Some(PullView {
@@ -1134,6 +1286,72 @@ mod tests {
             "In the guard"
         );
         assert_eq!(title(start(&"x".repeat(200), None)).chars().count(), 81);
+    }
+
+    #[test]
+    fn a_session_that_stopped_moving_needs_a_look_until_it_moves() {
+        let t = followed("hp", "hp-app", "working");
+        let at_work = with(Activity::Active, |_| {});
+        let nudge = json!({ "role": "action", "tool": "send_to_session", "nudge": true,
+            "input": { "machine": "hp", "name": "hp-app" } });
+        let stuck = |repair: Value| {
+            json!({ "role": "pull", "kind": "stuck", "machine": "hp",
+            "name": "hp-app", "minutes": 20, "repair": repair })
+        };
+        let over = json!({ "state": "over", "text": "It moves again" });
+        let says = |events: &[Value]| {
+            let p = alone(t.clone(), events, &at_work, at(0));
+            (p.state, p.now)
+        };
+        assert_eq!(
+            says(&[nudge.clone()]),
+            (Standing::Working, "Yardbell asked it to go on".into())
+        );
+        let news = card("idle", "Done.");
+        assert_eq!(says(&[nudge.clone(), news]).1, "Working", "a task since");
+        assert_eq!(
+            says(&[nudge.clone(), stuck(Value::Null)]),
+            (Standing::Failed, "Nothing has moved for 20 minutes".into())
+        );
+        assert_eq!(says(&[nudge, stuck(over)]).0, Standing::Working);
+    }
+
+    #[test]
+    fn a_session_that_ended_without_a_result_is_not_called_finished() {
+        let t = followed("hp", "hp-app", "ended");
+        let gone = view(vec![], true);
+        let mut end = card("ended", "");
+        end["lost"] = json!(true);
+        let p = alone(
+            t,
+            &[card("idle", "The first part is done."), end],
+            &gone,
+            at(0),
+        );
+        assert_eq!((p.state, p.open), (Standing::Failed, false));
+        assert_eq!(p.now, "It ended without a result");
+    }
+
+    #[test]
+    fn a_session_is_finished_when_its_turn_ended_without_a_question() {
+        let t = followed("hp", "hp-app", "idle");
+        let is = |events: &[Value]| is_finished(events, &t);
+        assert!(!is(&[]), "nobody heard that it ended a turn");
+        assert!(is(&[card("idle", "Done. The tests pass.")]));
+        assert!(!is(&[card("idle", "Which database should it use?")]));
+        assert!(!is(&[card("blocked", "")]));
+        let waits = Tracked {
+            paused: Some(Pause {
+                since: String::new(),
+                looked: String::new(),
+                on: vec!["cargo test".into()],
+                told: true,
+            }),
+            ..t.clone()
+        };
+        assert!(!is_finished(&[card("idle", "The tests run.")], &waits));
+        let works = followed("hp", "hp-app", "working");
+        assert!(!is_finished(&[card("idle", "Done.")], &works));
     }
 
     #[test]

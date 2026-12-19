@@ -1089,6 +1089,7 @@ a.progress-line-title:focus-visible::after { box-shadow: inset 0 0 0 2px var(--f
 .session-card-where { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .session-card-where code { font: 12px var(--mono); }
 .session-card-head .badge { flex: none; }
+.session-lost { margin: 0; color: var(--bad-text); font-size: 13.5px; }
 .session-card .session-screen { margin: 0; max-height: 360px; overflow: auto; padding: 12px 14px; border-radius: 8px; background: var(--side); color: var(--ink-2); font: 12.5px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 :is(.session-card, .group-child) .session-screen.whole { max-height: none; }
 .session-said { display: grid; gap: 4px; min-width: 0; }
@@ -1390,6 +1391,8 @@ dialog.shot-view { width: fit-content; min-width: min(320px, calc(100vw - 32px))
 .pull-note-head code { font: 12px var(--mono); }
 .pull-note-body { margin: 0; color: var(--ink); font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pull-conflict { margin: 0; color: var(--ink); font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.pull-repair { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.pull-repair.needs-you { color: var(--warn-text); font-weight: 550; }
 .pull-note-body.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .pull-notes .link-btn { justify-self: start; }
 .pull-notes .pull-more { border-left-color: transparent; color: var(--muted); font-size: 12.5px; }
@@ -1427,7 +1430,7 @@ dialog.shot-view { width: fit-content; min-width: min(320px, calc(100vw - 32px))
 .group-child .step-card-text { font-size: 13px; }
 .group-child .step-card-text.clamped { -webkit-line-clamp: 3; }
 .group-child .link-btn { justify-self: start; }
-.group-child .step-card-form { padding: 0; }
+.group-child .step-card-form, .pull-card .step-card-form { padding: 0; }
 .group-child-note { margin: 0; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .group-child-note strong { color: var(--ink-2); font-weight: 600; }
 .group-child-note.bad { color: var(--bad-text); }

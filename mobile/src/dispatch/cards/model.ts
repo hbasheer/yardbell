@@ -127,12 +127,13 @@ export function pullKind(e: PullEvent): Badge {
   if (e.kind === 'ci') return { label: 'CI failed', tone: 'error' }
   if (e.kind === 'conflict') return { label: 'Merge conflicts', tone: 'warn' }
   if (e.kind === 'limit') return { label: 'Limit reset', tone: 'warn' }
+  if (e.kind === 'stuck') return { label: 'Stuck', tone: 'error' }
   if (e.kind === 'merged') return e.merged ? { label: 'Merged by itself', tone: 'ok' } : { label: 'Not merged', tone: 'error' }
   return { label: (e.notes ?? []).some((n) => n.kind === 'changes_requested') ? 'Changes requested' : 'New comments', tone: 'warn' }
 }
 
 export function pullTitle(e: PullEvent): { ref: string; text: string } {
-  if (e.kind === 'limit') return { ref: '', text: e.folder || e.name }
+  if (e.kind === 'limit' || e.kind === 'stuck') return { ref: '', text: e.folder || e.name }
   return { ref: pullRef(e.pull), text: e.pull?.title ?? '' }
 }
 
@@ -163,6 +164,12 @@ export function limitLine(e: PullEvent): string {
   return `It stopped at its usage limit${e.error ? `: ${e.error}` : ''}. The limit reset${at ? ` at ${at}` : ''}, so it can go on.`
 }
 
+export function stuckLine(e: PullEvent): string {
+  const nudge = e.nudged ? ', also after Yardbell asked it to go on' : ''
+  const why = e.why ? ` Yardbell did not ask it to go on, because ${e.why}.` : ''
+  return `Nothing has moved on its screen for ${e.minutes} minutes${nudge}.${why}`
+}
+
 export function mergedLine(e: PullEvent): string {
   if (!e.merged) return `It was ready to merge by itself, but did not merge: ${e.error}`
   const base = e.pull?.base ? e.pull.base : 'its base branch'
@@ -171,19 +178,29 @@ export function mergedLine(e: PullEvent): string {
 
 export type SentNote = { text: string; again: boolean; tone: Tone }
 
+export const goesOn = (e: PullEvent) => e.repair?.state !== 'over'
+
 export function sendable(e: PullEvent, sent: SentNote | null): boolean {
-  return e.kind !== 'merged' && (!sent || sent.again)
+  return e.kind !== 'merged' && goesOn(e) && (!sent || sent.again)
+}
+
+// What Yardbell does about it by itself, in the server's words.
+export function repairNote(e: PullEvent): { text: string; tone: Tone } | null {
+  if (!e.repair?.text) return null
+  const needsYou = e.repair.state === 'needs_you' || e.repair.state === 'failed'
+  return { text: `${e.repair.text}.`, tone: needsYou ? 'warn' : 'muted' }
 }
 
 export function sentNote(e: PullEvent, step: ActionEvent | null | undefined, sending: boolean): SentNote | null {
   if (sending) return { text: 'Sending…', again: false, tone: 'muted' }
   if (!e.sent) return null
-  if (!step) return { text: 'Sent to the session.', again: false, tone: 'ok' }
+  const again = e.repair?.state === 'needs_you'
+  if (!step) return { text: 'Sent to the session.', again, tone: 'ok' }
   if (step.status === 'pending') return { text: 'Waiting for your approval below.', again: false, tone: 'warn' }
   if (step.status === 'rejected' || step.status === 'withdrawn') return { text: '', again: true, tone: 'muted' }
   if (step.result && step.result.ok === false) return { text: `Not sent: ${step.result.text}`, again: false, tone: 'error' }
   const at = step.result?.at || step.decided
-  return { text: `Sent${at ? ` at ${timeOf(at)}` : ''}.`, again: false, tone: 'ok' }
+  return { text: `Sent${at ? ` at ${timeOf(at)}` : ''}.`, again, tone: 'ok' }
 }
 
 export type LiveActivity = 'active' | 'blocked' | 'idle'

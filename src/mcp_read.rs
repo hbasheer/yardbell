@@ -310,9 +310,8 @@ pub fn saved_values(app: &AppState) -> Vec<String> {
 
 pub fn values_in(store: &crate::secrets::Secrets) -> Vec<String> {
     store
-        .list()
-        .into_iter()
-        .filter_map(|i| store.get(&i.name).map(str::to_string))
+        .values()
+        .map(|(_, value)| value.to_string())
         .filter(|v| v.len() >= 6)
         .collect()
 }

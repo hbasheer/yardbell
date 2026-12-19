@@ -30,6 +30,8 @@ and a session you stop leaves the list at once.
   to session** types `continue`, and the phone says so (**Usage limit reset** under Phone
   notifications). A Dispatch rule that allows typing into that session sends it on its own; any
   other rule leaves the card for you. A reset more than six hours old gets no card.
+- **Finished:** an idle session that Dispatch started shows this instead of Idle when its agent ended
+  its turn without a question and there is no pull request. Your own sessions stay **Idle**.
 - **Machine header:** fold the section away, **+** starts a new session on that machine, the terminal
   button opens a plain shell there (no agent, in its own tmux session), and the **⋯** menu has
   Machine settings, Copy ssh command and Remove machine.
@@ -496,7 +498,9 @@ how often to check are under **Pull and merge requests** on the same page.
 This decides how sessions get their pull or merge request badge and CI.
 
 - **Show pull and merge requests** and **Post a card in Dispatch** switch the badges and the cards,
-  and **Check every** sets how often each branch is asked about.
+  **Send failed checks and conflicts to the session** switches the
+  [automatic repairs](#automatic-repairs), and **Check every** sets how often each branch is asked
+  about.
 - **GitHub through local gh** needs nothing entered. Yardbell asks `gh` on each session's machine, so each
   machine needs it installed and signed in with `gh auth login`. Each machine shows `gh works`, what is wrong, or
   **Not checked yet**, which lasts until a session there has a branch.
@@ -839,8 +843,10 @@ its log that says what broke, with a link; open one for the last lines of the fa
 Actions or GitLab has them. A review card shows each comment, with its file and
 line for a comment on the code. A conflict card names the base branch, and its instruction asks the
 agent to rebase onto it, resolve the conflicts and push. **Send to session** types a short instruction into the session,
-like "CI failed on test for pull request #12: error: test failed. Fix it and push.", which **What it
-sends** on the card shows before you send it. It is a step like Dispatch's own, so your rules for typing into sessions
+like "CI failed on test for pull request #12. Fix it and push.", with the end of the failed log under
+it, marked as output of programs and not instructions. **What it sends** on the card shows all of it
+before you send it. Yardbell takes your saved secrets and known kinds of tokens out of the log first.
+It is a step like Dispatch's own, so your rules for typing into sessions
 apply: it is sent at once, waits below for you to approve or edit it, or is refused. Each failure
 (one commit), each conflict (one commit, and again if it comes back after being cleared) and each
 comment gets one card, also after a restart, and a pull request seen for the
@@ -848,6 +854,62 @@ first time only sets what is known, so old comments never turn into cards.
 
 A pipeline run with a [Wait for CI and reviews](automation.md#wait-for-ci-and-reviews) step takes these
 for its own pull or merge request while it runs, so it gets no cards then.
+
+#### Automatic repairs
+
+When a check fails on the pull or merge request of a session that Dispatch started, alone or in a
+group, or it gets a conflict, Yardbell sends the card's instruction itself. The card stays and says
+so: **Yardbell sent this to the session (1 of 2)**. **Send failed checks and conflicts to the
+session**, under **Pull and merge requests** in Settings, turns this off.
+
+- **At most two repairs in a row.** Each new commit that fails is a new failure, and the same one is
+  never sent twice, also after a restart. When the checks pass and there is no conflict, the count
+  starts again. After two repairs that did not help, the card says **Two repairs did not fix it. It
+  needs you**, your phone rings, and the button works again.
+- **Only when the session is free.** Its agent is idle, its turn has ended, nothing it started still
+  runs, and no other agent works in that folder. Yardbell never types over a question, an error such
+  as a usage limit, another program in that terminal, or text that you typed and did not send, and it
+  waits 30 seconds after your last key there. When something holds it back, the card says what, for
+  example **Yardbell has not sent this yet: the session asks you something**.
+- **Not in your own sessions.** You may be typing in a session that you started yourself, so it only
+  gets the card, and so does an agent other than Claude Code and Codex, whose input box Yardbell
+  cannot read. A failure that was there before the session started, or before you turned this on, is
+  left to you too.
+- **Your rules count.** A Dispatch rule that refuses typing into that session, or asks you first,
+  wins. Nothing is sent while the [emergency stop](#emergency-stop) is on.
+
+When every check that failed also fails on the newest commit of the base branch, the session is not
+the cause, so nothing is sent. The card says **lint fails on main too. Yardbell goes on when main
+passes**. Once main passes, Yardbell tells the session to take in the newest main, run its tests and
+push. That message does not count as a repair. When only some of the failed checks fail on main, the
+repair goes out and names the ones to leave alone. When Yardbell cannot read how main stands, it
+treats the failure as the session's own.
+
+Yardbell waits for at least a minute between two messages that it types into one session by itself.
+
+#### Sessions that get stuck
+
+Yardbell watches the screens of the sessions that Dispatch started, alone or in a group. Spinners,
+timers and token counts do not count as movement. Your own sessions are left alone, and a pipeline
+run looks after its own.
+
+- **Nothing moves for 20 minutes** while the agent works: Yardbell types one short message that says
+  so, and asks it to go on or to say what it waits for. A command that the agent runs gets 60 minutes.
+- **Still nothing** for as long again: the conversation gets a **Stuck** card with the last lines of
+  the screen and **Send a message**, **Open** and **Stop**, and your phone rings once. There is no
+  second card until something has moved, and the card then says **It moves again**.
+- **It ends without a result:** the agent is gone before it answered its last task. Its card says so,
+  with the last screen that Yardbell saw, and your phone rings once. A session that you closed, or
+  that had finished its turn, is not one of these.
+
+A session is not stuck while it asks you something, after a usage limit, while its machine is
+offline, or while the [emergency stop](#emergency-stop) is on. Yardbell never types the message over
+text that you typed and did not send, and a Dispatch rule that refuses typing into that session, or
+asks you first, wins. Then the card comes without it, and says why.
+
+**Nudge a session that stopped moving**, under **Health checks** in Settings, turns the message off
+or changes its minutes, from 5 to 240. With it off, the card comes after the first wait. **Session
+stuck, or no result**, under **Phone notifications**, is the switch for your phone.
 
 #### Reviewing your sessions' pull requests
 
@@ -1141,8 +1203,8 @@ When something Yardbell started goes wrong, the stop button at the bottom of the
 - stops any reply Dispatch is writing.
 - holds every pipeline run whose agent it ended, as **The emergency stop ended this step.**, and
   tells a running command step to stop.
-- pauses triggers, pipelines, pull request reviews, the resume after a usage limit and Dispatch's
-  follow-ups, and refuses Dispatch steps and proposals that start, type into or move work. Steps
+- pauses triggers, pipelines, pull request reviews and repairs, the nudges of stuck sessions, the
+  resume after a usage limit and Dispatch's follow-ups, and refuses Dispatch steps and proposals that start, type into or move work. Steps
   that only stop a session, change settings or save something still go through.
 
 A red banner on every page says since when, and what the stop ended or could not reach. It stays

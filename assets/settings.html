@@ -155,6 +155,7 @@
           </div>
         </div>
         <label class="set-row"><span class="set-text"><span class="set-label">Session ended</span></span><input type="checkbox" class="switch" name="session_ended"></label>
+        <label class="set-row"><span class="set-text"><span class="set-label">Session stuck, or no result</span></span><input type="checkbox" class="switch" name="session_stuck"></label>
         <label class="set-row"><span class="set-text"><span class="set-label">Usage limit reset</span></span><input type="checkbox" class="switch" name="limit_reset"></label>
         <label class="set-row"><span class="set-text"><span class="set-label">Machine down or back</span></span><input type="checkbox" class="switch" name="machines"></label>
         <label class="set-row"><span class="set-text"><span class="set-label">Memory at 95%</span></span><input type="checkbox" class="switch" name="memory"></label>
@@ -185,7 +186,7 @@
 
   <section id="health">
     <div class="section-head"><h2>Health checks</h2></div>
-    <p class="help phone-app">Plain checks on what Yardbell already reads, to tell you when automation is quietly stuck. They use no tokens, start nothing and change nothing. A problem shows on the dashboard and notifies your phone once, and again only after it clears and comes back.</p>
+    <p class="help phone-app">Plain checks on what Yardbell already reads, to tell you when automation is quietly stuck. The checks use no tokens, start nothing and change nothing. A problem shows on the dashboard and notifies your phone once, and again only after it clears and comes back.</p>
     <form class="set-form" id="health-form">
       <div class="panel set-card">
         <div class="set-row">
@@ -213,8 +214,15 @@
           <div class="set-control"><label class="set-inline">for <input type="number" name="memory_short_minutes" min="5" max="10080" step="1" inputmode="numeric" required> minutes</label><input type="checkbox" class="switch" name="memory_short" id="health-memory-short"></div>
         </div>
       </div>
+      <h3 class="set-group-title">Sessions that stopped moving</h3>
+      <div class="panel set-card">
+        <div class="set-row">
+          <label class="set-text" for="health-nudge"><span class="set-label">Nudge a session that stopped moving</span><span class="set-desc">When the screen of a session that Dispatch started says nothing new for this long while it works, Yardbell types one short message to go on. If that does not help, or with this off, you get a card in its conversation and a notification.</span></label>
+          <div class="set-control"><label class="set-inline">after <input type="number" name="nudge_minutes" min="5" max="240" step="1" inputmode="numeric" required> minutes</label><input type="checkbox" class="switch" name="nudge" id="health-nudge"></div>
+        </div>
+      </div>
       <div class="form-foot">
-        <p class="help">Each time can be from 5 to 10080 minutes.</p>
+        <p class="help">The nudge can wait from 5 to 240 minutes, each check from 5 to 10080.</p>
         <button class="btn primary" type="submit">Save</button>
       </div>
     </form>
@@ -563,6 +571,7 @@
         <form class="conn-settings" id="pr-form">
           <label class="conn-setting"><span><strong>Show them on sessions</strong><small>A session shows its branch's pull or merge request, with its state and CI.</small></span><input type="checkbox" class="switch" name="enabled"></label>
           <label class="conn-setting"><span><strong>Post a card in Dispatch</strong><small>When CI fails or a reviewer comments.</small></span><input type="checkbox" class="switch" name="cards"></label>
+          <label class="conn-setting"><span><strong>Send failed checks and conflicts to the session</strong><small>Yardbell types the card's instruction into a session that Dispatch started, once it is idle and at most twice in a row. A session you started yourself only gets the card.</small></span><input type="checkbox" class="switch" name="auto_repair"></label>
           <label class="conn-setting"><span><strong>Review my sessions' pull requests</strong><small>When a session's pull or merge request opens or gets new commits, once the session is idle with that commit checked out. A read-only reviewer runs the tests and its findings come back in Dispatch. Each review uses your agent's tokens, and Dispatch rules for reviews still apply.</small></span><select name="review_sessions"><option value="off">Off</option><option value="ask">Ask me first</option><option value="auto">Automatically</option></select></label>
           <label class="conn-setting"><span><strong>Merge with</strong><small>What <strong>Merge</strong> on a ready session and Dispatch's merge step use. GitLab merges as each project is set up, and can only be told to squash.</small></span><select name="merge_method"><option value="merge">A merge commit</option><option value="squash">Squash</option><option value="rebase">Rebase</option></select></label>
           <label class="conn-setting"><span><strong>Check every</strong><small>How often Yardbell asks about each branch.</small></span><span class="conn-seconds"><input type="number" name="poll_seconds" min="30" step="10" inputmode="numeric" required>seconds</span></label>

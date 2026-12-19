@@ -182,8 +182,8 @@ machine lists which ones it finds.
 
 ### `phone_notifications` (optional)
 
-Which notifications the Yardbell app for Android shows: an agent waiting for you, a session ended,
-a machine down or back, a machine's memory at 95%, pipelines, proposals, and what happens to your
+Which notifications the Yardbell app for Android shows: an agent waiting for you, a session ended or
+stuck, a machine down or back, a machine's memory at 95%, pipelines, proposals, and what happens to your
 sessions' pull and merge requests. The app gets them over its own connection
 to the server, so there is nothing to set up. The **Phone notifications** section of the Settings
 page edits these switches.
@@ -193,6 +193,7 @@ phone_notifications:
   wait_minutes: 2           # agent waiting; 0 = right away
   agent_waiting: true
   session_ended: true
+  session_stuck: true
   machines: true            # down and back
   memory: true
   pipeline_waiting: true
@@ -214,6 +215,7 @@ Every key is optional. The values above are the defaults. Older configs may stil
 | `wait_minutes` | `2` | How long an agent must stay waiting before the phone is told. If you answer it sooner, nothing is sent. `0` sends right away. From 0 to 60. |
 | `agent_waiting` | `true` | Notify when an agent is waiting for you. |
 | `session_ended` | `true` | Notify when a session ends. |
+| `session_stuck` | `true` | Notify when a session that Dispatch started is [stuck](usage.md#sessions-that-get-stuck), or ended without a result. |
 | `machines` | `true` | Notify when a machine has been down for a minute and when it comes back. |
 | `memory` | `true` | Notify when a machine's memory reaches 95%. |
 | `pipeline_waiting` | `true` | Notify when a pipeline run waits for you. |
@@ -234,6 +236,8 @@ these.
 
 ```yaml
 health_checks:
+  nudge: true          # type a short message into a session that stopped moving
+  nudge_minutes: 20    # after this long, from 5 to 240
   run_queued: true
   run_queued_minutes: 120
   run_waiting: true
@@ -248,7 +252,11 @@ health_checks:
   memory_short_minutes: 60
 ```
 
-Every key is optional. The values above are the defaults. Each time can be from 5 to 10080 minutes.
+Every key is optional. The values above are the defaults. Each time can be from 5 to 10080 minutes,
+and `nudge_minutes` up to 240. The nudge is for sessions that Dispatch started, see
+[Sessions that get stuck](usage.md#sessions-that-get-stuck). With `nudge: false` such a session gets
+its card after that time and nothing is typed. Who was nudged is kept in `automatic.json` in the
+state folder.
 
 ### `connectors` (optional)
 
@@ -558,6 +566,7 @@ pull_requests:
   enabled: true        # false: no badges, no cards; only a pipeline's Push and Wait for CI steps ask gh and GitLab
   poll_seconds: 120    # how often each branch is asked, at least 30
   cards: true          # false: badges only, no cards in Dispatch
+  auto_repair: true    # false: a failed check or a conflict only gets a card, nothing is sent by itself
   use_github: true     # false: gh is never asked for badges and cards
   use_gitlab: true     # false: GitLab hosts are kept but never asked for badges and cards
   review_sessions: off # ask or auto: review a session's pull request when it opens or gets new commits
@@ -583,6 +592,11 @@ Every key is optional. The values above, without `gitlab` and `risk`, are the de
 most once every `poll_seconds`, separately from the machine check every `poll_seconds` at the top
 level, and the branches of one machine are asked one after another. What has already been posted
 is kept in `pulls.json` in the state folder, so a restart never posts a card twice.
+
+`auto_repair` sends the instruction of a failed check or a conflict to a session that Dispatch
+started, once it is idle and at most twice in a row. It needs `cards`. What was sent is kept in
+`automatic.json` in the state folder, so a restart never sends it twice. See
+[Automatic repairs](usage.md#automatic-repairs).
 
 `review_sessions` starts a read-only reviewer on a session's pull or merge request when it opens or
 gets a new head commit, once the session's agents are idle and its folder has that commit checked

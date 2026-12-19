@@ -1,7 +1,7 @@
 use super::risk::{self, Changes};
 use super::{
-    last_lines, Check, Ci, Mergeable, Note, Pull, Unsettled, UnsettledCheck, LOG_BYTES, LOG_LINES,
-    SEEN_NOTES,
+    last_lines, BaseChecks, Check, Ci, Mergeable, Note, Pull, Unsettled, UnsettledCheck, LOG_BYTES,
+    LOG_LINES, SEEN_NOTES,
 };
 use crate::config::PullRequests;
 use crate::secrets::Secrets;
@@ -800,19 +800,57 @@ impl GitLab {
         Ok(checks)
     }
 
+    // The newest pipeline of a branch that tells how its newest commit stands: a scheduled one has
+    // jobs of its own, and a skipped or cancelled one says nothing.
+    pub async fn base_checks(
+        &self,
+        access: &GitLabAccess,
+        project: &str,
+        base: &str,
+    ) -> Option<BaseChecks> {
+        let newest = [
+            ("ref", base),
+            ("order_by", "id"),
+            ("sort", "desc"),
+            ("per_page", "20"),
+        ];
+        let list = self
+            .text(access, &["projects", project, "pipelines"], &newest)
+            .await
+            .ok()?;
+        let list: Vec<BranchPipeline> = serde_json::from_str(&list).ok()?;
+        let told = list.into_iter().find(|p| {
+            p.source != "schedule" && !matches!(p.status.as_str(), "skipped" | "canceled")
+        })?;
+        let pending = ci_of(Some(&told.status)) == Ci::Pending;
+        let mut base = BaseChecks {
+            head: told.sha,
+            settled: !pending,
+            ..BaseChecks::default()
+        };
+        let names = |checks: Vec<Check>| checks.into_iter().map(|c| c.name).collect();
+        if pending || told.status == "failed" {
+            let jobs = self.jobs_in(access, project, told.id, "", "failed").await;
+            base.failed = names(jobs.ok()?);
+        }
+        if pending {
+            let jobs = self.jobs_in(access, project, told.id, "", "success").await;
+            base.passed = names(jobs.ok()?);
+        }
+        Some(base)
+    }
+
     pub async fn failure_log(&self, access: &GitLabAccess, project: &str, check: &Check) -> String {
         let Some(id) = job_id(&check.url) else {
             return String::new();
         };
         let id = id.to_string();
-        let Ok(mut res) = self
-            .get(
-                access,
-                &["projects", project, "jobs", id.as_str(), "trace"],
-                &[],
-            )
-            .await
-        else {
+        let trace = ["projects", project, "jobs", id.as_str(), "trace"];
+        if access.glab {
+            let log = self.text(access, &trace, &[]).await;
+            return log.map(|log| excerpt(&log)).unwrap_or_default();
+        }
+        let Ok(mut res) = self.get(access, &trace, &[]).await else {
             return String::new();
         };
         let mut kept: Vec<u8> = Vec::new();
@@ -934,6 +972,17 @@ struct RawJob {
     allow_failure: bool,
     #[serde(default)]
     web_url: String,
+}
+
+#[derive(Deserialize)]
+struct BranchPipeline {
+    id: u64,
+    #[serde(default)]
+    sha: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    source: String,
 }
 
 #[derive(Deserialize)]
@@ -1471,6 +1520,7 @@ pub(crate) mod stub {
         pub trace: (u16, String),
         pub user: (u16, String),
         pub bridges: (u16, String),
+        pub pipelines: (u16, String),
         pub next_page: bool,
         pub diffs: Vec<String>,
         pub refs: String,
@@ -1490,6 +1540,7 @@ pub(crate) mod stub {
                 trace: ok(include_str!("../../tests/fixtures/gitlab_trace.txt")),
                 user: ok(r#"{"id":1,"username":"me-bot"}"#),
                 bridges: ok("[]"),
+                pipelines: ok("[]"),
                 next_page: false,
                 diffs: Vec::new(),
                 refs: "[]".into(),
@@ -1575,6 +1626,8 @@ pub(crate) mod stub {
             &a.bridges
         } else if path.ends_with("/jobs") {
             &a.jobs
+        } else if path.ends_with("/pipelines") {
+            &a.pipelines
         } else if path.ends_with("/reviewers") {
             &a.reviewers
         } else if path.ends_with("/approvals") {

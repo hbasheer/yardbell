@@ -143,6 +143,9 @@ pub async fn serve(
     });
     let phone = Arc::new(Phone::default());
     let stop = Arc::new(crate::stop::Stop::load(dir.join("stop.json")));
+    let automatic = Arc::new(crate::automatic::Automatic::load(
+        dir.join("automatic.json"),
+    ));
     let dispatch = Arc::new(
         crate::dispatch::Dispatch::new(runner.clone(), dir.join("dispatch"))
             .with_journal(journal.clone()),
@@ -167,6 +170,13 @@ pub async fn serve(
     awake.set_mode(cfg.keep_awake);
     let after_awake = awake.clone();
     let after_stop = stop.clone();
+    let after_ends = crate::ended::Ends {
+        state: state.clone(),
+        dispatch: dispatch.clone(),
+        sessions: after_sessions.clone(),
+        phone: phone.clone(),
+        stop: stop.clone(),
+    };
     let after: AfterTick = Arc::new(move |cfg: &Config| {
         let base = base_url(cfg);
         let host = base
@@ -180,14 +190,16 @@ pub async fn serve(
                 && cfg.machine(&s.machine).is_some_and(|m| m.is_local())
         });
         after_awake.observe(cfg.keep_awake, working);
+        let changes = after_dispatch.observe(&view);
         let pushes = after_phone.observe(
             &cfg.phone_notifications,
             &view,
             base.as_deref(),
             Instant::now(),
+            &crate::ended::followed(&changes),
         );
         after_phone.inbox.add(&pushes);
-        for change in after_dispatch.observe(&view) {
+        for change in changes {
             let Some(m) = cfg.machine(&change.machine).cloned() else {
                 continue;
             };
@@ -199,6 +211,14 @@ pub async fn serve(
             );
             // A reviewer's report can run long, and some agents only leave it on the screen.
             let lines = if change.review.is_some() { 400 } else { 60 };
+            if change.state == "ended" {
+                let (ends, cfg) = (after_ends.clone(), cfg.clone());
+                tokio::spawn(async move {
+                    ends.report(&cfg, &m, &change, lines).await;
+                    state.touch();
+                });
+                continue;
+            }
             tokio::spawn(async move {
                 let heard = Heard::of(&sessions, &m, &change.name, lines).await;
                 dispatch.report_from(&change, heard, &folders, &m).await;
@@ -356,6 +376,7 @@ pub async fn serve(
         awake: awake.clone(),
         stop: stop.clone(),
         journal: journal.clone(),
+        automatic,
         releases: crate::about::github(),
         refresh: Arc::new(move |machine: Option<String>| {
             let poller = poller.clone();
@@ -372,6 +393,8 @@ pub async fn serve(
     let app = Arc::new(AppState::new(path, services, &cfg, Arc::new(Instant::now)));
     crate::health::Ledger::load(dir.join("health.json")).start_loop(app.clone());
     crate::web::review_pulls::start(app.clone(), pulls);
+    crate::web::repairs::start(app.clone());
+    crate::web::stuck::start(app.clone());
     crate::web::limits::start_loop(app.clone());
     crate::shipped::Shipped::load(dir.join("shipped.json")).start_loop(app.clone());
     pipelines.clone().start_loop(

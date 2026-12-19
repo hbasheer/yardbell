@@ -115,6 +115,7 @@ export function SessionCard({ event, line, earlier = [], onAnswer, onOpen, onIns
       ) : null}
       <EarlierUpdates updates={earlier} />
       {already ? <NoteLine text="Already answered" icon /> : null}
+      {event.lost ? <NoteLine text="It ended without a result." tone="error" /> : null}
       {error ? <NoteLine text={error} tone="error" /> : null}
       {asked ? <NoteLine text={asked} /> : null}
       <Buttons>

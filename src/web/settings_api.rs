@@ -100,6 +100,7 @@ async fn show(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
             "wait_minutes": phone.wait_minutes,
             "agent_waiting": phone.agent_waiting,
             "session_ended": phone.session_ended,
+            "session_stuck": phone.session_stuck,
             "machines": phone.machines,
             "memory": phone.memory,
             "pipeline_waiting": phone.pipeline_waiting,

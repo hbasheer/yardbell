@@ -17,7 +17,9 @@ import {
   pendingSteps,
   pickedOf,
   pullKind,
+  pullTitle,
   readable,
+  repairNote,
   resultBadge,
   resultsHead,
   resultWhere,
@@ -27,6 +29,7 @@ import {
   serverTime,
   sessionBadge,
   settleAction,
+  stuckLine,
   toolTarget,
   triggerLine,
   triggerStanding
@@ -99,6 +102,36 @@ describe('pull cards', () => {
     expect(sendable(pull({ kind: 'merged', merged: false }), null)).toBe(false)
     expect(sendable(pull(), { text: 'Sent.', again: false, tone: 'ok' })).toBe(false)
     expect(sendable(pull(), { text: '', again: true, tone: 'muted' })).toBe(true)
+  })
+
+  it('names a session that stopped moving and what was tried', () => {
+    const stuck = { role: 'pull' as const, kind: 'stuck' as const, machine: 'hp', name: 'app-fix', folder: 'app', minutes: 20, nudged: true }
+    expect(pullKind(stuck)).toEqual({ label: 'Stuck', tone: 'error' })
+    expect(pullTitle(stuck)).toEqual({ ref: '', text: 'app' })
+    expect(stuckLine(stuck)).toBe('Nothing has moved on its screen for 20 minutes, also after Yardbell asked it to go on.')
+    expect(stuckLine({ ...stuck, nudged: false, why: null })).toBe('Nothing has moved on its screen for 20 minutes.')
+    const kept = { ...stuck, nudged: false, minutes: 40, why: 'its input box holds text that was not sent' }
+    expect(stuckLine(kept)).toBe('Nothing has moved on its screen for 40 minutes. Yardbell did not ask it to go on, because its input box holds text that was not sent.')
+    expect(sendable(stuck, null)).toBe(true)
+    expect(sendable({ ...stuck, repair: { state: 'over', text: 'It moves again' } }, null)).toBe(false)
+  })
+
+  it('says what Yardbell did by itself, and offers the button again once that was in vain', () => {
+    const card = (state: string, fields: Partial<PullEvent> = {}) => pull({ repair: { state, text: 'Two repairs did not fix it. It needs you' }, ...fields })
+    expect(repairNote(pull())).toBeNull()
+    expect(repairNote(card('sent'))).toEqual({ text: 'Two repairs did not fix it. It needs you.', tone: 'muted' })
+    expect(repairNote(card('needs_you'))?.tone).toBe('warn')
+    expect(repairNote(card('failed'))?.tone).toBe('warn')
+
+    const went = step({ status: 'auto', result: { ok: true, text: 'Sent' } })
+    const sent = (state: string) => {
+      const event = card(state, { sent: { step: 's1' } })
+      return sendable(event, sentNote(event, went, false))
+    }
+    expect(sent('sent')).toBe(false)
+    expect(sent('needs_you')).toBe(true)
+    expect(sendable(card('held'), null)).toBe(true)
+    expect(sendable(card('over'), null)).toBe(false)
   })
 
   it('finds the line of a log that says what broke', () => {

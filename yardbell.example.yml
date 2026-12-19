@@ -28,6 +28,7 @@ default_agent: claude            # preselected in New session; built in: claude,
 #   wait_minutes: 2              # agent waiting: minutes before you are told; 0 = right away
 #   agent_waiting: true          # notify when an agent is waiting for you
 #   session_ended: true          # notify when a session ends
+#   session_stuck: true          # notify when a session is stuck or ended without a result
 #   machines: true               # notify when a machine goes down or comes back
 #   memory: true                 # notify when a machine's memory reaches 95%
 #   pull_ci_failed: true         # a session's pull request failed CI
@@ -41,6 +42,7 @@ default_agent: claude            # preselected in New session; built in: claude,
 # pull_requests:
 #   github_via: gh       # or token, with github_token: ${secret:NAME}
 #   gitlab_via: token    # or glab
+#   auto_repair: true    # send failed checks and conflicts to sessions that Dispatch started
 #   review_sessions: off # ask or auto: review your sessions' pull requests on every push
 #   merge_method: merge  # how Merge merges a ready pull request: merge, squash or rebase
 # connectors:

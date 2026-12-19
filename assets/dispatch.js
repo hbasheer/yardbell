@@ -340,6 +340,7 @@ function sessionCard(e, index, earlier = []) {
       <span class="badge ${state.badge}" title=${state.hint}>${state.word}</span>
     </header>
     ${line ? progressBar(line.stages, { standing: line.state, labels: true }) : nothing}
+    ${e.lost ? html`<p class="session-lost">It ended without a result.</p>` : nothing}
     ${said ? sessionWords(said, index) : nothing}
     ${e.screen && said ? html`<details class="session-more"><summary>Where its screen ended</summary><pre class="session-screen">${readable(e.screen)}</pre></details>` : nothing}
     ${e.screen && !said ? screen(e, index, asks) : nothing}
@@ -934,6 +935,7 @@ pulls.setup({
   toast,
   draw,
   termUrl,
+  confirm: Nav.confirm,
   conversation: () => current,
   events: () => events,
   reload: () => catchUp(false),

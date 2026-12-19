@@ -72,7 +72,7 @@ const GROUPS: { title: string; items: Entry[] }[] = [
       { id: 'triggers', title: 'Triggers', icon: Zap, words: 'schedule cron task', native: true },
       { id: 'worktree-setup', title: 'Worktree setup', icon: GitBranch, words: 'setup command install', native: true },
       { id: 'diagrams', title: 'Diagrams', icon: Workflow, words: 'archify', native: true },
-      { id: 'health', title: 'Health checks', icon: Activity, words: 'ci memory queued waiting', native: true }
+      { id: 'health', title: 'Health checks', icon: Activity, words: 'ci memory queued waiting nudge stuck', native: true }
     ]
   },
   {

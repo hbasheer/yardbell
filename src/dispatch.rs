@@ -4,6 +4,7 @@ mod backend;
 pub(crate) mod diff;
 mod follow;
 mod group;
+mod lost;
 mod mcp_config;
 mod memory;
 pub mod progress;
@@ -11,6 +12,7 @@ mod prompt;
 mod pull;
 pub use pull::Place as PullPlace;
 mod read_only;
+mod repair;
 mod review;
 pub(crate) mod rules;
 mod store;
@@ -22,6 +24,7 @@ pub use actions::{changes_something, result as step_result, valid_id as valid_ac
 pub(crate) use actions::{review_told, subject as step_subject};
 pub use attachments::{Attachment, Kind as AttachmentKind};
 pub use diff::{Op as DiffOp, Part as DiffPart};
+pub(crate) use follow::tail;
 pub use follow::{Change, Heard};
 pub use group::{
     clash as group_clash, clash_message as group_clash_message, parse as parse_result,
@@ -31,6 +34,7 @@ pub use group::{
 };
 pub use mcp_config::CONVERSATION_HEADER;
 pub use memory::{Memory, MemoryChange};
+pub use repair::Own;
 pub(crate) use review::{bullet, clip, is_marker, unframed, value_of};
 pub use review::{
     changed_file as review_file, changed_files as review_files, evidence_folder, file_view,
@@ -545,6 +549,16 @@ impl Dispatch {
         )
     }
 
+    // The sessions that are done with what they were asked, by their ids.
+    pub fn finished(&self) -> std::collections::HashSet<String> {
+        let chats = self.shared.lock();
+        let all = chats.values().map(|c| &c.stored);
+        all.flat_map(|c| c.sessions.iter().map(move |t| (&c.events, t)))
+            .filter(|(events, t)| progress::is_finished(events, t))
+            .map(|(_, t)| format!("{}:{}", t.machine, t.name))
+            .collect()
+    }
+
     pub fn is_reviewer(&self, machine: &str, name: &str) -> bool {
         self.shared.lock().values().any(|c| {
             c.stored
@@ -944,10 +958,11 @@ fn track(stored: &mut Stored, action: &Value) {
     t.since = now();
     let known = stored
         .sessions
-        .iter()
-        .any(|s| s.machine == t.machine && s.name == t.name);
-    if !known {
-        stored.sessions.push(t);
+        .iter_mut()
+        .find(|s| s.is(&t.machine, &t.name));
+    match known {
+        Some(earlier) => *earlier = t,
+        None => stored.sessions.push(t),
     }
 }
 

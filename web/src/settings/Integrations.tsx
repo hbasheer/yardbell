@@ -43,6 +43,7 @@ export type SettingsData = {
       gitlab?: Gitlab[]
       risk?: RiskRules
       auto_merge_low?: boolean
+      auto_repair?: boolean
     }
     risk_defaults: RiskRules
     status: { github_checked: boolean; github_problem: string | null; hosts: Record<string, string | null>; machines: Record<string, string | null> }
@@ -299,6 +300,7 @@ function pullBody(data: SettingsData) {
   return {
     enabled: v.enabled,
     cards: v.cards,
+    auto_repair: v.auto_repair !== false,
     review_sessions: v.review_sessions || 'off',
     use_github: v.use_github !== false,
     use_gitlab: v.use_gitlab !== false,
@@ -1682,6 +1684,18 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
           label="Post a card in Dispatch"
           description="When CI fails or a reviewer comments."
           control={<Switch checked={v.cards} onCheckedChange={(on) => savePull({ cards: on })} aria-label="Post a card in Dispatch" />}
+        />
+        <Row
+          label="Send failed checks and conflicts to the session"
+          description="Yardbell types the card's instruction into a session that Dispatch started, once it is idle and at most twice in a row. A session you started yourself only gets the card."
+          control={
+            <Switch
+              checked={v.cards && v.auto_repair !== false}
+              disabled={!v.cards}
+              onCheckedChange={(on) => savePull({ auto_repair: on })}
+              aria-label="Send failed checks and conflicts to the session"
+            />
+          }
         />
         <Row
           label="Review my sessions' pull requests"

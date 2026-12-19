@@ -194,7 +194,7 @@ struct PullState {
     ready: String,
 }
 
-fn ready(p: &PullView) -> bool {
+pub fn ready(p: &PullView) -> bool {
     p.state == "open"
         && !p.draft
         && (p.review == "approved" || p.tap_approves())

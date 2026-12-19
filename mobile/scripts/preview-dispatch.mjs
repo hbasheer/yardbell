@@ -130,6 +130,70 @@ function busyChat() {
   return [{ role: 'user', text: 'Read the latest session on hp and summarise where it is stuck.' }, { role: 'tool', name: 'list_sessions', input: {} }]
 }
 
+function repairsChat() {
+  const log = 'test webhooks::ignores_a_repeat ... FAILED\nthread panicked at src/webhooks.rs:88\nerror: test failed, to rerun pass `--lib`'
+  const asks = (number) => `CI failed on CI / test for pull request #${number}. Fix it and push.`
+  const card = (number, title, state, text, at, fields = {}) => ({
+    role: 'pull',
+    kind: 'ci',
+    key: `ci-${number}`,
+    machine: 'hp',
+    name: 'yardbell-3',
+    path: '/home/dev/Projects/yardbell',
+    branch: 'fix-webhook-dedup',
+    pull: { number, url: `https://github.com/acme/yardbell/pull/${number}`, title, state: 'open', base: 'main' },
+    checks: [{ name: 'CI / test', url: `https://github.com/acme/yardbell/pull/${number}/checks`, log }],
+    notes: [],
+    instruction: asks(number),
+    at: minutes(at),
+    repair: { state, text, at: minutes(at) },
+    ...fields
+  })
+  const sent = (id, number, at) =>
+    step(id, 'send_to_session', { machine: 'hp', name: 'yardbell-3', text: asks(number) }, { status: 'auto', by: 'yardbell', why: `Sent by Yardbell because CI failed on pull request #${number}`, at: minutes(at), result: { ok: true, text: '{}', at: minutes(at) } })
+  return [
+    { role: 'user', text: 'Fix the webhook dedup, the export filter and the old migrations.' },
+    card(412, 'Fix webhook dedup', 'sent', 'Yardbell sent this to the session (1 of 2)', 30, { sent: { step: 'a5000001', at: minutes(30) } }),
+    sent('a5000001', 412, 30),
+    card(413, 'Filter the export', 'waits', 'CI / lint fails on main too. Yardbell goes on when main passes', 22, { checks: [{ name: 'CI / lint', url: '' }] }),
+    card(414, 'Old migrations', 'needs_you', 'Two repairs did not fix it. It needs you', 12, { sent: { step: 'a5000002', at: minutes(16) } }),
+    sent('a5000002', 414, 16),
+    card(415, 'Trim the delivery id', 'held', 'Yardbell has not sent this yet: the session asks you something', 6),
+    card(416, 'Keep the cookie', 'over', 'This is fixed now', 3, { sent: { step: 'a5000001', at: minutes(9) } })
+  ]
+}
+
+function stuckChat() {
+  const goOn = 'Go on where you stopped. If you wait for something, say what it is.'
+  const card = (name, at, fields) => ({
+    role: 'pull',
+    kind: 'stuck',
+    key: `stuck:hp:${name}:${at}`,
+    machine: 'hp',
+    name,
+    folder: name.slice(0, -2),
+    path: `/home/dev/Projects/${name.slice(0, -2)}`,
+    branch: 'export-filter',
+    minutes: 20,
+    nudged: true,
+    why: null,
+    screen: '● Bash(cargo test --test export)\n  ⎿  Running… (21m 4s)\n\n✻ Baking… (21m 9s · ↓ 4.1k tokens)',
+    checks: [],
+    notes: [],
+    instruction: goOn,
+    at: minutes(at),
+    ...fields
+  })
+  return [
+    { role: 'user', text: 'Add the export filter to yardbell, feedgest and sama, one session each.' },
+    step('a6000001', 'send_to_session', { machine: 'hp', name: 'yardbell-3', text: `Nothing has moved here for 20 minutes. ${goOn}` }, { status: 'auto', by: 'yardbell', nudge: true, why: 'Sent by Yardbell because nothing moved for 20 minutes', at: minutes(64), result: { ok: true, text: '{}', at: minutes(64) } }),
+    card('yardbell-3', 44, { repair: { state: 'over', text: 'It moves again', at: minutes(40) } }),
+    { role: 'session', machine: 'hp', name: 'sama-5', path: '/home/dev/Projects/sama', state: 'ended', lost: true, screen: '● Let me look at the export first.\nKilled', options: [], at: minutes(21) },
+    card('yardbell-3', 8),
+    card('feedgest-4', 2, { nudged: false, minutes: 40, why: 'its input box holds text that was not sent' })
+  ]
+}
+
 function proposal(id, tool, input, fields = {}) {
   return { role: 'action', id, tool, input, status: 'pending', by: 'client', from: 'Claude Code', at: minutes(12), ...fields }
 }
@@ -146,6 +210,8 @@ export function dispatchFixtures(serverName) {
     add('group00000000001', 'Run the dead code scan on the three apps and gather the results.', groupChat(), { age: 8 })
     add('trigger000000001', 'Look for stuck pull requests.', triggerChat(), { age: 90, trigger: { name: 'Morning check', task: 'Stuck pull requests', version: 1, what: 'Every weekday at 08:00', at: minutes(95), slot: minutes(100) }, backend: 'codex' })
     add('busy000000000001', 'Read the latest session on hp and summarise where it is stuck.', busyChat(), { age: 0, busy: true })
+    add('repairs000000001', 'Fix the webhook dedup, the export filter and the old migrations.', repairsChat(), { age: 3 })
+    add('stuck00000000001', 'Add the export filter to yardbell, feedgest and sama, one session each.', stuckChat(), { age: 4 })
   } else {
     add('mini0000000001', 'Which sessions are blocked on this machine?', [{ role: 'user', text: 'Which sessions are blocked on this machine?' }, { role: 'assistant', text: 'One session is blocked: `feedgest-2` is asking about a share sheet.' }], { age: 30 })
   }

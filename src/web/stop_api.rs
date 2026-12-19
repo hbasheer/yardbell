@@ -28,6 +28,7 @@ struct StopReq {
 async fn end(app: &AppState, machine: &str, name: &str) -> Result<(), String> {
     let cfg = app.config().map_err(|e| e.1)?;
     let m = find_machine(&cfg, machine).map_err(|e| e.1)?;
+    app.state.hand_on(&m.name, name);
     tokio::time::timeout(PER_AGENT, app.sessions.stop(&m, name))
         .await
         .unwrap_or_else(|_| Err(format!("{machine} did not answer in time")))

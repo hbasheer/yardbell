@@ -143,7 +143,8 @@ impl Dispatch {
     }
 
     // Claims the card for one send, so a second click or a second device cannot type it twice. A
-    // send whose step was rejected or withdrawn can be tried again.
+    // send whose step was rejected or withdrawn can be tried again, and so can one that Yardbell
+    // made by itself when that did not help.
     pub fn pull_claim(&self, id: &str, index: usize) -> Result<Value, Refusal> {
         let at = now();
         self.shared.edit(id, |s| {
@@ -164,10 +165,14 @@ impl Dispatch {
                 .get_mut(index)
                 .filter(|e| is_pull(e))
                 .ok_or_else(|| missing("pull request card"))?;
-            if card["sent"].is_object() && !undone {
+            let in_vain = card["repair"]["state"] == "needs_you";
+            if card["sent"].is_object() && !undone && !in_vain {
                 return Err(Refusal::Taken(
                     "this was already sent to the session".into(),
                 ));
+            }
+            if let Some(card) = card.as_object_mut() {
+                card.remove("repair");
             }
             card["sent"] = json!({ "at": at });
             Ok(card.clone())
@@ -194,12 +199,45 @@ impl Dispatch {
     }
 }
 
+// What Yardbell does with the card's instruction, as the end of what Dispatch hears about it. The
+// instruction's first line says what it asks; a log can follow it.
+fn offered(card: &Value) -> String {
+    let asks = text(card, "instruction").lines().next().unwrap_or_default();
+    let said = text(&card["repair"], "text");
+    match text(&card["repair"], "state") {
+        "sent" => format!("{said}: {asks}"),
+        "waits" | "resumed" | "over" => format!("{said}."),
+        "needs_you" => "Yardbell's repairs did not fix it, so it waits for me.".into(),
+        _ => format!("Yardbell offers to send: {asks}"),
+    }
+}
+
+fn stuck(card: &Value) -> String {
+    let nudged = match card["nudged"] == true {
+        true => ", also after Yardbell asked it to go on",
+        false => "",
+    };
+    let since = match text(&card["repair"], "state") {
+        "over" => format!(" {} now.", text(&card["repair"], "text")),
+        _ => String::new(),
+    };
+    format!(
+        "{} on {} was stuck: nothing moved on its screen for {} minutes{nudged}.{since}",
+        text(card, "name"),
+        text(card, "machine"),
+        card["minutes"],
+    )
+}
+
 // Dispatch hears about a card once, in the next message, so it can talk about the failure.
 pub fn untold(card: &mut Value) -> Option<String> {
     if card["told"] == true {
         return None;
     }
     card["told"] = json!(true);
+    if text(card, "kind") == "stuck" {
+        return Some(stuck(card));
+    }
     if text(card, "kind") == "limit" {
         return Some(format!(
             "{} on {} stopped at its usage limit ({}), and the limit has reset. Yardbell offers to send: {}",
@@ -245,14 +283,20 @@ pub fn untold(card: &mut Value) -> Option<String> {
             "{subject} was ready to merge by itself but did not: {}",
             text(card, "error")
         ),
-        "ci" => format!(
-            "{subject} failed CI on {}. Yardbell offers to send: {}",
-            names("checks", "name").join(", "),
-            text(card, "instruction")
-        ),
+        "ci" => {
+            let line = names("checks", "log")
+                .first()
+                .map(|log| format!(" (the log says \"{}\")", crate::pulls::telling_line(log)))
+                .unwrap_or_default();
+            format!(
+                "{subject} failed CI on {}{line}. {}",
+                names("checks", "name").join(", "),
+                offered(card)
+            )
+        }
         "conflict" => format!(
-            "{subject} has merge conflicts with {base}. Yardbell offers to send: {}",
-            text(card, "instruction")
+            "{subject} has merge conflicts with {base}. {}",
+            offered(card)
         ),
         _ => format!(
             "{subject} has new review comments from {}. Yardbell offers to send: {}",
@@ -378,6 +422,67 @@ mod tests {
             dispatch.pull_claim(&id, 1).is_err(),
             "not a pull request card"
         );
+    }
+
+    #[tokio::test]
+    async fn a_card_yardbell_sent_in_vain_can_be_sent_by_the_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch
+            .post_pull("hp", "hp-app", "/r/app", "t", card("ci:1"))
+            .unwrap()
+            .0;
+        dispatch.pull_claim(&id, 0).unwrap();
+        dispatch.pull_sent(&id, 0, Some("own1")).unwrap();
+        for (state, offered) in [("sent", false), ("over", false), ("needs_you", true)] {
+            dispatch.note_repair(&id, 0, json!({ "state": state, "text": "t" }));
+            assert_eq!(dispatch.pull_claim(&id, 0).is_ok(), offered, "{state}");
+        }
+        let card = &dispatch.get(&id).unwrap()["events"][0];
+        assert_eq!(
+            card["repair"],
+            json!(null),
+            "its words were about before that"
+        );
+    }
+
+    #[test]
+    fn dispatch_hears_what_yardbell_does_with_a_card_by_itself() {
+        let told = |state: &str, text: &str| {
+            let mut c = card("ci:1");
+            c["instruction"] = json!("CI failed on test. Fix it and push.\n\nThe end of its log");
+            c["repair"] = json!({ "state": state, "text": text });
+            let told = super::untold(&mut c).unwrap();
+            let (_, ends) = told.split_once("failed CI on test. ").unwrap();
+            ends.to_string()
+        };
+        let offers = "Yardbell offers to send: CI failed on test. Fix it and push.";
+        for (state, text, ends) in [
+            ("", "", offers),
+            (
+                "held",
+                "Yardbell has not sent this yet: the session asks you something",
+                offers,
+            ),
+            (
+                "sent",
+                "Yardbell sent this to the session (1 of 2)",
+                "Yardbell sent this to the session (1 of 2): CI failed on test. Fix it and push.",
+            ),
+            (
+                "waits",
+                "test fails on main too. Yardbell goes on when main passes",
+                "test fails on main too. Yardbell goes on when main passes.",
+            ),
+            ("over", "This is fixed now", "This is fixed now."),
+            (
+                "needs_you",
+                "Two repairs did not fix it. It needs you",
+                "Yardbell's repairs did not fix it, so it waits for me.",
+            ),
+        ] {
+            assert_eq!(told(state, text), ends, "{state}");
+        }
     }
 
     #[test]

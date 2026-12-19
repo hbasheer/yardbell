@@ -6108,6 +6108,117 @@ class Suite:
             b.pump(0.3)
         b.wait("/Sent( at|\\.)/.test(document.querySelector('#dispatch-log .pull-card').innerText)", "the card to say it was sent")
 
+    def test_pull_request_card_says_what_yardbell_did_by_itself(self):
+        b = self.b
+        at = "2026-01-01T10:00:00+00:00"
+        pull = {"forge": "github", "number": 12, "url": "https://github.com/acme/shop/pull/12", "title": "Fix the login redirect", "state": "open",
+                "draft": False, "review": "", "ci": "failing", "failed": ["CI / test"], "head": "a1", "base": "main", "mergeable": "clean"}
+        why = "Sent by Yardbell because CI failed on pull request #12"
+
+        def step(id, **more):
+            return {"role": "action", "id": id, "tool": "send_to_session", "by": "yardbell", "status": "auto", "why": why, "at": at,
+                    "input": {"machine": MACHINE, "name": "browser-pull", "text": "Fix it"}, "result": {"ok": True, "text": "{}", "at": at}, **more}
+
+        def card(state, text, **more):
+            return {"role": "pull", "kind": "ci", "key": f"ci:{state}", "machine": MACHINE, "name": "browser-pull", "path": "/p", "branch": "fix",
+                    "pull": pull, "checks": [{"name": "CI / test", "url": "", "log": "error: test failed"}], "notes": [], "more": 0,
+                    "instruction": "Fix it", "at": at, "repair": {"state": state, "text": text, "at": at}, **more}
+
+        said = {
+            "sent": "Yardbell sent this to the session (1 of 2)",
+            "needs_you": "Two repairs did not fix it. It needs you",
+            "waits": "CI / lint fails on main too. Yardbell goes on when main passes",
+            "held": "Yardbell has not sent this yet: the session asks you something",
+            "over": "This is fixed now",
+        }
+        sent = {"sent": "auto1", "needs_you": "auto2"}
+        events = [step("auto1"), step("auto2")]
+        events += [card(state, text, **({"sent": {"step": sent[state], "at": at}} if state in sent else {})) for state, text in said.items()]
+        buttons = {"sent": "", "needs_you": "Send again", "waits": "Send to session", "held": "Send to session", "over": ""}
+        for page, where in (("/dispatch", "#dispatch-log"), ("/ui/dispatch", "[aria-label=\"Dispatch conversation\"]")):
+            b.goto(self.url(f"{page}?c={PROGRESS_CHAT}"))
+            b.wait(f"document.querySelector('{where}')?.innerText.includes('Review !87 and fix the cookie')", "the conversation")
+            self.hand_progress([], events)
+            b.wait(f"document.querySelectorAll('{where} .pull-card').length === {len(said)}", f"the cards on {page}", timeout=20)
+            shown = b.js(f"[...document.querySelectorAll('{where} .pull-card')].map((c) => [c.innerText, c.querySelector('.btn.primary')?.textContent.trim() || ''])")
+            for (state, text), (words, button) in zip(said.items(), shown):
+                if f"{text}." not in words:
+                    raise Failure(f"{page}: the card does not say {text!r}:\n{words}")
+                if button != buttons[state]:
+                    raise Failure(f"{page}: a card in state {state} offers {button!r}, not {buttons[state]!r}")
+            if why not in b.js(f"document.querySelector('{where}').innerText"):
+                raise Failure(f"{page}: the step does not say why it was sent")
+
+    def test_stuck_session_card_takes_a_message_and_a_stop(self):
+        b = self.b
+        at = "2026-01-01T10:00:00+00:00"
+        go_on = "Go on where you stopped. If you wait for something, say what it is."
+
+        def stuck(key, **more):
+            return {"role": "pull", "kind": "stuck", "key": key, "machine": MACHINE, "name": "hp-quiet", "path": "/p", "branch": "fix", "folder": "demo-app",
+                    "minutes": 20, "nudged": True, "why": None, "screen": "● Bash(cargo test)", "checks": [], "notes": [], "instruction": go_on, "at": at, **more}
+
+        events = [
+            {"role": "session", "machine": MACHINE, "name": "hp-gone", "path": "/p", "state": "ended", "screen": "● Let me run the tests.", "options": [], "at": at, "lost": True},
+            stuck("stuck:1"),
+            stuck("stuck:2", nudged=False, minutes=40, why="its input box holds text that was not sent"),
+            stuck("stuck:3", repair={"state": "over", "text": "It moves again", "at": at}),
+        ]
+        says = [
+            "Nothing has moved on its screen for 20 minutes, also after Yardbell asked it to go on.",
+            "Nothing has moved on its screen for 40 minutes. Yardbell did not ask it to go on, because its input box holds text that was not sent.",
+            "It moves again.",
+        ]
+        for page, where in (("/dispatch", "#dispatch-log"), ("/ui/dispatch", "[aria-label=\"Dispatch conversation\"]")):
+            b.goto(self.url(f"{page}?c={PROGRESS_CHAT}"))
+            b.wait(f"document.querySelector('{where}')?.innerText.includes('Review !87 and fix the cookie')", "the conversation")
+            self.hand_progress([], events)
+            b.js("""(() => {
+              const before = window.fetch;
+              window.__asked = [];
+              window.fetch = async (url, init) => {
+                const path = String(url);
+                if (init?.method !== 'POST' || !/\\/(pulls|stop)$/.test(path)) return before(url, init);
+                const body = init.body ? JSON.parse(init.body) : {};
+                window.__asked.push([path, body.text || '']);
+                if (path.endsWith('/stop')) return new Response('{}', { status: 200 });
+                const card = { ...window.__chat.events[body.card], sent: { step: 'said1', at: '2026-01-01T10:05:00+00:00' } };
+                window.__chat.events[body.card] = card;
+                const step = { role: 'action', id: 'said1', tool: 'send_to_session', by: 'dispatch', status: 'approved', at: card.sent.at,
+                               input: { machine: card.machine, name: card.name, text: body.text }, result: { ok: true, text: '{}', at: card.sent.at } };
+                return new Response(JSON.stringify({ card, step }), { status: 200 });
+              };
+            })()""")
+            cards = f"[...document.querySelectorAll('{where} .pull-card')]"
+            b.wait(f"{cards}.length === 3", f"the cards on {page}", timeout=20)
+            for words, shown in zip(says, b.js(f"{cards}.map((c) => c.innerText)")):
+                if words not in shown or "Stuck" not in shown:
+                    raise Failure(f"{page}: a stuck card does not say {words!r}:\n{shown}")
+            if "It ended without a result." not in b.js(f"document.querySelector('{where}').innerText"):
+                raise Failure(f"{page}: the lost session's card does not say so")
+            buttons = b.js(f"{cards}.map((c) => [...c.querySelectorAll('.session-card-actions > .btn')].map((x) => x.textContent.trim()).join())")
+            if buttons != ["Send a message,Open,Stop", "Send a message,Open,Stop", "Open"]:
+                raise Failure(f"{page}: the stuck cards offer {buttons}")
+
+            b.js(f"{cards}[0].querySelector('.btn.primary').click()")
+            b.wait(f"{cards}[0].querySelector('textarea')?.value === {json.dumps(go_on)}", "the message, ready to send or change")
+            b.js(f"""(() => {{
+              const field = {cards}[0].querySelector('textarea');
+              field.value = 'Stop the tests and say what hangs.';
+              field.dispatchEvent(new Event('input', {{ bubbles: true }}));
+              {cards}[0].querySelector('button[type=submit]').click();
+            }})()""")
+            b.wait(f"!{cards}[0].querySelector('textarea') && {cards}[0].innerText.includes('Sent at')", "the message sent")
+            b.js(f"[...{cards}[1].querySelectorAll('.btn')].find((x) => x.textContent.trim() === 'Stop').click()")
+            yes = "[...document.querySelectorAll('dialog.confirm[open] button, [role=dialog] button')].find((x) => x.textContent.trim() === 'Stop')"
+            b.wait(yes, "the question before it stops")
+            b.js(f"{yes}.click()")
+            b.wait(f"![...{cards}[1].querySelectorAll('.btn')].some((x) => ['Stop', 'Send a message'].includes(x.textContent.trim()))", "the stopped session's card")
+            asked = b.js("window.__asked")
+            want = [[f"/dispatch/conversations/{PROGRESS_CHAT}/pulls", "Stop the tests and say what hangs."], [f"/sessions/{MACHINE}/hp-quiet/stop", ""]]
+            if asked != want:
+                raise Failure(f"{page} asked the server {asked}, not {want}")
+
     def test_merge_request_badge_and_card_wording(self):
         b = self.b
         b.goto(self.url("/"))
@@ -6346,6 +6457,47 @@ class Suite:
             if want not in config:
                 raise Failure(f"yardbell.yml does not hold {want!r}:\n{config}")
         b.wait("document.querySelector('#health-form input[name=ci_pending_minutes]').value === '45'", "the saved time shown")
+
+    def test_settings_for_sessions_that_stopped_moving(self):
+        b = self.b
+
+        def saved(field, want):
+            b.wait(f"(async () => JSON.stringify((await (await fetch('/api/settings')).json()).{field}) === {json.dumps(json.dumps(want))})()", f"{field} saved as {want}")
+
+        def is_on(label, want):
+            return f"document.querySelector('[aria-label=\"{label}\"]')?.getAttribute('aria-checked') === '{want}'"
+
+        save = "[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Save').click()"
+        b.goto(self.url("/settings#health"))
+        b.wait("document.querySelector('#health-form input[name=nudge_minutes]')?.value === '20'", "the nudge after 20 minutes")
+        b.wait("document.querySelector('#health-form input[name=nudge]').checked", "the nudge on")
+        b.click("#health-form input[name=nudge]")
+        self.set_field("#health-form input[name=nudge_minutes]", "35")
+        b.click("#health-form button[type=submit]")
+        saved("health_checks.nudge", False)
+        saved("health_checks.nudge_minutes", 35)
+        nudge = "Nudge a session that stopped moving"
+        b.goto(self.url("/ui/settings#health"))
+        b.wait(is_on(nudge, "false"), "the nudge off in the new Settings too")
+        b.js(f"document.querySelector('[aria-label=\"{nudge}\"]').click()")
+        b.wait(is_on(nudge, "true"), "the nudge on again")
+        b.js(save)
+        saved("health_checks.nudge", True)
+        saved("health_checks.nudge_minutes", 35)
+
+        b.goto(self.url("/settings#phone"))
+        b.wait("document.querySelector('#phone-form [name=session_stuck]')?.checked === true", "the notification on from the start")
+        b.click("#phone-form [name=session_stuck]")
+        b.click("#phone-form button[type=submit]")
+        saved("phone.session_stuck", False)
+        ring = "Session stuck, or no result"
+        b.goto(self.url("/ui/settings#phone"))
+        b.wait(is_on(ring, "false"), "the notification off in the new Settings too")
+        b.js(f"document.querySelector('[aria-label=\"{ring}\"]').click()")
+        b.wait(is_on(ring, "true"), "the notification on again")
+        b.js(save)
+        saved("phone.session_stuck", True)
+        self.check_errors("the settings for sessions that stopped moving")
 
     def test_settings_secrets(self):
         b = self.b
@@ -8799,6 +8951,34 @@ class Suite:
         if "glpat-browser-test" in config:
             raise Failure("the token's value reached yardbell.yml")
         self.check_errors("the Pull requests section")
+
+    def test_settings_automatic_repairs(self):
+        b = self.b
+
+        def saved(words, there):
+            deadline = time.time() + 10
+            while True:
+                with open(self.y.config) as f:
+                    config = f.read()
+                if (words in config) == there:
+                    return
+                if time.time() > deadline:
+                    raise Failure(f"yardbell.yml should {'' if there else 'not '}hold {words!r}:\n{config}")
+                b.pump(0.3)
+
+        b.goto(self.url("/settings#pull-requests"))
+        b.wait("document.querySelector('#pr-form [name=auto_repair]')?.checked === true", "automatic repairs on from the start")
+        b.click("#pr-form [name=auto_repair]")
+        b.wait("!document.getElementById('pr-save').hidden", "the Save button")
+        b.click("#pr-save button[type=submit]")
+        saved("auto_repair: false", True)
+        b.goto(self.url("/ui/settings#integrations"))
+        switch = "[aria-label=\"Send failed checks and conflicts to the session\"]"
+        b.wait(f"document.querySelector('{switch}')?.getAttribute('aria-checked') === 'false'", "the same switch in the new Settings")
+        b.js(f"document.querySelector('{switch}').click()")
+        b.wait(f"document.querySelector('{switch}').getAttribute('aria-checked') === 'true'", "automatic repairs on again")
+        saved("auto_repair", False)
+        self.check_errors("the switch for automatic repairs")
 
     def test_settings_risk_rules_and_auto_merge(self):
         b = self.b

@@ -193,7 +193,7 @@ function AgentRow({ s, agents, actions, where }: { s: Session; agents: YardbellS
     'separator',
     !s.stale && stopItem(s)
   ]
-  const trail = where || (s.stale ? 'last known' : WORD[status] || 'idle')
+  const trail = where || (s.stale ? 'last known' : s.finished ? 'finished' : WORD[status] || 'idle')
   return (
     <WithMenu items={items}>
       <div className="group/agent relative">

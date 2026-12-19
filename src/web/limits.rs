@@ -56,7 +56,9 @@ pub async fn round(app: &Arc<AppState>, now: DateTime<Utc>) {
             continue;
         };
         let name = card["name"].as_str().unwrap_or_default().to_string();
-        if app.dispatch.limit_waiting(&s.machine, &name) {
+        let session = format!("{}:{name}", s.machine);
+        let local = now.with_timezone(&chrono::Local);
+        if app.dispatch.limit_waiting(&s.machine, &name) || !app.automatic.rested(&session, local) {
             continue;
         }
         let title = format!("Usage limit: {}", s.folder);
@@ -67,7 +69,7 @@ pub async fn round(app: &Arc<AppState>, now: DateTime<Utc>) {
             continue;
         };
         app.state.touch();
-        if !sends_unasked(app, &id, index) {
+        if !sends_unasked(app, &id, index) || app.automatic.typing(&session, local).is_err() {
             continue;
         }
         if let Err(e) = send_card(app, &id, index, None, By::Dispatch).await {

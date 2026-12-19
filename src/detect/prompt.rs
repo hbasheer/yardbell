@@ -39,12 +39,12 @@ pub struct Prompt {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Agent {
+pub(super) enum Agent {
     Claude,
     Codex,
 }
 
-fn agent_of(name: &str) -> Option<Agent> {
+pub(super) fn agent_of(name: &str) -> Option<Agent> {
     match name {
         "claude" | "claude-code" => Some(Agent::Claude),
         "codex" => Some(Agent::Codex),

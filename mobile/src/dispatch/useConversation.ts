@@ -20,6 +20,7 @@ import {
   sendToSession,
   startScan,
   stopConversation,
+  stopSession,
   type ReviewDecision
 } from './api'
 import {
@@ -57,7 +58,8 @@ export type CardActions = {
   answer: (index: number, key: string) => Promise<void>
   review: (index: number, child?: number) => Promise<void>
   scan: (index: number, kind: 'dead_code' | 'test_gaps' | 'security') => Promise<void>
-  sendPull: (index: number) => Promise<void>
+  sendPull: (index: number, text?: string) => Promise<void>
+  stopSession: (machine: string, name: string) => Promise<void>
   settleReview: (index: number, body: ReviewDecision) => Promise<void>
   loadTargets: (index: number) => Promise<ReviewTarget[]>
   decideGroup: (group: string, decision: Decision) => Promise<ActionEvent[]>
@@ -435,11 +437,12 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
           if (out.conversation !== here) callbacks.current.onMoved(out.conversation)
           else local((list) => mergeStreamed(list, out.step))
         }),
-      sendPull: (index) =>
+      sendPull: (index, text) =>
         guard(async () => {
-          const out = await sendToSession(server, cid(), index)
+          const out = await sendToSession(server, cid(), index, text)
           local((list) => mergeStreamed(replaceAt(list, index, out.card), out.step))
         }),
+      stopSession: (machine, name) => guard(() => stopSession(server, machine, name)),
       settleReview: (index, body) =>
         guard(async () => {
           const out = await decideReview(server, cid(), index, body)

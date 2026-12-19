@@ -1,10 +1,10 @@
 use super::github::{
-    actions_url, excerpt, parse_resolved, parse_review_comments, parse_view, review_comments_query,
-    RESOLVED_QUERY,
+    actions_url, base_ref, excerpt, parse_base, parse_resolved, parse_review_comments, parse_view,
+    review_comments_query, with_workflow, BASE_QUERY, RESOLVED_QUERY,
 };
 use super::merged::{compare_path, holds};
 use super::risk::{self, Changes};
-use super::{Check, Fetched, Forge, Note, Pull, Remotes};
+use super::{BaseChecks, Check, Fetched, Forge, Note, Pull, Remotes};
 use crate::config::{GithubVia, Machine, MergeMethod, PullRequests};
 use crate::pipeline::record::PrRef;
 use crate::secrets::Secrets;
@@ -31,11 +31,7 @@ fn as_gh_prints(pull: &Value) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|c| {
-            let mut check = c.clone();
-            check["workflowName"] = c["checkSuite"]["workflowRun"]["workflow"]["name"].clone();
-            check
-        })
+        .map(with_workflow)
         .collect();
     let mut out = pull.clone();
     out["comments"] = nodes(&pull["comments"]);
@@ -451,6 +447,20 @@ impl Forge for GitHubApi {
         })
     }
 
+    fn base_checks<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        base: &'a str,
+    ) -> BoxFuture<'a, Option<BaseChecks>> {
+        Box::pin(async move {
+            let (owner, name) = self.repo_of(m, path, "HEAD").await.ok()?;
+            let variables = json!({ "owner": owner, "name": name, "ref": base_ref(base) });
+            let answer = self.graphql(BASE_QUERY, variables).await.ok()?;
+            parse_base(&answer.to_string())
+        })
+    }
+
     fn problem(&self) -> Option<String> {
         self.problem.lock().expect("github problem").clone()
     }
@@ -561,6 +571,15 @@ impl Forge for GitHubEither {
         commit: &'a str,
     ) -> BoxFuture<'a, Result<bool, String>> {
         self.current().holds(m, pr, release, commit)
+    }
+
+    fn base_checks<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        base: &'a str,
+    ) -> BoxFuture<'a, Option<BaseChecks>> {
+        self.current().base_checks(m, path, base)
     }
 
     fn configure(&self, cfg: &PullRequests, secrets: &Result<Secrets, String>) {

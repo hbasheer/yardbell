@@ -333,7 +333,8 @@ export function trail(step: ActionEvent, state: StepState, inFlight: Decision | 
   const mine = step.by === 'you'
   const words = mineWords(step)
   const review = reviewOf(step)
-  if (step.by === 'pipeline') parts.push(`Ran as part of the pipeline run started at ${clock(step.at)}`)
+  if (step.why) parts.push(`${step.why}, ${clock(step.at)}`)
+  else if (step.by === 'pipeline') parts.push(`Ran as part of the pipeline run started at ${clock(step.at)}`)
   else if (step.status === 'auto') parts.push(`Ran without asking ${clock(step.at)}`)
   else if (step.by === 'client') parts.push(`Proposed by ${step.from ?? 'a connected client'} ${clock(step.at)}`)
   else if (step.by === 'yardbell') parts.push(`Proposed by Yardbell when ${review?.pull?.number ? `#${review.pull.number}` : 'the pull request'} got new commits ${clock(step.at)}`)

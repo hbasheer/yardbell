@@ -79,7 +79,7 @@ function clock(stamp) {
 }
 
 const PHONE_SWITCHES = [
-  "agent_waiting", "session_ended", "machines", "memory", "pipeline_waiting", "pipeline_finished", "proposals",
+  "agent_waiting", "session_ended", "session_stuck", "machines", "memory", "pipeline_waiting", "pipeline_finished", "proposals",
   "pull_ci_failed", "pull_conflicts", "pull_ready", "pull_merged", "pull_closed", "limit_reset",
 ];
 
@@ -94,7 +94,7 @@ function renderPhone(p) {
   status.classList.toggle("ok", p.app_connected);
 }
 
-const HEALTH_CHECKS = ["run_queued", "run_waiting", "step_quiet", "ci_pending", "trigger_failing", "memory_short"];
+const HEALTH_CHECKS = ["nudge", "run_queued", "run_waiting", "step_quiet", "ci_pending", "trigger_failing", "memory_short"];
 
 function renderHealthChecks(h) {
   const f = $("health-form");
@@ -1006,6 +1006,7 @@ function renderPullRequests() {
   const f = $("pr-form");
   f.elements.enabled.checked = value.enabled;
   f.elements.cards.checked = value.cards;
+  f.elements.auto_repair.checked = value.auto_repair !== false;
   f.elements.review_sessions.value = value.review_sessions || "off";
   f.elements.poll_seconds.value = value.poll_seconds;
   f.elements.merge_method.value = value.merge_method || "merge";
@@ -1281,6 +1282,7 @@ $("pr-form").addEventListener("submit", async (e) => {
   const body = {
     enabled: f.elements.enabled.checked,
     cards: f.elements.cards.checked,
+    auto_repair: f.elements.auto_repair.checked,
     review_sessions: f.elements.review_sessions.value,
     use_github: f.elements.use_github.checked,
     use_gitlab: f.elements.use_gitlab.checked,

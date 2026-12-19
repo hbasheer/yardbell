@@ -6,6 +6,7 @@ import {
   badge,
   bodyBlocks,
   canEdit,
+  clock,
   diffRows,
   editNote,
   editedInput,
@@ -303,6 +304,9 @@ describe('where, trail and outcome', () => {
     expect(trail(step('stop_session', {}, { status: 'rejected', by: 'you' }), 'rejected')).toBe('You asked for this · Cancelled')
     expect(trail(step('stop_session', {}, { status: 'withdrawn' }), 'withdrawn')).toBe('Proposed by Dispatch · Withdrawn when you sent a new message')
     expect(trail(step('stop_session', {}, { status: 'auto' }), 'done')).toBe('Ran without asking')
+    const why = 'Sent by Yardbell because CI failed on pull request #12'
+    const at = new Date().toISOString()
+    expect(trail(step('send_to_session', {}, { status: 'auto', by: 'yardbell', why, at }), 'done')).toBe(`${why}, ${clock(at)}`)
     expect(trail(step('stop_session', {}, { rule: { action: 'start_session', machine: 'any', folder: 'app' } }), 'pending')).toContain('start sessions on any machine in app')
   })
 
