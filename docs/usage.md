@@ -1253,19 +1253,21 @@ its session, or its title alone when there is neither.
   up to 30 days after the session was last seen.
 
 **Log** shows by day, newest first, what happened: the steps you approved or refused in Dispatch,
-sessions that started, stopped or ended, the messages Yardbell sent to sessions by itself, pipeline
-runs, reviews, merges, triggers that fired, the emergency stop, tickets moved in Linear, and which
-settings changed, never with the value of a secret. Each entry says who did it: you, Dispatch, a
-pipeline, a trigger, Yardbell by itself, or an outside tool by its name. Click the text to open the
-run, the conversation or the part of Settings it is about.
+sessions that started, stopped, got stuck or ended, the repairs, nudges and other messages Yardbell
+sent to sessions by itself, pipeline runs and what they waited for, reviews, merges, what became of
+follow-ups, triggers that fired, the emergency stop, tickets moved in Linear, and which settings
+changed, never with the value of a secret. Each entry says who did it: you, Dispatch, a pipeline, a
+trigger, Yardbell by itself, or an outside tool by its name. Click the text to open the run, the
+conversation or the part of Settings it is about.
 
 - **Which commit was approved:** an approval or a merge has the pull request, the commit, its risk
   and how it was approved: with one tap, after the card (and for how long the card was open), on
   GitHub or GitLab, or automatically. Click the short commit id to copy the full one.
 - **Find an entry:** pick a kind, who did it, or a repository or machine, or search for words, a
   ticket, `#12` or a commit id. The address keeps the filters, so you can bookmark them.
-- **Show all** adds what says little and is left out otherwise, such as a session that went idle or
-  checks that finished. Equal entries in a row are one line with a count.
+- **Show all** adds what says little and is left out otherwise, such as a session that went idle,
+  checks that finished or a ticket that Yardbell did not move. Equal entries in a row are one line
+  with a count.
 - **Show older** reads on, fifty entries at a time.
 
 The log is in `activity/` in the state folder (`~/.local/state/yardbell`), one file for each month

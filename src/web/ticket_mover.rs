@@ -1,5 +1,6 @@
 use super::AppState;
 use crate::config::Config;
+use crate::journal::{Entry, Who};
 use crate::linear_states::{step, Due, LinearStates, Pull, Settled, Stage, Step, Work};
 use crate::pipeline::checks::Read;
 use crate::pipeline::forge::Forge;
@@ -103,12 +104,18 @@ async fn carry(
         Step::Move => {
             linear.put(key, &ticket.id, target).await?;
             tracing::info!(ticket = %due.ticket, from = %ticket.state.name, to = %name, "moved a Linear ticket");
+            let text = format!("Moved {} to {name}", due.ticket);
+            let entry = Entry::by(Who::Yardbell, "linear.moved", text).ticket(&due.ticket);
+            app.journal.record(entry);
             Ok(Some(Settled::At(name)))
         }
         Step::There => Ok(Some(Settled::At(name))),
         Step::Further => Ok(Some(Settled::Left)),
         Step::Leave(why) => {
             tracing::info!(ticket = %due.ticket, to = %name, "left a Linear ticket where it is: {why}");
+            let text = format!("Did not move {} to {name}", due.ticket);
+            let entry = Entry::by(Who::Yardbell, "linear.left", text).ticket(&due.ticket);
+            app.journal.record(entry.outside(why));
             Ok(Some(Settled::Left))
         }
     }

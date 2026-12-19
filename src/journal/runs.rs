@@ -1,6 +1,6 @@
 use super::{Entry, How, Who};
 use crate::pipeline::definition::{Outcome, Step, StepKind, UpdateAction};
-use crate::pipeline::record::{Run, RunState, Seen, Subject, WaitKind, Waiting};
+use crate::pipeline::record::{HoldKind, Run, RunState, Seen, Subject, WaitKind, Waiting};
 use crate::pulls::PullView;
 
 // What the page showed when the person decided: the commit on the card and how long it was open.
@@ -60,6 +60,7 @@ pub fn changed(before: &Run, after: &Run, seen: &Seen) -> Vec<Entry> {
     decided(before, after, seen)
         .into_iter()
         .chain(done(before, after, seen))
+        .chain(resumed(before, after, seen))
         .chain(waits(before, after, seen))
         .chain(held(before, after))
         .chain(finished(before, after))
@@ -132,10 +133,33 @@ fn decided(before: &Run, after: &Run, seen: &Seen) -> Option<Entry> {
             "run.answered",
             format!("Let {about} go on although its ticket comes from outside"),
         ),
+        Seen::GoOn { .. } if before.can_start_anyway() => {
+            let why = before.held.as_ref().map_or("", |h| h.reason.as_str());
+            let text = format!("Let {about} start although it was held back");
+            Entry::acted("run.answered", text).outside(why)
+        }
+        Seen::GoOn { note, did } => {
+            let text = match did {
+                true => format!("Did the step that {about} needed"),
+                false => format!("Let {about} go on at once"),
+            };
+            Entry::acted("run.answered", text).outside(note.as_str())
+        }
+        Seen::Retry if kind.is_some_and(|k| k.is_pause()) => {
+            Entry::acted("run.answered", format!("Let {about} go on at once"))
+        }
         Seen::Retry => Entry::acted(
             "run.answered",
             format!("Tried the step \"{name}\" again in {about}"),
         ),
+        Seen::StartNext => {
+            let text = format!("Moved {about} to the front of the queue");
+            Entry::acted("run.answered", text)
+        }
+        Seen::RunsOn { why, .. } => {
+            let text = format!("{about} runs on another agent");
+            Entry::by(Who::Pipeline, "run.agent_changed", text).outside(why.as_str())
+        }
         Seen::Answer(text) => {
             Entry::acted("run.answered", format!("Answered {about}")).outside(text.as_str())
         }
@@ -171,6 +195,18 @@ pub fn approved(entry: Entry, run: &Run, pull: Option<&PullView>, shown: &Shown)
         .unwrap_or_default()
         .to_string();
     entry.commit(&commit).read(shown.seconds)
+}
+
+// A wait that ended because what the run waited for was there.
+fn resumed(before: &Run, after: &Run, seen: &Seen) -> Option<Entry> {
+    let alone = matches!(seen, Seen::Tick | Seen::Looked { .. });
+    if !alone || !before.goes_on_alone() || after.state == RunState::Waiting {
+        return None;
+    }
+    let text = format!("{} goes on by itself", about(after));
+    let why = before.waiting.as_ref().map_or("", |w| w.reason.as_str());
+    let entry = Entry::by(Who::Pipeline, "run.resumed", text).outside(why);
+    Some(of(entry, after))
 }
 
 fn waits(before: &Run, after: &Run, seen: &Seen) -> Option<Entry> {
@@ -209,6 +245,9 @@ fn says(kind: WaitKind) -> &'static str {
         WaitKind::TokenLimit => "stopped at its token limit",
         WaitKind::TokenUnknown => "stopped: its tokens cannot be counted",
         WaitKind::Stopped => "stopped",
+        WaitKind::WaitsFor => "waits for other work to be done first",
+        WaitKind::ContinueOn => "goes on at a later time",
+        WaitKind::YourStep => "needs a step from you",
     }
 }
 
@@ -218,12 +257,17 @@ fn word(kind: WaitKind) -> String {
 }
 
 fn held(before: &Run, after: &Run) -> Option<Entry> {
-    let told = |run: &Run| run.held.as_ref().is_some_and(|h| h.told);
-    let hold = after
-        .held
-        .as_ref()
-        .filter(|_| told(after) && !told(before))?;
-    let text = format!("{} is held back on {}", about(after), hold.machine);
+    let (was, hold) = (before.held.as_ref(), after.held.as_ref()?);
+    let new = was.is_none_or(|was| was.kind != hold.kind);
+    let says = match hold.kind {
+        HoldKind::Blocked if new => "waits for another ticket".to_string(),
+        HoldKind::PlanLimit if new => "waits for room in its agent's plan".to_string(),
+        _ if hold.told && !was.is_some_and(|was| was.told) => {
+            format!("is held back on {}", hold.machine)
+        }
+        _ => return None,
+    };
+    let text = format!("{} {says}", about(after));
     let entry = Entry::by(Who::Pipeline, "run.held", text).outside(hold.reason.as_str());
     Some(of(entry, after).machine(&hold.machine))
 }

@@ -84,6 +84,7 @@ const SECTIONS: Record<string, string> = {
   machines: 'machines',
   pull_requests: 'integrations',
   connectors: 'integrations',
+  linear: 'integrations',
   secrets: 'integrations',
   voice: 'voice',
   mesh: 'mesh',

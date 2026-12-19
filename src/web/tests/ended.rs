@@ -1,3 +1,4 @@
+use super::activity::{logged, one};
 use super::repairs::{rang, starts};
 use super::*;
 use crate::dispatch::Change;
@@ -81,6 +82,7 @@ impl End {
             sessions: Arc::new(Sessions::new(self.r.fake.clone(), ssh)),
             phone: app.phone.clone(),
             stop: app.stop.clone(),
+            journal: app.journal.clone(),
         };
         let cfg = app.config().unwrap();
         let m = cfg.machine(&change.machine).unwrap();
@@ -103,6 +105,8 @@ impl End {
         let cards = self.cards();
         assert_eq!(cards.len(), 1, "{what}");
         assert_eq!(cards[0]["lost"], Value::Null, "{what}");
+        let lost = logged(&self.r).iter().any(|e| e.what == "session.stuck");
+        assert!(!lost, "{what}");
     }
 }
 
@@ -118,6 +122,19 @@ async fn a_session_that_ends_in_its_turn_ended_without_a_result() {
     assert_eq!(t.rang(), ["slot2 ended without a result"], "once");
     t.goes().await;
     assert_eq!((t.cards().len(), t.rang().len()), (1, 1));
+    let e = one(&t.r, "session.stuck");
+    assert_eq!(
+        (e.who, e.why.as_str(), e.text.as_str()),
+        (
+            Who::Yardbell,
+            "no_result",
+            "hp-eng-1301 on hp ended without a result"
+        )
+    );
+    assert_eq!(
+        (e.session.as_str(), &e.conversation),
+        ("hp-eng-1301", &t.chat)
+    );
 }
 
 #[tokio::test]

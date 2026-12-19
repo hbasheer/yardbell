@@ -1,5 +1,6 @@
 use crate::config::{Config, Machine};
 use crate::dispatch::{Change, Dispatch, Heard};
+use crate::journal::{Entry, Journal, Who};
 use crate::phone::{Phone, Push};
 use crate::sessions::Sessions;
 use crate::state::{Left, State};
@@ -22,6 +23,7 @@ pub struct Ends {
     pub sessions: Arc<Sessions>,
     pub phone: Arc<Phone>,
     pub stop: Arc<Stop>,
+    pub journal: Journal,
 }
 
 impl Ends {
@@ -51,6 +53,12 @@ impl Ends {
         }
         let screen = left.as_ref().map_or("", |l| l.seen.screen.as_str());
         self.dispatch.report_lost(change, screen);
+        let text = format!("{name} on {machine} ended without a result");
+        let entry = Entry::by(Who::Yardbell, "session.stuck", text)
+            .session(machine, name)
+            .conversation(&change.conversation)
+            .why("no_result");
+        self.journal.record(entry);
         let push = match cfg.phone_notifications.session_stuck {
             true => Some(self.push(cfg, change, left.as_ref())),
             false => plain,

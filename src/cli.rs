@@ -176,6 +176,7 @@ pub async fn serve(
         sessions: after_sessions.clone(),
         phone: phone.clone(),
         stop: stop.clone(),
+        journal: journal.clone(),
     };
     let after: AfterTick = Arc::new(move |cfg: &Config| {
         let base = base_url(cfg);

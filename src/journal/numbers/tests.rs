@@ -162,6 +162,15 @@ fn only_a_wait_for_the_persons_words_is_a_wait_for_an_answer() {
 }
 
 #[test]
+fn a_session_that_got_stuck_twice_is_lost_once() {
+    let stuck = |name: &str, minute| {
+        entry(Who::Yardbell, "session.stuck", at(5, 9, minute)).session("hp", name)
+    };
+    let log = [stuck("a", 0), stuck("a", 40), stuck("b", 50)];
+    assert_eq!(number(&log, "lost").unwrap().0, "2");
+}
+
+#[test]
 fn a_session_is_lost_when_it_got_stuck_or_had_no_result() {
     let mut log = times(6, |n| {
         entry(Who::You, "session.started", at(5, 8, n as u32))
@@ -221,16 +230,20 @@ fn approvals_are_told_apart_by_how_they_were_given() {
 
 #[test]
 fn followups_are_counted_by_what_was_chosen() {
-    let chose = |what: &str| entry(Who::You, what, at(5, 8, 0));
-    let log = [
-        chose("followup.dropped"),
-        chose("followup.ticket"),
-        chose("followup.ticket"),
+    let chose = |what: &str, title: &str| entry(Who::You, what, at(5, 8, 0)).outside(title);
+    let mut log = vec![
+        chose("followup.dropped", "a"),
+        chose("followup.ticket", "b"),
+        chose("followup.later", "c"),
+        chose("followup.ticket", "c"),
+        chose("followup.dropped", "d"),
+        chose("followup.undone", "d"),
     ];
-    assert_eq!(
-        shown(numbers(&log, at(1, 0, 0)).followups),
-        [("Made a ticket", 2), ("Dropped", 1)]
-    );
+    let became = |log: &[Entry]| shown(numbers(log, at(1, 0, 0)).followups);
+    assert_eq!(became(&log), [("Made a ticket", 2), ("Dropped", 1)]);
+    log.push(chose("followup.ticket", "b").run("r1", "ticket-to-pr"));
+    let another = "the same words in another run are another one";
+    assert_eq!(became(&log)[0].1, 3, "{another}");
 }
 
 #[test]
@@ -299,7 +312,9 @@ fn much_work_sent_back_suggests_a_note_for_the_agents() {
 #[test]
 fn many_lost_sessions_suggest_to_look_at_the_machine() {
     let started = |n| entry(Who::You, "session.started", at(5, 8, n as u32));
-    let stuck = |n| entry(Who::Yardbell, "session.stuck", at(5, 9, n as u32));
+    let stuck = |n| {
+        entry(Who::Yardbell, "session.stuck", at(5, 9, n as u32)).session("hp", &format!("s{n}"))
+    };
     let log = |all: usize, lost: usize| [times(all, started), times(lost, stuck)].concat();
     assert_eq!(ids(&log(4, 4)), [""; 0], "four are not enough");
     assert_eq!(ids(&log(10, 2)), [""; 0], "two of ten is not many");
@@ -310,7 +325,9 @@ fn many_lost_sessions_suggest_to_look_at_the_machine() {
 
 #[test]
 fn a_choice_made_for_most_followups_suggests_to_tell_the_agents() {
-    let chose = |what: &'static str| move |n: u64| entry(Who::You, what, at(5, 8, n as u32));
+    let chose = |what: &'static str| {
+        move |n: u64| entry(Who::You, what, at(5, 8, n as u32)).outside(format!("{what} {n}"))
+    };
     let log = |dropped: usize, done: usize, later: usize| {
         [
             times(dropped, chose("followup.dropped")),

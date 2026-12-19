@@ -3,6 +3,7 @@ use super::{asset, decide, detached, refused, ApiError, AppState, Decision};
 use crate::config::{Approval, LinearTeam};
 use crate::dispatch::{decide_step, By};
 use crate::followups::{self, Choice, FollowUp, Source, Work};
+use crate::journal::Entry;
 use crate::mcp_read::{saved_values, scrubbed};
 use crate::pipeline::engine::takes_more;
 use crate::pipeline::record::RunState;
@@ -225,9 +226,29 @@ async fn undo(
     AxState(app): AxState<Arc<AppState>>,
     Json(req): Json<Ids>,
 ) -> Result<Response, ApiError> {
-    app.dispatch.follow_ups().undo(&req.ids).map_err(refused)?;
+    let back = app.dispatch.follow_ups().undo(&req.ids).map_err(refused)?;
+    for f in &back {
+        let text = "Brought back a dropped follow-up";
+        app.journal.record(entry(f, "followup.undone", text));
+    }
     app.state.touch();
     Ok(Json(json!({ "ok": true })).into_response())
+}
+
+fn entry(f: &FollowUp, what: &str, text: &str) -> Entry {
+    let entry = Entry::acted(what, text)
+        .outside(followups::title_of(&f.text))
+        .branch(&f.work.branch)
+        .ticket(&f.work.ticket);
+    match &f.from {
+        Source::Run { run, pipeline, .. } => entry.run(run, pipeline),
+        Source::Session {
+            conversation,
+            machine,
+            name,
+            ..
+        } => entry.session(machine, name).conversation(conversation),
+    }
 }
 
 #[derive(Deserialize)]
@@ -250,9 +271,16 @@ async fn choose(
     let reply = match req.choice {
         Choice::Later | Choice::Drop => {
             let store = app.dispatch.follow_ups();
-            store
+            let claimed = store
                 .claim(&req.ids, req.choice, Local::now())
                 .map_err(refused)?;
+            let (what, text) = match req.choice {
+                Choice::Drop => ("followup.dropped", "Dropped a follow-up"),
+                _ => ("followup.later", "Kept a follow-up for later"),
+            };
+            for f in &claimed {
+                app.journal.record(entry(f, what, text));
+            }
             json!({ "ok": true })
         }
         Choice::Now => {
@@ -325,6 +353,10 @@ async fn do_now(app: &Arc<AppState>, ids: &[String]) -> Result<Value, ApiError> 
         return Err(e);
     }
     store.settle(ids, None);
+    for f in &claimed {
+        let text = "Had a follow-up done in the same change";
+        app.journal.record(entry(f, "followup.done_now", text));
+    }
     Ok(json!({ "ok": true }))
 }
 
@@ -418,7 +450,10 @@ async fn make_tickets(app: &Arc<AppState>, ids: &[String], team: &str) -> Result
         let (title, text) = followups::ticket_text(&f, &scrubbed(&f.text, &saved));
         match linear.create(key, team, &title, &text).await {
             Ok(ticket) => {
-                store.settle(&[f.id], Some(ticket.clone()));
+                store.settle(std::slice::from_ref(&f.id), Some(ticket.clone()));
+                let text = format!("Made {} from a follow-up", ticket.id);
+                let entry = entry(&f, "followup.ticket", &text).ticket(&ticket.id);
+                app.journal.record(entry);
                 made.push(ticket);
             }
             Err(e) => {

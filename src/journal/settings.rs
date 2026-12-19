@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 // Yardbell's own credentials, each with a line of its own where it changes.
 const OWN: [&str; 3] = ["passcode_hash", "cookie_key", "mcp_token"];
 
-const AREAS: [(&str, &str); 14] = [
+const AREAS: [(&str, &str); 15] = [
     ("dispatch", "Dispatch"),
     ("triggers", "triggers"),
     ("worktree_setup", "worktree setup"),
@@ -17,6 +17,7 @@ const AREAS: [(&str, &str); 14] = [
     ("machines", "machines"),
     ("pipelines", "pipelines"),
     ("pull_requests", "pull requests"),
+    ("linear", "Linear tickets"),
     ("connectors", "connectors"),
     ("voice", "voice"),
     ("projects", "projects"),
@@ -42,6 +43,7 @@ fn section(cfg: &Config, key: &str) -> Value {
         "voice" => serde_json::to_value(&cfg.voice),
         "pull_requests" => serde_json::to_value(&cfg.pull_requests),
         "pipelines" => serde_json::to_value(&cfg.pipelines),
+        "linear" => serde_json::to_value(&cfg.linear),
         _ => return whole(),
     };
     value.unwrap_or_default()
@@ -166,6 +168,17 @@ mod tests {
             ]
         );
         assert!(texts(&old, &cfg()).is_empty());
+    }
+
+    #[test]
+    fn the_first_change_of_linear_tickets_names_its_field_too() {
+        let mut new = cfg();
+        new.linear.move_tickets = true;
+        let text = "Changed the settings of Linear tickets: move tickets";
+        assert_eq!(
+            texts(&cfg(), &new),
+            [("linear".to_string(), text.to_string())]
+        );
     }
 
     #[test]

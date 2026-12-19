@@ -3,6 +3,7 @@ use super::AppState;
 use crate::automatic::Nudged;
 use crate::config::{Approval, Config, Machine};
 use crate::dispatch::Own;
+use crate::journal::{Entry, Who};
 use crate::moment::{Hold, Look};
 use crate::phone::Push;
 use crate::snapshot::{Activity, Seen, Session};
@@ -226,12 +227,29 @@ impl One<'_> {
         }
         let input = json!({ "machine": self.m.name, "name": self.name, "text": words });
         let why = format!("Sent by Yardbell because nothing moved for {minutes} minutes");
+        let after = format!("after {minutes} minutes without any movement");
+        let to = format!("{} on {}", self.name, self.m.name);
+        self.app.journal.record(match &sent {
+            Ok(_) => self.entry("session.nudged", format!("Nudged {to} {after}")),
+            Err(e) => {
+                let text = format!("Could not nudge {to} {after}");
+                self.entry("message.failed", text).outside(e.as_str())
+            }
+        });
         let outcome = sent.map(|_| json!({ "sent": true }));
         let dispatch = &self.app.dispatch;
         dispatch.record_nudge(&self.own.conversation, input, &why, &outcome);
         self.app.recheck(&self.m.name);
         self.app.state.touch();
         Nudge::Sent
+    }
+
+    fn entry(&self, what: &str, text: String) -> Entry {
+        Entry::by(Who::Yardbell, what, text)
+            .session(&self.m.name, self.name)
+            .folder(&self.s.folder)
+            .branch(&self.s.branch)
+            .conversation(&self.own.conversation)
     }
 
     // Noted first, so a restart in between costs a card and never makes a second one.
@@ -260,6 +278,12 @@ impl One<'_> {
             "instruction": GO_ON,
             "at": Local::now().to_rfc3339(),
         });
+        let text = format!(
+            "{} on {} has not moved for {minutes} minutes",
+            self.name, self.m.name
+        );
+        let entry = self.entry("session.stuck", text).why("stuck");
+        self.app.journal.record(entry);
         let title = format!("{} is stuck", self.s.folder);
         let dispatch = &self.app.dispatch;
         let posted = dispatch.post_pull(&self.m.name, self.name, self.path, &title, card);

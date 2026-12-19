@@ -551,17 +551,18 @@ impl FollowUps {
         });
     }
 
-    pub fn undo(&self, ids: &[String]) -> Result<(), Refusal> {
+    pub fn undo(&self, ids: &[String]) -> Result<Vec<FollowUp>, Refusal> {
         self.edit(|all| {
-            let mut dropped = all
-                .iter_mut()
-                .filter(|f| f.choice == Some(Choice::Drop) && ids.contains(&f.id))
-                .peekable();
-            if dropped.peek().is_none() {
-                return Err(Refusal::Missing("there is nothing to undo".into()));
+            let mut back = Vec::new();
+            let dropped = |f: &&mut FollowUp| f.choice == Some(Choice::Drop) && ids.contains(&f.id);
+            for f in all.iter_mut().filter(dropped) {
+                f.go_back("");
+                back.push(f.clone());
             }
-            dropped.for_each(|f| f.go_back(""));
-            Ok(())
+            match back.is_empty() {
+                true => Err(Refusal::Missing("there is nothing to undo".into())),
+                false => Ok(back),
+            }
         })
     }
 }

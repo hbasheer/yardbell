@@ -1,3 +1,4 @@
+use super::activity::{logged, one};
 use super::followups::run_lists;
 use super::*;
 use crate::pipeline::forge::Forge;
@@ -413,4 +414,37 @@ async fn a_name_that_cannot_be_a_state_is_refused() {
     let (status, body) = m.settings(json!({ "merged": "Ready\nfor deploy" })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(m.shown().await["names"]["merged"], "Ready for deploy");
+}
+
+#[tokio::test]
+async fn the_log_has_each_move_and_each_ticket_that_was_left() {
+    let m = moving(&[("COM-12", "me", "Todo")]).await;
+    let id = m.works_on("COM-12");
+    m.round(1).await;
+    let e = one(&m.r, "linear.moved");
+    assert_eq!(
+        (e.who, e.text.as_str(), e.ticket.as_str()),
+        (Who::Yardbell, "Moved COM-12 to In Progress", "COM-12")
+    );
+    m.put("COM-12", "Todo");
+    m.change(&id, opened);
+    for minute in [2, 3] {
+        m.shows("open", false);
+        m.round(minute).await;
+    }
+    let e = one(&m.r, "linear.left");
+    assert_eq!(
+        (e.who, e.text.as_str(), e.ticket.as_str()),
+        (
+            Who::Yardbell,
+            "Did not move COM-12 to Ready for Review",
+            "COM-12"
+        )
+    );
+    assert_eq!(e.outside, "someone moved it to Todo");
+    let moves = logged(&m.r)
+        .iter()
+        .filter(|e| e.what == "linear.moved")
+        .count();
+    assert_eq!(moves, 1);
 }

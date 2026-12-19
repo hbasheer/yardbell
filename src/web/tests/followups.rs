@@ -1,3 +1,4 @@
+use super::activity::{logged, one};
 use super::*;
 use crate::followups::{Listed, Source, Work};
 use crate::pipeline::record::{RunState, Subject, TicketRef, WaitKind, Waiting};
@@ -651,4 +652,68 @@ async fn only_a_signed_in_person_decides() {
     assert!(names.contains(&"send_to_session"), "{names:?}");
     let decides = |n: &&str| n.contains("follow") || n.contains("ticket");
     assert!(!names.iter().any(decides), "{names:?}");
+}
+
+#[tokio::test]
+async fn the_log_says_what_became_of_each_follow_up() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    linear(&r, 1, 0).await;
+    let run = run_lists(
+        &r,
+        &[A, B, "The README names the old port", "The tests are slow"],
+    );
+    for (i, choice) in ["later", "ticket", "drop", "now"].into_iter().enumerate() {
+        let (status, body) = decide(&r, &c, &ids(&r)[i..=i], choice).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let made = "Made COM-41 from a follow-up";
+    for (what, text, title) in [
+        ("followup.later", "Kept a follow-up for later", A),
+        ("followup.ticket", made, "the API key is in the debug log"),
+        (
+            "followup.dropped",
+            "Dropped a follow-up",
+            "The README names the old port",
+        ),
+        (
+            "followup.done_now",
+            "Had a follow-up done in the same change",
+            "The tests are slow",
+        ),
+    ] {
+        let e = one(&r, what);
+        assert_eq!((e.who, e.text.as_str()), (Who::You, text));
+        assert_eq!((e.outside.as_str(), &e.run), (title, &run));
+    }
+    assert_eq!(one(&r, "followup.ticket").ticket, "COM-41");
+
+    let dropped = ids(&r)[2..=2].to_vec();
+    post(&r, &c, "/api/follow-ups/undo", json!({ "ids": dropped })).await;
+    let e = one(&r, "followup.undone");
+    assert_eq!(e.text, "Brought back a dropped follow-up");
+    assert_eq!(e.outside, "The README names the old port");
+}
+
+#[tokio::test]
+async fn the_log_has_only_the_follow_ups_that_were_really_done() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let (id, _) = session_lists(&r, &[A, B]).await;
+    r.fake
+        .stub("load-buffer", Output::failed(1, "no server running"));
+    set_rules(&r, "ask", json!([]));
+    let (status, _) = decide(&r, &c, &ids(&r)[..1], "now").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let said = |r: &Rig| logged(r).iter().any(|e| e.what.starts_with("followup."));
+    assert!(!said(&r), "it was not sent");
+
+    r.fake.restub("load-buffer", Output::ok_with(""));
+    let (status, body) = decide(&r, &c, &ids(&r)[..1], "now").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let e = one(&r, "followup.done_now");
+    assert_eq!(
+        (e.machine.as_str(), e.session.as_str(), &e.conversation),
+        ("hp", "hp-eng-1301", &id)
+    );
 }

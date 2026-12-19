@@ -1,7 +1,7 @@
 use super::*;
 use crate::journal::{Entry, How};
 
-fn logged(r: &Rig) -> Vec<Entry> {
+pub(super) fn logged(r: &Rig) -> Vec<Entry> {
     r.app.journal.flush();
     r.app
         .journal
@@ -16,7 +16,7 @@ fn visible(r: &Rig) -> Vec<(Who, String)> {
         .collect()
 }
 
-fn one(r: &Rig, what: &str) -> Entry {
+pub(super) fn one(r: &Rig, what: &str) -> Entry {
     let mut all: Vec<Entry> = logged(r).into_iter().filter(|e| e.what == what).collect();
     assert_eq!(all.len(), 1, "{what}: {all:?}");
     all.remove(0)

@@ -33,8 +33,10 @@ const MAX_TEXT: usize = 500;
 const STOPPED_FOR: Duration = Duration::from_secs(600);
 
 // True, but not worth a line of their own to somebody who looks at what happened.
-const QUIET: [&str; 5] = [
+const QUIET: [&str; 7] = [
     "session.idle",
+    "run.resumed",
+    "linear.left",
     "pull.checks",
     "pull.ready",
     "pull.shipped",

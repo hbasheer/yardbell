@@ -1,3 +1,4 @@
+use super::activity::{logged, one};
 use super::*;
 use crate::automatic::Automatic;
 use crate::moment::tests::{idle_screen, said, working_screen, Printed, NOW};
@@ -894,4 +895,94 @@ async fn it_never_writes_while_dispatch_answers_in_that_conversation() {
     }
     t.after(61).await;
     assert_eq!(t.typed().len(), 1);
+}
+
+#[tokio::test]
+async fn the_log_has_each_repair_and_says_when_it_gave_up() {
+    let mut t = Repair::new().await;
+    for head in ["a", "b", "c"] {
+        t.fails(head).await;
+        t.after(61).await;
+    }
+    t.after(1200).await;
+    let mut sent = logged(&t.r);
+    sent.retain(|e| e.what == "repair.sent");
+    assert_eq!(sent.len(), 2);
+    for e in sent {
+        assert_eq!(e.who, Who::Yardbell);
+        assert_eq!(
+            e.text,
+            "Asked hp-eng-1301 on hp to repair pull request #12 in acme/app"
+        );
+        assert_eq!(e.outside, "CI / test");
+        assert_eq!(
+            (e.session.as_str(), &e.conversation),
+            ("hp-eng-1301", &t.id)
+        );
+        assert_eq!(e.pull.unwrap().url, URL);
+    }
+    let e = one(&t.r, "repair.gave_up");
+    assert_eq!(
+        e.text,
+        "Pull request #12 in acme/app needs you. Two repairs did not fix it"
+    );
+    assert_eq!(
+        (e.outside.as_str(), e.session.as_str()),
+        ("CI / test", "hp-eng-1301")
+    );
+    assert_eq!(e.pull.unwrap().url, URL);
+}
+
+#[tokio::test]
+async fn the_log_names_a_conflict_and_a_message_that_was_not_sent() {
+    let mut t = Repair::new().await;
+    let conflict = |v: &mut Value| v["mergeable"] = json!("CONFLICTING");
+    t.pull("a", &[check("test", "FAILURE")], conflict).await;
+    t.round().await;
+    let e = one(&t.r, "repair.sent");
+    assert_eq!(
+        e.text,
+        "Asked hp-eng-1301 on hp to settle the conflict of pull request #12 in acme/app"
+    );
+    assert_eq!(e.outside, "");
+
+    t.fake()
+        .restub(TYPE, Output::failed(255, "connection lost"));
+    t.fails("b").await;
+    t.after(61).await;
+    let e = one(&t.r, "repair.failed");
+    assert_eq!(
+        e.text,
+        "Could not ask hp-eng-1301 on hp to repair pull request #12 in acme/app"
+    );
+    assert!(e.outside.contains("connection lost"), "{}", e.outside);
+}
+
+#[tokio::test]
+async fn the_log_says_when_main_fails_too_and_when_it_passes_again() {
+    let mut t = Repair::new().await;
+    t.fake().restub(BASE, base(&[("test", "FAILURE")]));
+    t.fails("a").await;
+    t.round().await;
+    t.after(121).await;
+    let e = one(&t.r, "main.red");
+    assert_eq!(
+        e.text,
+        "Checks fail on main of acme/app, so repairs wait until they pass"
+    );
+    assert_eq!(
+        (e.outside.as_str(), e.machine.as_str()),
+        ("CI / test", "hp")
+    );
+    assert_eq!(e.pull, None, "the same for every pull request that waits");
+
+    t.fake().restub(BASE, base(&[("test", "SUCCESS")]));
+    t.after(121).await;
+    let e = one(&t.r, "message.sent");
+    assert_eq!(
+        e.text,
+        "Asked hp-eng-1301 on hp to take in main, which passes again"
+    );
+    let repairs = logged(&t.r).iter().any(|e| e.what == "repair.sent");
+    assert!(!repairs, "that message was no repair");
 }

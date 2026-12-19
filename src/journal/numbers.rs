@@ -225,8 +225,10 @@ fn answers(entries: &[Entry]) -> Option<Number> {
 
 // How many sessions were started, and how many got stuck or ended without a result.
 fn sessions(entries: &[Entry]) -> (usize, usize) {
+    let stuck = entries.iter().filter(|e| e.what == "session.stuck");
+    let stuck: HashSet<_> = stuck.map(|e| (&e.machine, &e.session)).collect();
     let nothing = |e: &Entry| e.what == "run.waiting" && e.why == "no_result";
-    let lost = count(entries, |e| e.what == "session.stuck" || nothing(e));
+    let lost = stuck.len() + count(entries, nothing);
     let started = count(entries, |e| e.what == "session.started");
     (started.max(lost), lost)
 }
@@ -286,8 +288,18 @@ fn approvals(entries: &[Entry]) -> [(&'static str, usize); 4] {
     ]
 }
 
+// What became of each one in the end: one that was kept for later can still become a ticket.
 fn followups(entries: &[Entry]) -> [(&'static str, usize); 4] {
-    let chose = |what: &str| count(entries, |e| e.what == what);
+    let each = entries.iter().filter(|e| e.what.starts_with("followup."));
+    let became: HashMap<_, &str> = each
+        .map(|e| {
+            (
+                (&e.machine, &e.session, &e.run, &e.outside),
+                e.what.as_str(),
+            )
+        })
+        .collect();
+    let chose = |what: &str| became.values().filter(|last| **last == what).count();
     [
         ("Done in the same change", chose("followup.done_now")),
         ("Made a ticket", chose("followup.ticket")),

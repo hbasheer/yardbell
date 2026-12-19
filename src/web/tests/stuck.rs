@@ -1,3 +1,4 @@
+use super::activity::one;
 use super::repairs::{rang, starts, typed, LOOK, TYPE};
 use super::*;
 use crate::automatic::Automatic;
@@ -473,4 +474,30 @@ async fn the_person_can_answer_on_the_card() {
         "Stop the tests and tell me what hangs."
     );
     assert!(t.cards()[0]["sent"]["step"].is_string());
+}
+
+#[tokio::test]
+async fn the_log_has_the_nudge_and_that_it_did_not_help() {
+    let mut t = Quiet::new().await;
+    t.round().await;
+    t.minutes(20).await;
+    let e = one(&t.r, "session.nudged");
+    assert_eq!(e.who, Who::Yardbell);
+    assert_eq!(
+        e.text,
+        "Nudged hp-eng-1301 on hp after 20 minutes without any movement"
+    );
+    assert_eq!(
+        (e.session.as_str(), &e.conversation),
+        ("hp-eng-1301", &t.chat)
+    );
+
+    t.round().await;
+    t.minutes(20).await;
+    let e = one(&t.r, "session.stuck");
+    assert_eq!(
+        (e.why.as_str(), e.text.as_str()),
+        ("stuck", "hp-eng-1301 on hp has not moved for 20 minutes")
+    );
+    assert_eq!((e.folder.as_str(), &e.conversation), ("slot2", &t.chat));
 }

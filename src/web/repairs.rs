@@ -2,6 +2,7 @@ use super::AppState;
 use crate::automatic::{Next, Waiting, MOST_REPAIRS};
 use crate::config::{Approval, Config, Machine};
 use crate::dispatch::{decide_step, Own};
+use crate::journal::{self, Entry, PullNote, Who};
 use crate::moment::{Hold, Look};
 use crate::phone::Push;
 use crate::pulls::{
@@ -404,16 +405,24 @@ impl Case<'_> {
             let _ = self.app.dispatch.pull_sent(&id, index, None);
             return Some(LOOK_AGAIN);
         }
-        let why = match &n.change {
-            Change::Conflicted => format!("{} has a conflict", noun(&n.pull)),
-            _ => format!("CI failed on {}", noun(&n.pull)),
+        let named = named(&n);
+        let (why, asks) = match &n.change {
+            Change::Conflicted => (
+                format!("{} has a conflict", noun(&n.pull)),
+                format!("settle the conflict of {named}"),
+            ),
+            _ => (
+                format!("CI failed on {}", noun(&n.pull)),
+                format!("repair {named}"),
+            ),
         };
         let note = json!({
             "state": "sent",
             "text": format!("Yardbell sent this to the session ({tries} of {MOST_REPAIRS})"),
             "tries": tries,
         });
-        self.show(&n, (&id, index), &words, &why, typed, note);
+        let sent = self.show(&n, (&id, index), &words, &why, typed, note);
+        self.log_sent(&n, &id, "repair", &asks, sent);
         None
     }
 
@@ -429,6 +438,15 @@ impl Case<'_> {
             checks,
         };
         self.note(n, key, "waits", &waits_for(&waiting)).await;
+        let of = PullNote::at(&n.pull.url).map_or_else(String::new, |p| format!(" of {}", p.repo));
+        let text = format!(
+            "Checks fail on {}{of}, so repairs wait until they pass",
+            waiting.base
+        );
+        let entry = Entry::by(Who::Yardbell, "main.red", text)
+            .machine(&self.t.machine)
+            .outside(both(&waiting.checks));
+        self.app.journal.record(entry);
         self.app.automatic.wait_for(&n.pull.url, waiting);
         Some(self.base_again())
     }
@@ -479,7 +497,9 @@ impl Case<'_> {
             "text": format!("{base} passes again. Yardbell told the session to take it in"),
         });
         let why = format!("{base} passes again");
-        self.show(&n, (&id, index), &words, &why, typed, note);
+        let sent = self.show(&n, (&id, index), &words, &why, typed, note);
+        let asks = format!("take in {base}, which passes again");
+        self.log_sent(&n, &id, "message", &asks, sent);
         None
     }
 
@@ -513,7 +533,7 @@ impl Case<'_> {
         why: &str,
         typed: Typed,
         note: Value,
-    ) {
+    ) -> Result<(), String> {
         let dispatch = &self.app.dispatch;
         let outcome = match typed {
             Typed::Failed(e) => Err(e),
@@ -524,7 +544,7 @@ impl Case<'_> {
         let step = dispatch.record_sent(id, input, &why, &outcome);
         let step = step.as_deref().filter(|_| outcome.is_ok());
         let _ = dispatch.pull_sent(id, index, step);
-        match outcome {
+        match &outcome {
             Ok(_) => {
                 dispatch.note_repair(id, index, note);
             }
@@ -541,6 +561,32 @@ impl Case<'_> {
         }
         self.app.recheck(&self.t.machine);
         self.app.state.touch();
+        outcome.map(|_| ())
+    }
+
+    fn entry(&self, n: &Notice, conversation: &str, what: &str, text: String) -> Entry {
+        let checks: Vec<String> = failed_checks(n).iter().map(|c| c.name.clone()).collect();
+        Entry::by(Who::Yardbell, what, text)
+            .session(&self.t.machine, &n.session)
+            .conversation(conversation)
+            .pull_at(&n.pull.url)
+            .outside(both(&checks))
+    }
+
+    fn log_sent(&self, n: &Notice, id: &str, kind: &str, asks: &str, sent: Result<(), String>) {
+        let to = format!("{} on {}", n.session, self.t.machine);
+        let entry = match sent {
+            Ok(()) => {
+                let text = format!("Asked {to} to {asks}");
+                self.entry(n, id, &format!("{kind}.sent"), text)
+            }
+            Err(e) => {
+                let text = format!("Could not ask {to} to {asks}");
+                self.entry(n, id, &format!("{kind}.failed"), text)
+                    .outside(e)
+            }
+        };
+        self.app.journal.record(entry);
     }
 
     async fn card(&self, n: &Notice, key: &str) -> Option<(String, usize, Value)> {
@@ -626,6 +672,17 @@ impl Case<'_> {
         let card = self
             .note(&n, key, "needs_you", &format!("{said}. It needs you"))
             .await;
+        if first {
+            let named = named(&n);
+            let text = format!(
+                "{}{} needs you. {said}",
+                named[..1].to_uppercase(),
+                &named[1..]
+            );
+            let at = card.as_deref().unwrap_or_default();
+            let entry = self.entry(&n, at, "repair.gave_up", text);
+            self.app.journal.record(entry);
+        }
         let rings = match n.change {
             Change::Conflicted => self.cfg.phone_notifications.pull_conflicts,
             _ => self.cfg.phone_notifications.pull_ci_failed,
@@ -643,6 +700,10 @@ impl Case<'_> {
         }]);
         None
     }
+}
+
+fn named(n: &Notice) -> String {
+    PullNote::at(&n.pull.url).map_or_else(|| noun(&n.pull), |p| journal::pulls::named(&p))
 }
 
 fn failed_checks(n: &Notice) -> &[Check] {

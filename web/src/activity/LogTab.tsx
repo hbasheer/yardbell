@@ -16,6 +16,7 @@ import {
   Ticket,
   TriangleAlert,
   Workflow,
+  Wrench,
   X,
   Zap,
   type LucideIcon
@@ -43,6 +44,7 @@ const ICONS: [string, LucideIcon][] = [
   ['tool.', Check],
   ['message.', MessageSquare],
   ['review.', Eye],
+  ['repair.', Wrench],
   ['session.', SquareTerminal],
   ['linear.', Ticket],
   ['followup.', Ticket],
@@ -53,7 +55,7 @@ const ICONS: [string, LucideIcon][] = [
   ['stop.off', Play]
 ]
 const iconOf = (what: string) => ICONS.find(([start]) => what.startsWith(start))?.[1] || TriangleAlert
-const failed = (what: string) => /\.(failed|merge_failed|gave_up|gap)$/.test(what)
+const failed = (what: string) => /\.(failed|merge_failed|gave_up|gap|stuck|red)$/.test(what)
 
 type Query = URLSearchParams
 type SetQuery = (change: Record<string, string | null>) => void

@@ -98,7 +98,7 @@ export function LogTab({ server, state, filter, onClear, poll, bottom }: Props) 
   )
 }
 
-const failed = (what: string) => /\.(failed|merge_failed|gave_up|gap)$/.test(what)
+const failed = (what: string) => /\.(failed|merge_failed|gave_up|gap|stuck|red)$/.test(what)
 
 function EntryRow({ entry, opens, onOpen }: { entry: Entry; opens: boolean; onOpen: () => void }) {
   useColorScheme()

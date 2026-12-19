@@ -526,7 +526,9 @@ mod of_runs {
     use super::*;
     use crate::dispatch::ReviewPin;
     use crate::pipeline::definition::Outcome;
-    use crate::pipeline::record::{Entry as Past, PullRef, Run, RunState, Seen, WaitKind, Waiting};
+    use crate::pipeline::record::{
+        Entry as Past, Held, HoldKind, PullRef, Run, RunState, Seen, WaitKind, Waiting,
+    };
 
     fn run() -> Run {
         let mut run = crate::pipeline::engine::tests::run_of("Implement my tickets");
@@ -566,6 +568,9 @@ mod of_runs {
             (WaitKind::WaitStep, "wait_step"),
             (WaitKind::Asking, "asking"),
             (WaitKind::NoResult, "no_result"),
+            (WaitKind::WaitsFor, "waits_for"),
+            (WaitKind::ContinueOn, "continue_on"),
+            (WaitKind::YourStep, "your_step"),
         ] {
             let e = only(&run(), &waits(kind), Seen::Tick);
             assert_eq!((e.who, e.what.as_str()), (Who::Pipeline, "run.waiting"));
@@ -648,6 +653,121 @@ mod of_runs {
         assert_eq!((e.who, e.what.as_str()), (Who::Dispatch, "run.answered"));
         assert_eq!(e.outside, "the second one");
         assert!(!e.quiet);
+    }
+
+    fn queued() -> Run {
+        with(|run| run.state = RunState::Queued)
+    }
+
+    fn held(kind: HoldKind, reason: &str) -> Run {
+        Run {
+            held: Some(Held::new(kind, "hp", reason.into())),
+            ..queued()
+        }
+    }
+
+    fn go_on(note: &str, did: bool) -> Seen {
+        let note = note.to_string();
+        Seen::GoOn { note, did }
+    }
+
+    #[test]
+    fn a_wait_that_ends_by_itself_says_what_it_waited_for() {
+        let looked = Seen::Looked {
+            step: "implement".into(),
+            found: Vec::new(),
+        };
+        for (kind, seen) in [
+            (WaitKind::ContinueOn, Seen::Tick),
+            (WaitKind::WaitsFor, looked),
+        ] {
+            let e = only(&waits(kind), &run(), seen);
+            assert_eq!((e.who, e.what.as_str()), (Who::Pipeline, "run.resumed"));
+            assert_eq!(
+                e.text,
+                "\"Implement my tickets\" for COM-1 goes on by itself"
+            );
+            assert_eq!(e.outside, "which one?");
+        }
+    }
+
+    #[test]
+    fn going_on_early_and_a_step_that_was_done_are_answers() {
+        let says = |kind, seen| {
+            let e = only(&waits(kind), &run(), seen);
+            assert_eq!(e.what, "run.answered");
+            (e.text, e.outside)
+        };
+        let about = "\"Implement my tickets\" for COM-1";
+        assert_eq!(
+            says(WaitKind::YourStep, go_on("the key is in the vault", true)),
+            (
+                format!("Did the step that {about} needed"),
+                "the key is in the vault".to_string()
+            )
+        );
+        let at_once = (format!("Let {about} go on at once"), String::new());
+        assert_eq!(says(WaitKind::WaitsFor, go_on("", false)), at_once);
+        assert_eq!(says(WaitKind::ContinueOn, Seen::Retry), at_once);
+    }
+
+    #[test]
+    fn a_run_that_is_held_back_says_so_once_and_who_let_it_start() {
+        let about = "\"Implement my tickets\" for COM-1";
+        for (kind, says) in [
+            (HoldKind::Blocked, "waits for another ticket"),
+            (HoldKind::PlanLimit, "waits for room in its agent's plan"),
+        ] {
+            let waits = held(kind, "why");
+            let e = only(&queued(), &waits, Seen::Tick);
+            assert_eq!((e.who, e.what.as_str()), (Who::Pipeline, "run.held"));
+            assert_eq!(e.text, format!("{about} {says}"));
+            assert_eq!(e.outside, "why");
+            assert!(changed(&waits, &held(kind, "other"), &Seen::Tick).is_empty());
+
+            let e = only(&waits, &run(), go_on("", false));
+            assert_eq!(e.what, "run.answered");
+            assert_eq!(
+                e.text,
+                format!("Let {about} start although it was held back")
+            );
+            assert_eq!(e.outside, "why");
+        }
+        for kind in [HoldKind::InLine, HoldKind::Offline, HoldKind::Memory] {
+            assert!(changed(&queued(), &held(kind, "why"), &Seen::Tick).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_run_that_gets_another_place_or_another_agent_says_so() {
+        let moved = Run {
+            front: Some("2026-12-20T08:00:00Z".into()),
+            ..queued()
+        };
+        let e = only(&queued(), &moved, Seen::StartNext);
+        assert_eq!(e.what, "run.answered");
+        assert_eq!(
+            e.text,
+            "Moved \"Implement my tickets\" for COM-1 to the front of the queue"
+        );
+        let runs_on = Run {
+            runs_on: "Runs on Codex".into(),
+            ..queued()
+        };
+        let seen = Seen::RunsOn {
+            agent: "codex".into(),
+            why: "Runs on Codex because Claude's week is 95% used".into(),
+        };
+        let e = only(&queued(), &runs_on, seen);
+        assert_eq!(
+            (e.who, e.what.as_str()),
+            (Who::Pipeline, "run.agent_changed")
+        );
+        assert_eq!(
+            e.text,
+            "\"Implement my tickets\" for COM-1 runs on another agent"
+        );
+        assert_eq!(e.outside, "Runs on Codex because Claude's week is 95% used");
     }
 
     #[test]
