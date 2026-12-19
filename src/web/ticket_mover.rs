@@ -28,7 +28,9 @@ fn from_runs(app: &AppState, shown: &Shown) -> Vec<Work> {
     };
     let one = |run: Run| {
         let ticket = run.subject.ticket.as_ref().filter(|t| t.is_linear())?;
-        let wrote = run.steps.get(&crate::pipeline::engine::wrote(&run)?.id)?;
+        // A run can still be held after its step began, before its agent got a session.
+        let wrote = run.steps.get(&crate::pipeline::engine::wrote(&run)?.id);
+        let wrote = wrote.filter(|st| !st.session.is_empty())?;
         let branch = crate::pipeline::run::branch(&run);
         // The repository is still there when the run's own folder is gone, but without a branch
         // only that folder shows which pull request it was.
