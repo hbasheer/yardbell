@@ -2490,10 +2490,12 @@ class Suite:
 
             proposals = self.api("GET", "/api/proposals")["proposals"]
             waiting = len([p for p in proposals if p["status"] == "pending"])
+            follow_ups = self.api("GET", "/api/follow-ups")
+            noticed, settled = (sum(len(group["items"]) for group in follow_ups[part]) for part in ("open", "decided"))
             b.goto(self.url("/proposals"))
-            b.wait("document.querySelectorAll('#col-body .col-row').length === 2 && document.querySelector('.pr-section')", "the Proposals column")
+            b.wait("document.querySelectorAll('#col-body .col-row').length === 3 && document.querySelector('.pr-section')", "the Proposals column")
             rows = b.js("[...document.querySelectorAll('#col-body .col-row')].map((r) => [r.querySelector('.col-row-name').textContent, r.querySelector('.col-row-meta').textContent])")
-            if rows != [["Waiting", str(waiting)], ["Decided", str(len(proposals) - waiting)]]:
+            if rows != [["Waiting", str(waiting)], ["Follow-ups", str(noticed)], ["Decided", str(len(proposals) - waiting + settled)]]:
                 raise Failure(f"the Proposals column reads {rows}")
             if b.js("[...document.querySelectorAll('#main h1')].some((h) => h.getClientRects().length && h.textContent.trim() === 'Proposals')"):
                 raise Failure("the Proposals page repeats the column's title")
@@ -10560,7 +10562,7 @@ class Suite:
     def buttons(self, box):
         return self.b.js(f"[...document.querySelectorAll('{box} button')].map((x) => x.textContent.trim())")
 
-    def press(self, box, name):
+    def press_named(self, box, name):
         self.b.js(f"[...document.querySelectorAll('{box} button')].find((x) => x.textContent.trim() === {json.dumps(name)}).click()")
 
     def line_of(self, run):
@@ -10615,7 +10617,7 @@ class Suite:
                 raise Failure(f"the list on {page} does not say that the run needs the person")
         b.click("#pl-need textarea")
         b.type("It is called qa-bot")
-        self.press("#pl-need", "I did it")
+        self.press_named("#pl-need", "I did it")
         b.wait("(async () => (await (await fetch('/api/runs/run-y')).json()).state === 'queued')()", "the run going on after I did it")
         told = self.run_of("run-y")["steps"]["test"]["resumed"]
         for want in ("The person did this:", "- Put its password in the vault", "The person adds: It is called qa-bot"):
@@ -10650,7 +10652,7 @@ class Suite:
                 row = self.line_of(run)
                 if row != "Blocked by COM-21 in Linear":
                     raise Failure(f"the run's line on {page} says {row!r}")
-            self.press("#pl-held", "Start it anyway")
+            self.press_named("#pl-held", "Start it anyway")
             b.wait(f"(async () => (await (await fetch('/api/runs/{run}')).json()).waiting?.kind === 'wait_step')()", "the next step reached", timeout=30)
         finally:
             self.api("POST", f"/api/runs/{run}/drop", {})
@@ -10684,7 +10686,7 @@ class Suite:
                     raise Failure(f"{page} does not say which agent the run uses: {self.said('#pl-runs-on')}")
             self.with_run("run-held", line)
             b.wait("[...document.querySelectorAll('#pl-held button')].some((x) => x.textContent.trim() === 'Start next')", f"Start next on {page}", timeout=20)
-        self.press("#pl-held", "Start next")
+        self.press_named("#pl-held", "Start next")
         b.wait("(async () => Boolean((await (await fetch('/api/runs/run-held')).json()).front))()", "the run at the front of the line")
         self.check_errors("a queued run")
 
