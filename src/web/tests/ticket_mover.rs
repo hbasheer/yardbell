@@ -136,6 +136,7 @@ impl Mover {
         let id = run_lists(&self.r, &[]);
         self.change(&id, |run| {
             run.subject.ticket.as_mut().unwrap().id = ticket.into();
+            run.state_of("implement").session = "hp-12".into();
         });
         id
     }
@@ -201,13 +202,21 @@ async fn a_runs_ticket_follows_its_work_once_for_each_moment() {
 }
 
 #[tokio::test]
-async fn a_run_that_wrote_nothing_yet_moves_nothing() {
-    let m = moving(&[("COM-12", "me", "Todo")]).await;
+async fn a_run_moves_its_ticket_once_its_agent_started() {
+    let m = moving(&[("COM-12", "", "Todo")]).await;
     let id = m.works_on("COM-12");
-    m.change(&id, |run| run.state_of("implement").runs = 0);
-    assert!(m.round(1).await.is_empty());
-    m.change(&id, |run| run.state_of("implement").runs = 1);
-    assert_eq!(m.round(2).await, ["COM-12 to In Progress"]);
+    for (minute, runs, why) in [(1, 0, "in line"), (2, 1, "held before its agent")] {
+        m.change(&id, |run| {
+            let st = run.state_of("implement");
+            st.runs = runs;
+            st.session.clear();
+        });
+        assert!(m.round(minute).await.is_empty(), "{why}");
+    }
+    m.change(&id, |run| {
+        run.state_of("implement").session = "hp-12".into()
+    });
+    assert_eq!(m.round(3).await, ["COM-12 to In Progress"]);
 }
 
 #[tokio::test]
