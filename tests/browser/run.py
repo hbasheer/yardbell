@@ -6811,7 +6811,7 @@ class Suite:
             raise Failure(f"yardbell.yml waits {self.wait_minutes()} minutes")
         self.check_errors("the settings card")
         b.click("#dispatch-log .step-card.done .step-card-outcome a")
-        b.wait("!document.getElementById('undo-bar').hidden && document.getElementById('undo-text').textContent === 'Dispatch changed the phone settings.'", "Undo for Dispatch's change in Settings")
+        b.wait("document.getElementById('undo-bar')?.hidden === false && document.getElementById('undo-text').textContent === 'Dispatch changed the phone settings.'", "Undo for Dispatch's change in Settings")
         b.click("#undo-btn")
         b.wait("document.getElementById('undo-title').textContent === 'Undone.'", "the change undone")
         if self.wait_minutes() == 7:
