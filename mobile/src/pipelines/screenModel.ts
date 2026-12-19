@@ -7,6 +7,8 @@ import {
   ago,
   asksForYou,
   clock,
+  goesOnAlone,
+  lowerFirst,
   nodeState,
   runLabel,
   silentPass,
@@ -25,12 +27,22 @@ import {
   type StepState
 } from './model'
 
-export type RunTone = 'wait' | 'ok' | 'run' | 'off'
+export type RunTone = 'wait' | 'ok' | 'run' | 'later' | 'off'
 
-export const runTone = (run: Pick<BriefRun, 'state' | 'held'>): RunTone =>
-  asksForYou(run) ? 'wait' : run.state === 'done' ? 'ok' : ENDED.includes(run.state) ? 'off' : 'run'
+type Toned = Pick<BriefRun, 'state' | 'held' | 'waiting'>
 
-export const RUN_WORD: Record<RunTone, string> = { wait: 'Waiting for you', ok: 'Done', run: 'Running', off: 'Ended' }
+export function runTone(run: Toned): RunTone {
+  if (asksForYou(run)) return 'wait'
+  if (run.state === 'done') return 'ok'
+  if (ENDED.includes(run.state)) return 'off'
+  return run.state === 'running' ? 'run' : 'later'
+}
+
+export function runWord(run: Toned): string {
+  const tone = runTone(run)
+  if (tone === 'later') return run.state === 'queued' ? 'Queued' : 'Paused'
+  return { wait: 'Waiting for you', ok: 'Done', run: 'Running', off: 'Ended' }[tone]
+}
 
 export const isEnded = (run: Pick<BriefRun, 'state'>) => ENDED.includes(run.state)
 
@@ -57,7 +69,7 @@ export function triggerIcon(kind?: string): TriggerIcon {
   return 'ticket'
 }
 
-export const waitingRuns = <T extends Pick<BriefRun, 'state' | 'held'>>(runs: T[]): T[] => runs.filter(asksForYou)
+export const waitingRuns = <T extends Toned>(runs: T[]): T[] => runs.filter(asksForYou)
 
 export const briefLabel = (run: Pick<BriefRun, 'subject'>) => (run.subject?.ticket || run.subject?.pr ? runLabel({ subject: run.subject, started: '' }) : 'Run with no ticket or link')
 
@@ -152,6 +164,52 @@ export function needBox(run: Run, d: Definition): NeedBox {
     primary: approval ? null : again,
     fail: !unstarted,
     pass: !unstarted && !(command && !didRun)
+  }
+}
+
+export type PauseBox = {
+  yours: boolean
+  title: string
+  steps: string[]
+  refs: { name: string; url: string; done: boolean }[]
+  help: string
+  then: string
+  problem: string
+  screen: string
+}
+
+const LOOKS = 'Yardbell looks every five minutes.'
+
+// A ticket has no address of its own here, so it gets the one of the run's ticket with its id.
+function refUrl(run: Pick<Run, 'subject'>, ref: string): string {
+  if (ref.startsWith('https://')) return ref
+  const workspace = /^https:\/\/linear\.app\/[^/]+\/issue\//.exec(run.subject?.ticket?.url || '')?.[0]
+  return workspace ? workspace + ref : ''
+}
+
+function refName(ref: string): string {
+  const pull = /^https:\/\/[^/]+\/(.+?)(\/-\/merge_requests|\/pull)\/(\d+)/.exec(ref)
+  return pull ? `${pull[1]}${pull[2] === '/pull' ? '#' : '!'}${pull[3]}` : ref
+}
+
+export function pauseBox(run: Run, d: Definition): PauseBox | null {
+  const w = run.waiting
+  const yours = w?.kind === 'your_step'
+  if (!w || (!yours && !goesOnAlone(run))) return null
+  const p = run.steps?.[w.step]?.pause || {}
+  const refs = p.refs || []
+  let help = ''
+  if (!yours && !refs.length) help = 'It goes on by itself at that time.'
+  else if (!yours) help = `It goes on by itself ${p.until ? 'when all of it has come' : 'once that is done'}. ${LOOKS}`
+  return {
+    yours,
+    title: yours ? `${stepName(d, w.step)} needs a step from you` : w.reason || 'Paused',
+    steps: p.steps || [],
+    refs: refs.map((ref) => ({ name: refName(ref), url: refUrl(run, ref), done: Boolean(p.done?.includes(ref)) })),
+    help,
+    then: p.then ? `Then: ${p.then}` : '',
+    problem: p.problem ? `Yardbell could not look the last time. ${p.problem}` : '',
+    screen: w.screen || ''
   }
 }
 
@@ -259,16 +317,18 @@ export function tokenBar(run: Pick<Run, 'state' | 'tokens' | 'tokens_used' | 'to
   }
 }
 
-export function heldText(run: Pick<Run, 'held'>): { reason: string; help: string | null; plain: boolean } | null {
+export function heldText(run: Pick<Run, 'held'>): { reason: string; help: string | null; plain: boolean; anyway: boolean } | null {
   const h = run.held
   if (!h) return null
-  if (h.kind === 'spacing') return { reason: h.reason || '', help: null, plain: true }
+  if (h.kind === 'spacing') return { reason: h.reason || '', help: null, plain: true, anyway: false }
+  if (h.kind === 'blocked') return { reason: h.reason || '', help: `It starts by itself once that is completed or canceled. ${LOOKS}`, plain: false, anyway: true }
   return {
     reason: h.reason || '',
     help: h.told
       ? `Held since ${clock(h.since)}. It still starts by itself. To start it sooner, free memory on ${h.machine} or raise the limit in the Pipelines settings, or stop this run.`
       : null,
-    plain: false
+    plain: false,
+    anyway: false
   }
 }
 
@@ -306,6 +366,7 @@ export type HistoryRow = { at: string; tone: HistoryTone; name: string; word: st
 type Entry = NonNullable<Run['history']>[number]
 
 function entryWord(run: Pick<Run, 'state'>, e: Entry, last: boolean): string {
+  if (e.paused) return lowerFirst(e.note || 'paused')
   if (e.outcome) return WORDS[e.outcome]
   if (last && !ENDED.includes(run.state)) return run.state === 'waiting' ? 'waiting for you' : run.state
   return 'ended without a result'
@@ -315,10 +376,10 @@ export function historyRows(run: Pick<Run, 'state' | 'history'>, d: Definition, 
   const all = run.history || []
   return all.flatMap((e, i) => {
     if (only && e.step !== only) return []
-    const tone: HistoryTone =
-      e.outcome === 'fail' ? 'fail' : e.outcome === 'needs_you' ? 'needs' : e.outcome ? 'ok' : e.step ? 'step' : 'run'
+    const outcome = e.paused ? undefined : e.outcome
+    const tone: HistoryTone = outcome === 'fail' ? 'fail' : outcome === 'needs_you' ? 'needs' : outcome ? 'ok' : e.step ? 'step' : 'run'
     if (!e.step) return [{ at: e.at, tone, name: 'Run', word: e.note || 'started', note: '' }]
-    return [{ at: e.at, tone, name: only ? '' : stepName(d, e.step), word: entryWord(run, e, i === all.length - 1), note: e.note || '' }]
+    return [{ at: e.at, tone, name: only ? '' : stepName(d, e.step), word: entryWord(run, e, i === all.length - 1), note: e.paused ? '' : e.note || '' }]
   })
 }
 
@@ -328,7 +389,7 @@ export function stepFacts(run: Run, step: Step, now: { note: string; cls: string
   const st = run.steps?.[step.id]
   if (!st) return []
   const again = (st.runs || 0) > 1
-  const outcome = st.outcome ? WORDS[st.outcome] : now.cls === 'now' || now.cls === 'waiting' ? now.note : 'No result'
+  const outcome = now.cls === 'paused' ? now.note : st.outcome ? WORDS[st.outcome] : now.cls === 'now' || now.cls === 'waiting' ? now.note : 'No result'
   const facts: StepFact[] = [
     { name: 'Outcome', value: outcome },
     { name: again ? 'Last started' : 'Started', value: clock(st.started) },

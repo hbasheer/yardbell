@@ -448,6 +448,20 @@ impl Pipelines {
         self.person(id, Seen::Retry, Self::waiting)
     }
 
+    pub fn go_on(&self, id: &str, note: &str, did: bool) -> Result<Run, String> {
+        let seen = Seen::GoOn {
+            note: note.trim().to_string(),
+            did,
+        };
+        self.person(id, seen, |r| match r.can_go_on() {
+            true => Ok(()),
+            false => Err(format!(
+                "{} waits for nothing that you can pass",
+                r.subject.label()
+            )),
+        })
+    }
+
     pub fn raise_limit(&self, id: &str, limit: u64) -> Result<Run, String> {
         if limit > tokens::LIMIT_MAX {
             return Err(format!(
@@ -660,6 +674,7 @@ impl Pipelines {
                 }
             }
             let watched = matches!(run.state, RunState::Running | RunState::Queued)
+                || run.goes_on_alone()
                 || run
                     .waiting
                     .as_ref()

@@ -143,6 +143,7 @@ impl Store {
                 outcome: None,
                 at: now.to_string(),
                 note: format!("started by {started_by}"),
+                ..Default::default()
             }],
             ..Run::default()
         };

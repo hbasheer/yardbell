@@ -544,7 +544,10 @@ fn run_now(run: &Run, machine: &str) -> (Standing, String) {
         RunState::Done => (Standing::Done, "Done".into()),
         RunState::Dropped => (Standing::Ended, "Dropped".into()),
         RunState::Waiting => (
-            Standing::Blocked,
+            match run.goes_on_alone() {
+                true => Standing::Waiting,
+                false => Standing::Blocked,
+            },
             run.waiting
                 .as_ref()
                 .map_or_else(|| format!("{step} waits for you"), |w| w.reason.clone()),
@@ -1298,6 +1301,15 @@ mod tests {
         assert_eq!(
             (p.state, p.now.as_str(), p.open),
             (Standing::Blocked, "Implement needs you", true)
+        );
+
+        let waiting = waits.waiting.as_mut().unwrap();
+        waiting.kind = WaitKind::WaitsFor;
+        waiting.reason = "Waits for COM-123".into();
+        let p = of_run(&waits);
+        assert_eq!(
+            (p.state, p.now.as_str(), p.open),
+            (Standing::Waiting, "Waits for COM-123", true)
         );
 
         let mut queued = run(RunState::Queued, "implement", &[]);

@@ -71,17 +71,23 @@ function ago(stamp) {
   return `${Math.floor(mins / 1440)} d`;
 }
 
+export const goesOnAlone = (r) => r.state === "waiting" && ["waits_for", "continue_on"].includes(r.waiting?.kind);
+export const isBlocked = (r) => r.state === "queued" && r.held?.kind === "blocked";
+export const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1);
+
 export function nodeState(run, step) {
   if (!run) return { cls: "", mark: "", note: "" };
   const st = run.steps?.[step.id];
   const current = run.step === step.id && ["queued", "running", "waiting"].includes(run.state);
   if (current && run.state === "waiting") {
     const reason = run.waiting?.reason || "waiting";
+    if (goesOnAlone(run)) return { cls: "paused", mark: "", note: lowerFirst(reason) };
     const note = run.waiting?.kind === "needs_you" ? "needs you" : reason.startsWith(`${step.name} `) ? reason.slice(step.name.length + 1) : reason;
     return { cls: "waiting", mark: "!", note };
   }
   if (current && step.kind === "checks" && st?.watch?.status) return { cls: "now", mark: "", note: `${st.watch.status} · ${ago(run.step_since)}` };
-  if (current) return { cls: "now", mark: "", note: run.state === "queued" ? (run.held ? "held" : "queued") : `running · ${ago(run.step_since)}` };
+  if (current && run.state === "queued") return { cls: "paused", mark: "", note: isBlocked(run) ? "blocked" : run.held ? "held" : "queued" };
+  if (current) return { cls: "now", mark: "", note: `running · ${ago(run.step_since)}` };
   if (st?.outcome) {
     const runs = st.runs > 1 ? ` · ${st.runs} runs` : "";
     return { cls: `done ${st.outcome === "fail" ? "failed" : ""}`, mark: st.outcome === "fail" ? "✗" : "✓", note: `${WORDS[st.outcome]}${runs}` };

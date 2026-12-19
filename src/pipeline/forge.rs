@@ -1,5 +1,5 @@
 use super::checks::Read;
-use super::record::PullRef;
+use super::record::{PrRef, PullRef};
 use crate::config::Machine;
 use crate::pulls::{Answer, Fetched, Forge as _, GitHub, GitLab, GitLabAccess, Pull, Remotes};
 use crate::shell::{quote, Duration, Runner};
@@ -95,6 +95,53 @@ impl Forge {
             Fetched::NoPull => Read::NoPull,
             Fetched::NoTool => Read::Blocked(crate::pulls::no_gh(&m.name)),
             Fetched::Failed(why) => Read::Problem(crate::pulls::gh_failed(&why)),
+        }
+    }
+
+    // None also when the token may not see it: both forges answer 404 for that.
+    pub async fn pull_state(
+        &self,
+        m: &Machine,
+        pr: &PrRef,
+        gitlab: &[GitLabAccess],
+        github: Option<&crate::pulls::github_api::GitHubApi>,
+    ) -> Result<Option<String>, String> {
+        if pr.forge == "gitlab" {
+            let access = gitlab
+                .iter()
+                .find(|g| g.host == pr.host)
+                .ok_or_else(|| format!("Yardbell has no access to GitLab at {}", pr.host))?;
+            let access = access.on(m);
+            return self
+                .gitlab()
+                .state_of(&access, &pr.project, pr.number)
+                .await;
+        }
+        if let Some(api) = github.filter(|_| pr.host == crate::pulls::github_api::HOST) {
+            return api.state_of(&pr.project, pr.number).await;
+        }
+        let script = format!(
+            "{QUIET}command -v gh >/dev/null 2>&1 || exit {NO_GH}; gh pr view {} --json state",
+            quote(&pr.url)
+        );
+        let out = self
+            .runner
+            .run(self.ssh.command(m, &script), None, GH_TIMEOUT)
+            .await;
+        match out.status {
+            Some(0) => {
+                let view: Value = serde_json::from_str(&out.stdout)
+                    .map_err(|_| format!("gh on {} sent an answer Yardbell cannot read", m.name))?;
+                let state = view["state"].as_str().unwrap_or_default();
+                Ok(Some(state.to_lowercase()))
+            }
+            Some(NO_GH | NOT_LOGGED_IN) => Err(crate::pulls::no_gh(&m.name)),
+            _ if out.stderr.contains("Could not resolve to a") => Ok(None),
+            _ => {
+                let mut said = out.stderr.lines().map(str::trim);
+                let said = said.find(|l| !l.is_empty()).unwrap_or("it did not answer");
+                Err(format!("gh on {}: {said}", m.name))
+            }
         }
     }
 
@@ -503,6 +550,54 @@ mod tests {
             "{pull:?}"
         );
         assert!(!runner.calls().iter().any(|c| c.join(" ").contains("gh ")));
+    }
+
+    #[tokio::test]
+    async fn a_linked_pull_says_how_it_stands() {
+        use crate::pulls::gitlab_stub::{serve, Answers};
+        let link = |url: &str| crate::pipeline::record::PrRef::parse(url).unwrap();
+        let pr = link("https://github.com/acme/app/pull/12");
+        let m = machine("hp");
+        let runner = Arc::new(FakeRunner::default());
+        runner.stub(
+            "gh pr view 'https://github.com/acme/app/pull/12'",
+            Output::ok_with(r#"{"state":"MERGED"}"#),
+        );
+        let state = forge(&runner).pull_state(&m, &pr, &[], None).await;
+        assert_eq!(state, Ok(Some("merged".into())));
+        for (code, said, want) in [
+            (
+                1,
+                "GraphQL: Could not resolve to a PullRequest with the number of 12.",
+                Ok(None),
+            ),
+            (1, "network down", Err("gh on hp: network down".to_string())),
+            (
+                4,
+                "log in",
+                Err("gh is not installed or not signed in on hp".to_string()),
+            ),
+        ] {
+            let runner = Arc::new(FakeRunner::default());
+            runner.stub("gh pr view", Output::failed(code, said));
+            assert_eq!(forge(&runner).pull_state(&m, &pr, &[], None).await, want);
+        }
+
+        let stub = serve(Answers::default()).await;
+        let hosts = [stub.access("glpat-good")];
+        let mr = link("https://git.commslayer.com/commslayer/app/-/merge_requests/87");
+        let f = forge(&Arc::new(FakeRunner::default()));
+        let state = f.pull_state(&m, &mr, &hosts, None).await;
+        assert_eq!(state, Ok(Some("open".into())));
+        assert_eq!(stub.asked("/merge_requests/87"), 1);
+        stub.answers.lock().unwrap().mr = (404, "{}".into());
+        assert_eq!(f.pull_state(&m, &mr, &hosts, None).await, Ok(None));
+        let elsewhere = link("https://gitlab.example.com/a/b/-/merge_requests/1");
+        let err = f
+            .pull_state(&m, &elsewhere, &hosts, None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("gitlab.example.com"), "{err}");
     }
 
     type Requests = Arc<Mutex<Vec<(String, String, String, String)>>>;

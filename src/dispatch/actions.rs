@@ -254,6 +254,7 @@ fn what(action: &Value) -> String {
                 "retry" => "retrying",
                 "continue_pass" => "continuing as passed",
                 "continue_fail" => "continuing as failed",
+                "go_on" | "did_it" => "going on with",
                 _ => "dropping",
             },
             text(input, "pipeline"),

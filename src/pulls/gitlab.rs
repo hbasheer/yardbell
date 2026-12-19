@@ -721,6 +721,23 @@ impl GitLab {
         }
     }
 
+    pub async fn state_of(
+        &self,
+        access: &GitLabAccess,
+        project: &str,
+        iid: u64,
+    ) -> Result<Option<String>, String> {
+        let iid = iid.to_string();
+        let one = ["projects", project, "merge_requests", iid.as_str()];
+        let read = self.text(access, &one, &[]).await;
+        match read.and_then(|body| parse_mr(&body).map_err(unreadable)) {
+            Ok(pull) => Ok(Some(pull.state)),
+            Err(Problem::NotFound) => Ok(None),
+            Err(Problem::Forbidden) => Err(forbidden(access, project)),
+            Err(Problem::Refused(why) | Problem::Failed(why)) => Err(why),
+        }
+    }
+
     // Only whole: a page that fails leaves the comments unread, so none is marked seen before it
     // is read. GitLab lists them oldest first, and only as many of the newest as are remembered
     // are kept, or the oldest would turn new again each time.

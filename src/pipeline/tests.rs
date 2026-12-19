@@ -64,6 +64,9 @@ pub(crate) struct Fake {
     pub hold_commands: Mutex<Option<std::sync::Arc<tokio::sync::Semaphore>>>,
     pub pull_reads: Mutex<VecDeque<super::checks::Read>>,
     pub details: Mutex<u32>,
+    pub fates: Mutex<HashMap<String, super::record::Fate>>,
+    pub blockers: Mutex<Vec<String>>,
+    pub unsure: Mutex<String>,
 }
 
 impl Fake {
@@ -328,10 +331,20 @@ impl World for Fake {
                 TicketText {
                     description: "The redirect loops.".into(),
                     outside: self.outside.lock().unwrap().clone(),
+                    blockers: self.blockers.lock().unwrap().clone(),
+                    unsure: self.unsure.lock().unwrap().clone(),
                     ..TicketText::default()
                 },
                 closed,
             ))
+        })
+    }
+
+    fn fate<'a>(&'a self, _run: &'a Run, what: &'a str) -> BoxFuture<'a, super::record::Fate> {
+        Box::pin(async move {
+            self.call(format!("fate {what}"));
+            let known = self.fates.lock().unwrap().get(what).cloned();
+            known.unwrap_or(super::record::Fate::Open)
         })
     }
 
@@ -771,8 +784,7 @@ fn a_call_step_reaches_a_report() {
     run.history.push(super::record::Entry {
         step: "update".into(),
         outcome: Some(Outcome::Pass),
-        at: String::new(),
-        note: String::new(),
+        ..Default::default()
     });
     assert_eq!(
         super::prompts::last_report(&run),
@@ -1497,7 +1509,7 @@ async fn a_quiet_writer_is_asked_for_its_result_not_given_its_task_again() {
             .expect("something is typed");
         assert!(sent.contains("step: implement-1-r1"), "{sent}");
         assert_eq!(sent.contains("did not reach Yardbell"), typed, "{sent}");
-        assert_eq!(sent.contains("COM-1"), !typed, "the task: {sent}");
+        assert_eq!(sent.contains("Fix the login"), !typed, "the task: {sent}");
     }
 }
 
@@ -4159,6 +4171,363 @@ fn a_run_saved_before_this_field_existed_has_not_run_its_command() {
     assert!(!saved.overridden);
     let plain = serde_json::to_value(super::record::StepState::default()).unwrap();
     assert!(plain.get("ran").is_none() && plain.get("overridden").is_none());
+}
+
+mod waits {
+    use super::*;
+    use crate::pipeline::definition::tests::cfg;
+    use crate::pipeline::record::{Entry, Fate, HoldKind};
+    use crate::pipeline::Pipelines;
+    use chrono::{DateTime, Duration, Local};
+    use std::sync::Arc;
+
+    const ID: &str = "run-ab12cd";
+
+    // At a step with its task typed, and its session open and quiet with this in its last reply.
+    fn at_step(step: &str, said: &str) -> (Arc<Pipelines>, Arc<Fake>, tempfile::TempDir) {
+        let mut run = run_of("Implement my tickets");
+        run.id = ID.into();
+        run.place.machine = "hp".into();
+        run.place.branch = "com-1".into();
+        run.conversation = "c-1".into();
+        run.step = step.into();
+        run.state = RunState::Running;
+        run.slot = Some("hp".into());
+        run.step_since = Local::now().to_rfc3339();
+        run.history.push(Entry {
+            step: step.into(),
+            ..Entry::default()
+        });
+        set_session(&mut run, "implement", "hp", "hp-main", "/r/w");
+        set_session(&mut run, step, "hp", "hp-1", "/r/w");
+        run.state_of(step).runs = 1;
+        run.state_of(step).typed = true;
+        let fake = Arc::new(Fake::default());
+        fake.session("hp", "hp-1", "com-1", Activity::Idle);
+        fake.screens.lock().unwrap().insert(
+            "hp-1".into(),
+            format!(
+                "YARDBELL RESULT\nstep: {}\nstatus: needs you\nsummary: The API is missing.\n{said}\nEND RESULT",
+                marker(&run, step)
+            ),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let p = Arc::new(Pipelines::new(dir.path().to_path_buf()));
+        p.put(run);
+        (p, fake, dir)
+    }
+
+    async fn round(p: &Arc<Pipelines>, fake: &Arc<Fake>, now: DateTime<Local>) -> Run {
+        let world: Arc<dyn World> = fake.clone();
+        let settings = crate::config::Pipelines::default();
+        for h in p.tick(&world, &settings, None, now).await {
+            h.await.unwrap();
+        }
+        p.run(ID).unwrap()
+    }
+
+    fn kind(run: &Run) -> Option<WaitKind> {
+        run.waiting.as_ref().map(|w| w.kind)
+    }
+
+    #[tokio::test]
+    async fn a_run_that_waits_for_a_ticket_goes_on_in_its_open_session() {
+        let (p, fake, _dir) = at_step("implement", "waits for: COM-123");
+        let t0 = Local::now();
+        let minutes = |m: i64| t0 + Duration::minutes(m);
+        let run = round(&p, &fake, t0).await;
+        assert_eq!(kind(&run), Some(WaitKind::WaitsFor));
+        assert_eq!(run.slot, None);
+        assert!(fake.notes.lock().unwrap().is_empty(), "nobody is called");
+        assert_eq!(p.waiting_for_person(), 0);
+        for m in [1, 2, 4] {
+            round(&p, &fake, minutes(m)).await;
+        }
+        assert_eq!(
+            count(&fake.calls(), "fate COM-123"),
+            1,
+            "{:?}",
+            fake.calls()
+        );
+        round(&p, &fake, minutes(7)).await;
+        assert_eq!(count(&fake.calls(), "fate COM-123"), 2);
+        assert_eq!(count(&fake.calls(), "stop_session"), 0, "its session stays");
+
+        fake.fates
+            .lock()
+            .unwrap()
+            .insert("COM-123".into(), Fate::Done);
+        let run = round(&p, &fake, minutes(12)).await;
+        assert_eq!(run.state, RunState::Queued);
+        let run = round(&p, &fake, minutes(13)).await;
+        assert_eq!(
+            (run.state, run.steps["implement"].runs),
+            (RunState::Running, 2)
+        );
+        let calls = fake.calls();
+        assert_eq!(count(&calls, "start_session"), 0, "{calls:?}");
+        let sent = calls
+            .iter()
+            .find(|c| c.starts_with("send_to_session"))
+            .unwrap();
+        assert!(sent.contains("hp-1"), "{sent}");
+        assert!(
+            sent.contains("COM-123 is done.") && sent.contains("Go on where you stopped."),
+            "{sent}"
+        );
+        assert!(
+            sent.contains("implement-2-"),
+            "a result with its own number: {sent}"
+        );
+        let run = round(&p, &fake, minutes(13)).await;
+        assert_eq!(
+            run.state,
+            RunState::Running,
+            "the old block is not its result"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_that_only_waited_keeps_its_session() {
+        let (p, fake, _dir) = at_step("review", "continue on: 2020-01-01");
+        let t0 = Local::now();
+        for m in 0..4 {
+            round(&p, &fake, t0 + Duration::minutes(m)).await;
+        }
+        let calls = fake.calls();
+        assert_eq!(count(&calls, "send_to_session"), 1, "{calls:?}");
+        assert_eq!(count(&calls, "start_session"), 0, "{calls:?}");
+        assert_eq!(count(&calls, "stop_session"), 0, "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn nothing_goes_on_while_stopped_and_what_came_due_is_not_lost() {
+        let t0 = Local::now();
+        let due = (t0 + Duration::minutes(10)).format("%Y-%m-%d %H:%M");
+        let (p, fake, _dir) = at_step("implement", &format!("continue on: {due}"));
+        let run = round(&p, &fake, t0).await;
+        assert_eq!(kind(&run), Some(WaitKind::ContinueOn));
+        p.stop().set("", Local::now()).unwrap();
+        assert_eq!(p.halt(), 0, "a run that waits has nothing to stop");
+        let run = round(&p, &fake, t0 + Duration::minutes(60)).await;
+        assert_eq!(kind(&run), Some(WaitKind::ContinueOn));
+        p.stop().clear().unwrap();
+        let run = round(&p, &fake, t0 + Duration::minutes(61)).await;
+        assert_eq!(run.state, RunState::Queued);
+        let run = round(&p, &fake, t0 + Duration::minutes(62)).await;
+        assert_eq!(run.state, RunState::Running);
+    }
+
+    #[tokio::test]
+    async fn a_restart_keeps_the_wait_and_looks_at_once() {
+        let (p, fake, dir) = at_step("implement", "waits for: COM-123");
+        let t0 = Local::now();
+        round(&p, &fake, t0).await;
+        round(&p, &fake, t0 + Duration::minutes(1)).await;
+        drop(p);
+        let p = Arc::new(Pipelines::new(dir.path().to_path_buf()));
+        assert_eq!(kind(&p.run(ID).unwrap()), Some(WaitKind::WaitsFor));
+        fake.fates
+            .lock()
+            .unwrap()
+            .insert("COM-123".into(), Fate::Done);
+        let run = round(&p, &fake, t0 + Duration::minutes(20)).await;
+        assert_eq!(run.state, RunState::Queued);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_run_takes_no_place_from_another() {
+        let (p, fake, _dir) = at_step("implement", "waits for: COM-123");
+        round(&p, &fake, Local::now()).await;
+        let mut other = run_of("Implement my tickets");
+        other.id = "run-other1".into();
+        other.state = RunState::Queued;
+        other.step = "implement".into();
+        other.slot = Some("hp".into());
+        p.put(other);
+        let world: Arc<dyn World> = fake.clone();
+        let one = crate::config::Pipelines {
+            per_machine: 1,
+            ..Default::default()
+        };
+        for h in p.tick(&world, &one, None, Local::now()).await {
+            h.await.unwrap();
+        }
+        assert_eq!(p.run("run-other1").unwrap().state, RunState::Running);
+    }
+
+    #[tokio::test]
+    async fn the_person_goes_on_before_the_wait_is_over() {
+        let (p, fake, _dir) = at_step("implement", "your step: make the key");
+        let err = p.go_on(ID, "", true).unwrap_err();
+        assert!(err.contains("waits for nothing"), "{err}");
+        let run = round(&p, &fake, Local::now()).await;
+        assert_eq!(kind(&run), Some(WaitKind::YourStep));
+        assert_eq!(p.waiting_for_person(), 1);
+        assert_eq!(
+            *fake.notes.lock().unwrap(),
+            ["COM-1 Fix the login needs a step from you: make the key"]
+        );
+        let run = p.go_on(ID, " it is in 1Password ", true).unwrap();
+        assert_eq!(run.state, RunState::Queued);
+        round(&p, &fake, Local::now()).await;
+        let sent = fake.calls();
+        let sent = sent.iter().find(|c| c.starts_with("send_to_session"));
+        assert!(
+            sent.is_some_and(|c| c.contains("- make the key")
+                && c.contains("The person adds: it is in 1Password")),
+            "{sent:?}"
+        );
+    }
+
+    fn started(p: &Arc<Pipelines>, fake: &Fake) -> String {
+        fake.replies.lock().unwrap().push_back(PLANNED.into());
+        started_at(p, "plan")
+    }
+
+    fn started_at(p: &Arc<Pipelines>, step: &str) -> String {
+        let mut def = p
+            .library()
+            .copy_template("Implement my tickets", &cfg())
+            .unwrap();
+        if step != def.start {
+            def.start = step.into();
+            def.steps.retain(|s| s.id == step);
+            def.steps[0].next.pass = crate::pipeline::definition::END.into();
+            def.steps[0].next.fail = crate::pipeline::definition::WAIT.into();
+            def = p.library().save(def, &cfg()).unwrap();
+        }
+        let subject = run_of("Implement my tickets").subject;
+        p.start(&def.id, vec![subject], "you").unwrap()[0]
+            .id
+            .clone()
+    }
+
+    async fn tick(p: &Arc<Pipelines>, fake: &Arc<Fake>, now: DateTime<Local>) {
+        let world: Arc<dyn World> = fake.clone();
+        let settings = crate::config::Pipelines::default();
+        for h in p.tick(&world, &settings, None, now).await {
+            h.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ticket_that_linear_says_is_blocked_waits_until_it_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Arc::new(Pipelines::new(dir.path().to_path_buf()));
+        let fake = Arc::new(Fake::default());
+        *fake.blockers.lock().unwrap() = vec!["COM-12".into()];
+        let id = started(&p, &fake);
+        let t0 = Local::now();
+        tick(&p, &fake, t0).await;
+        let run = p.run(&id).unwrap();
+        let held = run.held.clone().unwrap();
+        assert_eq!(
+            (run.state, held.kind),
+            (RunState::Queued, HoldKind::Blocked)
+        );
+        assert_eq!(held.reason, "Blocked by COM-12 in Linear");
+        assert_eq!(count(&fake.calls(), "ask"), 0, "nothing starts");
+        tick(&p, &fake, t0 + Duration::minutes(40)).await;
+        let run = p.run(&id).unwrap();
+        assert!(run.is_blocked() && !run.asks_for_person());
+        assert!(fake.notes.lock().unwrap().is_empty());
+
+        *fake.ticket_fails.lock().unwrap() = true;
+        tick(&p, &fake, t0 + Duration::minutes(46)).await;
+        assert!(
+            p.run(&id).unwrap().is_blocked(),
+            "a failed look frees nothing"
+        );
+        *fake.ticket_fails.lock().unwrap() = false;
+        fake.blockers.lock().unwrap().clear();
+        tick(&p, &fake, t0 + Duration::minutes(52)).await;
+        assert_eq!(count(&fake.calls(), "ask Plan"), 1, "{:?}", fake.calls());
+        assert_eq!(p.run(&id).unwrap().held, None);
+    }
+
+    #[tokio::test]
+    async fn the_person_starts_a_blocked_ticket_anyway() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Arc::new(Pipelines::new(dir.path().to_path_buf()));
+        let fake = Arc::new(Fake::default());
+        *fake.blockers.lock().unwrap() = vec!["COM-12".into()];
+        let id = started(&p, &fake);
+        tick(&p, &fake, Local::now()).await;
+        let run = p.go_on(&id, "", false).unwrap();
+        assert!(run.anyway);
+        tick(&p, &fake, Local::now()).await;
+        assert_eq!(count(&fake.calls(), "ask Plan"), 1, "{:?}", fake.calls());
+        assert!(!p.run(&id).unwrap().is_blocked());
+    }
+
+    #[tokio::test]
+    async fn relations_that_cannot_be_read_start_the_run_with_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Arc::new(Pipelines::new(dir.path().to_path_buf()));
+        let fake = Arc::new(Fake::default());
+        *fake.unsure.lock().unwrap() = "Linear said: Too complex".into();
+        let id = started(&p, &fake);
+        tick(&p, &fake, Local::now()).await;
+        assert_eq!(count(&fake.calls(), "ask Plan"), 1);
+        let history = p.run(&id).unwrap().history;
+        let note = "done first: Linear said: Too complex";
+        assert!(
+            history
+                .iter()
+                .any(|e| e.step == "plan" && e.note.ends_with(note)),
+            "{history:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_first_step_of_any_kind_waits_for_a_blocked_ticket() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Arc::new(Pipelines::new(dir.path().to_path_buf()));
+        let fake = Arc::new(Fake::default());
+        *fake.blockers.lock().unwrap() = vec!["COM-12".into()];
+        let id = started_at(&p, "linear-move");
+        tick(&p, &fake, Local::now()).await;
+        assert!(p.run(&id).unwrap().is_blocked());
+        assert_eq!(count(&fake.calls(), "move"), 0);
+        p.go_on(&id, "", false).unwrap();
+        tick(&p, &fake, Local::now()).await;
+        assert_eq!(count(&fake.calls(), "move"), 1, "{:?}", fake.calls());
+        assert_eq!(p.run(&id).unwrap().state, RunState::Done);
+    }
+
+    #[tokio::test]
+    async fn a_later_step_does_not_ask_linear_about_blockers() {
+        let fake = Fake::default();
+        *fake.blockers.lock().unwrap() = vec!["COM-12".into()];
+        let mut run = run_of("Implement my tickets");
+        run.step = "linear-move".into();
+        run.state = RunState::Running;
+        let at = |step: &str| Entry {
+            step: step.into(),
+            ..Entry::default()
+        };
+        run.history = vec![at(""), at("plan"), at("linear-move")];
+        let move_it = Effect::Linear {
+            step: "linear-move".into(),
+        };
+        act(&fake, &crate::config::Pipelines::default(), &run, &move_it).await;
+        assert_eq!(count(&fake.calls(), "move"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_blocker_found_after_the_first_agent_started_changes_nothing() {
+        let fake = Fake::default();
+        *fake.blockers.lock().unwrap() = vec!["COM-12".into()];
+        let mut run = run_of("Implement my tickets");
+        set_session(&mut run, "implement", "hp", "hp-main", "/r/main");
+        let calls = enter_step(&fake, &mut run, "fix").await;
+        assert_eq!(count(&calls, "start_session"), 1, "{calls:?}");
+        let mut on_a_pull = run_of("Implement my tickets");
+        on_a_pull.subject.pr = Some(Default::default());
+        let calls = enter_step(&fake, &mut on_a_pull, "implement").await;
+        assert_eq!(count(&calls, "start_session"), 2, "{calls:?}");
+    }
 }
 
 mod ci_wait {

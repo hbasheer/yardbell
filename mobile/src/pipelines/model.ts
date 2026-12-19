@@ -26,7 +26,7 @@ export type Definition = {
   [key: string]: unknown
 }
 
-export type RunCounts = { running?: number; waiting?: number; held?: number; done?: number }
+export type RunCounts = { running?: number; waiting?: number; paused?: number; held?: number; done?: number }
 
 export type ConnectorInfo = {
   id: string
@@ -49,6 +49,8 @@ export type Card = {
   pull?: PullView
 }
 
+export type Pause = { refs?: string[]; done?: string[]; until?: string; then?: string; steps?: string[]; problem?: string }
+
 export type StepState = {
   outcome?: Outcome
   started?: string
@@ -62,6 +64,7 @@ export type StepState = {
   details?: string[]
   sections?: Sections
   answer?: string
+  pause?: Pause
   overridden?: boolean
   ran?: { command: string; passed: boolean }
   pin?: { head?: string; changes?: boolean }
@@ -99,7 +102,7 @@ export type Run = BriefRun & {
   started: string
   started_by?: string
   steps?: Record<string, StepState>
-  history?: { at: string; step?: string; outcome?: Outcome; note?: string }[]
+  history?: { at: string; step?: string; outcome?: Outcome; note?: string; paused?: boolean }[]
   questions?: { asked: string; answer?: string }[]
   tokens?: { limit?: number; unknown?: Record<string, string> }
   tokens_used?: number
@@ -178,13 +181,21 @@ export function countsWord(c: RunCounts): string {
   const parts: string[] = []
   if (c.running) parts.push(`${c.running} running`)
   if (c.waiting) parts.push(`${c.waiting} waiting`)
+  if (c.paused) parts.push(`${c.paused} paused`)
   if (c.held) parts.push(`${c.held} held a long time`)
   if (c.done) parts.push(`${c.done} done`)
   return parts.join(' · ') || 'No runs yet'
 }
 
-export const asksForYou = (r: Pick<BriefRun, 'state' | 'held'>): boolean =>
-  r.state === 'waiting' || (r.state === 'queued' && Boolean(r.held?.told))
+export const goesOnAlone = (r: Pick<BriefRun, 'state' | 'waiting'>): boolean =>
+  r.state === 'waiting' && ['waits_for', 'continue_on'].includes(r.waiting?.kind || '')
+
+export const isBlocked = (r: Pick<BriefRun, 'state' | 'held'>): boolean => r.state === 'queued' && r.held?.kind === 'blocked'
+
+export const asksForYou = (r: Pick<BriefRun, 'state' | 'held' | 'waiting'>): boolean =>
+  (r.state === 'waiting' && !goesOnAlone(r)) || (r.state === 'queued' && Boolean(r.held?.told))
+
+export const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
 
 export function heldWord(h: RunHeld): string {
   if (h.kind === 'memory') return `${h.machine} is short of memory`
@@ -192,12 +203,13 @@ export function heldWord(h: RunHeld): string {
   return 'next start on this machine is within a minute'
 }
 
-export function stateWord(run: Pick<Run, 'state' | 'step' | 'step_since' | 'held' | 'history'>, d: Definition): string {
+export function stateWord(run: Pick<Run, 'state' | 'step' | 'step_since' | 'waiting' | 'held' | 'history'>, d: Definition): string {
   const step = stepName(d, run.step)
   switch (run.state) {
     case 'waiting':
-      return `Waiting for you at ${step} · ${ago(run.step_since)}`
+      return goesOnAlone(run) ? run.waiting?.reason || 'Paused' : `Waiting for you at ${step} · ${ago(run.step_since)}`
     case 'queued':
+      if (isBlocked(run)) return run.held?.reason || 'Blocked'
       return run.held ? `${step}, held · ${heldWord(run.held)}` : `${step}, queued`
     case 'running':
       return `${step} · ${ago(run.step_since)}`
@@ -211,7 +223,7 @@ export function stateWord(run: Pick<Run, 'state' | 'step' | 'step_since' | 'held
 export const silentPass = (step: Step, st?: StepState): boolean =>
   Boolean(st && st.outcome === 'pass' && ['agent', 'plan'].includes(step.kind) && !st.report?.trim())
 
-export type NodeState = { cls: '' | 'waiting' | 'now' | 'done' | 'failed' | 'later'; mark: string; note: string }
+export type NodeState = { cls: '' | 'waiting' | 'paused' | 'now' | 'done' | 'failed' | 'later'; mark: string; note: string }
 
 export function nodeState(run: Run | null, step: Step): NodeState {
   if (!run) return { cls: '', mark: '', note: '' }
@@ -219,6 +231,7 @@ export function nodeState(run: Run | null, step: Step): NodeState {
   const current = run.step === step.id && ['queued', 'running', 'waiting'].includes(run.state)
   if (current && run.state === 'waiting') {
     const reason = run.waiting?.reason || 'waiting'
+    if (goesOnAlone(run)) return { cls: 'paused', mark: '', note: lowerFirst(reason) }
     const note =
       run.waiting?.kind === 'needs_you'
         ? 'needs you'
@@ -230,13 +243,8 @@ export function nodeState(run: Run | null, step: Step): NodeState {
   if (current && step.kind === 'checks' && st?.watch?.status) {
     return { cls: 'now', mark: '', note: `${st.watch.status} · ${ago(run.step_since)}` }
   }
-  if (current) {
-    return {
-      cls: 'now',
-      mark: '',
-      note: run.state === 'queued' ? (run.held ? 'held' : 'queued') : `running · ${ago(run.step_since)}`
-    }
-  }
+  if (current && run.state === 'queued') return { cls: 'paused', mark: '', note: isBlocked(run) ? 'blocked' : run.held ? 'held' : 'queued' }
+  if (current) return { cls: 'now', mark: '', note: `running · ${ago(run.step_since)}` }
   if (st?.outcome) {
     const runs = (st.runs || 0) > 1 ? ` · ${st.runs} runs` : ''
     const silent = silentPass(step, st) ? ' · no report' : ''

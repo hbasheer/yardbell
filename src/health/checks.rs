@@ -112,7 +112,7 @@ fn clip(text: &str) -> String {
 
 pub fn run_queued(runs: &[Run]) -> Vec<Finding> {
     runs.iter()
-        .filter(|run| run.state == RunState::Queued)
+        .filter(|run| run.state == RunState::Queued && !run.is_blocked())
         .map(|run| {
             let machine = run.slot.clone().unwrap_or_default();
             Finding {
@@ -135,11 +135,28 @@ pub fn run_waiting(runs: &[Run]) -> Vec<Finding> {
         .filter(|run| run.state == RunState::Waiting)
         .filter_map(|run| {
             let waiting = run.waiting.as_ref()?;
+            let label = run.subject.label();
+            let (title, reason) = match run.goes_on_alone() {
+                false => (
+                    format!("{label} is still waiting for you"),
+                    waiting.reason.clone(),
+                ),
+                true => {
+                    let problem = &run.pause()?.problem;
+                    if problem.is_empty() {
+                        return None;
+                    }
+                    (
+                        format!("{label} cannot go on by itself"),
+                        format!("{}. {problem}", waiting.reason),
+                    )
+                }
+            };
             Some(Finding {
                 key: format!("run_waiting:{}:{}:{:?}", run.id, waiting.step, waiting.kind),
                 check: Check::RunWaiting,
-                title: format!("{} is still waiting for you", run.subject.label()),
-                detail: clip(&format!("{}: {}", run.pipeline_name, waiting.reason)),
+                title,
+                detail: clip(&format!("{}: {reason}", run.pipeline_name)),
                 link: run_link(run),
                 since: None,
                 not_before: None,
@@ -289,7 +306,7 @@ mod tests {
     use super::*;
     use crate::config::HostTerminal;
     use crate::pipeline::engine::tests::{at, run_of};
-    use crate::pipeline::record::{WaitKind, Waiting};
+    use crate::pipeline::record::{Held, HoldKind, Pause, WaitKind, Waiting};
     use crate::pulls::Mergeable;
     use crate::snapshot::{Activity, Health};
     use crate::state::{MachineView, SessionView};
@@ -429,6 +446,41 @@ mod tests {
         assert_eq!(found[0].since, None);
         assert!(found[0].detail.ends_with("Implement needs you"));
         assert_ne!(found[0].key, run_waiting(&[second])[0].key);
+    }
+
+    #[test]
+    fn a_run_that_goes_on_by_itself_speaks_only_when_it_cannot_look() {
+        let mut waits = run(RunState::Waiting);
+        waits.waiting = Some(Waiting {
+            kind: WaitKind::WaitsFor,
+            step: "implement".into(),
+            reason: "Waits for COM-123".into(),
+            screen: String::new(),
+            tool_hash: String::new(),
+        });
+        waits.state_of("implement").pause = Some(Pause {
+            refs: vec!["COM-123".into()],
+            ..Pause::default()
+        });
+        assert_eq!(run_waiting(std::slice::from_ref(&waits)), vec![]);
+        let pause = waits.state_of("implement").pause.as_mut().unwrap();
+        pause.problem = "Linear answered 401".into();
+        let found = run_waiting(&[waits]);
+        assert_eq!(found[0].title, "COM-1 Fix the login cannot go on by itself");
+        assert_eq!(
+            found[0].detail,
+            "Implement my tickets: Waits for COM-123. Linear answered 401"
+        );
+
+        let mut blocked = run(RunState::Queued);
+        blocked.held = Some(Held {
+            kind: HoldKind::Blocked,
+            machine: String::new(),
+            reason: "Blocked by COM-12 in Linear".into(),
+            since: at(0).to_rfc3339(),
+            told: false,
+        });
+        assert_eq!(run_queued(&[blocked]), vec![]);
     }
 
     #[test]

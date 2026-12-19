@@ -117,18 +117,26 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "answer_run",
-            "Propose acting on a pipeline run that waits for the user (read_run shows what it waits for): answer its question with text, retry the step, continue as if the step passed or failed, or drop the run. A command step cannot be continued as passed unless its command really passed; retry it instead. From a client other than Dispatch it waits in the user's Proposals inbox.",
+            "Propose acting on a pipeline run that waits for the user (read_run shows what it waits for): answer its question with text, retry the step, continue as if the step passed or failed, or drop the run. A command step cannot be continued as passed unless its command really passed; retry it instead. A run that waits for a ticket, a pull request or a date, or that is blocked in Linear, goes on now with go_on; one that waits for a step of the user goes on with did_it once the user did it. From a client other than Dispatch it waits in the user's Proposals inbox.",
             json!({
                 "id": { "type": "string", "description": "The run's id, from list_runs" },
                 "action": { "type": "string", "enum": ACTIONS },
-                "text": { "type": "string", "description": "The answer, for action answer" },
+                "text": { "type": "string", "description": "The answer, for action answer. A note for the agent, for go_on and did_it" },
             }),
             &["id", "action"],
         ),
     ]
 }
 
-const ACTIONS: [&str; 5] = ["answer", "retry", "continue_pass", "continue_fail", "drop"];
+const ACTIONS: [&str; 7] = [
+    "answer",
+    "retry",
+    "continue_pass",
+    "continue_fail",
+    "go_on",
+    "did_it",
+    "drop",
+];
 
 fn bad(message: String) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, message)
@@ -272,6 +280,10 @@ fn fits(run: &Run, action: &str, text: &str) -> Result<(), String> {
         "retry" | "continue_pass" | "continue_fail" => {
             Err(format!("{label} is not waiting for you"))
         }
+        "go_on" if run.can_go_on() => Ok(()),
+        "go_on" => Err(format!("{label} waits for nothing that can be passed")),
+        "did_it" if run.pause().is_some_and(|p| !p.steps.is_empty()) => Ok(()),
+        "did_it" => Err(format!("{label} is not waiting for a step of the user")),
         "drop" if run.state.active() => Ok(()),
         "drop" => Err(format!("{label} has already ended")),
         other => Err(format!(
@@ -484,6 +496,7 @@ pub async fn perform(app: &AppState, tool: &str, input: Value) -> Result<Value, 
                 "retry" => pipelines.retry(&a.id),
                 "continue_pass" => pipelines.continue_on(&a.id, Outcome::Pass, Who::Agent),
                 "continue_fail" => pipelines.continue_on(&a.id, Outcome::Fail, Who::Agent),
+                "go_on" | "did_it" => pipelines.go_on(&a.id, &a.text, a.action == "did_it"),
                 "drop" => pipelines.drop_run(&a.id),
                 other => Err(format!(
                     "action {other:?} must be one of {}",

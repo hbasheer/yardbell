@@ -145,12 +145,33 @@ impl Sections {
     }
 }
 
+// What a step that cannot go on waits for, from its own result block.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Pause {
+    // Ticket ids and links to pull or merge requests, and those that are done already.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub done: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub until: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub then: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
+    // Why the last look could not tell whether it is over.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub problem: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepResult {
     pub outcome: Outcome,
     pub report: String,
     pub details: Vec<String>,
     pub sections: Sections,
+    pub pause: Option<Pause>,
 }
 
 impl StepResult {
@@ -160,6 +181,7 @@ impl StepResult {
             report: report.into(),
             details: Vec::new(),
             sections: Sections::default(),
+            pause: None,
         }
     }
 }
@@ -201,6 +223,21 @@ pub struct StepState {
     pub overridden: bool,
     #[serde(skip_serializing_if = "super::checks::Watch::is_empty")]
     pub watch: super::checks::Watch,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause: Option<Pause>,
+    // Runs that ended in a wait, which its limit does not count, and how many of the last ones
+    // in a row were over at once.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub paused: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub at_once: u32,
+    // What its next run is told about the wait that is over.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub resumed: String,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -241,9 +278,21 @@ pub enum WaitKind {
     TokenUnknown,
     CiUnsettled,
     Outside,
+    WaitsFor,
+    ContinueOn,
+    YourStep,
 }
 
 impl WaitKind {
+    pub fn goes_on_alone(&self) -> bool {
+        matches!(self, WaitKind::WaitsFor | WaitKind::ContinueOn)
+    }
+
+    // A step's own wait, which ends by running the step again.
+    pub fn is_pause(&self) -> bool {
+        self.goes_on_alone() || *self == WaitKind::YourStep
+    }
+
     pub fn answerable(&self) -> bool {
         matches!(
             self,
@@ -269,6 +318,7 @@ pub enum HoldKind {
     Memory,
     Settling,
     Spacing,
+    Blocked,
 }
 
 // Why a queued agent step is not starting although its machine is up.
@@ -290,6 +340,8 @@ pub struct Entry {
     pub at: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -344,6 +396,9 @@ pub struct Run {
     // The person read a ticket from outside the team and started it anyway.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub trusted: bool,
+    // The person started it although something else has to be done first.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub anyway: bool,
 }
 
 impl Run {
@@ -353,9 +408,38 @@ impl Run {
             .expect("a run carries its definition")
     }
 
+    pub fn waits_for_person(&self) -> bool {
+        self.state == RunState::Waiting && !self.goes_on_alone()
+    }
+
     pub fn asks_for_person(&self) -> bool {
-        self.state == RunState::Waiting
+        self.waits_for_person()
             || (self.state == RunState::Queued && self.held.as_ref().is_some_and(|h| h.told))
+    }
+
+    pub fn goes_on_alone(&self) -> bool {
+        self.state == RunState::Waiting
+            && self
+                .waiting
+                .as_ref()
+                .is_some_and(|w| w.kind.goes_on_alone())
+    }
+
+    pub fn is_blocked(&self) -> bool {
+        self.state == RunState::Queued
+            && self
+                .held
+                .as_ref()
+                .is_some_and(|h| h.kind == HoldKind::Blocked)
+    }
+
+    pub fn can_go_on(&self) -> bool {
+        self.pause().is_some() || self.is_blocked()
+    }
+
+    pub fn pause(&self) -> Option<&Pause> {
+        let w = self.waiting.as_ref().filter(|w| w.kind.is_pause())?;
+        self.steps.get(&w.step)?.pause.as_ref()
     }
 
     // The end of the run's id, which its session names and result markers carry.
@@ -420,11 +504,26 @@ pub enum Effect {
     Command {
         step: String,
     },
+    // Reads again what a run waits for.
+    Look {
+        step: String,
+    },
     Notify {
         text: String,
     },
     #[serde(alias = "stop_read_only")]
     StopSessions,
+}
+
+// How a ticket or pull request that a run waits for stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fate {
+    Open,
+    Done,
+    // It will never be done, and why.
+    Gone(String),
+    // Why it could not be read this time.
+    Unknown(String),
 }
 
 // What the watcher, the runner or the person saw happen to one run.
@@ -443,6 +542,20 @@ pub enum Seen {
     Offline,
     Closed(String),
     Outside(String),
+    // The tickets that Linear says have to be done first.
+    Blocked(Vec<String>),
+    Unblocked,
+    // Why Linear could not say whether another ticket has to be done first.
+    Unsure(String),
+    Looked {
+        step: String,
+        found: Vec<(String, Fate)>,
+    },
+    // The person lets a wait end: with what it asked for done, or without.
+    GoOn {
+        note: String,
+        did: bool,
+    },
     Halted,
     Refused(String),
     Planned(Result<Plan, String>),

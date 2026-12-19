@@ -19,10 +19,10 @@ import type { ActionSheetAction } from '../ui/ActionSheet'
 import { LoadErrorState, StateView } from '../ui/StateView'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { useAppActive } from '../ui/useAppActive'
-import { acceptTool, answerRun, continueRun, deleteRun, dropRun, retryRun, setTokenLimit, stopRunSession } from './api'
+import { acceptTool, answerRun, continueRun, deleteRun, dropRun, goOnRun, retryRun, setTokenLimit, stopRunSession } from './api'
 import { WORDS, clock, nodeState, runLabel, silentPass, type Definition, type Run, type Step } from './model'
-import { NeedBox, type NeedAction } from './NeedBox'
-import { Folded, HistoryList, Section, StatusPill, StepMark, TokenBar, noteColor } from './parts'
+import { NeedBox, PauseBox, type NeedAction } from './NeedBox'
+import { Button, Folded, HistoryList, Section, StatusPill, StepMark, TokenBar, noteColor } from './parts'
 import { RunCard } from './RunCard'
 import { StepSheet } from './StepSheet'
 import { runKey, useGuardedTask, useRefetchOnChange, useRefetchWhenResumed, useRun } from './queries'
@@ -33,6 +33,7 @@ import {
   historyRows,
   isEnded,
   mergeRun,
+  pauseBox,
   pipelineHref,
   pipelinesHref,
   reachedSteps,
@@ -86,6 +87,7 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
       else if (action === 'retry') reply = await retryRun(server, id)
       else if (action === 'accept-tool') reply = await acceptTool(server, id)
       else if (action === 'token-limit') reply = await setTokenLimit(server, id, Number(value))
+      else if (action === 'go-on' || action === 'did-it') reply = await goOnRun(server, id, String(value ?? ''), action === 'did-it')
       else reply = await continueRun(server, id, action)
       keep(reply)
       return true
@@ -112,9 +114,11 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
       })
   }
 
+  const openUrl = (url: string) => void Linking.openURL(url).catch((error) => setNotice({ kind: 'error', text: `Could not open ${url}: ${messageOf(error)}` }))
+
   const openChip = (chip: RunChip) => {
     if (chip.kind === 'conversation') router.push(dispatchHref(server.id, chip.id) as never)
-    else if (chip.kind !== 'place') Linking.openURL(chip.url).catch((error) => setNotice({ kind: 'error', text: `Could not open ${chip.url}: ${messageOf(error)}` }))
+    else if (chip.kind !== 'place') openUrl(chip.url)
   }
 
   const openSession = (machine: string, name: string) => {
@@ -138,6 +142,8 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
         { label: 'Open the pipeline', icon: Workflow, onPress: () => router.push(pipelineHref(server.id, r.pipeline) as never) }
       ]
     : []
+
+  const paused = r && d ? pauseBox(r, d) : null
 
   let confirm: Confirm | null = null
   if (asking && r) confirm = asking.kind === 'drop' ? dropConfirm(r) : asking.kind === 'delete' ? deleteRunConfirm(r) : stopSessionConfirm(asking.terminal)
@@ -177,13 +183,17 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
             <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} />
           </View>
         ) : null}
-        {r.state === 'waiting' ? <NeedBox run={r} d={d} busy={busy} act={act} onDrop={() => setAsking({ kind: 'drop' })} /> : null}
+        {paused ? (
+          <PauseBox key={r.id} box={paused} busy={busy} act={act} onDrop={() => setAsking({ kind: 'drop' })} onOpen={openUrl} />
+        ) : r.state === 'waiting' ? (
+          <NeedBox run={r} d={d} busy={busy} act={act} onDrop={() => setAsking({ kind: 'drop' })} />
+        ) : null}
         {r.state !== 'waiting' && r.card ? (
           <View style={styles.card}>
             <RunCard card={r.card} />
           </View>
         ) : null}
-        {r.state === 'queued' && r.held ? <Held run={r} /> : null}
+        {r.state === 'queued' && r.held ? <Held run={r} busy={busy} act={act} /> : null}
         {r.report ? (
           <Section title="Report">
             <Markdown text={r.report} />
@@ -334,7 +344,7 @@ function Chips({ chips, onOpen }: { chips: RunChip[]; onOpen: (chip: RunChip) =>
   )
 }
 
-function Held({ run }: { run: Run }) {
+function Held({ run, busy, act }: { run: Run; busy: string | null; act: (action: NeedAction) => Promise<boolean> }) {
   useColorScheme()
   const held = heldText(run)
   if (!held) return null
@@ -342,10 +352,11 @@ function Held({ run }: { run: Run }) {
   return (
     <View style={styles.held} accessibilityRole="summary">
       <Text style={styles.body}>
-        <Text style={styles.strong}>Held</Text>
-        {` · ${held.reason}`}
+        <Text style={styles.strong}>{held.anyway ? held.reason : 'Held'}</Text>
+        {held.anyway ? null : ` · ${held.reason}`}
       </Text>
       {held.help ? <Text style={styles.meta}>{held.help}</Text> : null}
+      {held.anyway ? <Button label="Start it anyway" busy={busy === 'go-on'} disabled={busy !== null} onPress={() => void act('go-on')} /> : null}
     </View>
   )
 }
@@ -382,7 +393,7 @@ function StepRow({ run, step, onPress }: { run: Run; step: Step; onPress: () => 
     <View style={styles.stepRow}>
       <StepMark state={n} />
       <View style={styles.main}>
-        <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${step.name}, ${WORDS[state.outcome ?? ''] ?? n.note}, ${line.note}`} accessibilityHint="Shows the step and its transcript" hitSlop={4}>
+        <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${step.name}, ${n.cls === 'paused' ? n.note : (WORDS[state.outcome ?? ''] ?? n.note)}, ${line.note}`} accessibilityHint="Shows the step and its transcript" hitSlop={4}>
           <Text style={styles.stepLine}>
             <Text style={styles.rowTitle}>{`${step.name}  `}</Text>
             <Text style={[styles.meta, { color: noteColor(n.cls) }]}>{line.note}</Text>

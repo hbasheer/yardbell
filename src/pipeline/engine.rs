@@ -1,10 +1,12 @@
 use super::checks::{self, Read, Verdict};
 use super::definition::{MachineChoice, Outcome, Step, StepKind, END, WAIT};
 use super::record::{
-    CommandRan, Effect, Entry, Held, HoldKind, Question, Run, RunState, Seen, WaitKind, Waiting,
+    CommandRan, Effect, Entry, Fate, Held, HoldKind, Pause, PrRef, Question, Run, RunState, Seen,
+    WaitKind, Waiting,
 };
 use super::tokens;
 use crate::config::Pipelines as Cfg;
+use crate::pulls::both;
 use chrono::{DateTime, Duration, Local};
 use std::collections::HashMap;
 
@@ -14,6 +16,10 @@ const SCREEN_LINES: usize = 10;
 const SETTLE_SECONDS: i64 = 120;
 const SPACING_SECONDS: i64 = 60;
 const HELD_TOO_LONG_MINUTES: i64 = 30;
+const LOOK_MINUTES: i64 = 5;
+const AT_ONCE_MINUTES: i64 = 5;
+const AT_ONCE_MAX: u32 = 3;
+const YEAR_SHOWN_AFTER_DAYS: i64 = 300;
 
 fn tail(text: &str, lines: usize) -> String {
     let all: Vec<&str> = text.trim_end().lines().collect();
@@ -23,6 +29,20 @@ fn tail(text: &str, lines: usize) -> String {
 fn elapsed(since: &str, now: &DateTime<Local>) -> Option<i64> {
     let since = DateTime::parse_from_rfc3339(since).ok()?;
     Some((*now - since.with_timezone(&Local)).num_minutes())
+}
+
+fn due(at: Option<&String>, now: &DateTime<Local>) -> bool {
+    at.is_none_or(|at| DateTime::parse_from_rfc3339(at).is_ok_and(|at| *now >= at))
+}
+
+fn day_and_time(at: &DateTime<Local>, now: &DateTime<Local>) -> String {
+    let far = (*at - *now).num_days() > YEAR_SHOWN_AFTER_DAYS;
+    let shape = if far {
+        "%a %-d %b %Y, %H:%M"
+    } else {
+        "%a %-d %b, %H:%M"
+    };
+    at.format(shape).to_string()
 }
 
 fn duration(minutes: i64) -> String {
@@ -195,7 +215,11 @@ fn enter_step(
         st.ran = None;
         st.overridden = false;
     }
-    let runs = run.steps.get(id).map_or(0, |s| s.runs);
+    if let Some(st) = run.steps.get_mut(id).filter(|_| past_limit) {
+        st.at_once = 0;
+    }
+    let counted = |s: &super::record::StepState| s.runs.saturating_sub(s.paused);
+    let runs = run.steps.get(id).map_or(0, counted);
     if runs >= step.max_runs && !past_limit {
         let times = if runs == 1 { "time" } else { "times" };
         let reason = format!("{} ran {runs} {times}", step.name);
@@ -212,7 +236,7 @@ fn enter_step(
         step: id.to_string(),
         outcome: None,
         at: now.to_rfc3339(),
-        note: String::new(),
+        ..Default::default()
     });
     let effect = match &step.kind {
         StepKind::Agent { .. } => {
@@ -244,6 +268,15 @@ fn enter_step(
     (run, vec![effect])
 }
 
+fn note_outcome(run: &mut Run, step: &str, outcome: Outcome, now: &DateTime<Local>) {
+    let st = run.state_of(step);
+    st.outcome = Some(outcome);
+    st.ended = now.to_rfc3339();
+    if let Some(last) = run.history.iter_mut().rev().find(|e| e.step == step) {
+        last.outcome = Some(outcome);
+    }
+}
+
 // Follows the line for an outcome from the current step.
 fn follow(mut run: Run, outcome: Outcome, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
     let from = run.step.clone();
@@ -251,12 +284,7 @@ fn follow(mut run: Run, outcome: Outcome, now: &DateTime<Local>) -> (Run, Vec<Ef
         let reason = format!("{from} does not exist");
         return wait(run, WaitKind::Stopped, &from, reason, "");
     };
-    let st = run.state_of(&from);
-    st.outcome = Some(outcome);
-    st.ended = now.to_rfc3339();
-    if let Some(last) = run.history.iter_mut().rev().find(|e| e.step == from) {
-        last.outcome = Some(outcome);
-    }
+    note_outcome(&mut run, &from, outcome, now);
     let report = run
         .steps
         .get(&from)
@@ -283,6 +311,256 @@ fn follow(mut run: Run, outcome: Outcome, now: &DateTime<Local>) -> (Run, Vec<Ef
             enter(run, &to, now, false)
         }
     }
+}
+
+fn until(pause: &Pause) -> Option<DateTime<Local>> {
+    let at = DateTime::parse_from_rfc3339(&pause.until).ok()?;
+    Some(at.with_timezone(&Local))
+}
+
+pub(super) fn short(what: &str) -> String {
+    match PrRef::parse(what) {
+        Some(pr) if pr.forge == "gitlab" => format!("{}!{}", pr.project, pr.number),
+        Some(pr) => format!("{}#{}", pr.project, pr.number),
+        None => what.to_string(),
+    }
+}
+
+fn left(pause: &Pause) -> Vec<String> {
+    let left = pause.refs.iter().filter(|r| !pause.done.contains(r));
+    left.map(|r| short(r)).collect()
+}
+
+fn pause_line(pause: &Pause, now: &DateTime<Local>) -> String {
+    let left = left(pause);
+    let at = until(pause).map(|at| day_and_time(&at, now));
+    match (left.is_empty(), at) {
+        (true, at) => format!("Goes on {}", at.unwrap_or_else(|| "now".into())),
+        (false, None) => format!("Waits for {}", both(&left)),
+        (false, Some(at)) => format!("Waits for {}, and not before {at}", both(&left)),
+    }
+}
+
+fn pause(mut run: Run, mut pause: Pause, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    let id = run.step.clone();
+    let own = run.subject.ticket.as_ref().map(|t| t.id.to_uppercase());
+    let pull = run.pull_url().cloned();
+    let named = pause.refs.clone();
+    pause
+        .refs
+        .retain(|r| Some(r) != own.as_ref() && Some(r) != pull.as_ref());
+    if pause.refs.is_empty() && pause.until.is_empty() && pause.steps.is_empty() {
+        let st = run.state_of(&id);
+        let waits = format!("{}\nWaits for: {}", st.report, named.join(", "));
+        st.report = waits.trim_start().to_string();
+        return follow(run, Outcome::NeedsYou, now);
+    }
+    note_outcome(&mut run, &id, Outcome::NeedsYou, now);
+    let name = name_of(&run, &id);
+    let label = run.subject.label();
+    let st = run.state_of(&id);
+    let report = st.report.clone();
+    if let [first, rest @ ..] = &pause.steps[..] {
+        let of = match rest.len() {
+            0 => String::new(),
+            more => format!(" (1 of {})", more + 1),
+        };
+        let text = format!("{label} needs a step from you: {first}{of}");
+        let yours = if rest.is_empty() { "step" } else { "steps" };
+        let reason = format!("Your {yours}: {}", pause.steps.join("; "));
+        st.pause = Some(pause);
+        let (run, _) = wait(run, WaitKind::YourStep, &id, reason, &report);
+        return (run, vec![Effect::Notify { text }]);
+    }
+    let line = pause_line(&pause, now);
+    if st.at_once >= AT_ONCE_MAX {
+        let reason = format!(
+            "{name} waited {} times in a row for something that was over already. Now: {line}",
+            st.at_once
+        );
+        return wait(run, WaitKind::NeedsYou, &id, reason, &report);
+    }
+    let kind = if pause.refs.is_empty() {
+        WaitKind::ContinueOn
+    } else {
+        WaitKind::WaitsFor
+    };
+    st.pause = Some(pause);
+    if let Some(last) = run.history.iter_mut().rev().find(|e| e.step == id) {
+        last.note.clone_from(&line);
+        last.paused = true;
+    }
+    let (mut run, _) = wait(run, kind, &id, line, &report);
+    run.next_try = None;
+    (run, vec![])
+}
+
+fn tick_paused(run: Run, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    let Some(pause) = run.pause().cloned() else {
+        return (run, vec![]);
+    };
+    if left(&pause).is_empty() {
+        return match until(&pause).is_some_and(|at| *now < at) {
+            true => (run, vec![]),
+            false => pause_over(run, pause, now),
+        };
+    }
+    look_again(run, now)
+}
+
+fn looked(mut run: Run, found: Vec<(String, Fate)>, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    let Some(mut pause) = run.pause().cloned() else {
+        return (run, vec![]);
+    };
+    let id = run.step.clone();
+    pause.problem.clear();
+    let mut gone = Vec::new();
+    for (what, fate) in found.into_iter().filter(|(r, _)| pause.refs.contains(r)) {
+        match fate {
+            Fate::Open => {}
+            Fate::Done if pause.done.contains(&what) => {}
+            Fate::Done => pause.done.push(what),
+            Fate::Gone(why) => gone.push(why),
+            Fate::Unknown(why) => pause.problem = why,
+        }
+    }
+    if !gone.is_empty() {
+        let name = name_of(&run, &id);
+        let report = run.state_of(&id).report.clone();
+        run.state_of(&id).pause = None;
+        let reason = format!("{}, and {name} waits for it", both(&gone));
+        return wait(run, WaitKind::NeedsYou, &id, reason, &report);
+    }
+    let line = pause_line(&pause, now);
+    if let Some(w) = run.waiting.as_mut() {
+        w.reason = line;
+    }
+    let over = left(&pause).is_empty() && until(&pause).is_none_or(|at| *now >= at);
+    run.state_of(&id).pause = Some(pause.clone());
+    match over {
+        true => pause_over(run, pause, now),
+        false => (run, vec![]),
+    }
+}
+
+fn pause_over(mut run: Run, pause: Pause, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    let id = run.step.clone();
+    let mut happened = Vec::new();
+    let done: Vec<String> = pause.refs.iter().map(|r| short(r)).collect();
+    if !done.is_empty() {
+        let (are, their) = match done.len() {
+            1 => ("is", "its change"),
+            _ => ("are", "their changes"),
+        };
+        happened.push(format!(
+            "{} {are} done. If you need {their}, bring the newest main into your branch first.",
+            both(&done)
+        ));
+    }
+    if let Some(at) = until(&pause) {
+        let at = day_and_time(&at, now);
+        happened.push(format!("The time you waited for, {at}, has come."));
+    }
+    if !pause.then.is_empty() {
+        let then = pause.then.trim_end_matches('.');
+        happened.push(format!("Then you wanted to: {then}."));
+    }
+    let st = run.state_of(&id);
+    let quick = elapsed(&st.ended, now).is_some_and(|m| m < AT_ONCE_MINUTES);
+    st.at_once = if quick { st.at_once + 1 } else { 0 };
+    happened.push("Go on where you stopped.".into());
+    resume(run, &id, happened.join(" "), now, false)
+}
+
+fn resume(
+    mut run: Run,
+    id: &str,
+    told: String,
+    now: &DateTime<Local>,
+    by_person: bool,
+) -> (Run, Vec<Effect>) {
+    let st = run.state_of(id);
+    st.pause = None;
+    st.paused += 1;
+    st.again = true;
+    st.resumed = told;
+    enter(run, id, now, by_person)
+}
+
+fn at_a_pause(run: &Run) -> bool {
+    run.waiting.as_ref().is_some_and(|w| w.kind.is_pause())
+}
+
+fn person_ends_the_pause(
+    run: Run,
+    note: &str,
+    did: bool,
+    now: &DateTime<Local>,
+) -> (Run, Vec<Effect>) {
+    let Some(pause) = run.pause().cloned() else {
+        return (run, vec![]);
+    };
+    let left = left(&pause);
+    let told = if !pause.steps.is_empty() {
+        let said = match did {
+            true => "The person did this",
+            false => "The person asks you to go on without this, which is not done",
+        };
+        format!("{said}:\n- {}", pause.steps.join("\n- "))
+    } else if !left.is_empty() {
+        let are = if left.len() == 1 { "is" } else { "are" };
+        format!(
+            "The person asks you to go on now. {} {are} not done yet.",
+            both(&left)
+        )
+    } else {
+        let at = until(&pause).map_or_else(String::new, |at| day_and_time(&at, now));
+        format!("The person asks you to go on now, before {at}.")
+    };
+    let told = match (note.trim(), pause.steps.is_empty()) {
+        ("", true) => format!("{told} Go on where you stopped."),
+        ("", false) => format!("{told}\n\nGo on where you stopped."),
+        (note, _) => format!("{told}\n\nThe person adds: {note}\n\nGo on where you stopped."),
+    };
+    let id = run.step.clone();
+    resume(run, &id, told, now, true)
+}
+
+// Nothing started yet, so this try does not count.
+fn blocked(mut run: Run, by: &[String], now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    let id = run.step.clone();
+    let since = run
+        .held
+        .take()
+        .filter(|h| h.kind == HoldKind::Blocked)
+        .map_or_else(|| now.to_rfc3339(), |h| h.since);
+    if run.state == RunState::Running {
+        let st = run.state_of(&id);
+        st.runs = st.runs.saturating_sub(1);
+        if run.history.last().is_some_and(|e| e.step == id) {
+            run.history.pop();
+        }
+    }
+    run.state = RunState::Queued;
+    run.slot = None;
+    run.next_try = Some((*now + Duration::minutes(LOOK_MINUTES)).to_rfc3339());
+    run.held = Some(Held {
+        kind: HoldKind::Blocked,
+        machine: String::new(),
+        reason: format!("Blocked by {} in Linear", both(by)),
+        since,
+        told: false,
+    });
+    (run, vec![])
+}
+
+fn look_again(mut run: Run, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    if !due(run.next_try.as_ref(), now) {
+        return (run, vec![]);
+    }
+    run.next_try = Some((*now + Duration::minutes(LOOK_MINUTES)).to_rfc3339());
+    let step = run.step.clone();
+    (run, vec![Effect::Look { step }])
 }
 
 // A step that ended without a usable result runs once more before the run waits.
@@ -439,11 +717,7 @@ fn tick_unsettled(mut run: Run, cfg: &Cfg, now: &DateTime<Local>) -> (Run, Vec<E
         }
         return (run, vec![]);
     }
-    let due = match &run.next_try {
-        Some(at) => DateTime::parse_from_rfc3339(at).is_ok_and(|at| *now >= at),
-        None => true,
-    };
-    if !due {
+    if !due(run.next_try.as_ref(), now) {
         return (run, vec![]);
     }
     run.next_try = None;
@@ -653,6 +927,8 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             }
             enter(run, &w.step, now, true)
         }
+        Seen::GoOn { note, did } if at_a_pause(&run) => person_ends_the_pause(run, &note, did, now),
+        Seen::Retry if at_a_pause(&run) => person_ends_the_pause(run, "", false, now),
         Seen::Retry if waiting => {
             let w = run.waiting.take();
             let kind = w.as_ref().map(|w| w.kind);
@@ -687,6 +963,7 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
                 run.step = w.step;
             }
             let at = run.step.clone();
+            run.state_of(&at).pause = None;
             let failed = run
                 .steps
                 .get(&at)
@@ -713,6 +990,10 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
         }
         Seen::Answer(text) if waiting => answer(run, text, now),
         Seen::Tick if waits_on_an_unsettled_check(&run) => tick_unsettled(run, cfg, now),
+        Seen::Tick if run.goes_on_alone() => tick_paused(run, now),
+        Seen::Looked { step, found } if step == id && run.goes_on_alone() => {
+            looked(run, found, now)
+        }
         Seen::ChecksRead {
             step,
             read,
@@ -721,6 +1002,21 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             checks_read(run, read, every_seconds, now)
         }
         _ if waiting => (run, vec![]),
+        Seen::Blocked(by) => blocked(run, &by, now),
+        Seen::Tick if run.is_blocked() => look_again(run, now),
+        Seen::Unblocked if run.is_blocked() => enter(run, &id, now, false),
+        Seen::GoOn { .. } if run.is_blocked() => {
+            run.anyway = true;
+            enter(run, &id, now, false)
+        }
+        Seen::Unsure(why) => {
+            if let Some(last) = run.history.last_mut() {
+                last.note = format!(
+                    "Linear could not say whether another ticket has to be done first: {why}"
+                );
+            }
+            (run, vec![])
+        }
         Seen::Tick => tick(run, cfg, now),
         Seen::Offline if run.state == RunState::Queued => {
             run.offline_since.get_or_insert_with(|| now.to_rfc3339());
@@ -884,8 +1180,12 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             st.sections = result.sections;
             st.judged = st.pin.clone();
             st.again = false;
+            st.resumed.clear();
             run.step = step;
-            follow(run, result.outcome, now)
+            match result.pause {
+                Some(waits) => pause(run, waits, now),
+                None => follow(run, result.outcome, now),
+            }
         }
         // A fix pushed again goes to the pull or merge request the first push opened.
         Seen::Pushed(Ok(())) if run.pull.is_some() => follow(run, Outcome::Pass, now),
@@ -1088,7 +1388,7 @@ pub fn admit(
 pub(crate) mod tests {
     use super::*;
     use crate::pipeline::record::{
-        Plan, PullRef, RunState, StepResult, Subject, TicketRef, WaitKind,
+        Fate, Pause, Plan, PullRef, RunState, StepResult, Subject, TicketRef, WaitKind,
     };
     use chrono::TimeZone;
 
@@ -1921,6 +2221,504 @@ pub(crate) mod tests {
         assert_eq!(run.slot, None, "a waiting run gives its machine slot back");
     }
 
+    fn paused(pause: Pause) -> Seen {
+        Seen::Ended {
+            step: "implement".into(),
+            result: StepResult {
+                pause: Some(pause),
+                ..StepResult::new(Outcome::NeedsYou, "The API is missing.")
+            },
+        }
+    }
+
+    fn waits_for(refs: &[&str]) -> Pause {
+        Pause {
+            refs: refs.iter().map(|r| r.to_string()).collect(),
+            ..Pause::default()
+        }
+    }
+
+    fn until(at: DateTime<Local>) -> Pause {
+        Pause {
+            until: at.to_rfc3339(),
+            then: "read the error rate".into(),
+            ..Pause::default()
+        }
+    }
+
+    fn look() -> Vec<Effect> {
+        vec![Effect::Look {
+            step: "implement".into(),
+        }]
+    }
+
+    fn found(list: &[(&str, Fate)]) -> Seen {
+        Seen::Looked {
+            step: "implement".into(),
+            found: list
+                .iter()
+                .map(|(what, fate)| (what.to_string(), fate.clone()))
+                .collect(),
+        }
+    }
+
+    // Implementing COM-1, with an open session and one run used.
+    fn implementing() -> Run {
+        let mut run = at_step("Implement my tickets", "implement");
+        let st = run.state_of("implement");
+        st.runs = 1;
+        st.session = "hp-1".into();
+        run.slot = Some("hp".into());
+        run.history.push(Entry {
+            step: "implement".into(),
+            ..Entry::default()
+        });
+        run
+    }
+
+    #[test]
+    fn a_step_that_waits_for_a_ticket_goes_on_when_it_is_done() {
+        let pr = "https://github.com/acme/app/pull/12";
+        let (run, did) = step(
+            implementing(),
+            paused(waits_for(&["COM-123", pr])),
+            &cfg(),
+            at(5),
+        );
+        assert!(did.is_empty(), "nobody is called for it: {did:?}");
+        assert_eq!(
+            waiting(&run),
+            (
+                WaitKind::WaitsFor,
+                "implement".into(),
+                "Waits for COM-123 and acme/app#12".into()
+            )
+        );
+        assert!(!run.asks_for_person() && run.goes_on_alone());
+        assert_eq!(run.slot, None, "it holds no place on its machine");
+        assert_eq!(run.waiting.as_ref().unwrap().screen, "The API is missing.");
+        let last = run.history.last().unwrap();
+        assert_eq!(last.outcome, Some(Outcome::NeedsYou));
+        assert_eq!(last.note, "Waits for COM-123 and acme/app#12");
+        assert!(last.paused, "its history does not say that it needs you");
+
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(5));
+        assert_eq!(did, look(), "a new wait is looked at right away");
+        let (run, did) = step(
+            run,
+            found(&[("COM-123", Fate::Open), (pr, Fate::Done)]),
+            &cfg(),
+            at(6),
+        );
+        assert!(did.is_empty());
+        assert_eq!(waiting(&run).2, "Waits for COM-123");
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(9));
+        assert!(
+            did.is_empty(),
+            "looked at every few minutes, not every tick"
+        );
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(10));
+        assert_eq!(did, look());
+
+        let (run, did) = step(run, found(&[("COM-123", Fate::Done)]), &cfg(), at(11));
+        assert!(did.is_empty());
+        assert_eq!(
+            (run.state, run.slot.as_deref()),
+            (RunState::Queued, Some("hp"))
+        );
+        assert_eq!(run.waiting, None);
+        assert_eq!(
+            run.steps["implement"].resumed,
+            "COM-123 and acme/app#12 are done. If you need their changes, bring the newest main into your branch first. Go on where you stopped."
+        );
+        let (run, did) = step(run, Seen::Admitted, &cfg(), at(12));
+        assert_eq!(did, agent("implement"));
+        assert_eq!(
+            run.steps["implement"].runs, 2,
+            "the next result has its own number"
+        );
+        let (run, _) = step(run, ended("implement", Outcome::Pass), &cfg(), at(20));
+        assert_eq!(run.steps["implement"].resumed, "", "told once");
+        assert_eq!(run.step, "review");
+    }
+
+    #[test]
+    fn waiting_does_not_use_up_the_steps_tries() {
+        let mut run = at_step("Implement my tickets", "fix");
+        let max = run.def().step("fix").unwrap().max_runs;
+        let wait_for = |n: u32| Seen::Ended {
+            step: "fix".into(),
+            result: StepResult {
+                pause: Some(waits_for(&[&format!("COM-{}", n + 50)])),
+                ..StepResult::new(Outcome::NeedsYou, "")
+            },
+        };
+        for n in 0..max + 2 {
+            run = step(run, Seen::Admitted, &cfg(), at(0)).0;
+            run = step(run, wait_for(n), &cfg(), at(1)).0;
+            let done = Seen::Looked {
+                step: "fix".into(),
+                found: vec![(format!("COM-{}", n + 50), Fate::Done)],
+            };
+            run = step(run, done, &cfg(), at(30)).0;
+            assert_eq!(run.state, RunState::Queued, "wait {n}");
+        }
+        assert_eq!(run.steps["fix"].paused, max + 2);
+        let (run, _) = step(run, Seen::Admitted, &cfg(), at(31));
+        assert_eq!(run.steps["fix"].runs, max + 3);
+    }
+
+    #[test]
+    fn a_step_that_names_what_is_done_already_again_and_again_asks_the_person() {
+        let mut run = implementing();
+        for n in 0..3 {
+            run = step(run, paused(waits_for(&["COM-5"])), &cfg(), at(5)).0;
+            assert!(run.goes_on_alone(), "wait {n}");
+            run = step(run, found(&[("COM-5", Fate::Done)]), &cfg(), at(6)).0;
+            assert_eq!(run.state, RunState::Queued, "wait {n}");
+            run = step(run, Seen::Admitted, &cfg(), at(7)).0;
+        }
+        let (run, did) = step(run, paused(waits_for(&["COM-5"])), &cfg(), at(8));
+        assert_eq!(
+            waiting(&run),
+            (
+                WaitKind::NeedsYou,
+                "implement".into(),
+                "Implement waited 3 times in a row for something that was over already. Now: Waits for COM-5".into()
+            )
+        );
+        assert_eq!(did.len(), 1, "the person hears of it");
+        let (run, _) = step(
+            run,
+            Seen::Answer("It is merged, look".into()),
+            &cfg(),
+            at(9),
+        );
+        assert_eq!(
+            run.steps["implement"].at_once, 0,
+            "their word starts the count again"
+        );
+    }
+
+    #[test]
+    fn a_ticket_that_will_never_be_done_asks_the_person() {
+        let (run, _) = step(
+            implementing(),
+            paused(waits_for(&["COM-123", "COM-124"])),
+            &cfg(),
+            at(5),
+        );
+        let gone = Fate::Gone("COM-123 is canceled in Linear".into());
+        let (run, did) = step(
+            run,
+            found(&[("COM-123", gone), ("COM-124", Fate::Done)]),
+            &cfg(),
+            at(6),
+        );
+        assert_eq!(
+            waiting(&run),
+            (
+                WaitKind::NeedsYou,
+                "implement".into(),
+                "COM-123 is canceled in Linear, and Implement waits for it".into()
+            )
+        );
+        assert!(run.asks_for_person());
+        assert!(
+            matches!(&did[..], [Effect::Notify { text }] if text.contains("needs your answer"))
+        );
+        let (run, _) = step(run, Seen::Answer("Do it without".into()), &cfg(), at(9));
+        assert_eq!(run.state, RunState::Queued);
+        assert_eq!(run.steps["implement"].answer, "Do it without");
+    }
+
+    #[test]
+    fn a_look_that_fails_keeps_waiting_and_says_why() {
+        let (run, _) = step(
+            implementing(),
+            paused(waits_for(&["COM-123"])),
+            &cfg(),
+            at(5),
+        );
+        let (run, _) = step(run, Seen::Tick, &cfg(), at(5));
+        let failed = Fate::Unknown("Linear did not answer".into());
+        let (run, did) = step(run, found(&[("COM-123", failed)]), &cfg(), at(6));
+        assert!(did.is_empty() && run.goes_on_alone());
+        assert_eq!(run.pause().unwrap().problem, "Linear did not answer");
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(10));
+        assert_eq!(did, look());
+        let (run, _) = step(run, found(&[("COM-123", Fate::Open)]), &cfg(), at(11));
+        assert_eq!(run.pause().unwrap().problem, "");
+    }
+
+    #[test]
+    fn a_wait_for_a_date_goes_on_at_that_time() {
+        let (run, did) = step(implementing(), paused(until(at(30))), &cfg(), at(5));
+        assert!(did.is_empty());
+        assert_eq!(
+            waiting(&run),
+            (
+                WaitKind::ContinueOn,
+                "implement".into(),
+                "Goes on Thu 29 Oct, 09:30".into()
+            )
+        );
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(29));
+        assert!(
+            did.is_empty() && run.goes_on_alone(),
+            "there is nothing to look at"
+        );
+        let (run, _) = step(run, Seen::Tick, &cfg(), at(30));
+        assert_eq!(run.state, RunState::Queued);
+        assert_eq!(
+            run.steps["implement"].resumed,
+            "The time you waited for, Thu 29 Oct, 09:30, has come. Then you wanted to: read the error rate. Go on where you stopped."
+        );
+        let past = step(implementing(), paused(until(at(1))), &cfg(), at(5)).0;
+        let (past, _) = step(past, Seen::Tick, &cfg(), at(5));
+        assert_eq!(
+            past.state,
+            RunState::Queued,
+            "a date in the past goes on at once"
+        );
+        let far = until(at(0) + Duration::days(400));
+        let (far, _) = step(implementing(), paused(far), &cfg(), at(5));
+        assert_eq!(waiting(&far).2, "Goes on Fri 3 Dec 2027, 09:00");
+    }
+
+    #[test]
+    fn a_ticket_and_a_date_both_have_to_come() {
+        let pause = Pause {
+            until: at(30).to_rfc3339(),
+            ..waits_for(&["COM-123"])
+        };
+        let (run, _) = step(implementing(), paused(pause), &cfg(), at(5));
+        assert_eq!(
+            waiting(&run).2,
+            "Waits for COM-123, and not before Thu 29 Oct, 09:30"
+        );
+        let (run, _) = step(run, found(&[("COM-123", Fate::Done)]), &cfg(), at(6));
+        assert_eq!(waiting(&run).2, "Goes on Thu 29 Oct, 09:30");
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(20));
+        assert!(did.is_empty(), "nothing is left to look at: {did:?}");
+        let (run, _) = step(run, Seen::Tick, &cfg(), at(31));
+        assert_eq!(run.state, RunState::Queued);
+    }
+
+    #[test]
+    fn a_step_for_the_person_calls_them_and_goes_on_when_they_did_it() {
+        let steps = Pause {
+            steps: vec!["Make the API key in Stripe".into(), "Save it".into()],
+            ..Pause::default()
+        };
+        let (run, did) = step(implementing(), paused(steps), &cfg(), at(5));
+        let (kind, _, reason) = waiting(&run);
+        assert_eq!(kind, WaitKind::YourStep);
+        assert_eq!(reason, "Your steps: Make the API key in Stripe; Save it");
+        assert!(run.asks_for_person());
+        assert_eq!(
+            did,
+            vec![Effect::Notify {
+                text:
+                    "COM-1 Fix the login needs a step from you: Make the API key in Stripe (1 of 2)"
+                        .into()
+            }]
+        );
+        let (waits, did) = step(run.clone(), Seen::Tick, &cfg(), at(55));
+        assert!(did.is_empty() && waits.state == RunState::Waiting);
+
+        let did_it = Seen::GoOn {
+            note: "It is in 1Password".into(),
+            did: true,
+        };
+        let (done, _) = step(run.clone(), did_it, &cfg(), at(9));
+        assert_eq!(done.state, RunState::Queued);
+        assert_eq!(
+            done.steps["implement"].resumed,
+            "The person did this:\n- Make the API key in Stripe\n- Save it\n\nThe person adds: It is in 1Password\n\nGo on where you stopped."
+        );
+        let without = Seen::GoOn {
+            note: String::new(),
+            did: false,
+        };
+        let (run, _) = step(run, without, &cfg(), at(9));
+        assert_eq!(
+            run.steps["implement"].resumed,
+            "The person asks you to go on without this, which is not done:\n- Make the API key in Stripe\n- Save it\n\nGo on where you stopped."
+        );
+    }
+
+    #[test]
+    fn the_person_can_end_any_wait_now() {
+        let now = || Seen::GoOn {
+            note: String::new(),
+            did: false,
+        };
+        let (run, _) = step(
+            implementing(),
+            paused(waits_for(&["COM-123"])),
+            &cfg(),
+            at(5),
+        );
+        let (on, _) = step(run.clone(), now(), &cfg(), at(6));
+        assert_eq!(on.state, RunState::Queued);
+        assert_eq!(
+            on.steps["implement"].resumed,
+            "The person asks you to go on now. COM-123 is not done yet. Go on where you stopped."
+        );
+        assert_eq!(on.steps["implement"].paused, 1);
+        let (retried, _) = step(run.clone(), Seen::Retry, &cfg(), at(6));
+        assert_eq!(retried, on, "Retry from an older app does the same");
+        let (dropped, _) = step(run, Seen::Drop, &cfg(), at(6));
+        assert_eq!(dropped.state, RunState::Dropped);
+
+        let (run, _) = step(implementing(), paused(until(at(30))), &cfg(), at(5));
+        let (run, _) = step(run, now(), &cfg(), at(6));
+        assert_eq!(
+            run.steps["implement"].resumed,
+            "The person asks you to go on now, before Thu 29 Oct, 09:30. Go on where you stopped."
+        );
+        let (late, did) = step(
+            run.clone(),
+            found(&[("COM-123", Fate::Done)]),
+            &cfg(),
+            at(7),
+        );
+        assert!(
+            did.is_empty() && late == run,
+            "an answer that comes too late changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_wait_for_its_own_ticket_is_a_question() {
+        let (run, _) = step(implementing(), paused(waits_for(&["COM-1"])), &cfg(), at(5));
+        assert_eq!(waiting(&run).0, WaitKind::NeedsYou);
+        assert_eq!(
+            run.waiting.as_ref().unwrap().screen,
+            "The API is missing.\nWaits for: COM-1"
+        );
+        let (run, _) = step(
+            implementing(),
+            paused(waits_for(&["COM-1", "COM-2"])),
+            &cfg(),
+            at(5),
+        );
+        assert_eq!(waiting(&run).2, "Waits for COM-2");
+    }
+
+    #[test]
+    fn a_run_past_its_token_limit_does_not_go_on_by_itself() {
+        let (mut run, _) = step(implementing(), paused(until(at(6))), &cfg(), at(5));
+        run.tokens.limit = Some(10);
+        run.tokens.raised = true;
+        run.tokens.sources.insert(
+            "hp:a.jsonl".into(),
+            tokens::Tokens {
+                input: 50,
+                ..Default::default()
+            },
+        );
+        let (held, _) = step(run.clone(), Seen::Tick, &cfg(), at(7));
+        assert_eq!(waiting(&held).0, WaitKind::TokenLimit);
+        assert!(
+            !held.steps["implement"].resumed.is_empty(),
+            "still told what happened"
+        );
+        let go_on = Seen::GoOn {
+            note: String::new(),
+            did: false,
+        };
+        let (run, _) = step(run, go_on, &cfg(), at(7));
+        assert_eq!(run.state, RunState::Queued, "the person's word is enough");
+    }
+
+    #[test]
+    fn a_blocked_ticket_waits_in_the_queue_until_it_is_free() {
+        let (run, _) = start(run_of("Implement my tickets"), at(0));
+        let (run, did) = step(run, Seen::Blocked(vec!["COM-12".into()]), &cfg(), at(1));
+        assert!(did.is_empty());
+        assert_eq!((run.state, run.step.as_str()), (RunState::Queued, "plan"));
+        assert!(run.is_blocked() && !run.asks_for_person());
+        assert_eq!(
+            run.held.as_ref().unwrap().reason,
+            "Blocked by COM-12 in Linear"
+        );
+        assert_eq!(run.steps["plan"].runs, 0, "nothing ran");
+        assert!(run.history.is_empty());
+
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(5));
+        assert!(did.is_empty());
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(6));
+        assert_eq!(
+            did,
+            vec![Effect::Look {
+                step: "plan".into()
+            }]
+        );
+        let again = vec!["COM-12".into(), "COM-13".into()];
+        let (run, _) = step(run, Seen::Blocked(again), &cfg(), at(6));
+        let held = run.held.clone().unwrap();
+        assert_eq!(held.reason, "Blocked by COM-12 and COM-13 in Linear");
+        assert_eq!(held.since, at(1).to_rfc3339(), "held since the first time");
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(50));
+        assert!(
+            !matches!(&did[..], [Effect::Notify { .. }]) && !run.asks_for_person(),
+            "a long wait for another ticket calls nobody"
+        );
+
+        let nothing_read = Seen::Looked {
+            step: "plan".into(),
+            found: vec![],
+        };
+        let (run, _) = step(run, nothing_read, &cfg(), at(51));
+        assert!(run.is_blocked(), "a read that failed changes nothing");
+        let (free, did) = step(run.clone(), Seen::Unblocked, &cfg(), at(55));
+        assert_eq!(
+            did,
+            vec![Effect::Plan {
+                step: "plan".into()
+            }]
+        );
+        assert_eq!(free.state, RunState::Running);
+        assert_eq!((free.history.len(), free.steps["plan"].runs), (1, 1));
+        assert!(!free.anyway);
+
+        let go_on = Seen::GoOn {
+            note: String::new(),
+            did: false,
+        };
+        let (anyway, did) = step(run, go_on, &cfg(), at(52));
+        assert_eq!(did.len(), 1);
+        assert!(anyway.anyway && anyway.state == RunState::Running);
+    }
+
+    #[test]
+    fn a_blocked_agent_step_gives_its_place_back() {
+        let mut run = implementing();
+        run.state_of("implement").session = String::new();
+        let (run, _) = step(run, Seen::Blocked(vec!["COM-12".into()]), &cfg(), at(1));
+        assert_eq!((run.state, run.slot.clone()), (RunState::Queued, None));
+        let (run, _) = step(run, Seen::Unblocked, &cfg(), at(9));
+        assert_eq!(
+            (run.state, run.slot.as_deref()),
+            (RunState::Queued, Some("hp"))
+        );
+        assert_eq!(run.held, None);
+    }
+
+    #[test]
+    fn a_run_notes_that_nobody_knows_whether_it_is_blocked() {
+        let (run, _) = start(run_of("Implement my tickets"), at(0));
+        let unsure = Seen::Unsure("Linear answered 502".into());
+        let (run, did) = step(run, unsure, &cfg(), at(1));
+        assert!(did.is_empty() && run.state == RunState::Running);
+        assert_eq!(
+            run.history.last().unwrap().note,
+            "Linear could not say whether another ticket has to be done first: Linear answered 502"
+        );
+    }
+
     #[test]
     fn no_result_does_not_say_it_needs_an_answer() {
         let mut run = at_step("Implement my tickets", "fix");
@@ -2018,7 +2816,7 @@ pub(crate) mod tests {
             step: "implement".into(),
             outcome: None,
             at: at(4).to_rfc3339(),
-            note: String::new(),
+            ..Default::default()
         });
         let (run, _) = step(run, ended("implement", Outcome::Fail), &cfg(), at(5));
         let (run, _) = step(run, Seen::Continue(Outcome::Pass), &cfg(), at(6));

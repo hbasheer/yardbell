@@ -1,6 +1,6 @@
 import { html, render, nothing } from "/vendor/lit-html/lit-html.js";
 import { markdown, inline } from "/markdown.js";
-import { canvas, settle, nodeState, triggerWords, setConnectors, icon, toWorld, centreOf, NODE_W, KINDS, WORDS } from "/pipeline-canvas.js";
+import { canvas, settle, nodeState, goesOnAlone, isBlocked, lowerFirst, triggerWords, setConnectors, icon, toWorld, centreOf, NODE_W, KINDS, WORDS } from "/pipeline-canvas.js";
 
 const $ = (id) => document.getElementById(id);
 const Shell = window.YardbellShell;
@@ -19,6 +19,7 @@ let show = { waiting: false, settings: false, templates: false, runNow: false };
 let settings = null;
 let answers = new Map();
 let raises = new Map();
+let pauseNotes = new Map();
 let subjects = "";
 let busy = false;
 // A pipeline Dispatch proposed, opened from its card: saving approves the step.
@@ -120,6 +121,7 @@ function counts(c) {
   const parts = [];
   if (c.running) parts.push(`${c.running} running`);
   if (c.waiting) parts.push(`${c.waiting} waiting`);
+  if (c.paused) parts.push(`${c.paused} paused`);
   if (c.held) parts.push(`${c.held} held a long time`);
   if (c.done) parts.push(`${c.done} done`);
   return parts.join(" · ") || "No runs yet";
@@ -169,7 +171,7 @@ function newPipeline(template) {
   });
 }
 
-const asksForYou = (r) => r.state === "waiting" || (r.state === "queued" && r.held?.told);
+const asksForYou = (r) => (r.state === "waiting" && !goesOnAlone(r)) || (r.state === "queued" && r.held?.told);
 
 function waitingList() {
   const waiting = allRuns.filter(asksForYou);
@@ -305,8 +307,8 @@ function heldWord(h) {
 function stateWord(run, d) {
   const step = nameOf(d, run.step);
   switch (run.state) {
-    case "waiting": return `Waiting for you at ${step} · ${ago(run.step_since)}`;
-    case "queued": return run.held ? `${step}, held · ${heldWord(run.held)}` : `${step}, queued`;
+    case "waiting": return goesOnAlone(run) ? run.waiting.reason : `Waiting for you at ${step} · ${ago(run.step_since)}`;
+    case "queued": return isBlocked(run) ? run.held.reason : run.held ? `${step}, held · ${heldWord(run.held)}` : `${step}, queued`;
     case "running": return `${step} · ${ago(run.step_since)}`;
     case "done": return `Done ${clock(run.history?.at(-1)?.at || run.step_since)}`;
     default: return "Dropped";
@@ -361,6 +363,7 @@ function act(run, what, body) {
   doing(async () => {
     await api("POST", `/api/runs/${encodeURIComponent(run.id)}/${what}`, body || {});
     if (what === "answer") answers.delete(run.id);
+    if (what === "go-on") pauseNotes.delete(run.id);
     await load();
   });
 }
@@ -494,9 +497,56 @@ function needBox(run, d) {
   </div>`;
 }
 
+// A ticket has no address of its own here, so it gets the one of the run's ticket with its id.
+function refLink(run, ref) {
+  if (ref.startsWith("https://")) return ref;
+  const workspace = /^https:\/\/linear\.app\/[^/]+\/issue\//.exec(run.subject?.ticket?.url || "")?.[0];
+  return workspace && workspace + ref;
+}
+
+function refName(ref) {
+  const pull = /^https:\/\/[^/]+\/(.+?)(\/-\/merge_requests|\/pull)\/(\d+)/.exec(ref);
+  return pull ? `${pull[1]}${pull[2] === "/pull" ? "#" : "!"}${pull[3]}` : ref;
+}
+
+function pauseHelp(p) {
+  const looks = "Yardbell looks every five minutes.";
+  if (!p.refs?.length) return "It goes on by itself at that time.";
+  return p.until ? `It goes on by itself when all of it has come. ${looks}` : `It goes on by itself once that is done. ${looks}`;
+}
+
+function pauseBox(run, d) {
+  const w = run.waiting;
+  const p = run.steps?.[w.step]?.pause || {};
+  const yours = w.kind === "your_step";
+  const note = pauseNotes.get(run.id) || "";
+  const goOn = (did) => act(run, "go-on", { note, did });
+  return html`<div class=${yours ? "pl-need" : "pl-need later"} id=${yours ? "pl-need" : "pl-paused"}>
+    <p>${yours ? html`<b>${nameOf(d, w.step)}</b> needs a step from you` : html`<b>${w.reason}</b>`}</p>
+    ${yours ? html`<ul class="pl-step-details">${(p.steps || []).map((s) => html`<li>${s}</li>`)}</ul>` : nothing}
+    ${p.refs?.length ? html`<div class="pl-links">${p.refs.map((ref) => html`<a href=${refLink(run, ref) || nothing} target="_blank" rel="noopener">${refName(ref)}${p.done?.includes(ref) ? " is done" : ""}</a>`)}</div>` : nothing}
+    ${yours ? nothing : html`<p class="help">${pauseHelp(p)}</p>`}
+    ${p.then ? html`<p class="help">Then: ${p.then}</p>` : nothing}
+    ${p.problem ? html`<p class="pl-tokens-note">Yardbell could not look the last time. ${p.problem}</p>` : nothing}
+    ${w.screen ? html`<pre class="session-screen">${w.screen}</pre>` : nothing}
+    <label class="visually-hidden" for="pl-pause-note">A note for the agent</label>
+    <textarea id="pl-pause-note" rows="2" placeholder="A note for the agent, if you want" .value=${note} @input=${(e) => { pauseNotes.set(run.id, e.target.value); draw(); }}></textarea>
+    <div class="pl-need-actions">
+      <button class="btn quiet danger" type="button" ?disabled=${busy} @click=${() => act(run, "drop")}>Drop</button>
+      <button class="btn" type="button" ?disabled=${busy} @click=${() => goOn(false)}>Go on now</button>
+      ${yours ? html`<button class="btn primary" type="button" ?disabled=${busy} @click=${() => goOn(true)}>I did it</button>` : nothing}
+    </div>
+  </div>`;
+}
+
 function heldBox(run) {
   const h = run.held;
   if (h.kind === "spacing") return html`<p class="help" id="pl-held">${h.reason}</p>`;
+  if (h.kind === "blocked") return html`<div class="pl-need later" id="pl-held" role="status">
+    <p><b>${h.reason}</b></p>
+    <p class="help">It starts by itself once that is completed or canceled. Yardbell looks every five minutes.</p>
+    <div class="pl-need-actions"><button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "go-on")}>Start it anyway</button></div>
+  </div>`;
   return html`<div class="pl-need" id="pl-held" role="status">
     <p><b>Held</b> · ${h.reason}</p>
     ${h.told ? html`<p>Held since ${clock(h.since)}. It still starts by itself. To start it sooner, free memory on ${h.machine} or raise the limit in the Pipelines settings, or stop this run.</p>` : nothing}
@@ -534,6 +584,7 @@ function took(from, to) {
 
 // Every step entered, in order, so a review sent back to its fix shows each round.
 function entryWord(run, e, last) {
+  if (e.paused) return lowerFirst(e.note || "paused");
   if (e.outcome) return WORDS[e.outcome];
   if (last && !ENDED.includes(run.state)) return run.state === "waiting" ? "waiting for you" : run.state;
   return "ended without a result";
@@ -542,9 +593,9 @@ function entryWord(run, e, last) {
 function runHistory(run, d, only) {
   const rows = (run.history || []).map((e, i, all) => ({ e, last: i === all.length - 1 })).filter(({ e }) => (only ? e.step === only : true));
   if (!rows.length) return nothing;
-  return html`<ol class="pl-run-history" id=${only ? "pl-step-history" : "pl-run-history"}>${rows.map(({ e, last }) => html`<li class=${e.outcome === "fail" ? "failed" : e.outcome === "needs_you" ? "waiting" : ""}>
+  return html`<ol class="pl-run-history" id=${only ? "pl-step-history" : "pl-run-history"}>${rows.map(({ e, last }) => html`<li class=${e.outcome === "fail" ? "failed" : e.paused ? "later" : e.outcome === "needs_you" ? "waiting" : ""}>
     <time>${clock(e.at)}</time>
-    <span>${e.step ? html`${only ? "" : html`<b>${nameOf(d, e.step)}</b> `}${entryWord(run, e, last)}` : html`<b>Run</b> ${e.note || "started"}`}${e.step && e.note ? html` <small>${e.note}</small>` : nothing}</span>
+    <span>${e.step ? html`${only ? "" : html`<b>${nameOf(d, e.step)}</b> `}${entryWord(run, e, last)}` : html`<b>Run</b> ${e.note || "started"}`}${e.step && e.note && !e.paused ? html` <small>${e.note}</small>` : nothing}</span>
   </li>`)}</ol>`;
 }
 
@@ -564,7 +615,7 @@ function detail(run, d) {
         ${run.place?.machine ? html`<span>${[run.place.machine, run.place.branch].filter(Boolean).join(" · ")}</span>` : nothing}
       </div>
     </div>
-    ${run.state === "waiting" ? needBox(run, d) : nothing}
+    ${run.state !== "waiting" ? nothing : goesOnAlone(run) || run.waiting?.kind === "your_step" ? pauseBox(run, d) : needBox(run, d)}
     ${run.state !== "waiting" && run.card ? runCard(run.card) : nothing}
     ${run.state === "queued" && run.held ? heldBox(run) : nothing}
     ${run.report ? html`<div class="pl-final" id="pl-run-report"><p class="pl-field-head">Report</p><div class="msg md">${markdown(run.report)}</div></div>` : nothing}
@@ -614,7 +665,7 @@ function stepPanel(run, d, step) {
       ${st.answer ? html`<div class="pl-final"><p class="pl-field-head">Your answer</p><p class="pl-report">${st.answer}</p></div>` : nothing}
       ${st.ran ? html`<p class="help">Its command ${st.ran.passed ? "passed" : "failed"}: <code>${st.ran.command}</code></p>` : nothing}
       <dl class="pl-facts">
-        ${fact("Outcome", st.outcome ? WORDS[st.outcome] : n.cls === "now" || n.cls === "waiting" ? n.note : "No result")}
+        ${fact("Outcome", n.cls === "paused" ? n.note : st.outcome ? WORDS[st.outcome] : n.cls === "now" || n.cls === "waiting" ? n.note : "No result")}
         ${fact(last ? "Last started" : "Started", clock(st.started))}
         ${fact(last ? "Last ended" : "Ended", clock(st.ended))}
         ${fact("Took", took(st.started, st.ended))}
@@ -789,7 +840,7 @@ function runsTab(d) {
     history.replaceState(null, "", `${location.pathname}?${q}`);
     draw();
   };
-  const dot = { waiting: "wait", queued: "run", running: "run", done: "ok", dropped: "off" };
+  const dot = { running: "run", done: "ok" };
   const shape = chosen.definition || d;
   const step = pickedStep(shape);
   const ended = runs.filter((r) => ENDED.includes(r.state)).length;

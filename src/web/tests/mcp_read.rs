@@ -284,7 +284,7 @@ async fn pipelines_and_their_versions() {
     assert_eq!(list[0]["steps"][1], "Build it");
     assert_eq!(
         list[0]["runs"],
-        json!({ "running": 0, "waiting": 0, "done": 0 })
+        json!({ "running": 0, "waiting": 0, "paused": 0, "done": 0 })
     );
     let one = answer(&tool_call(&r, "read_pipeline", json!({ "id": def.id })).await);
     assert_eq!(one["definition"]["steps"][1]["name"], "Build it");

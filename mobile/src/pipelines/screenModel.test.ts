@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ListedPipeline } from './api'
-import { clock, type Card, type Definition, type Run, type Step } from './model'
+import { clock, type Card, type Definition, type Run, type Step, type StepState } from './model'
 import {
   addItem,
   briefLabel,
@@ -19,6 +19,7 @@ import {
   nextWords,
   nodeOrder,
   parseLimit,
+  pauseBox,
   pipelineFeedRows,
   pipelineFeedSubtitle,
   pullWords,
@@ -29,6 +30,7 @@ import {
   runPollMs,
   runStartBody,
   runTone,
+  runWord,
   sortPipelines,
   stepCard,
   stepFacts,
@@ -67,9 +69,17 @@ describe('runTone and polling', () => {
   it('names the tone from the state and a told hold', () => {
     expect(runTone({ state: 'waiting' })).toBe('wait')
     expect(runTone({ state: 'queued', held: { kind: 'memory', told: true } })).toBe('wait')
-    expect(runTone({ state: 'queued', held: { kind: 'memory', told: false } })).toBe('run')
+    expect(runTone({ state: 'queued', held: { kind: 'memory', told: false } })).toBe('later')
+    expect(runTone({ state: 'running' })).toBe('run')
     expect(runTone({ state: 'done' })).toBe('ok')
     expect(runTone({ state: 'dropped' })).toBe('off')
+  })
+
+  it('says Paused for a run that goes on by itself and Queued for one in the queue', () => {
+    const paused = { state: 'waiting' as const, waiting: { kind: 'waits_for', step: 'plan' } }
+    expect([runTone(paused), runWord(paused)]).toEqual(['later', 'Paused'])
+    expect(runWord({ state: 'queued' })).toBe('Queued')
+    expect(runWord({ state: 'waiting', waiting: { kind: 'your_step', step: 'plan' } })).toBe('Waiting for you')
   })
 
   it('polls a live run fast and an ended one slowly', () => {
@@ -206,6 +216,44 @@ describe('needBox', () => {
   })
 })
 
+describe('pauseBox', () => {
+  const waits = (kind: string, reason: string, pause: StepState['pause'], fields: Partial<Run> = {}) =>
+    pauseBox(run({ state: 'waiting', waiting: { kind, step: 'build', reason, screen: 'The API is missing.' }, steps: { build: { pause } }, ...fields }), def)
+
+  it('is only there for the waits an agent asked for', () => {
+    expect(pauseBox(run({ state: 'waiting', waiting: { kind: 'needs_you', step: 'build' } }), def)).toBeNull()
+    expect(pauseBox(run({}), def)).toBeNull()
+  })
+
+  it('names what it waits for, with links and what is done already', () => {
+    const pull = 'https://github.com/acme/app/pull/12'
+    const merge = 'https://git.acme.com/web/app/-/merge_requests/7'
+    const ticket = { id: 'COM-1', url: 'https://linear.app/acme/issue/COM-1/fix-the-login' }
+    const box = waits('waits_for', 'Waits for acme/app#12', { refs: ['COM-123', pull, merge], done: ['COM-123'] }, { subject: { ticket } })
+    expect(box).toMatchObject({ yours: false, title: 'Waits for acme/app#12', steps: [], problem: '', screen: 'The API is missing.' })
+    expect(box?.refs).toEqual([
+      { name: 'COM-123', url: 'https://linear.app/acme/issue/COM-123', done: true },
+      { name: 'acme/app#12', url: pull, done: false },
+      { name: 'web/app!7', url: merge, done: false }
+    ])
+    expect(box?.help).toBe('It goes on by itself once that is done. Yardbell looks every five minutes.')
+    expect(waits('waits_for', '', { refs: ['COM-123'] })?.refs).toEqual([{ name: 'COM-123', url: '', done: false }])
+  })
+
+  it('says when it goes on, what it does then and why it could not look', () => {
+    const box = waits('continue_on', 'Goes on Thu 24 Dec, 09:00', { until: '2026-12-24T09:00:00+01:00', then: 'read the error rate' })
+    expect([box?.help, box?.then]).toEqual(['It goes on by itself at that time.', 'Then: read the error rate'])
+    const both = waits('waits_for', '', { refs: ['COM-5'], until: '2026-12-24T09:00:00+01:00', problem: 'Linear answered 502' })
+    expect(both?.help).toBe('It goes on by itself when all of it has come. Yardbell looks every five minutes.')
+    expect(both?.problem).toBe('Yardbell could not look the last time. Linear answered 502')
+  })
+
+  it('lists the steps of the person', () => {
+    const box = waits('your_step', 'Your steps: make the key; save it', { steps: ['make the key', 'save it'] })
+    expect(box).toMatchObject({ yours: true, title: 'Build needs a step from you', steps: ['make the key', 'save it'], help: '', refs: [] })
+  })
+})
+
 describe('tokenBar', () => {
   it('shows nothing when there is no use, unknown or limit', () => {
     expect(tokenBar(run({}))).toBeNull()
@@ -228,7 +276,13 @@ describe('tokenBar', () => {
 describe('run detail', () => {
   it('words a hold', () => {
     expect(heldText(run({}))).toBeNull()
-    expect(heldText(run({ held: { kind: 'spacing', reason: 'next start soon' } }))).toEqual({ reason: 'next start soon', help: null, plain: true })
+    expect(heldText(run({ held: { kind: 'spacing', reason: 'next start soon' } }))).toEqual({ reason: 'next start soon', help: null, plain: true, anyway: false })
+    expect(heldText(run({ held: { kind: 'blocked', reason: 'Blocked by COM-12 in Linear' } }))).toEqual({
+      reason: 'Blocked by COM-12 in Linear',
+      help: 'It starts by itself once that is completed or canceled. Yardbell looks every five minutes.',
+      plain: false,
+      anyway: true
+    })
     const told = heldText(run({ held: { kind: 'memory', machine: 'hp', reason: 'hp is short of memory', since: '2026-11-28T09:00:00Z', told: true } }))
     expect(told?.help).toBe(`Held since ${clock('2026-11-28T09:00:00Z')}. It still starts by itself. To start it sooner, free memory on hp or raise the limit in the Pipelines settings, or stop this run.`)
   })
@@ -277,6 +331,8 @@ describe('run detail', () => {
       ['step', 'Plan', 'ended without a result', ''],
       ['step', 'Build', 'waiting for you', '']
     ])
+    const paused = historyRows(run({ history: [{ at: '1', step: 'build', outcome: 'needs_you', note: 'Waits for COM-123', paused: true }] }), def)
+    expect(paused).toEqual([{ at: '1', tone: 'step', name: 'Build', word: 'waits for COM-123', note: '' }])
     expect(historyRows(run({ history: [{ at: '1', step: 'plan', outcome: 'pass' }, { at: '2', step: 'build' }] }), def, 'plan')).toEqual([{ at: '1', tone: 'ok', name: '', word: 'passed', note: '' }])
   })
 

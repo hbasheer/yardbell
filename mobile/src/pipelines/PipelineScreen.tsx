@@ -19,6 +19,7 @@ import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColo
 import { useAppActive } from '../ui/useAppActive'
 import { clearEndedRuns, pipelineHistory } from './api'
 import {
+  asksForYou,
   clock,
   describe,
   nodeState,
@@ -298,7 +299,7 @@ function RunsTab({
               <Text style={styles.title} numberOfLines={1}>
                 {runLabel(r)}
               </Text>
-              <Text style={[styles.secondary, r.state === 'waiting' && styles.waiting]} numberOfLines={1}>
+              <Text style={[styles.secondary, asksForYou(r) && styles.waiting]} numberOfLines={1}>
                 {stateWord(r, r.definition || d)}
               </Text>
             </View>

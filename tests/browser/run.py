@@ -529,15 +529,28 @@ LINEAR_TICKETS = [
 ]
 
 
+# COM-22 is blocked by COM-21, as the relations read with one ticket say it.
+def linear_issue(id):
+    ticket = next(t for t in LINEAR_TICKETS if id in (t["id"], t["identifier"]))
+    blocker = {"type": "blocks", "issue": {"identifier": "COM-21", "state": {"type": "started"}}}
+    me = {"name": "Huda", "email": "huda@acme.com", "guest": False, "app": False, "active": True}
+    return {"identifier": ticket["identifier"], "description": "Export one month at a time.", "state": {"type": "unstarted"},
+            "inverseRelations": {"nodes": [blocker] if ticket["identifier"] == "COM-22" else []}, "creator": me,
+            "comments": {"nodes": []}, "history": {"pageInfo": {"hasNextPage": False}, "nodes": []}}
+
+
 class FakeLinear(BaseHTTPRequestHandler):
     filters = []
 
     def do_POST(self):
         asked = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-        wanted = asked.get("variables", {}).get("filter", {})
-        FakeLinear.filters.append(wanted)
-        nodes = LINEAR_TICKETS[:1] if wanted.get("labels") else LINEAR_TICKETS
-        body = json.dumps({"data": {"viewer": {"assignedIssues": {"nodes": nodes}}}}).encode()
+        if "inverseRelations" in asked["query"]:
+            body = json.dumps({"data": {"issue": linear_issue(asked["variables"]["id"])}}).encode()
+        else:
+            wanted = asked.get("variables", {}).get("filter", {})
+            FakeLinear.filters.append(wanted)
+            nodes = LINEAR_TICKETS[:1] if wanted.get("labels") else LINEAR_TICKETS
+            body = json.dumps({"data": {"viewer": {"assignedIssues": {"nodes": nodes}}}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -614,6 +627,14 @@ def pipeline_runs(root):
             "waiting": waiting,
         }
 
+    mine = run("run-y", 96, "Send receipts", "waiting", "test",
+               [("understand", "pass", "Clear."), ("root-cause", "pass", "Yes."),
+                ("test", "needs_you", "The mail server refuses the test account.")],
+               {"kind": "your_step", "step": "test", "reason": "Test needs a step from you",
+                "screen": "The mail server refuses the test account."})
+    mine["steps"]["test"]["pause"] = {"steps": ["Create a test account on mail.example.com", "Put its password in the vault"],
+                                      "then": "runs the mail specs"}
+
     told = run("run-c", 84, "Login redirect", "done", "",
                [("understand", "pass", "Clear."), ("root-cause", "pass", "Yes.\nThe redirect list misses the orders."),
                 ("test", "pass", "Specs pass."), ("report", "pass", "Looks good.")])
@@ -688,6 +709,7 @@ def pipeline_runs(root):
                      {"kind": "outside", "step": "understand",
                       "reason": "COM-1295: It was made for or by Shop Feedback Bot, who is not on your team. "
                                 "Read it in Linear, then start it anyway or drop the run."}),
+        "run-y": mine,
     }
 
 
@@ -6849,7 +6871,7 @@ class Suite:
         b.wait(f"document.querySelector('{card}')", "the review pipeline's card")
         text = b.js(f"document.querySelector('{card}').textContent.replace(/\\s+/g, ' ')")
         for want in ("When a GitLab merge request on git.example.com adds me as reviewer",
-                     "Understand", "Test ⟲ Root cause", "v1", "1 running · 5 waiting · 1 held a long time · 2 done", "Needs you"):
+                     "Understand", "Test ⟲ Root cause", "v1", "1 running · 6 waiting · 1 held a long time · 2 done", "Needs you"):
             if want not in text:
                 raise Failure(f"the card does not say {want!r}: {text}")
         if b.js(f"document.querySelector('{card} input[type=checkbox]').checked"):
@@ -6859,7 +6881,7 @@ class Suite:
                "the checks' problem when switching on")
         b.wait(f"!document.querySelector('{card} input[type=checkbox]').checked", "the switch back off")
         b.click("#pl-waiting-toggle")
-        b.wait("document.querySelectorAll('#pl-waiting .pl-wait-item').length === 6", "five waiting runs and one held too long")
+        b.wait("document.querySelectorAll('#pl-waiting .pl-wait-item').length === 7", "six waiting runs and one held too long")
         if "!87 COM-1287 Fix the webhook dedup" not in b.js("document.getElementById('pl-waiting').textContent"):
             raise Failure("the waiting list does not name the merge request")
         self.check_errors("the Pipelines list")
@@ -9390,6 +9412,108 @@ class Suite:
             self.api("DELETE", f"/api/runs/{run}")
             b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone")
         self.check_errors("the approval card")
+
+    def buttons(self, box):
+        return self.b.js(f"[...document.querySelectorAll('{box} button')].map((x) => x.textContent.trim())")
+
+    def press(self, box, name):
+        self.b.js(f"[...document.querySelectorAll('{box} button')].find((x) => x.textContent.trim() === {json.dumps(name)}).click()")
+
+    def line_of(self, run):
+        return self.said(f'[data-id="{run}"] small') or self.said('nav[aria-label="Runs"] [aria-current=true] small')
+
+    def test_pipeline_run_waits_for_something_else_and_goes_on_by_itself(self):
+        b = self.b
+        pull = "https://github.com/acme/app/pull/482"
+        waits = {"state": "waiting", "step": "test", "waiting": {"kind": "waits_for", "step": "test", "reason": "Waits for COM-123 and acme/app#482"},
+                 "steps": {"test": {"outcome": "needs_you", "pause": {"refs": ["COM-123", pull], "done": [pull], "then": "run the import again"}}}}
+        for page in self.RUN_PAGES:
+            b.goto(self.url(f"{page}?p=review&run=run-f"))
+            b.wait("document.querySelector('#pl-run-report')", f"the run on {page}")
+            self.with_run("run-f", waits)
+            b.wait("document.querySelector('#pl-paused')", f"the wait on {page}", timeout=20)
+            text = self.said("#pl-paused")
+            for want in ("Waits for COM-123 and acme/app#482", "goes on by itself once that is done", "every five minutes", "Then: run the import again"):
+                if want not in text:
+                    raise Failure(f"the wait on {page} does not say {want!r}: {text}")
+            links = b.js("[...document.querySelectorAll('#pl-paused a')].map((x) => x.getAttribute('href'))")
+            if links != ["https://linear.app/acme/issue/COM-123", pull]:
+                raise Failure(f"the wait on {page} does not link what it waits for: {links}")
+            if self.buttons("#pl-paused") != ["Drop", "Go on now"]:
+                raise Failure(f"{page} offers {self.buttons('#pl-paused')}")
+            row = self.line_of("run-f")
+            if row != "Waits for COM-123 and acme/app#482":
+                raise Failure(f"the run's line on {page} says {row!r}")
+            if b.js("document.querySelector('#pl-need')"):
+                raise Failure(f"{page} asks the person although the run goes on by itself")
+
+            later = {"waiting": {"kind": "continue_on", "step": "test", "reason": "Goes on Thu 24 Dec, 09:00"},
+                     "steps": {"test": {"pause": {"until": "2026-12-24T09:00:00+01:00", "then": "switch the old API off", "problem": ""}}}}
+            self.with_run("run-f", {**waits, **later})
+            b.wait("document.querySelector('#pl-paused')?.textContent.includes('Goes on Thu 24 Dec, 09:00')", f"the date on {page}", timeout=20)
+            text = self.said("#pl-paused")
+            if "It goes on by itself at that time." not in text or "every five minutes" in text:
+                raise Failure(f"the date on {page} reads {text}")
+        self.check_errors("a run that goes on by itself")
+
+    def test_pipeline_run_waits_for_the_persons_own_step(self):
+        b = self.b
+        for page in self.RUN_PAGES:
+            b.goto(self.url(f"{page}?p=review&run=run-y"))
+            b.wait("document.querySelector('#pl-need li')", f"the person's steps on {page}")
+            text = self.said("#pl-need")
+            for want in ("Test needs a step from you", "Create a test account on mail.example.com", "Put its password in the vault"):
+                if want not in text:
+                    raise Failure(f"{page} does not say {want!r}: {text}")
+            if self.buttons("#pl-need") != ["Drop", "Go on now", "I did it"]:
+                raise Failure(f"{page} offers {self.buttons('#pl-need')}")
+            if "Waiting for you at Test" not in self.line_of("run-y"):
+                raise Failure(f"the list on {page} does not say that the run needs the person")
+        b.click("#pl-need textarea")
+        b.type("It is called qa-bot")
+        self.press("#pl-need", "I did it")
+        b.wait("(async () => (await (await fetch('/api/runs/run-y')).json()).state === 'queued')()", "the run going on after I did it")
+        told = self.run_of("run-y")["steps"]["test"]["resumed"]
+        for want in ("The person did this:", "- Put its password in the vault", "The person adds: It is called qa-bot"):
+            if want not in told:
+                raise Failure(f"the agent is not told {want!r}: {told}")
+        b.wait("!document.querySelector('#pl-need')", "the question gone")
+        self.check_errors("the person's own step")
+
+    def test_pipeline_run_of_a_blocked_ticket_waits_in_the_queue(self):
+        b = self.b
+        b.goto(self.url("/pipeline"))
+        self.api("POST", "/api/settings/secrets", {"name": "linear", "value": "lin_api_BROWSER"})
+        made = self.api("POST", "/api/pipelines", {"empty": True})
+        pipeline = made["id"]
+        made.update(name="Say it first", trigger={"kind": "manual"}, start="say", steps=[
+            {"id": "say", "name": "Say it", "kind": "update", "action": "comment", "max_runs": 2,
+             "next": {"pass": "look", "fail": "wait", "needs_you": "wait"}, "x": 0, "y": 80},
+            {"id": "look", "name": "Look", "kind": "wait", "message": "", "max_runs": 2,
+             "next": {"pass": "end", "fail": "end", "needs_you": "wait"}, "x": 300, "y": 80}])
+        self.api("PUT", f"/api/pipelines/{pipeline}", made)
+        run = self.api("POST", f"/api/pipelines/{pipeline}/runs", {"tickets": ["COM-22"]})["runs"][0]["id"]
+        blocked = f"(async () => (await (await fetch('/api/runs/{run}')).json()).held?.kind === 'blocked')()"
+        try:
+            b.wait(blocked, "Linear to say that the ticket is blocked", timeout=30)
+            for page in self.RUN_PAGES:
+                b.goto(self.url(f"{page}?p={pipeline}&run={run}"))
+                b.wait("document.querySelector('#pl-held')", f"why the run does not start on {page}")
+                text = self.said("#pl-held")
+                for want in ("Blocked by COM-21 in Linear", "starts by itself once that is completed or canceled"):
+                    if want not in text:
+                        raise Failure(f"{page} does not say {want!r}: {text}")
+                row = self.line_of(run)
+                if row != "Blocked by COM-21 in Linear":
+                    raise Failure(f"the run's line on {page} says {row!r}")
+            self.press("#pl-held", "Start it anyway")
+            b.wait(f"(async () => (await (await fetch('/api/runs/{run}')).json()).waiting?.kind === 'wait_step')()", "the next step reached", timeout=30)
+        finally:
+            self.api("POST", f"/api/runs/{run}/drop", {})
+            self.api("DELETE", f"/api/runs/{run}")
+            b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone")
+            self.api("POST", "/api/settings/secrets/delete", {"name": "linear"})
+        self.check_errors("a run of a blocked ticket")
 
     def test_pipeline_finished_run_shows_its_card_once(self):
         b = self.b

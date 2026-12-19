@@ -114,7 +114,7 @@ Dispatch also has tools that change things, each a step its approval setting and
 | `save_pipeline` | saves a new pipeline (switched off) or a new version of one, checked as the builder checks it; it always waits for you, and its card opens in the builder |
 | `set_pipeline_enabled` | switches a pipeline on or off, after checking that its trigger can run |
 | `run_pipeline` | starts runs of a pipeline on Linear tickets or pull and merge request links |
-| `answer_run` | answers a waiting run, retries its step, continues it as passed or failed, or drops it |
+| `answer_run` | answers a waiting run, retries its step, continues it as passed or failed, goes on before what it waits for has come, says that a step of yours is done, or drops it |
 
 Other clients, such as Claude Code with Yardbell added, can call every one of these except
 `remember`. Each call is checked as it is for Dispatch, and a problem goes back to the client; a

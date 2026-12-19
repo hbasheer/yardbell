@@ -79,6 +79,7 @@ const NODE_STATE: Record<string, string> = {
   failed: 'border-[color-mix(in_srgb,var(--destructive)_45%,var(--border))]',
   now: 'border-foreground shadow-[0_0_0_3px_color-mix(in_srgb,var(--foreground)_15%,transparent)]',
   waiting: 'border-status-warning shadow-[0_0_0_3px_color-mix(in_srgb,var(--status-warning)_22%,transparent)]',
+  paused: 'border-muted-foreground shadow-[0_0_0_3px_color-mix(in_srgb,var(--muted-foreground)_15%,transparent)]',
   later: 'opacity-55'
 }
 
@@ -464,7 +465,7 @@ export function PipelineCanvas({
                 data-step={s.id}
                 data-x={s.x}
                 data-y={s.y}
-                data-focus={n.cls === 'waiting' || n.cls === 'now' || selected === s.id ? 'true' : undefined}
+                data-focus={['waiting', 'paused', 'now'].includes(n.cls) || selected === s.id ? 'true' : undefined}
                 tabIndex={pickable ? 0 : undefined}
                 role={pickable ? 'button' : undefined}
                 aria-label={pickable ? label : undefined}
@@ -549,7 +550,7 @@ export function PipelineCanvas({
               rx="2"
               className={cn(
                 'stroke-[color-mix(in_srgb,var(--foreground)_25%,transparent)] stroke-[0.6]',
-                cls === 'done' ? 'fill-[color-mix(in_srgb,var(--status-success)_35%,var(--card))]' : cls === 'waiting' ? 'fill-[color-mix(in_srgb,var(--status-warning)_45%,var(--card))]' : cls === 'now' ? 'fill-[color-mix(in_srgb,var(--foreground)_30%,var(--card))]' : 'fill-muted'
+                cls === 'done' ? 'fill-[color-mix(in_srgb,var(--status-success)_35%,var(--card))]' : cls === 'waiting' ? 'fill-[color-mix(in_srgb,var(--status-warning)_45%,var(--card))]' : cls === 'now' || cls === 'paused' ? 'fill-[color-mix(in_srgb,var(--foreground)_30%,var(--card))]' : 'fill-muted'
               )}
             />
           )
