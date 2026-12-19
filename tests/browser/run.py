@@ -691,6 +691,31 @@ def pipeline_runs(root):
     }
 
 
+# What Claude Code writes down while a person makes twelve requests.
+def twelve_requests(repo):
+    def line(who, minute, second, content):
+        return {"type": who, "timestamp": f"2026-01-01T10:{minute:02d}:{second:02d}.000Z", "message": {"role": who, "content": content}}
+
+    def did(minute, name, **given):
+        return line("assistant", minute, 0, [{"type": "tool_use", "id": f"{name}{minute}", "name": name, "input": given}])
+
+    def said(minute, second, text):
+        return line("assistant", minute, second, [{"type": "text", "text": text}])
+
+    lines = [line("user", 1, 0, "Fix the login redirect"),
+             did(2, "Read", file_path=f"{repo}/src/login.rs"),
+             did(5, "Bash", command="npm test"),
+             did(7, "Edit", file_path=f"{repo}/src/login.rs"),
+             said(9, 0, "## Done\n\nThe redirect keeps the `next` page.")]
+    for n in range(2, 12):
+        lines += [line("user", 9 + n, 0, f"Is page {n} covered by a test?"), said(9 + n, 30, f"Yes, page {n} has one.")]
+    return lines + [line("user", 25, 0, "Address the review <img src=x onerror=window.__bad=1>"),
+                    did(26, "Edit", file_path=f"{repo}/src/login.rs"),
+                    did(27, "Edit", file_path=f"{repo}/src/review.rs"),
+                    did(28, "Bash", command="npm test -- review"),
+                    said(29, 0, "The **review** is done, see `src/review.rs`.\n\n- No other page changes.")]
+
+
 def conversation(id, title, events):
     stamp = "2026-01-01T10:00:00+00:00"
     return {"id": id, "title": title, "created": stamp, "updated": stamp, "events": events}
@@ -932,8 +957,12 @@ cookie_key: {base64.b64encode(os.urandom(64)).decode()}
                  {"at": at(26), "kind": "pull", "text": "carol approved", "url": FAKE_PR["url"] + "#review"},
                  {"at": at(30), "kind": "idle"}, {"at": at(40), "kind": "ended"}]
         with open(os.path.join(self.state, "insights.json"), "w") as f:
-            json.dump({f"{MACHINE}:{OLD_RUN}": {"machine": MACHINE, "name": OLD_RUN, "agent": "shell", "folder": "demo-app",
-                                                "branch": "main", "marks": marks}}, f)
+            json.dump({f"{MACHINE}:{OLD_RUN}": {"machine": MACHINE, "name": OLD_RUN, "agent": "claude", "folder": "demo-app",
+                                                "branch": "main", "cwd": repo, "marks": marks}}, f)
+        transcripts = os.path.join(self.home, ".claude", "projects", re.sub(r"[^a-zA-Z0-9]", "-", repo))
+        os.makedirs(transcripts)
+        with open(os.path.join(transcripts, "old-run.jsonl"), "w") as f:
+            f.write("".join(json.dumps(line, separators=(",", ":")) + "\n" for line in twelve_requests(repo)))
         review_again = conversation(REVIEW_AGAIN_CHAT, "Review the login fix again", [
             {"role": "user", "text": "Review the login fix"},
             {"role": "action", "id": "reagain1", "tool": "start_session", "by": "you", "status": "pending", "at": "2026-01-01T10:06:00+00:00",
@@ -6694,69 +6723,134 @@ class Suite:
         if mine["version"] != 3:
             raise Failure(f"the task is at version {mine['version']}")
 
-    def test_each_part_of_the_timeline_says_what_happened(self):
+    INSIGHTS_PAGES = (("/dispatch", ".ins-dialog"), ("/ui/dispatch", "[role=dialog]"))
+
+    def open_insights(self, page, dialog):
         b = self.b
-        if not self.session:
-            path = os.path.join(self.y.root, "demo-app")
-            self.session = self.api("POST", "/sessions", {"machine": MACHINE, "path": path, "wait": True})["name"]
-        row = f".s-row [data-act=insights][data-name={json.dumps(self.session)}]"
-        b.goto(self.url("/"))
-        b.wait(f"document.querySelector('{row}')", "Insights on a session row", timeout=15)
-        none = {"asked": [], "question": "", "stopped_at": "", "summary": "", "did": [], "more": 0, "files": [], "said": ""}
-        working = {**none, "asked": ["Now add a test <img src=x onerror=window.__bad=1>"], "summary": "Edited 1 file, ran 1 command",
-                   "did": [{"tool": "Bash", "what": "Ran the tests"}, {"tool": "Edit", "what": "Edited src/login.rs"}],
-                   "files": ["src/login.rs"], "said": "The tests pass now."}
-        waiting = {**none, "question": "Which database?"}
-        now = "new Date().toISOString()"
-        b.js("""window.__ins_real = window.fetch; window.fetch = (u, o) => String(u).endsWith('/insights')
-          ? window.__ins_real(u, o).then((r) => r.json()).then((d) => {
-              const at = %s;
-              d.task = '';
-              d.work = window.__work;
-              d.parts = window.__parts;
-              d.timeline = { ...(d.timeline || {}), since: at, started: true, ended: null, dropped: 0, totals: { working: 60, waiting: 60, idle: 0 },
-                runs: [{ at, kind: 'tool', text: 'Bash: from the screen' }], folder: '', branch: '', agent: 'claude',
-                periods: [{ state: 'working', from: at, to: at, seconds: 60 }, { state: 'waiting', from: at, to: null, seconds: 60 }] };
-              return new Response(JSON.stringify(d), { headers: { 'content-type': 'application/json' } });
-            })
-          : window.__ins_real(u, o);
-          window.__work = %s; window.__parts = %s;""" % (now, json.dumps({"title": "Fix the login", "first_prompt": "Fix the login bug", "partial": True, "shared": True, "screen": ""}),
-                                                        json.dumps({"before": none, "periods": [working, waiting]})))
-        try:
-            b.click(row)
-            b.wait("document.querySelector('.ins-dialog .ins-part')", "the detail of a part")
-            first = b.js("document.querySelector('.ins-period.working').innerText")
-            for want in ("You said", "Now add a test <img", "Edited 1 file, ran 1 command", "The tests pass now.", "Show 2 steps"):
-                if want not in first:
-                    raise Failure(f"the working part does not say {want!r}: {first}")
-            if "Which database?" not in b.js("document.querySelector('.ins-period.waiting').innerText"):
-                raise Failure("the wait does not say what the agent asked")
-            if b.js("window.__bad || document.querySelector('.ins-part img')"):
-                raise Failure("text from the transcript was not escaped")
-            if b.js("document.querySelector('.ins-dialog .ins-run.is-tool')"):
-                raise Failure("a tool call from the screen repeats what the part already says")
-            if b.js("document.querySelector('.ins-about').textContent") != "Fix the login":
-                raise Failure("the dialog does not open with what the session is about")
-            heads = b.js("[...document.querySelectorAll('.ins-body h3')].map((h) => h.textContent)")
-            if heads[0] != "Time spent" or "Timeline" not in heads:
-                raise Failure(f"the sections read {heads}")
-            note = b.js("[...document.querySelectorAll('.ins-note')].map((n) => n.textContent).join(' ')")
-            for want in ("Another session runs in this folder", "older stretches may have no detail"):
-                if want not in note:
-                    raise Failure(f"the timeline does not warn {want!r}: {note}")
-            b.js("document.querySelector('.ins-steps summary').click()")
-            b.wait("document.querySelector('.ins-steps[open] li')?.textContent === 'Ran the tests'", "the steps to open")
-            b.click(".ins-dialog [data-ins=close]")
-            b.wait("!document.querySelector('.ins-dialog')", "the dialog to close")
-            b.js("window.__work = { title: '', first_prompt: '', screen: 'last line on screen' }; window.__parts = null")
-            b.click(row)
-            b.wait("document.querySelector('.ins-work pre')?.textContent.includes('last line on screen')", "the end of the terminal")
-            if not b.js("document.querySelector('.ins-dialog .ins-run.is-tool')"):
-                raise Failure("with no transcript, tool calls from the screen should stay")
-            b.click(".ins-dialog [data-ins=close]")
-            self.check_errors("the parts of the timeline")
-        finally:
+        button = "[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Insights')"
+        if b.js("location.pathname + location.search") != f"{page}?c={INSIGHTS_CHAT}":
+            b.goto(self.url(f"{page}?c={INSIGHTS_CHAT}"))
+        b.wait(button, f"Insights on the session card on {page}", timeout=20)
+        b.js(f"{button}.click()")
+        b.wait(f"document.querySelector('{dialog}')", f"the Insights on {page}")
+
+    def close_insights(self, dialog):
+        self.b.js(f"[...document.querySelectorAll('{dialog} button')].find((x) => x.textContent.trim() === 'Close').click()")
+        self.b.wait(f"!document.querySelector('{dialog}')", "the dialog to close")
+
+    def test_insights_say_where_a_request_stands(self):
+        b = self.b
+        at = "2026-01-01T10:00:00.000Z"
+        request = {"at": at, "asked": ["Fix the login"], "answer": "", "question": "", "summary": "", "did": [], "more": 0,
+                   "files": [], "seconds": 0, "news": [], "open": False}
+        work = {"title": "", "screen": "last line on screen", "partial": False, "shared": False}
+        passed = {"at": at, "kind": "test", "text": "test result: ok. 3 passed", "ok": True}
+        seen = {"at": at, "kind": "tool", "text": "Bash: ls"}
+        timeline = {"folder": "", "branch": "", "agent": "codex", "since": at, "started": True, "ended": None, "periods": [],
+                    "totals": {"working": 60, "waiting": 0, "idle": 0}, "runs": [seen, passed], "dropped": 0}
+        ten = [{**request, "at": f"2026-01-01T10:{n:02d}:00.000Z"} for n in range(10)]
+        states = (
+            ("a request that is worked on", {"activity": "active", "requests": [{**request, "open": True, "answer": "I look at it now."}]},
+             ["Working now"], ["I look at it now."]),
+            ("a request that waits with a question", {"activity": "blocked", "requests": [{**request, "open": True, "question": "Which **database**?"}]},
+             ["Waiting for you: Which database?"], ["**"]),
+            ("a request that waits for a permission", {"activity": "blocked", "requests": [{**request, "open": True}]}, ["Waiting for you"], ["Working now"]),
+            ("a request without an answer", {"requests": [request]}, ["No answer."], []),
+            ("a session without a request", {"requests": []}, ["No request yet."], ["last line on screen"]),
+            ("an agent without a transcript", {"requests": None, "work": work, "timeline": timeline},
+             ["Worked 1 min. 1 test run passed.", "Test runs", "test result: ok. 3 passed", "Passed", "last line on screen"], ["Bash: ls", "No request yet."]),
+            ("two sessions in one folder", {"requests": [request], "work": {**work, "shared": True, "partial": True}},
+             ["Another session runs in this folder", "its oldest requests are not shown"], []),
+        )
+        for page, dialog in self.INSIGHTS_PAGES:
+            b.goto(self.url(f"{page}?c={INSIGHTS_CHAT}"))
+            b.js("""window.__ins_real = window.fetch; window.fetch = (u, o) => !String(u).includes('/insights') ? window.__ins_real(u, o)
+              : String(u).includes('all=1') ? Promise.resolve(new Response(JSON.stringify({ error: 'hp did not answer' }), { status: 502 }))
+              : window.__ins_real(u, o).then((r) => r.json()).then((d) => new Response(JSON.stringify({ ...d, live: true, older: 0, ...window.__say })))""")
+            for name, say, shown, hidden in states:
+                b.js(f"window.__say = {json.dumps(say)}")
+                self.open_insights(page, dialog)
+                for text in shown:
+                    b.wait(f"document.querySelector('{dialog}')?.innerText.includes({json.dumps(text)})", f"{text!r} for {name} on {page}")
+                text = b.js(f"document.querySelector('{dialog}').innerText")
+                for words in hidden:
+                    if words in text:
+                        raise Failure(f"{words!r} shows for {name} on {page}:\n{text}")
+                self.close_insights(dialog)
+            b.js(f"window.__say = {json.dumps({'requests': ten, 'older': 2})}")
+            self.open_insights(page, dialog)
+            earlier = f"[...document.querySelectorAll('{dialog} button')].find((x) => x.textContent === 'Show 2 earlier')"
+            b.wait(earlier, f"the button for the earlier requests on {page}")
+            b.js(f"{earlier}.click()")
+            b.wait(f"document.querySelector('{dialog} [role=alert]')?.textContent.includes('hp did not answer')", f"why the earlier requests did not come on {page}")
+            if b.js(f"document.querySelectorAll('{dialog} [data-request]').length") != 10 or not b.js(f"Boolean({earlier})"):
+                raise Failure(f"the list or its button went when the earlier requests did not come on {page}")
+            self.close_insights(dialog)
             b.js("window.fetch = window.__ins_real")
+            self.check_errors(f"where a request stands on {page}")
+
+    def whole_list_shows(self, dialog, when):
+        cut = self.b.js(f"""[...document.querySelectorAll('{dialog}, {dialog} *')].filter((x) => x.querySelector('[data-request]')
+          && getComputedStyle(x).overflowY === 'hidden' && x.scrollHeight > x.clientHeight + 1).map((x) => x.className)""")
+        if cut:
+            raise Failure(f"the requests are cut off {when}, by {cut}")
+
+    # The seeded session made twelve requests and then ended.
+    def read_requests(self, dialog):
+        b = self.b
+        rows = f"[...document.querySelectorAll('{dialog} [data-request]')]"
+        b.wait(f"{rows}.length === 10", "the last ten requests")
+        text = b.js(f"document.querySelector('{dialog}').innerText")
+        for expected in (OLD_RUN, "Ended", "hp · demo-app · main · claude · started", "Worked 25 min, waited for you 5 min. 1 test run failed.",
+                         "January", "Show 2 earlier"):
+            if expected not in text:
+                raise Failure(f"Insights do not show {expected!r}:\n{text}")
+        for hidden in ("No other page changes.", "npm test", "carol approved", "Pull request #12 opened"):
+            if hidden in text:
+                raise Failure(f"{hidden!r} shows before it is asked for:\n{text}")
+        alone = [line for line in text.split("\n") if line.strip() in ("Working", "Idle", "Waiting", "Waiting for you")]
+        if alone:
+            raise Failure(f"a row says no more than {alone}")
+        newest = b.js(f"{rows}[0].innerText")
+        for expected in ("Address the review <img src=x", "The review is done, see src/review.rs.", "4 min, 1 command, 2 files"):
+            if expected not in newest:
+                raise Failure(f"the newest request does not show {expected!r}:\n{newest}")
+        self.whole_list_shows(dialog, "in the list")
+        b.js(f"{rows}[0].querySelector('summary').click()")
+        b.wait(f"{rows}[0].innerText.includes('Ran npm test -- review')", "the steps after a click")
+        self.whole_list_shows(dialog, "when one is open")
+        b.wait(f"{rows}[0].querySelector('li')?.closest('[data-request]').innerText.includes('No other page changes.')", "the whole answer after a click")
+        opened = b.js(f"{rows}[0].innerText")
+        for expected in ("src/login.rs", "src/review.rs", "carol approved"):
+            if expected not in opened:
+                raise Failure(f"the opened request does not show {expected!r}:\n{opened}")
+        if b.js(f"window.__bad || document.querySelector('{dialog} [data-request] img')"):
+            raise Failure("text from the transcript was not escaped")
+        b.js(f"[...document.querySelectorAll('{dialog} button')].find((x) => x.textContent === 'Show 2 earlier').click()")
+        b.wait(f"{rows}.length === 12", "the two earlier requests")
+        if not b.js(f"{rows}[0].open"):
+            raise Failure("the opened request closed when the earlier ones came")
+        if b.js(f"[...document.querySelectorAll('{dialog} button')].some((x) => / earlier$/.test(x.textContent))"):
+            raise Failure("the button stays although every request shows")
+        order = b.js(f"{rows}.map((x) => x.querySelector('summary').textContent.match(/page \\d+|Address|Fix/)?.[0])")
+        if order != ["Address", *[f"page {n}" for n in range(11, 1, -1)], "Fix"]:
+            raise Failure(f"the requests are in the order {order}")
+        oldest = b.js(f"{rows}[11].innerText")
+        for expected in ("Fix the login redirect", "The redirect keeps the next page.", "8 min, 1 command, 1 file"):
+            if expected not in oldest:
+                raise Failure(f"the oldest request does not show {expected!r}:\n{oldest}")
+        links = b.js(f"[...{rows}[11].querySelectorAll('a')].map((a) => [a.textContent.trim(), a.getAttribute('href')])")
+        if links != [["Pull request #12 opened: Fix the login redirect", FAKE_PR["url"]]]:
+            raise Failure(f"the pull request news of the first request reads {links}")
+        b.js(f"[...document.querySelectorAll('{dialog} summary')].find((x) => x.textContent.trim() === 'Details').click()")
+        b.wait(f"document.querySelector('{dialog}').innerText.includes('From the task {OLD_TASK}, version 1')", "the task under Details")
+
+    def test_react_insights_by_request(self):
+        page, dialog = self.INSIGHTS_PAGES[1]
+        self.open_insights(page, dialog)
+        self.read_requests(dialog)
+        self.close_insights(dialog)
+        self.check_errors("Insights in the React app")
 
     def test_insights_timeline_and_a_better_prompt(self):
         b = self.b
@@ -6771,37 +6865,14 @@ class Suite:
         b.click(".ins-dialog [data-ins=close]")
         b.wait("!document.querySelector('.ins-dialog')", "the dialog to close")
 
-        b.goto(self.url(f"/dispatch?c={INSIGHTS_CHAT}"))
-        card = "#dispatch-log .session-card"
-        b.wait(f"[...document.querySelectorAll('{card} .btn')].find((x) => x.textContent === 'Insights')", "Insights on the session card")
-        b.js(f"[...document.querySelectorAll('{card} .btn')].find((x) => x.textContent === 'Insights').click()")
-        b.wait("document.querySelector('.ins-dialog .ins-list')", "the seeded timeline")
-        text = b.js("document.querySelector('.ins-dialog').innerText")
-        for expected in ("Insights for hp-old-run", "Status\nEnded", "Folder\ndemo-app", "Bash: npm test",
-                         "Tests: 1 failed, 4 passed, 5 total", "Failed", "Ended", "Fix the login redirect",
-                         f"From the task {OLD_TASK}, version 1"):
-            if expected not in text:
-                raise Failure(f"Insights do not show {expected!r}:\n{text}")
-        stats = b.js("[...document.querySelectorAll('.ins-dialog .ins-stat')].map((x) => [...x.children].slice(0, 3).map((c) => c.textContent.trim()).join(' | ')).join('; ')")
-        if stats != ("Working | 25 min | 63% of the time; Waiting for you | 5 min | 1 time, 12% of the time; "
-                     "Idle | 10 min | 25% of the time; Test results | 1 run | 0 passed, 1 failed"):
-            raise Failure(f"the totals read {stats}")
-        entries = b.js("[...document.querySelectorAll('.ins-dialog .ins-run.is-pull a')].map((a) => [a.textContent.trim(), a.getAttribute('href')])")
-        if entries != [["Pull request #12 opened: Fix the login redirect", FAKE_PR["url"]], ["carol approved", FAKE_PR["url"] + "#review"]]:
-            raise Failure(f"the pull request entries read {entries}")
+        self.open_insights(*self.INSIGHTS_PAGES[0])
+        self.read_requests(".ins-dialog")
         known = self.api("GET", f"/sessions/{MACHINE}/{OLD_RUN}/insights")["pull"]
         summary = b.js("document.querySelector('.ins-dialog .ins-pull')?.innerText || ''")
         if known and f"#{known['number']}" not in summary:
             raise Failure(f"Insights know pull request #{known['number']} but the summary reads {summary!r}")
         if not known and summary:
             raise Failure(f"a summary without a pull request: {summary!r}")
-        if not b.js("document.querySelector('.ins-dialog .ins-list > li.ins-day')"):
-            raise Failure("the timeline does not name the day of a session from an earlier day")
-        states = b.js("[...document.querySelectorAll('.ins-dialog .ins-period .ins-text')].map((x) => x.textContent).join()")
-        if states != "Working,Waiting for you,Working,Idle,Ended":
-            raise Failure(f"the timeline's periods are {states!r}")
-        if b.js("document.querySelectorAll('.ins-dialog .ins-bar .ins-seg').length") != 4:
-            raise Failure("the bar does not draw each period")
 
         b.click(".ins-dialog [data-ins=suggest]")
         b.wait("[...document.querySelectorAll('#dispatch-log .msg.user.marked .msg-by')].some((x) => x.textContent === 'Suggest a better prompt for hp-old-run on hp')",

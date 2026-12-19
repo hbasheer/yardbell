@@ -257,7 +257,7 @@ function actions(s) {
   return html`<div class="row-actions">
     <a class="btn" href=${termUrl(s)} target="_blank" rel="noopener">${ICONS.open}Open</a>${host}${mergeButton(s)}
     ${window.YardbellPull.reviewable(s) ? html`<button class="btn quiet" type="button" data-act="review-pull" data-machine=${s.machine} data-name=${s.tmux} title=${`Start a reviewer that reads ${window.YardbellPull.noun(s.pull).toLowerCase()} ${window.YardbellPull.ref(s.pull)} against ${s.pull.base || "its base"}, runs the tests and changes nothing`}>Review ${window.YardbellPull.ref(s.pull)}</button>` : ""}
-    <button class="btn quiet" type="button" data-act="insights" data-machine=${s.machine} data-name=${s.tmux} title="When it worked, waited and idled, and the tools and tests it ran">Insights</button>
+    <button class="btn quiet" type="button" data-act="insights" data-machine=${s.machine} data-name=${s.tmux} title="What you asked for and how each request ended">Insights</button>
     <button class="btn quiet" type="button" data-act="move-machine" data-id=${s.id} title="Move this session's branch, changes and task to another machine">Move</button>
     <button class="btn quiet danger stop" type="button" data-act="stop" data-machine=${s.machine} data-name=${s.tmux}>Stop</button>
   </div>`;
@@ -353,7 +353,7 @@ function endedRow(e) {
     <div class="row-actions">
       <button class="btn" type="button" data-act="resume" data-machine=${e.machine} data-folder=${e.folder} data-path=${e.path || ""} data-agent=${e.agent}>Resume</button>
       ${remove}
-      <button class="btn quiet" type="button" data-act="insights" data-machine=${e.machine} data-name=${e.id.slice(e.machine.length + 1)} title="When it worked, waited and idled, and the tools and tests it ran">Insights</button>
+      <button class="btn quiet" type="button" data-act="insights" data-machine=${e.machine} data-name=${e.id.slice(e.machine.length + 1)} title="What you asked for and how each request ended">Insights</button>
       <button class="btn quiet" type="button" data-act="forget" data-id=${e.id}>Forget</button>
     </div>
   </li>`;

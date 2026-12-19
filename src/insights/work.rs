@@ -1,4 +1,5 @@
 use super::{parse, Kind, Mark, Period};
+use crate::pipeline::prompts::without_result;
 use chrono::{DateTime, Duration, FixedOffset, Local};
 use regex::Regex;
 use serde::Serialize;
@@ -41,7 +42,6 @@ pub struct Moment {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Work {
     pub title: String,
-    pub first_prompt: String,
     #[serde(skip)]
     pub moments: Vec<Moment>,
     pub partial: bool,
@@ -99,31 +99,6 @@ pub struct Request {
     pub seconds: i64,
     pub news: Vec<Mark>,
     pub open: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct Part {
-    pub asked: Vec<String>,
-    pub question: String,
-    pub stopped_at: String,
-    pub summary: String,
-    pub did: Vec<Action>,
-    // Older steps left out of `did`, still counted in `summary`.
-    pub more: usize,
-    pub files: Vec<String>,
-    pub said: String,
-}
-
-impl Part {
-    pub fn is_empty(&self) -> bool {
-        *self == Part::default()
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct Parts {
-    pub before: Part,
-    pub periods: Vec<Part>,
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -196,6 +171,18 @@ fn text_of(content: &Value) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+// An answer that is only a result block still has something to say, its summary.
+fn words_of(text: &str) -> String {
+    let said = without_result(text);
+    if !said.is_empty() {
+        return said;
+    }
+    let summary = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("summary:"));
+    summary.unwrap_or_default().trim().to_string()
 }
 
 fn relative(path: &str, cwd: &str) -> String {
@@ -339,10 +326,7 @@ pub fn of_transcript(text: &str, cwd: &str) -> Option<Work> {
                     note(Said::Command(said));
                     continue;
                 }
-                note(Said::Person(said.clone()));
-                if work.first_prompt.is_empty() {
-                    work.first_prompt = said;
-                }
+                note(Said::Person(said));
             }
             Some("attachment") => {
                 let Some(said) = queued_text(&entry["attachment"]) else {
@@ -355,8 +339,8 @@ pub fn of_transcript(text: &str, cwd: &str) -> Option<Work> {
                 if message["model"] == "<synthetic>" && entry["isApiErrorMessage"] != true {
                     continue;
                 }
-                let said = text_of(content);
-                if !said.trim().is_empty() {
+                let said = words_of(&text_of(content));
+                if !said.is_empty() {
                     note(Said::Agent(cut(&said, TEXT_MAX)));
                 }
                 for block in content.as_array().into_iter().flatten() {
@@ -378,40 +362,6 @@ pub fn of_transcript(text: &str, cwd: &str) -> Option<Work> {
 }
 
 pub const READ_WHOLE: u64 = 4 * 1024 * 1024;
-
-fn start_of(period: &Period) -> Option<DateTime<FixedOffset>> {
-    DateTime::parse_from_rfc3339(&period.from).ok()
-}
-
-fn period_of(periods: &[Period], moment: &Moment) -> Option<usize> {
-    let at = moment.at;
-    let inside = periods
-        .iter()
-        .rposition(|p| start_of(p).is_some_and(|from| from <= at));
-    let after = inside.map_or(0, |i| i + 1);
-    let next_starts_soon = |state: &str| {
-        periods.get(after).is_some_and(|next| {
-            next.state == state
-                && start_of(next).is_some_and(|from| (from - at).num_seconds() <= LAG_SECS)
-        })
-    };
-    let not_working = inside.is_none_or(|i| periods[i].state != "working");
-    match &moment.said {
-        Said::Person(_) if not_working && next_starts_soon("working") => Some(after),
-        Said::Question(_) if next_starts_soon("waiting") => Some(after),
-        Said::Agent(_) | Said::Did(_) if not_working => {
-            let i = inside?;
-            let just_began =
-                start_of(&periods[i]).is_some_and(|from| (at - from).num_seconds() <= LAG_SECS);
-            if i > 0 && just_began && periods[i - 1].state == "working" {
-                Some(i - 1)
-            } else {
-                Some(i)
-            }
-        }
-        _ => inside,
-    }
-}
 
 fn counted(n: usize, one: &str, many: &str) -> Option<String> {
     (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
@@ -574,7 +524,7 @@ pub fn requests(moments: &[Moment], periods: &[Period], runs: &[Mark]) -> Vec<Re
         .collect();
     let news = runs
         .iter()
-        .filter(|m| matches!(m.kind, Kind::Test | Kind::Pull));
+        .filter(|m| m.ok.is_some() || m.kind == Kind::Pull);
     for mark in news {
         let at = parse(&mark.at);
         if let Some(request) = out.iter_mut().rev().find(|r| parse(&r.at) <= at) {
@@ -584,54 +534,9 @@ pub fn requests(moments: &[Moment], periods: &[Period], runs: &[Mark]) -> Vec<Re
     out
 }
 
-pub fn parts(periods: &[Period], moments: &[Moment]) -> Parts {
-    let mut before = Part::default();
-    let mut out = vec![Part::default(); periods.len()];
-    let mut steps: Vec<Vec<Action>> = vec![Vec::new(); periods.len() + 1];
-    for moment in moments {
-        let index = period_of(periods, moment);
-        let part = index.map_or(&mut before, |i| &mut out[i]);
-        match &moment.said {
-            Said::Person(text) | Said::Command(text) => part.asked.push(text.clone()),
-            Said::Agent(text) => part.said = text.clone(),
-            Said::Question(text) => part.question = text.clone(),
-            Said::Did(action) => {
-                if edits_file(&action.tool) {
-                    let file = action.what.trim_start_matches("Edited ").to_string();
-                    if !part.files.contains(&file) {
-                        part.files.push(file);
-                    }
-                }
-                steps[index.unwrap_or(periods.len())].push(action.clone());
-            }
-        }
-    }
-    let mut stopped = String::new();
-    for (i, part) in out.iter_mut().enumerate() {
-        if periods[i].state == "waiting" && part.question.is_empty() {
-            part.stopped_at = std::mem::take(&mut stopped);
-        }
-        stopped = steps[i].last().map(|a| a.what.clone()).unwrap_or_default();
-        finish(part, std::mem::take(&mut steps[i]));
-    }
-    finish(&mut before, std::mem::take(&mut steps[periods.len()]));
-    Parts {
-        before,
-        periods: out,
-    }
-}
-
-fn finish(part: &mut Part, mut steps: Vec<Action>) {
-    part.summary = summary_of(&steps, &part.files);
-    part.more = steps.len().saturating_sub(STEPS_KEPT);
-    steps.drain(..part.more);
-    part.did = steps;
-}
-
 pub fn scrub(work: &mut Work, saved: &[String]) {
     let clean = |text: &mut String| *text = crate::mcp_read::scrubbed(text, saved);
     clean(&mut work.title);
-    clean(&mut work.first_prompt);
     clean(&mut work.screen);
     for moment in &mut work.moments {
         match &mut moment.said {
@@ -706,161 +611,10 @@ mod tests {
         format!("{T}{clock}.000Z")
     }
 
-    fn three_periods() -> Vec<Period> {
-        vec![
-            period("working", &at("00:00"), Some(&at("10:00"))),
-            period("waiting", &at("10:00"), Some(&at("20:00"))),
-            period("working", &at("20:00"), None),
-        ]
-    }
-
-    fn parts_of(lines: &[String], periods: &[Period]) -> Parts {
-        let work = of_transcript(&transcript(lines), "/r").unwrap();
-        parts(periods, &work.moments)
-    }
-
-    #[test]
-    fn each_part_says_what_happened_in_it() {
-        let parts = parts_of(
-            &[
-                said_at("user", &at("00:10"), json!("Fix the login bug")),
-                tool_at(
-                    &at("01:00"),
-                    "Read",
-                    json!({ "file_path": "/r/src/login.rs" }),
-                ),
-                tool_at(
-                    &at("02:00"),
-                    "Edit",
-                    json!({ "file_path": "/r/src/login.rs" }),
-                ),
-                tool_at(
-                    &at("03:00"),
-                    "Bash",
-                    json!({ "command": "cargo test", "description": "Run the tests" }),
-                ),
-                said_at(
-                    "assistant",
-                    &at("04:00"),
-                    json!([{ "type": "text", "text": "## Done\nThe **tests** pass with `cargo test`." }]),
-                ),
-                said_at("user", &at("21:00"), json!("Now add a test")),
-                tool_at(
-                    &at("22:00"),
-                    "Edit",
-                    json!({ "file_path": "/r/src/lock.rs" }),
-                ),
-            ],
-            &three_periods(),
-        );
-        let first = &parts.periods[0];
-        assert_eq!(first.asked, ["Fix the login bug"]);
-        assert_eq!(first.summary, "Edited 1 file, ran 1 command, read 1 file");
-        assert_eq!(first.files, ["src/login.rs"]);
-        assert_eq!(first.said, "## Done\nThe **tests** pass with `cargo test`.");
-        let steps: Vec<&str> = first.did.iter().map(|a| a.what.as_str()).collect();
-        assert_eq!(
-            steps,
-            ["Read src/login.rs", "Edited src/login.rs", "Run the tests"]
-        );
-        assert_eq!(parts.periods[2].asked, ["Now add a test"]);
-        assert_eq!(parts.periods[2].files, ["src/lock.rs"]);
-        assert!(parts.before.is_empty());
-    }
-
-    #[test]
-    fn a_prompt_typed_just_before_the_agent_starts_belongs_to_that_work() {
-        let parts = parts_of(
-            &[said_at("user", &at("19:30"), json!("Carry on"))],
-            &three_periods(),
-        );
-        assert!(parts.periods[1].asked.is_empty());
-        assert_eq!(parts.periods[2].asked, ["Carry on"]);
-    }
-
-    #[test]
-    fn a_prompt_long_before_the_next_work_stays_where_it_was_typed() {
-        let parts = parts_of(
-            &[said_at("user", &at("15:00"), json!("Are you there?"))],
-            &three_periods(),
-        );
-        assert_eq!(parts.periods[1].asked, ["Are you there?"]);
-    }
-
-    #[test]
-    fn a_wait_says_what_the_agent_asked() {
-        let parts = parts_of(
-            &[tool_at(
-                &at("09:30"),
-                "AskUserQuestion",
-                json!({ "questions": [{ "question": "Which **database**?", "options": [] }] }),
-            )],
-            &three_periods(),
-        );
-        assert_eq!(parts.periods[1].question, "Which **database**?");
-        assert!(parts.periods[0].did.is_empty(), "a question is not a step");
-    }
-
-    #[test]
-    fn a_wait_with_no_question_says_what_it_stopped_at() {
-        let parts = parts_of(
-            &[tool_at(
-                &at("09:30"),
-                "Bash",
-                json!({ "command": "rm -rf build", "description": "Clear the build" }),
-            )],
-            &three_periods(),
-        );
-        assert_eq!(parts.periods[1].stopped_at, "Clear the build");
-    }
-
-    #[test]
-    fn work_noticed_late_stays_with_the_work_before_it() {
-        let parts = parts_of(
-            &[said_at(
-                "assistant",
-                &at("10:20"),
-                json!([{ "type": "text", "text": "All done." }]),
-            )],
-            &three_periods(),
-        );
-        assert_eq!(parts.periods[0].said, "All done.");
-        assert!(parts.periods[1].is_empty());
-    }
-
-    #[test]
-    fn work_from_before_yardbell_watched_is_kept_apart() {
-        let parts = parts_of(
-            &[said_at("user", "2026-11-01T08:00:00.000Z", json!("Start"))],
-            &three_periods(),
-        );
-        assert_eq!(parts.before.asked, ["Start"]);
-        assert!(parts.periods[0].is_empty());
-    }
-
-    #[test]
-    fn a_part_keeps_its_newest_steps_and_counts_them_all() {
-        let lines: Vec<String> = (0..STEPS_KEPT + 5)
-            .map(|n| {
-                tool_at(
-                    &at("01:00"),
-                    "Read",
-                    json!({ "file_path": format!("/r/{n}.rs") }),
-                )
-            })
-            .collect();
-        let parts = parts_of(&lines, &three_periods());
-        let first = &parts.periods[0];
-        assert_eq!(first.did.len(), STEPS_KEPT);
-        assert_eq!(first.more, 5);
-        assert_eq!(first.summary, format!("Read {} files", STEPS_KEPT + 5));
-    }
-
     #[test]
     fn a_line_read_twice_counts_once() {
         let line = json!({ "type": "user", "uuid": "a1", "timestamp": at("00:10"), "message": { "content": "Once" } }).to_string();
-        let parts = parts_of(&[line.clone(), line], &three_periods());
-        assert_eq!(parts.periods[0].asked, ["Once"]);
+        assert_eq!(asked(&[line.clone(), line]), ["Once"]);
     }
 
     #[test]
@@ -894,33 +648,40 @@ mod tests {
     }
 
     #[test]
-    fn it_finds_the_title_and_first_prompt() {
+    fn it_finds_the_title_and_leaves_out_what_tools_returned() {
+        let result = json!([{ "type": "tool_result", "content": "the body of a file" }]);
         let text = transcript(&[
             json!({ "type": "ai-title", "aiTitle": "Fix the login" }).to_string(),
-            said("user", json!("Fix the login bug")),
-            said(
-                "user",
-                json!([{ "type": "tool_result", "content": "secret file body" }]),
-            ),
+            typed_at(&at("00:10"), "Fix the login bug"),
+            said_at("user", &at("00:20"), result),
         ]);
         let work = of_transcript(&text, "/r").unwrap();
         assert_eq!(work.title, "Fix the login");
-        assert_eq!(work.first_prompt, "Fix the login bug");
-        let parts = parts(&three_periods(), &work.moments);
-        assert!(!format!("{parts:?}").contains("secret file body"));
+        assert_eq!(work.moments.len(), 1);
     }
 
     #[test]
     fn only_what_a_person_typed_counts_as_a_prompt() {
-        let text = transcript(&[
-            said("user", json!("<system-reminder>not a person</system-reminder>")),
-            json!({ "type": "user", "isMeta": true, "message": { "content": "meta" } }).to_string(),
-            json!({ "type": "user", "isCompactSummary": true, "message": { "content": "summary" } }).to_string(),
-            said("user", json!("[Request interrupted by user]")),
-            said("user", json!("The real one")),
-        ]);
-        let work = of_transcript(&text, "/r").unwrap();
-        assert_eq!(work.first_prompt, "The real one");
+        let marked = |field: &str| {
+            let mut line = json!({ "type": "user", "timestamp": at("00:10"), "message": { "content": field } });
+            line[field] = json!(true);
+            line.to_string()
+        };
+        assert_eq!(
+            asked(&[
+                typed_at(
+                    &at("00:05"),
+                    "<system-reminder>not a person</system-reminder>"
+                ),
+                marked("isMeta"),
+                marked("isCompactSummary"),
+                marked("isVisibleInTranscriptOnly"),
+                marked("isSidechain"),
+                typed_at(&at("00:15"), "[Request interrupted by user]"),
+                typed_at(&at("00:20"), "The real one"),
+            ]),
+            ["The real one"]
+        );
     }
 
     #[test]
@@ -1132,6 +893,26 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_leaves_out_the_result_block() {
+        let block = "YARDBELL RESULT\nstatus: pass\nsummary: Fixed the redirect.\nEND RESULT";
+        for (said, answer) in [
+            (format!("It works.\n\n{block}\n"), "It works."),
+            (block.to_string(), "Fixed the redirect."),
+            (
+                "YARDBELL RESULT\nstatus: pass\nEND RESULT".to_string(),
+                "I look at it.",
+            ),
+        ] {
+            let lines = [
+                typed_at(&at("00:10"), "Fix it"),
+                answer_at(&at("01:00"), "I look at it."),
+                answer_at(&at("02:00"), &said),
+            ];
+            assert_eq!(requests_of(&lines, &[], &[])[0].answer, answer);
+        }
+    }
+
+    #[test]
     fn messages_before_any_work_are_one_request() {
         let found = requests_of(
             &[
@@ -1194,16 +975,21 @@ mod tests {
 
     #[test]
     fn test_runs_and_pull_request_news_go_to_the_request_they_fell_in() {
+        let tested = |at: &str, text: &str| Mark {
+            ok: Some(true),
+            ..mark(Kind::Test, at, text)
+        };
         let runs = [
-            mark(Kind::Test, "2026-11-01T09:00:00+00:00", "before it all"),
-            mark(Kind::Test, "2026-11-01T12:03:00+02:00", "1 failed"),
+            tested("2026-11-01T09:00:00+00:00", "before it all"),
+            mark(Kind::Test, "2026-11-01T12:02:00+02:00", "Bash: cargo test"),
+            tested("2026-11-01T12:03:00+02:00", "1 failed"),
             mark(Kind::Tool, "2026-11-01T12:04:00+02:00", "Bash: ls"),
             mark(
                 Kind::Pull,
                 "2026-11-01T12:20:00+02:00",
                 "Pull request opened",
             ),
-            mark(Kind::Test, "2026-11-01T12:22:00+02:00", "2 passed"),
+            tested("2026-11-01T12:22:00+02:00", "2 passed"),
         ];
         let found = requests_of(
             &[
@@ -1335,16 +1121,14 @@ mod tests {
 
     #[test]
     fn a_sidechain_is_not_this_session() {
-        let text = transcript(&[
-            said("user", json!("Mine")),
-            json!({ "type": "assistant", "isSidechain": true, "timestamp": at("01:00"), "message": { "content": [
-                { "type": "tool_use", "name": "Edit", "input": { "file_path": "/r/other.rs" } },
-                { "type": "text", "text": "from a helper" },
-            ] } })
-            .to_string(),
-        ]);
-        let work = of_transcript(&text, "/r").unwrap();
-        assert!(parts(&three_periods(), &work.moments).periods[0].is_empty());
+        let helper = json!({ "type": "assistant", "isSidechain": true, "timestamp": at("01:00"), "message": { "content": [
+            { "type": "tool_use", "name": "Edit", "input": { "file_path": "/r/other.rs" } },
+            { "type": "text", "text": "from a helper" },
+        ] } });
+        let lines = [typed_at(&at("00:10"), "Mine"), helper.to_string()];
+        let request = &requests_of(&lines, &[], &[])[0];
+        assert!(request.did.is_empty() && request.files.is_empty());
+        assert_eq!(request.answer, "");
     }
 
     #[test]
@@ -1353,15 +1137,15 @@ mod tests {
         let text = transcript(&[
             "{ cut off by the read".to_string(),
             "not json".to_string(),
-            said("user", json!(long)),
+            typed_at(&at("00:10"), &long),
             tool_at(&at("01:00"), "Bash", json!({ "command": "y".repeat(500) })),
             tool_at("not a time", "Bash", json!({ "command": "lost" })),
         ]);
         let work = of_transcript(&text, "/r").unwrap();
-        assert_eq!(work.first_prompt.chars().count(), TEXT_MAX + 3);
-        let parts = parts(&three_periods(), &work.moments);
-        assert!(parts.periods[0].did[0].what.chars().count() <= ACTION_MAX + 3);
-        assert_eq!(parts.periods[0].did.len(), 1);
+        let request = &requests(&work.moments, &[], &[])[0];
+        assert_eq!(request.asked[0].chars().count(), TEXT_MAX + 3);
+        assert!(request.did[0].what.chars().count() <= ACTION_MAX + 3);
+        assert_eq!(request.did.len(), 1);
     }
 
     #[test]
@@ -1397,11 +1181,10 @@ mod tests {
             ),
         ]);
         let mut work = of_transcript(&text, "/r").unwrap();
+        work.title = "Use shh-secret-1".into();
+        work.screen = "$ shh-secret-1".into();
         scrub(&mut work, &["shh-secret-1".to_string()]);
-        assert!(!serde_json::to_string(&work)
-            .unwrap()
-            .contains("shh-secret-1"));
-        let parts = parts(&three_periods(), &work.moments);
-        assert!(!format!("{parts:?}").contains("shh-secret-1"));
+        let shown = format!("{work:?}");
+        assert!(!shown.contains("shh-secret-1"), "{shown}");
     }
 }

@@ -590,7 +590,7 @@ function MachineGroup({ m, ctx, acts, filtering, matches, matchesEnded }: { m: M
                         Remove worktree
                       </Button>
                     )}
-                    <Button variant="ghost" size="xs" title="When it worked, waited and idled, and the tools and tests it ran" onClick={() => acts.insights(e.machine, e.id.slice(e.machine.length + 1))}>
+                    <Button variant="ghost" size="xs" title="What you asked for and how each request ended" onClick={() => acts.insights(e.machine, e.id.slice(e.machine.length + 1))}>
                       Insights
                     </Button>
                     <Button variant="ghost" size="xs" onClick={() => acts.forget(e)}>

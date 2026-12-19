@@ -1,17 +1,7 @@
-import type { InsightMark, InsightPart, InsightPeriod, Insights, ImproveMark } from '../types'
+import type { ImproveMark, InsightMark, InsightRequest, Insights, InsightTimeline } from '../types'
 import { clock } from '../../pipelines/model'
 
-export const SHOWN = 80
-export const STATES = ['working', 'waiting', 'idle'] as const
-export type InsightState = (typeof STATES)[number]
-
-export const WORDS: Record<InsightState, string> = { working: 'Working', waiting: 'Waiting for you', idle: 'Idle' }
-
-export const MEANS: Record<InsightState, string> = {
-  working: 'The agent was busy: thinking, editing files or running commands.',
-  waiting: 'It stopped at a question or a permission prompt until you answered.',
-  idle: 'Nothing was happening, usually because it had finished and was at its prompt.'
-}
+export const REQUESTS_SHOWN = 10
 
 const NOW: Record<string, string> = { active: 'working now', blocked: 'waiting for you now', idle: 'idle now' }
 
@@ -27,44 +17,34 @@ export function duration(secs: number): string {
   return mins % 60 ? `${hours} h ${mins % 60} min` : `${hours} h`
 }
 
-export const amount = (secs: number) => (!secs ? '0 min' : secs < 60 ? '<1 min' : duration(secs))
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 export function hour(stamp: string): string {
   const at = new Date(stamp)
   return Number.isNaN(at.getTime()) ? '' : at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
-export function shares(values: number[]): number[] {
-  const total = values.reduce((a, b) => a + b, 0)
-  if (!total) return values.map(() => 0)
-  const raw = values.map((v) => (v * 100) / total)
-  const out = raw.map(Math.floor)
-  const left = 100 - out.reduce((a, b) => a + b, 0)
-  raw
-    .map((v, i) => [v - out[i], i] as const)
-    .sort((a, b) => b[0] - a[0])
-    .slice(0, left)
-    .forEach(([, i]) => out[i]++)
-  return out
+export function dayOf(stamp: string, now = new Date()): string {
+  const at = new Date(stamp)
+  if (Number.isNaN(at.getTime())) return ''
+  if (at.toDateString() === now.toDateString()) return 'Today'
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+  if (at.toDateString() === yesterday.toDateString()) return 'Yesterday'
+  const year = at.getFullYear() === now.getFullYear() ? undefined : 'numeric'
+  return at.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year })
 }
 
-export type Status = { word: string; tone: 'ok' | 'warn' | 'muted' }
-
-export function statusOf(data: Insights): Status {
-  if (data.timeline?.ended) return { word: 'Ended', tone: 'muted' }
-  if (!data.live) return { word: 'No longer running', tone: 'muted' }
+export function statusOf(data: Insights): string {
+  if (data.timeline?.ended) return 'Ended'
+  if (!data.live) return 'No longer running'
   const now = data.activity ? NOW[data.activity] : undefined
-  return { word: now ? `Running, ${now}` : 'Running', tone: data.activity === 'active' ? 'ok' : data.activity === 'blocked' ? 'warn' : 'muted' }
-}
-
-export function aboutOf(data: Insights): string {
-  const work = data.work
-  return work?.title || (data.task ? '' : (work?.first_prompt ?? '')) || ''
+  return now ? `Running, ${now}` : 'Running'
 }
 
 export function factsOf(data: Insights, now = new Date()): { name: string; value: string }[] {
   const t = data.timeline
   const rows: (readonly [string, string | undefined | false] | null)[] = [
+    ['Title', data.work?.title],
     t ? [t.started ? 'Started' : 'Watched since', clock(t.since, now)] : null,
     t?.ended ? ['Ended', clock(t.ended, now)] : null,
     ['Machine', data.machine],
@@ -81,78 +61,81 @@ export function pullWord(pull: NonNullable<Insights['pull']>): string {
   return pull.draft ? 'Draft' : 'Open'
 }
 
-export function spentNote(t: NonNullable<Insights['timeline']>, now = new Date()): string {
-  const total = STATES.reduce((n, s) => n + (t.totals[s] || 0), 0)
-  const all = duration(total)
-  const lead = total ? `${all[0].toUpperCase()}${all.slice(1)} in all, from ${clock(t.since, now)} to ${t.ended ? clock(t.ended, now) : 'now'}. ` : ''
-  return `${lead}How long the session spent in each state Yardbell tracks.`
-}
-
-export type SpentCard = { state: InsightState; amount: string; sub: string }
-
-export function spentCards(t: NonNullable<Insights['timeline']>): { cards: SpentCard[]; tests: { title: string; amount: string; sub: string } } {
-  const secs = STATES.map((s) => t.totals[s] || 0)
-  const pct = shares(secs)
-  const waits = t.periods.filter((p) => p.state === 'waiting').length
-  const tests = t.runs.filter((r) => r.ok !== undefined && r.ok !== null)
-  const failed = tests.filter((r) => r.ok === false).length
-  return {
-    cards: STATES.map((state, i) => {
-      const share = secs[i] ? `${pct[i] || 'under 1'}% of the time` : ''
-      const count = state === 'waiting' ? (waits ? times(waits, 'time') : 'Never waited') : ''
-      return { state, amount: amount(secs[i]), sub: [count, share].filter(Boolean).join(', ') }
-    }),
-    tests: {
-      title: 'Test results',
-      amount: tests.length ? times(tests.length, 'run') : 'None',
-      sub: tests.length ? `${tests.length - failed} passed, ${failed} failed` : ''
-    }
-  }
-}
-
-export type TimelineItem =
-  | { key: string; at: string; kind: 'period'; period: InsightPeriod; part?: InsightPart }
-  | { key: string; at: string; kind: 'run'; run: InsightMark }
-  | { key: string; at: string; kind: 'ended' }
-
-export function timelineOf(data: Insights): { items: TimelineItem[]; told: boolean } {
+export function whereLine(data: Insights, now = new Date()): string {
   const t = data.timeline
-  if (!t) return { items: [], told: false }
-  const told = Boolean(data.parts?.periods.some((part) => part.did.length))
-  const items: TimelineItem[] = [
-    ...t.periods.map((period, i): TimelineItem => ({ key: `p${i}`, at: period.from, kind: 'period', period, part: data.parts?.periods[i] })),
-    ...t.runs.filter((run) => !(told && run.kind === 'tool')).map((run, i): TimelineItem => ({ key: `r${i}`, at: run.at, kind: 'run', run }))
-  ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-  if (t.ended) items.push({ key: 'ended', at: t.ended, kind: 'ended' })
-  return { items, told }
+  if (!t) return data.machine
+  const start = `${t.started ? 'started' : 'watched since'} ${clock(t.since, now)}`
+  return [data.machine, t.folder, t.branch, t.agent, start].filter(Boolean).join(' · ')
 }
 
-export const partSaid = (part?: InsightPart) =>
-  Boolean(part && (part.asked?.length || part.question || part.stopped_at || part.summary || part.said))
+const testResults = (t: InsightTimeline) => t.runs.filter((r) => r.kind === 'test' && typeof r.ok === 'boolean')
 
-export const partLines = (part: InsightPart): { who: string; text: string; warn?: boolean }[] => [
-  ...(part.asked ?? []).map((text) => ({ who: 'You said', text })),
-  ...(part.question ? [{ who: 'It asked', text: part.question, warn: true }] : []),
-  ...(part.stopped_at ? [{ who: 'Stopped at', text: part.stopped_at, warn: true }] : []),
-  ...(part.summary ? [{ who: 'Did', text: part.summary }] : []),
-  ...(part.said ? [{ who: 'It said', text: part.said }] : [])
-]
-
-export const stepTotal = (part: InsightPart) => part.did.length + (part.more || 0)
-
-export const timelineNote = (data: Insights, told: boolean): string => {
-  const t = data.timeline
-  const lead = told
-    ? "What happened in each stretch of working, waiting and idle, from this session's transcript, with each test run"
-    : 'Each change between working, waiting and idle with how long it lasted, and each tool call and test run Yardbell saw'
-  const pull = t?.runs.some((r) => r.kind === 'pull') ? ', and what happened to its pull request or merge request' : ''
-  const warn = [
-    data.work?.shared ? 'Another session runs in this folder, so the detail may be from that session.' : '',
-    data.work?.partial ? 'This is a long session, so older stretches may have no detail.' : ''
-  ]
+export function totalsLine(t: InsightTimeline): string {
+  const spent = [t.totals.working > 0 && `worked ${duration(t.totals.working)}`, t.totals.waiting >= 60 && `waited for you ${duration(t.totals.waiting)}`]
+  const tests = testResults(t)
+  const failed = tests.filter((r) => !r.ok).length
+  const result = failed === 0 ? ' passed' : failed === tests.length ? ' failed' : `, ${failed} failed`
+  return [spent.filter(Boolean).join(', '), tests.length && `${times(tests.length, 'test run')}${result}`]
     .filter(Boolean)
+    .map((part) => `${capital(String(part))}.`)
     .join(' ')
-  return `${lead}${pull}, oldest first.${warn ? ` ${warn}` : ''}`
+}
+
+export const requestLine = (r: Pick<InsightRequest, 'seconds' | 'summary'>) => capital([r.seconds > 0 && duration(r.seconds), r.summary].filter(Boolean).join(', '))
+
+const MARKS = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\([^)\s]+\)/g
+const plain = (text: string): string => text.replace(MARKS, (_, code, bold, label) => code ?? plain(bold ?? label))
+
+export function firstLine(text: string): string {
+  let fenced = false
+  const lines = text.split('\n').flatMap((raw) => {
+    const line = raw.trim()
+    const fence = line.startsWith('```')
+    if (fence) fenced = !fenced
+    return line && !fence && !fenced ? [line] : []
+  })
+  const says = lines.find((line) => !/^(#{1,6}\s|\||[-*_]{3,}$)/.test(line)) ?? lines[0] ?? ''
+  return plain(says.replace(/^(#{1,6}|[-*+>]|\d+[.)])\s+/, ''))
+}
+
+export type Told = { text: string; tone: 'plain' | 'muted' | 'ok' | 'warn' }
+
+export function toldOf(r: InsightRequest, activity: Insights['activity']): Told {
+  const asks = firstLine(r.question)
+  if (asks) return r.open ? { text: `Waiting for you: ${asks}`, tone: 'warn' } : { text: `It asked: ${asks}`, tone: 'plain' }
+  if (r.open) return activity === 'blocked' ? { text: 'Waiting for you', tone: 'warn' } : { text: 'Working now', tone: 'ok' }
+  const answer = firstLine(r.answer)
+  return answer ? { text: answer, tone: 'plain' } : { text: 'No answer.', tone: 'muted' }
+}
+
+export function listed(requests: InsightRequest[], shown: number, now = new Date()): { request: InsightRequest; day: string }[] {
+  let last = 'Today'
+  return requests
+    .slice(-shown)
+    .reverse()
+    .map((request) => {
+      const at = dayOf(request.at, now)
+      const day = at === last ? '' : at
+      last = at
+      return { request, day }
+    })
+}
+
+export const leftOf = (data: Pick<Insights, 'requests' | 'older'>, shown: number) => (data.requests ? Math.max(0, data.requests.length + data.older - shown) : 0)
+
+export const earlierLabel = (left: number) => (left > REQUESTS_SHOWN ? `Show ${REQUESTS_SHOWN} of ${left} earlier` : `Show ${left} earlier`)
+
+export const NO_REQUEST = 'No request yet.'
+export const PARTIAL = 'This is a long session, so its oldest requests are not shown.'
+export const SHARED = 'Another session runs in this folder, so this may be from that session.'
+export const NOT_READABLE = 'Yardbell cannot read what was asked in this session, so this is what its terminal shows.'
+
+export const testRuns = (data: Insights): InsightMark[] => (data.timeline ? testResults(data.timeline).reverse() : [])
+
+export function seenElse(data: Insights): (Omit<InsightMark, 'at'> & { at?: string })[] {
+  const tests = testRuns(data)
+  const rest = (data.timeline?.runs ?? []).filter((r) => !tests.includes(r))
+  return [...data.earlier, ...rest].reverse()
 }
 
 export const fromLine = (from: NonNullable<Insights['from']>) =>
@@ -182,9 +165,6 @@ export function parseSuggestion(value: string | undefined): Suggestion | null {
   }
 }
 
-export const insightsIntro = (machine: string, name: string, loaded: boolean) =>
-  loaded ? `What Yardbell saw of this session on ${machine} while it watched it.` : `Reading ${name} on ${machine}…`
-
 export const EMPTY_TITLE = 'Nothing recorded yet'
 export const emptyBody = (machine: string) =>
-  `Yardbell builds this timeline from its regular checks of ${machine}. It has not checked this session since it appeared, so the first entries come with the next check. Open Insights again in a moment.`
+  `Yardbell checks ${machine} regularly and has not seen this session since it appeared. Open Insights again in a moment.`

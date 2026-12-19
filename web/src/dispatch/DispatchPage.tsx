@@ -766,7 +766,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
             </Button>
           )}
           <span className="ml-auto flex gap-1">
-            <Button size="sm" variant="ghost" title="When it worked, waited and idled, and the tools and tests it ran" onClick={() => insights(e.machine, e.name, true)}>
+            <Button size="sm" variant="ghost" title="What you asked for and how each request ended" onClick={() => insights(e.machine, e.name, true)}>
               <Activity /> Insights
             </Button>
             {e.state !== 'ended' && (

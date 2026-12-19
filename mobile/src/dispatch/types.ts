@@ -339,15 +339,18 @@ export type InsightTimeline = {
   dropped: number
 }
 
-export type InsightPart = {
-  asked?: string[]
-  question?: string
-  stopped_at?: string
-  summary?: string
-  said?: string
+export type InsightRequest = {
+  at: string
+  asked: string[]
+  answer: string
+  question: string
+  summary: string
   did: { tool: string; what: string }[]
-  files?: string[]
-  more?: number
+  more: number
+  files: string[]
+  seconds: number
+  news: InsightMark[]
+  open: boolean
 }
 
 export type Insights = {
@@ -356,8 +359,9 @@ export type Insights = {
   live: boolean
   attachable: boolean
   activity: Activity | null
-  work: { title?: string; first_prompt?: string; screen?: string; [key: string]: unknown } | null
-  parts: { before?: InsightPart; periods: InsightPart[] } | null
+  work: { title: string; screen: string; partial: boolean; shared: boolean } | null
+  requests: InsightRequest[] | null
+  older: number
   timeline: InsightTimeline | null
   earlier: Omit<InsightMark, 'at'>[]
   scrollback_error: string | null

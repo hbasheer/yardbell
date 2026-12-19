@@ -349,6 +349,6 @@ export function evidenceSource(server: PairedServer, id: string, card: number, f
   }
 }
 
-export function sessionInsights(server: PairedServer, machine: string, name: string): Promise<Insights> {
-  return client(server).get(`/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(name)}/insights`)
+export function sessionInsights(server: PairedServer, machine: string, name: string, all = false): Promise<Insights> {
+  return client(server).get(`/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(name)}/insights${all ? '?all=1' : ''}`)
 }

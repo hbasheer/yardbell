@@ -278,11 +278,12 @@ fn set_snapshot(r: &Rig, snap: crate::snapshot::Snapshot) {
 }
 
 #[tokio::test]
-async fn each_part_of_the_timeline_says_what_happened_in_it() {
+async fn a_request_says_what_happened_in_it() {
     let r = rig();
     let c = cookie(&r.app).await;
     set_agent(&r, "claude");
-    stub_screen(&r);
+    r.fake
+        .stub("capture-pane", Output::ok_with("⏺ Read(src/inbox.rs)\n"));
     observe(&r, Activity::Active, "", 5);
     r.fake.stub(
         "/projects/",
@@ -290,15 +291,15 @@ async fn each_part_of_the_timeline_says_what_happened_in_it() {
     );
     let (status, body) = get_json(&r, &c, "/sessions/hp/hp-eng-1301/insights").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let work = &body["work"];
-    assert_eq!(work["first_prompt"], "Fix the inbox filter");
-    assert_eq!(work["screen"], "");
-    assert!(work.get("moments").is_none());
-    let part = &body["parts"]["periods"][0];
-    assert_eq!(part["asked"][0], "Fix the inbox filter");
-    assert_eq!(part["said"], "Working on the inbox filter.");
-    assert_eq!(part["did"][0]["what"], "Ran cargo test");
-    assert_eq!(part["summary"], "Edited 1 file, ran 1 command");
+    assert!(body["work"].get("moments").is_none());
+    let request = &body["requests"][0];
+    assert_eq!(request["asked"], json!(["Fix the inbox filter"]));
+    assert_eq!(request["answer"], "Working on the inbox filter.");
+    assert_eq!(request["did"][0]["what"], "Ran cargo test");
+    assert_eq!(request["summary"], "1 command, 1 file");
+    assert_eq!(request["open"], true);
+    assert_eq!(body["work"]["screen"], "⏺ Read(src/inbox.rs)");
+    assert_eq!(body["earlier"], json!([]), "the steps have it");
 }
 
 #[tokio::test]
@@ -398,6 +399,8 @@ async fn saved_secrets_stay_out_of_what_it_is_working_on() {
     let shown = "⏺ Bash(npm test -- --token shh-secret-1)\n";
     observe(&r, Activity::Active, shown, 0);
     r.app.settings.set_secret("tok", "shh-secret-1").unwrap();
+    r.app
+        .remember_task("hp", "hp-eng-1301", "Log in with shh-secret-1");
     r.fake.stub(
         "/projects/",
         Output::ok_with(&transcript("Use shh-secret-1", "curl shh-secret-1")),
@@ -408,6 +411,7 @@ async fn saved_secrets_stay_out_of_what_it_is_working_on() {
     assert_eq!(request["did"][0]["what"], "Ran curl (hidden)");
     let tests = &body["timeline"]["runs"];
     assert!(tests[0]["text"].as_str().unwrap().contains("(hidden)"));
+    assert_eq!(body["task"], "Log in with (hidden)");
     assert!(!body.to_string().contains("shh-secret-1"), "{body}");
 }
 
@@ -482,5 +486,5 @@ async fn an_ended_session_still_finds_its_transcript() {
     let (status, body) = get_json(&r, &c, "/sessions/hp/hp-eng-1301/insights").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["live"], false);
-    assert_eq!(body["work"]["first_prompt"], "Fix the inbox filter");
+    assert_eq!(asked_in(&body), ["Fix the inbox filter"]);
 }

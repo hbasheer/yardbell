@@ -102,61 +102,47 @@ async fn insights_route(
         ));
     }
     let attachable = live.as_ref().is_some_and(|s| s.attachable());
-    let mut screen = String::new();
-    let (mut earlier, scrollback) = if attachable {
-        match app.sessions.read(&m, &name, SCROLLBACK).await {
-            Ok(text) => {
-                screen = screen_end(&text);
-                let recorded: HashSet<&str> = timeline
-                    .iter()
-                    .flat_map(|t| t.runs.iter().map(|r| r.text.as_str()))
-                    .collect();
-                let mut seen = HashSet::new();
-                let earlier: Vec<_> = runs(&text)
-                    .into_iter()
-                    .filter(|r| !recorded.contains(r.text.as_str()) && seen.insert(r.text.clone()))
-                    .collect();
-                (earlier, None)
-            }
-            Err(e) => (Vec::new(), Some(e)),
-        }
-    } else {
-        (Vec::new(), None)
-    };
     let hidden = crate::mcp_read::saved_values(&app);
     let hide = |text: &mut String| *text = crate::mcp_read::scrubbed(text, &hidden);
-    earlier.iter_mut().for_each(|run| hide(&mut run.text));
     for run in timeline.iter_mut().flat_map(|t| &mut t.runs) {
         hide(&mut run.text);
     }
-    let read = transcript_of(&app, &m, live.as_ref(), record.as_ref()).await;
+    let (shown, read) = tokio::join!(
+        async {
+            match attachable {
+                true => app.sessions.read(&m, &name, SCROLLBACK).await,
+                false => Ok(String::new()),
+            }
+        },
+        transcript_of(&app, &m, live.as_ref(), record.as_ref()),
+    );
+    let (scrollback, scrollback_error) = match shown {
+        Ok(text) => (crate::mcp_read::scrubbed(&text, &hidden), None),
+        Err(e) => (String::new(), Some(e)),
+    };
     let readable = read.is_some();
-    let mut work = read.or_else(|| {
-        (!screen.trim().is_empty()).then(|| Work {
-            screen,
-            ..Work::default()
-        })
+    let mut work = read.unwrap_or_default();
+    work.screen = screen_end(&scrollback);
+    work::scrub(&mut work, &hidden);
+    let recorded: HashSet<&str> = timeline
+        .iter()
+        .flat_map(|t| t.runs.iter().map(|r| r.text.as_str()))
+        .collect();
+    let mut seen = HashSet::new();
+    let mut earlier = runs(&scrollback);
+    earlier.retain(|r| {
+        !readable && !recorded.contains(r.text.as_str()) && seen.insert(r.text.clone())
     });
-    if let Some(work) = &mut work {
-        work::scrub(work, &hidden);
-    }
     let (periods, marks) = timeline
         .as_ref()
         .map_or((&[][..], &[][..]), |t| (&t.periods, &t.runs));
-    let mut requests = work
-        .as_ref()
-        .filter(|_| readable)
-        .map(|w| work::requests(&w.moments, periods, marks));
+    let mut requests = readable.then(|| work::requests(&work.moments, periods, marks));
     let all = q.all.as_deref().is_some_and(|a| matches!(a, "1" | "true"));
     let mut older = 0;
     if let Some(requests) = requests.as_mut().filter(|_| !all) {
         older = requests.len().saturating_sub(REQUESTS_SHOWN);
         requests.drain(..older);
     }
-    let parts = match (&work, &timeline) {
-        (Some(w), Some(t)) if w.screen.is_empty() => Some(work::parts(&t.periods, &w.moments)),
-        _ => None,
-    };
     let pull = live
         .as_ref()
         .map(|s| (s.folder.clone(), s.branch.clone()))
@@ -167,12 +153,13 @@ async fn insights_route(
         })
         .and_then(|(folder, branch)| app.state.pull_of(&m.name, &folder, &branch));
     let origin = app.dispatch.origin(&m.name, &name);
-    let task = origin
+    let mut task = origin
         .as_ref()
         .map(|o| o.prompt.clone())
         .filter(|p| !p.trim().is_empty())
         .or_else(|| app.task_of(&m.name, &name))
         .unwrap_or_default();
+    hide(&mut task);
     let saved = app.dispatch.tasks();
     let from = origin
         .as_ref()
@@ -196,12 +183,11 @@ async fn insights_route(
         "attachable": attachable,
         "activity": live.as_ref().map(|s| s.activity),
         "work": work,
-        "parts": parts,
         "requests": requests,
         "older": older,
         "timeline": timeline,
         "earlier": earlier,
-        "scrollback_error": scrollback,
+        "scrollback_error": scrollback_error,
         "task": task,
         "conversation": origin.map(|o| o.conversation),
         "pull": pull,

@@ -1,18 +1,10 @@
 (function () {
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  const SHOWN = 80;
-  const LONG_TEXT = 240;
-  const STATES = ["working", "waiting", "idle"];
-  const WORDS = { working: "Working", waiting: "Waiting for you", idle: "Idle" };
-  const TONES = { working: "ok", waiting: "warn", idle: "" };
-  const MEANS = {
-    working: "The agent was busy: thinking, editing files or running commands.",
-    waiting: "It stopped at a question or a permission prompt until you answered.",
-    idle: "Nothing was happening, usually because it had finished and was at its prompt.",
-  };
+  const SHOWN = 10;
   const NOW = { active: "working now", blocked: "waiting for you now", idle: "idle now" };
   const TOOL = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5 6 8l-3 3.5M8 11.5h5"/></svg>';
   const PULL = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="12.5" r="1.5"/><path d="M4.5 5v6M11.5 11V7a2 2 0 0 0-2-2H7"/></svg>';
+  const CHEVRON = '<svg class="icon ins-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>';
   const FLASK = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4M6.5 2.5v4L3 12.5a1 1 0 0 0 .9 1.5h8.2a1 1 0 0 0 .9-1.5L9.5 6.5v-4"/></svg>';
 
   function duration(secs) {
@@ -21,11 +13,6 @@
     if (mins < 60) return `${mins} min`;
     const h = Math.floor(mins / 60);
     return mins % 60 ? `${h} h ${mins % 60} min` : `${h} h`;
-  }
-
-  function amount(secs) {
-    if (!secs) return "0 min";
-    return secs < 60 ? "<1 min" : duration(secs);
   }
 
   function clock(stamp) {
@@ -54,33 +41,61 @@
     return `${n} ${n === 1 ? one : many}`;
   }
 
-  // Whole percentages that add up to 100, so the three shares never read as 101%.
-  function shares(values) {
-    const total = values.reduce((a, b) => a + b, 0);
-    if (!total) return values.map(() => 0);
-    const raw = values.map((v) => (v * 100) / total);
-    const out = raw.map(Math.floor);
-    const left = 100 - out.reduce((a, b) => a + b, 0);
-    raw.map((v, i) => [v - out[i], i]).sort((a, b) => b[0] - a[0]).slice(0, left).forEach(([, i]) => out[i]++);
-    return out;
+  function capital(text) {
+    return text.charAt(0).toUpperCase() + text.slice(1);
   }
 
-  function facts(data) {
+  function testResults(t) {
+    return t.runs.filter((r) => r.kind === "test" && r.ok !== undefined);
+  }
+
+  function where(data) {
     const t = data.timeline;
-    const status = t?.ended ? "Ended" : data.live ? (NOW[data.activity] ? `Running, ${NOW[data.activity]}` : "Running") : "No longer running";
-    const items = [
-      ["Status", status],
-      t && [t.started ? "Started" : "Watched since", clock(t.since)],
-      t?.ended && ["Ended", clock(t.ended)],
-      ["Machine", data.machine],
-      t?.folder && ["Folder", t.folder],
-      t?.branch && ["Branch", t.branch],
-      t?.agent && ["Agent", t.agent],
-    ].filter(Boolean);
-    const note = t && !t.started
-      ? `<p class="help ins-note">It was already running when Yardbell started watching it, so the figures below start at ${esc(clock(t.since))}.</p>`
-      : "";
-    return `<dl class="ins-facts">${items.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>${pulled(data.pull)}${note}`;
+    if (!t) return data.machine;
+    return [data.machine, t.folder, t.branch, t.agent, `${t.started ? "started" : "watched since"} ${clock(t.since)}`].filter(Boolean).join(" · ");
+  }
+
+  function totals(t) {
+    const { working, waiting } = t.totals;
+    const spent = [working > 0 && `worked ${duration(working)}`, waiting >= 60 && `waited for you ${duration(waiting)}`].filter(Boolean).join(", ");
+    const tests = testResults(t);
+    const failed = tests.filter((r) => !r.ok).length;
+    const result = !failed ? " passed" : failed === tests.length ? " failed" : `, ${failed} failed`;
+    const line = [spent, tests.length && `${times(tests.length, "test run")}${result}`].filter(Boolean).map((part) => `${capital(part)}.`).join(" ");
+    return line ? `<p class="ins-totals">${esc(line)}</p>` : "";
+  }
+
+  const MARKS = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\([^)\s]+\)/g;
+
+  function plain(text) {
+    return text.replace(MARKS, (_, code, bold, label) => code ?? plain(bold ?? label));
+  }
+
+  // The first line that says something, so no heading, table or block of code.
+  function firstLine(text) {
+    let fenced = false;
+    const lines = text.split("\n").flatMap((raw) => {
+      const line = raw.trim();
+      const fence = line.startsWith("```");
+      if (fence) fenced = !fenced;
+      return line && !fence && !fenced ? [line] : [];
+    });
+    const says = lines.find((line) => !/^(#{1,6}\s|\||[-*_]{3,}$)/.test(line)) ?? lines[0] ?? "";
+    return plain(says.replace(/^(#{1,6}|[-*+>]|\d+[.)])\s+/, ""));
+  }
+
+  function told(r, activity) {
+    const asks = firstLine(r.question);
+    if (asks) return r.open ? { text: `Waiting for you: ${asks}`, tone: "warn" } : { text: `It asked: ${asks}`, tone: "" };
+    if (r.open) return activity === "blocked" ? { text: "Waiting for you", tone: "warn" } : { text: "Working now", tone: "ok" };
+    return { text: firstLine(r.answer) || "No answer.", tone: "" };
+  }
+
+  function statusOf(data) {
+    if (data.timeline?.ended) return { word: "Ended", tone: "" };
+    if (!data.live) return { word: "No longer running", tone: "" };
+    const now = NOW[data.activity];
+    return { word: now ? `Running, ${now}` : "Running", tone: { active: "ok", blocked: "warn" }[data.activity] || "" };
   }
 
   function pulled(p) {
@@ -93,164 +108,114 @@
       <span class="pr-badge ${tone}">${esc(word)}</span>${says.length ? `<span class="ins-pull-says">${esc(says.join(". "))}.</span>` : ""}</div>`;
   }
 
-  function spent(t) {
-    const secs = STATES.map((s) => t.totals[s]);
-    const total = secs.reduce((a, b) => a + b, 0);
-    const pct = shares(secs);
-    const waits = t.periods.filter((p) => p.state === "waiting").length;
-    const tiles = STATES.map((state, i) => {
-      const share = secs[i] ? `${pct[i] ? pct[i] : "under 1"}% of the time` : "";
-      const count = state === "waiting" ? (waits ? times(waits, "time") : "Never waited") : "";
-      const sub = [count, share].filter(Boolean).join(", ");
-      return `<div class="ins-stat"><dt><span class="dot ${TONES[state]}"></span>${WORDS[state]}</dt>
-        <dd class="ins-figure">${esc(amount(secs[i]))}</dd>${sub ? `<dd class="ins-sub">${esc(sub)}</dd>` : ""}<dd class="ins-means">${MEANS[state]}</dd></div>`;
-    });
-    tiles.push(tested(t));
-    const all = duration(total);
-    const span = total ? `${esc(all[0].toUpperCase() + all.slice(1))} in all, from ${esc(clock(t.since))} to ${t.ended ? esc(clock(t.ended)) : "now"}. ` : "";
-    return `<h3 class="ins-head">Time spent</h3>
-      <p class="help ins-note">${span}How long the session spent in each state Yardbell tracks. The bar below draws each stretch to scale, oldest on the left.</p>
-      <dl class="ins-stats">${tiles.join("")}</dl>${bar(t)}`;
+  function runList(runs) {
+    return `<ul class="ins-runs">${runs.map((r) => {
+      const icon = { pull: PULL, test: FLASK }[r.kind] || TOOL;
+      const text = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.text)}</a>` : r.kind === "pull" ? esc(r.text) : `<code>${esc(r.text)}</code>`;
+      const result = r.ok === true ? `<span class="ins-result ok">Passed</span>` : r.ok === false ? `<span class="ins-result bad">Failed</span>` : "";
+      return `<li><span class="ins-time">${r.at ? esc(hour(r.at)) : ""}</span><span class="ins-mark">${icon}</span><span class="ins-text">${text}</span>${result}</li>`;
+    }).join("")}</ul>`;
   }
 
-  function tested(t) {
-    const tests = t.runs.filter((r) => r.ok !== undefined);
-    const failed = tests.filter((r) => r.ok === false).length;
-    const head = `<dt><span class="ins-mark">${FLASK}</span>Test results</dt>`;
-    if (!tests.length) {
-      return `<div class="ins-stat">${head}<dd class="ins-figure">None</dd><dd class="ins-means">No test runner's summary showed on the screen, such as one from cargo test, npm test or pytest.</dd></div>`;
-    }
-    const sub = `${tests.length - failed} passed, ${failed ? `<b class="ins-bad">${failed} failed</b>` : "0 failed"}`;
-    return `<div class="ins-stat">${head}<dd class="ins-figure">${esc(times(tests.length, "run"))}</dd><dd class="ins-sub">${sub}</dd><dd class="ins-means">Summaries a test runner printed on the screen, each marked Passed or Failed in the timeline.</dd></div>`;
+  function part(title, body, note = "") {
+    return `<section class="ins-part"><h3>${title}</h3>${note ? `<p class="help">${note}</p>` : ""}${body}</section>`;
   }
 
-  function bar(t) {
-    const total = t.periods.reduce((n, p) => n + p.seconds, 0);
-    if (!total) return "";
-    return `<div class="ins-bar" aria-hidden="true">${t.periods.map((p) => `<span class="ins-seg ${p.state}" style="flex-grow:${Math.max(p.seconds, total / 400)}" title="${esc(`${WORDS[p.state]}, ${duration(p.seconds)} from ${clock(p.from)}`)}"></span>`).join("")}</div>
-      <div class="ins-axis" aria-hidden="true"><span>${esc(clock(t.periods[0].from))}</span><span>${t.ended ? esc(clock(t.ended)) : "Now"}</span></div>`;
+  function lines(items, kind = "") {
+    return `<ul class="${kind}">${items.map((text) => `<li>${esc(text)}</li>`).join("")}</ul>`;
   }
 
-  function runRow(r, at) {
-    if (r.kind === "pull") {
-      const text = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.text)}</a>` : esc(r.text);
-      return `<li class="ins-run is-pull"><span class="ins-time">${esc(at)}</span><span class="ins-mark" title="Pull request or merge request" aria-label="Pull request or merge request">${PULL}</span><span class="ins-text">${text}</span></li>`;
-    }
-    const result = r.ok === true ? `<span class="ins-result ok">Passed</span>` : r.ok === false ? `<span class="ins-result bad">Failed</span>` : "";
-    const kind = r.kind === "test" ? "Test run" : "Tool call";
-    return `<li class="ins-run is-${r.kind}"><span class="ins-time">${esc(at)}</span><span class="ins-mark" title="${kind}" aria-label="${kind}">${r.kind === "test" ? FLASK : TOOL}</span><span class="ins-text"><code>${esc(r.text)}</code></span>${result}</li>`;
+  function opened(r, says) {
+    return [
+      r.answer && `<div class="msg md ins-answer" data-markdown="answer"></div>`,
+      r.question && part(r.open ? "It asks you" : "It asked", `<div class="msg md ins-answer" data-markdown="question"></div>`),
+      !r.question && (r.open || !r.answer) && `<p class="ins-told ${says.tone}">${esc(says.text)}</p>`,
+      r.files.length && part("Files", lines(r.files, "ins-files")),
+      r.news.length && part("Tests and pull requests", runList(r.news)),
+      r.did.length && part("Steps", lines(r.did.map((a) => a.what)), r.more ? `${esc(times(r.more, "older step"))} not shown.` : ""),
+    ].filter(Boolean).join("");
   }
 
-  function line(label, text, tone = "") {
-    return text ? `<p class="ins-line ${tone}"><span class="ins-who">${label}</span><span class="ins-said">${esc(text)}</span></p>` : "";
+  function requestRow(r, activity) {
+    const says = told(r, activity);
+    const took = capital([r.seconds > 0 && duration(r.seconds), r.summary].filter(Boolean).join(", "));
+    return `<li><details class="ins-request" data-request="${esc(r.at)}"><summary><span class="ins-time">${esc(hour(r.at))}</span>
+      <span class="ins-words"><span class="ins-asked">${esc(r.asked.join("\n"))}</span><span class="ins-told ${says.tone}">${esc(says.text)}</span>${took ? `<span class="ins-took">${esc(took)}</span>` : ""}</span>${CHEVRON}</summary>
+      <div class="ins-opened">${opened(r, says)}</div></details></li>`;
   }
 
-  function steps(part) {
-    const total = part.did.length + part.more;
-    if (!total) return part.said.length > LONG_TEXT ? `<details class="ins-steps"><summary>Show all of it</summary></details>` : "";
-    const older = part.more ? `<li class="ins-older">${esc(times(part.more, "older step"))} not shown.</li>` : "";
-    return `<details class="ins-steps"><summary>Show ${esc(times(total, "step"))}</summary><ol>${older}${part.did.map((a) => `<li>${esc(a.what)}</li>`).join("")}</ol></details>`;
+  // The next ones, newest first. `shown` is the time of the last one that already shows.
+  function requestRows(data, shown) {
+    const rows = data.requests.filter((r) => !shown || r.at < shown).reverse();
+    let last = shown ? day(shown) : "Today";
+    return rows.slice(0, SHOWN).map((r) => {
+      const at = day(r.at);
+      const head = at !== last ? `<li class="ins-day">${esc(at)}</li>` : "";
+      last = at;
+      return head + requestRow(r, data.activity);
+    }).join("");
   }
 
-  function partDetail(part) {
-    if (!part) return "";
-    const said = [
-      ...part.asked.map((text) => line("You said", text)),
-      line("It asked", part.question, "waiting"),
-      line("Stopped at", part.stopped_at, "waiting"),
-      line("Did", part.summary),
-      line("It said", part.said),
-    ].join("");
-    return said ? `<div class="ins-part">${said}${steps(part)}</div>` : "";
+  function earlier(data, shown) {
+    const left = data.older + data.requests.filter((r) => r.at < shown).length;
+    if (left > 0) return `<button class="link-btn" type="button" data-ins="earlier">${left > SHOWN ? `Show ${SHOWN} of ${left} earlier` : `Show ${left} earlier`}</button>`;
+    return data.work.partial ? `<p class="help">This is a long session, so its oldest requests are not shown.</p>` : "";
   }
 
-  function periodRow(p, part) {
-    const lasting = p.to ? `for ${duration(p.seconds)}` : `${duration(p.seconds)} so far`;
-    return `<li class="ins-period ${p.state}"><span class="ins-time">${esc(hour(p.from))}</span><span class="ins-mark"><span class="dot ${TONES[p.state]}"></span></span><span class="ins-text">${WORDS[p.state]}</span><span class="ins-len">${esc(lasting)}</span>${partDetail(part)}</li>`;
+  function requests(data) {
+    if (!data.requests.length) return `<p class="help">No request yet.</p>`;
+    const shared = data.work.shared ? `<p class="help ins-shared">Another session runs in this folder, so this may be from that session.</p>` : "";
+    return `${shared}<ol class="ins-requests">${requestRows(data)}</ol><div class="ins-earlier">${earlier(data, data.requests.at(-SHOWN)?.at ?? data.requests[0].at)}</div>`;
   }
 
-  function rows(data, all) {
-    const t = data.timeline;
-    const told = data.parts?.periods.some((part) => part.did.length);
-    const items = [
-      ...t.periods.map((p, i) => ({ at: p.from, html: periodRow(p, data.parts?.periods[i]) })),
-      ...t.runs.filter((r) => !(told && r.kind === "tool")).map((r) => ({ at: r.at, html: runRow(r, hour(r.at)) })),
-    ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-    if (t.ended) items.push({ at: t.ended, html: `<li class="ins-period ended"><span class="ins-time">${esc(hour(t.ended))}</span><span class="ins-mark"></span><span class="ins-text">Ended</span></li>` });
-    if (!items.length) return "";
-    const hidden = all ? 0 : Math.max(0, items.length - SHOWN);
-    const more = hidden ? `<li class="ins-more"><button class="link-btn" type="button" data-ins="all">Show ${hidden} earlier</button></li>` : "";
-    const cut = t.dropped ? `<li class="ins-more">${esc(times(t.dropped, "older change"))} no longer kept.</li>` : "";
-    let last = "";
-    const dated = items.slice(hidden).map((i) => {
-      const d = day(i.at);
-      const head = d && d !== last ? `<li class="ins-day">${esc(d)}</li>` : "";
-      last = d;
-      return head + i.html;
-    });
-    const notes = timelineNotes(data, told);
-    const before = data.parts && partDetail(data.parts.before);
-    const first = before && !hidden ? `<li class="ins-period before"><span class="ins-time"></span><span class="ins-mark"></span><span class="ins-text">Before Yardbell was watching</span>${before}</li>` : "";
-    return `<h3 class="ins-head">Timeline</h3>
-      <p class="help ins-note">${notes}</p>
-      <ol class="ins-list">${cut}${more}${first}${dated.join("")}</ol>`;
+  function screen(data) {
+    if (data.work?.screen) return `<pre class="ins-task">${esc(data.work.screen)}</pre>`;
+    return `<p class="help">${data.scrollback_error ? `Could not read the terminal: ${esc(data.scrollback_error)}` : "Yardbell cannot show the terminal of this session."}</p>`;
   }
 
-  function timelineNotes(data, told) {
-    const t = data.timeline;
-    const pulls = t.runs.some((r) => r.kind === "pull");
-    const marks = told
-      ? `each <span class="ins-key">${FLASK}test run</span>`
-      : `each <span class="ins-key">${TOOL}tool call</span> and <span class="ins-key">${FLASK}test run</span> Yardbell saw`;
-    const lead = told
-      ? "What happened in each stretch of working, waiting and idle, from this session's transcript, with"
-      : "Each change between working, waiting and idle with how long it lasted, and";
-    const w = data.work;
-    const warn = [
-      w?.shared ? "Another session runs in this folder, so the detail may be from that session." : "",
-      w?.partial ? "This is a long session, so older stretches may have no detail." : "",
-    ].filter(Boolean).join(" ");
-    return `${lead} ${marks}${pulls ? `, and what happened to its <span class="ins-key">${PULL}pull request or merge request</span>` : ""}, oldest first.${warn ? ` ${esc(warn)}` : ""}`;
+  function terminal(data, tests) {
+    return `${tests.length ? part("Test runs", runList(tests)) : ""}${part("End of its terminal", screen(data), "Yardbell cannot read what was asked in this session, so this is what its terminal shows.")}`;
   }
 
   function empty(data) {
     return `<div class="ins-empty"><p class="ins-empty-title">Nothing recorded yet</p>
-      <p>Yardbell builds this timeline from its regular checks of ${esc(data.machine)}. It has not checked this session since it appeared, so the first entries come with the next check. Open Insights again in a moment.</p></div>`;
-  }
-
-  function earlier(data) {
-    if (data.scrollback_error) return `<p class="help">Could not read the scrollback: ${esc(data.scrollback_error)}</p>`;
-    if (!data.earlier?.length) return "";
-    return `<h3 class="ins-head">Earlier, from the scrollback</h3>
-      <p class="help ins-note">Tool calls and test runs on the screen from before Yardbell recorded them, oldest first. Their times are not known.</p>
-      <ol class="ins-list">${data.earlier.map((r) => runRow(r, "")).join("")}</ol>`;
-  }
-
-  function about(data) {
-    const w = data.work;
-    const text = w?.title || (data.task ? "" : w?.first_prompt);
-    return text ? `<p class="ins-about">${esc(text)}</p>` : "";
-  }
-
-  function terminalEnd(data) {
-    if (!data.work?.screen) return "";
-    return `<div class="ins-work"><h3 class="ins-head">End of its terminal</h3><p class="help ins-note">Yardbell can only read what happened in each stretch from Claude Code's sessions.</p>
-      <pre class="ins-task">${esc(data.work.screen)}</pre></div>`;
+      <p>Yardbell checks ${esc(data.machine)} regularly and has not seen this session since it appeared. Open Insights again in a moment.</p></div>`;
   }
 
   function task(data) {
     const from = data.from
-      ? `<p class="help ins-note">From the task <strong>${esc(data.from.name)}</strong>, version ${data.from.version}${data.from.current !== data.from.version ? `. It is at version ${data.from.current} now` : ""}.</p>`
+      ? `<p class="help">From the task <strong>${esc(data.from.name)}</strong>, version ${data.from.version}${data.from.current !== data.from.version ? `. It is at version ${data.from.current} now` : ""}.</p>`
       : "";
-    if (!data.task) return from;
-    return `<h3 class="ins-head">Task</h3><p class="help ins-note">The prompt this session started with.</p><pre class="ins-task">${esc(data.task)}</pre>${from}`;
+    if (!data.task) return from && part("Task", from);
+    return part("Task", `<pre class="ins-task">${esc(data.task)}</pre>${from}`, "The prompt this session started with.");
   }
 
-  function body(data, all) {
+  function details(data, seen) {
     const t = data.timeline;
-    const record = t ? `${spent(t)}${rows(data, all)}` : empty(data);
-    return `<div class="ins-top"><h2>Insights for ${esc(data.name)}</h2><p class="ins-where">What Yardbell saw of this session while it watched it.</p></div>
-      <div class="ins-body">${about(data)}${facts(data)}${record}${terminalEnd(data)}${earlier(data)}${task(data)}</div>
+    const facts = [
+      ["Title", data.work?.title],
+      t && [t.started ? "Started" : "Watched since", clock(t.since)],
+      t?.ended && ["Ended", clock(t.ended)],
+      ["Machine", data.machine],
+      ["Folder", t?.folder],
+      ["Branch", t?.branch],
+      ["Agent", t?.agent],
+    ].filter((fact) => fact?.[1]);
+    const late = t && !t.started ? `<p class="help">It was already running when Yardbell started watching it, so the times count from then.</p>` : "";
+    const ended = data.requests && (data.work?.screen || data.scrollback_error) ? part("End of its terminal", screen(data)) : "";
+    return `<details class="pl-fold"><summary>Details</summary><div class="ins-opened">
+      <dl class="ins-facts">${facts.map(([k, v]) => `<div${k === "Title" ? ` class="wide"` : ""}><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>${late}
+      ${task(data)}${seen.length ? part("What else Yardbell saw", runList(seen), "Newest first. Those without a time are from before Yardbell watched it.") : ""}${ended}</div></details>`;
+  }
+
+  function body(data) {
+    const t = data.timeline;
+    const { word, tone } = statusOf(data);
+    const tests = t && !data.requests ? testResults(t).reverse() : [];
+    const seen = data.requests ? [] : [...data.earlier, ...(t?.runs ?? []).filter((r) => !tests.includes(r))].reverse();
+    const main = data.requests ? requests(data) : t || data.work?.screen ? terminal(data, tests) : empty(data);
+    return `<div class="ins-top"><h2>Insights for ${esc(data.name)}</h2><span class="pr-badge ${tone}">${esc(word)}</span><p class="ins-where">${esc(where(data))}</p></div>
+      <div class="ins-body">${pulled(data.pull)}${t ? totals(t) : ""}${main}${details(data, seen)}</div>
       <div class="dialog-foot">
         <p class="where">Asks Dispatch to read this session and propose a clearer prompt for next time.</p>
         <button class="btn quiet" type="button" data-ins="close">Close</button>
@@ -258,8 +223,18 @@
       </div>`;
   }
 
-  async function load(machine, name) {
-    const res = await fetch(`/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(name)}/insights`, { headers: { Accept: "application/json" } });
+  async function drawAnswers(dialog, data) {
+    const blank = [...dialog.querySelectorAll("[data-markdown]:empty")];
+    if (!blank.length) return;
+    const [{ render }, { markdown }] = await Promise.all([import("/vendor/lit-html/lit-html.js"), import("/markdown.js")]);
+    for (const box of blank) {
+      const at = box.closest("[data-request]").dataset.request;
+      render(markdown(data.requests.find((r) => r.at === at)[box.dataset.markdown]), box);
+    }
+  }
+
+  async function load(machine, name, all = false) {
+    const res = await fetch(`/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(name)}/insights${all ? "?all=1" : ""}`, { headers: { Accept: "application/json" } });
     if (res.status === 401) {
       location.href = "/login";
       throw new Error("Log in again");
@@ -284,11 +259,28 @@
       if (back instanceof HTMLElement && back.isConnected) back.focus();
     });
     let data = null;
+    const showEarlier = async (button) => {
+      button.disabled = true;
+      button.textContent = "Reading earlier requests…";
+      const foot = dialog.querySelector(".ins-earlier");
+      const shown = () => [...dialog.querySelectorAll("[data-request]")].at(-1).dataset.request;
+      let failed = "";
+      try {
+        if (data.older) data = await load(machine, name, true);
+        if (!dialog.isConnected) return;
+        dialog.querySelector(".ins-requests").insertAdjacentHTML("beforeend", requestRows(data, shown()));
+        await drawAnswers(dialog, data);
+      } catch (err) {
+        failed = `<p class="wt-error" role="alert">${esc(err.message)}</p>`;
+      }
+      foot.innerHTML = failed + earlier(data, shown());
+      foot.querySelector("button")?.focus();
+    };
     dialog.addEventListener("click", (e) => {
       const b = e.target.closest("[data-ins]");
       if (!b) return;
       if (b.dataset.ins === "close") dialog.close();
-      if (b.dataset.ins === "all" && data) dialog.innerHTML = body(data, true);
+      if (b.dataset.ins === "earlier") showEarlier(b);
       if (b.dataset.ins === "suggest" && data) {
         dialog.close();
         onSuggest?.(data);
@@ -299,8 +291,9 @@
       .then((loaded) => {
         if (!dialog.isConnected) return;
         data = loaded;
-        dialog.innerHTML = body(data, false);
+        dialog.innerHTML = body(data);
         dialog.querySelector('[data-ins="suggest"]').focus();
+        return drawAnswers(dialog, data);
       })
       .catch((err) => {
         if (!dialog.isConnected) return;

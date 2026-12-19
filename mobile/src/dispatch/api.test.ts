@@ -228,5 +228,6 @@ describe('review panel and insights clients', () => {
 
   it('reads a session\'s insights', async () => {
     expect(await urls(() => sessionInsights(server, 'dev box', 'yb-1'))).toBe('http://h:1/sessions/dev%20box/yb-1/insights')
+    expect(await urls(() => sessionInsights(server, 'dev box', 'yb-1', true))).toBe('http://h:1/sessions/dev%20box/yb-1/insights?all=1')
   })
 })
