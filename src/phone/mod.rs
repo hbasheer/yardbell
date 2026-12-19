@@ -886,6 +886,23 @@ mod tests {
     }
 
     #[test]
+    fn one_that_is_not_ready_for_a_while_rings_once_when_it_is() {
+        let rig = Rig::new();
+        rig.phone.set_reviews(reviews("a", Some(Review::Coming)));
+        rig.observe(&with_pull("open", Ci::Pending), 0);
+        assert_eq!(rig.observe(&green("a", "open"), 5), vec![]);
+        let done = Review::Done("Its review found nothing".into());
+        rig.phone.set_reviews(reviews("a", Some(done)));
+        let again = with_pull("open", Ci::Pending);
+        assert_eq!(rig.observe(&again, 10), vec![], "its checks run again");
+        let pushes = rig.observe(&green("a", "open"), 15);
+        assert_eq!(
+            told(&pushes),
+            ["Fix login, on devbox. Its review found nothing"]
+        );
+    }
+
+    #[test]
     fn without_automatic_reviews_ready_to_merge_is_told_at_once() {
         let rig = Rig::new();
         rig.observe(&with_pull("open", Ci::Pending), 0);

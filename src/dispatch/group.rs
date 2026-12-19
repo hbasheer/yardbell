@@ -1391,6 +1391,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_child_whose_agent_is_gone_before_it_answered_has_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let change = |name: &str, state| crate::dispatch::Change {
+            conversation: id.clone(),
+            machine: "hp".into(),
+            name: name.into(),
+            path: format!("/r/{name}"),
+            state,
+            review: None,
+            look: false,
+        };
+        let result = |child: usize| group_of(&dispatch, &id)["children"][child]["result"].clone();
+        dispatch.report_lost(&change("hp-a", "ended"), "Killed\n");
+        assert_eq!(result(0)["status"], "failed");
+        assert_eq!(result(0)["summary"], "It ended without a result");
+        assert_ne!(last(&dispatch, &id)["role"], "session", "the group says it");
+
+        dispatch.report(&change("hp-b", "idle"), DONE);
+        dispatch.report_lost(&change("hp-b", "ended"), "");
+        assert_eq!(result(1)["status"], "done", "it keeps the result it gave");
+        assert_eq!(last(&dispatch, &id)["lost"], true);
+    }
+
+    #[tokio::test]
     async fn a_group_with_no_child_started_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let dispatch = fake_claude(dir.path(), "true");
