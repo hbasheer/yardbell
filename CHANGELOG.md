@@ -5,6 +5,12 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **The Mac app sees the sessions on its own machine again.** Opened from the Dock, Finder or at
+  login, macOS gave it a search path without Homebrew, so it never found tmux there. New sessions
+  started but could not be opened, Move to tmux seemed to do nothing, and running agents were
+  listed as outside tmux. Docker's ports, `glab`, ffmpeg for dictation and MCP servers started
+  with `npx` are found again too.
+
 ## [0.11.112] - 2026-11-28
 
 - **A pipeline run on the phone loads only that run**, through a new `GET /api/runs/{id}`, instead
