@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.113] - 2026-12-19
+
 - **The Mac app sees the sessions on its own machine again.** Opened from the Dock, Finder or at
   login, macOS gave it a search path without Homebrew, so it never found tmux there. New sessions
   started but could not be opened, Move to tmux seemed to do nothing, and running agents were
