@@ -16,14 +16,16 @@ import { readPlaces } from './api'
 import { FilterSheet } from './FilterSheet'
 import { LogTab } from './LogTab'
 import { filtersOn, NO_FILTER, type Filter } from './model'
+import { NumbersTab } from './NumbersTab'
 import { ShippedTab } from './ShippedTab'
 
 const TYPED_MS = 300
 
-type Tab = 'shipped' | 'log'
+type Tab = 'shipped' | 'log' | 'numbers'
 const TABS: Segment<Tab>[] = [
   { id: 'shipped', label: 'Shipped' },
-  { id: 'log', label: 'Log' }
+  { id: 'log', label: 'Log' },
+  { id: 'numbers', label: 'Numbers' }
 ]
 
 export function ActivityScreen({ server, multipleServers }: { server: PairedServer; multipleServers: boolean }) {
@@ -88,6 +90,7 @@ export function ActivityScreen({ server, multipleServers }: { server: PairedServ
       <View style={styles.fill}>
         {tab === 'shipped' ? <ShippedTab {...shared} /> : null}
         {tab === 'log' ? <LogTab {...shared} state={state} filter={filter} onClear={clear} /> : null}
+        {tab === 'numbers' ? <NumbersTab {...shared} /> : null}
       </View>
       <FilterSheet visible={filtering} filter={filter} places={places.data} onChange={setFilter} onClose={() => setFiltering(false)} />
     </View>

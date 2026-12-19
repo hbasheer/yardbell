@@ -32,6 +32,15 @@ export type LogPage = { entries: Entry[]; cursor?: string | null; unread?: strin
 export type Places = { machines: string[]; repositories: string[] }
 export type Merged = PullNote & { merged: string; says?: string; release?: string }
 export type Shipped = { pulls: Merged[]; older?: string | null }
+export type Days = '7' | '30'
+export type Share = { label: string; count: number }
+export type Numbers = {
+  numbers: { id: string; value: string; label: string; detail: string }[]
+  approvals: Share[]
+  followups: Share[]
+  begins?: string | null
+  suggestions: { id: string; text: string; setting: string; href: string }[]
+}
 export type Filter = { who: string; kind: string; place: string; text: string; all: boolean }
 
 export const NO_FILTER: Filter = { who: '', kind: '', place: '', text: '', all: false }
@@ -137,6 +146,12 @@ export function dayName(day: string, now: Date): string {
   if (day === dayOf(now)) return 'Today'
   if (day === dayOf(before)) return 'Yesterday'
   return dateName(day, now, 'long')
+}
+
+// The day inside a sentence, as in "The log began on Friday 18 December".
+export function onDay(at: string, now: Date): string {
+  const name = dayName(dayOf(at), now)
+  return name === 'Today' || name === 'Yesterday' ? name.toLowerCase() : `on ${name}`
 }
 
 export function byDay<T>(items: readonly T[], at: (item: T) => string): [string, T[]][] {

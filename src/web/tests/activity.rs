@@ -426,7 +426,7 @@ async fn a_run_started_by_hand_and_dropped_names_the_person() {
 #[tokio::test]
 async fn what_happened_is_only_for_who_is_signed_in() {
     let r = rig();
-    for path in ["", "/places", "/shipped"] {
+    for path in ["", "/places", "/shipped", "/numbers?days=7"] {
         let url = format!("/api/activity{path}");
         let (status, _) = get_json(&r, url, String::new()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
@@ -495,6 +495,50 @@ async fn the_places_are_the_machines_and_the_repositories_seen() {
     for place in ["acme/demo-app", "shop"] {
         let found = get_log(&r, &c, &format!("place={place}")).await;
         assert_eq!(found["entries"].as_array().unwrap().len(), 1, "{place}");
+    }
+}
+
+#[tokio::test]
+async fn the_numbers_are_for_the_days_asked_and_the_suggestions_for_a_month() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let ago = |days| chrono::Local::now() - chrono::Duration::days(days);
+    for (number, days) in [(1, 20), (2, 20), (3, 20), (4, 20), (5, 1)] {
+        let url = format!("https://github.com/acme/demo-app/pull/{number}");
+        let merged = Entry::by(Who::You, "pull.merged", "Merged").at(ago(days));
+        r.app.journal.record(Entry {
+            risk: Some(crate::pulls::risk::Level::Low),
+            ..merged.pull_at(&url).how(How::OneTap)
+        });
+    }
+    let read = async |days: &str| {
+        let url = format!("/api/activity/numbers?days={days}");
+        get_json(&r, url, c.clone()).await
+    };
+    let (_, week) = read("7").await;
+    assert_eq!(week["numbers"][0]["value"], "1", "{week}");
+    assert!(week["begins"].is_null(), "it is older than these days");
+    let (_, month) = read("30").await;
+    assert_eq!(month["numbers"][0]["value"], "5", "{month}");
+    assert_eq!(
+        month["approvals"],
+        json!([{ "label": "One tap", "count": 5 }])
+    );
+    let began = crate::journal::read::time(month["begins"].as_str().unwrap()).unwrap();
+    assert_eq!(began.date_naive(), ago(20).date_naive());
+    for answer in [&week, &month] {
+        assert_eq!(answer["suggestions"][0]["id"], "auto_merge", "{answer}");
+    }
+
+    let mut pulls = r.app.config().unwrap().pull_requests;
+    pulls.auto_merge_low = true;
+    r.app.settings.set_pull_requests(pulls).unwrap();
+    let (_, month) = read("30").await;
+    assert_eq!(month["suggestions"], json!([]));
+
+    for days in ["5", "365", "-7", "x", ""] {
+        let (status, body) = read(days).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{days}: {body}");
     }
 }
 

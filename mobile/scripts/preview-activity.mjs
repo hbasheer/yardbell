@@ -52,6 +52,43 @@ const OLDER = [[8 * DAY, pull(371, 'Show the pull request on the board'), 'Each 
   release_url: `https://github.com/${p.repo}/releases/tag/${release}`
 }))
 
+const NUMBERS = {
+  numbers: [
+    { id: 'merged', value: '14', label: 'pull requests merged', detail: '11 in Yardbell, 3 on GitHub or GitLab' },
+    { id: 'until_approved', value: '38 min', label: 'from ready to approved', detail: 'median of 12 approvals' },
+    { id: 'sent_back', value: '5', label: 'sent back after they were ready', detail: 'of 16 that were ready' },
+    { id: 'answers', value: '4', label: 'times a run waited for your answer', detail: '' },
+    { id: 'lost', value: '2', label: 'sessions got stuck or ended without a result', detail: 'of 31 that were started' },
+    { id: 'repairs', value: '6', label: 'repairs sent to sessions', detail: '4 helped' }
+  ],
+  approvals: [
+    { label: 'One tap', count: 8 },
+    { label: 'After the card', count: 5 },
+    { label: 'On GitHub or GitLab', count: 2 }
+  ],
+  followups: [
+    { label: 'Done in the same change', count: 3 },
+    { label: 'Made a ticket', count: 2 },
+    { label: 'Dropped', count: 1 }
+  ],
+  begins: at(16 * DAY),
+  suggestions: [
+    {
+      id: 'auto_merge',
+      text: 'You merged 8 low-risk pull requests with one tap. Yardbell can merge such ones by itself when their checks passed and its own review found nothing.',
+      setting: 'Settings, Integrations, Merge low-risk pull requests by themselves',
+      href: '/settings#integrations'
+    },
+    {
+      id: 'sent_back',
+      text: "You sent back 5 of 16 changes that were ready. Write what you ask for again and again into the notes of that folder, or into the project's CLAUDE.md or AGENTS.md.",
+      setting: 'Pipelines, Settings, QA notes per folder',
+      href: '/pipeline?view=settings'
+    }
+  ]
+}
+const FEW = { ...NUMBERS, numbers: NUMBERS.numbers.slice(0, 1), approvals: NUMBERS.approvals.slice(0, 1), followups: [], begins: null, suggestions: [] }
+
 const kinds = {
   pulls: (e) => e.pull || e.what.startsWith('pull.'),
   runs: (e) => e.run || /^(run|trigger)\./.test(e.what),
@@ -78,7 +115,8 @@ export function activityApi(req, res, { json }) {
   const answers = {
     '/api/activity': () => log(url.searchParams),
     '/api/activity/places': () => ({ machines: ['hp', 'nas'], repositories: ['acme/commslayer', 'acme/feedgest', 'acme/yardbell'] }),
-    '/api/activity/shipped': () => (url.searchParams.get('before') ? { pulls: OLDER, older: null } : { pulls: SHIPPED, older: at(7 * DAY) })
+    '/api/activity/shipped': () => (url.searchParams.get('before') ? { pulls: OLDER, older: null } : { pulls: SHIPPED, older: at(7 * DAY) }),
+    '/api/activity/numbers': () => (url.searchParams.get('days') === '7' ? FEW : NUMBERS)
   }
   const answer = answers[url.pathname]
   if (!answer) return false

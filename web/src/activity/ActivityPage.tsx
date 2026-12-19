@@ -3,11 +3,13 @@ import { cn } from '@/lib/class-names'
 import type { Session } from '@/lib/state'
 import { useQuery } from '@/pipelines/PipelinesPage'
 import { LogTab } from './LogTab'
+import { NumbersTab } from './NumbersTab'
 import { ShippedTab } from './ShippedTab'
 
 const TABS: [string, string][] = [
   ['shipped', 'Shipped'],
-  ['log', 'Log']
+  ['log', 'Log'],
+  ['numbers', 'Numbers']
 ]
 
 type Props = { sessions: Session[]; collapsed: boolean; onOpenSession: (machine: string, name: string) => void }
@@ -41,6 +43,7 @@ export function ActivityPage({ sessions, collapsed, onOpenSession }: Props) {
       </header>
       {tab === 'shipped' && <ShippedTab />}
       {tab === 'log' && <LogTab query={query} setQuery={setQuery} live={live} onOpenSession={onOpenSession} />}
+      {tab === 'numbers' && <NumbersTab days={query.get('days') === '7' ? '7' : '30'} onDays={(days) => setQuery({ days: days === '30' ? null : days })} />}
     </div>
   )
 }

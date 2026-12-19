@@ -1103,7 +1103,7 @@ start sessions yourself while it is on.
 
 **Activity** in the sidebar (under **More** on a phone) keeps a permanent record of what Yardbell
 did and what you decided. Nothing in Yardbell deletes it. In the phone app it opens with the clock
-at the top of the Feed, or from the menu of Dispatch. It has two tabs.
+at the top of the Feed, or from the menu of Dispatch. It has three tabs.
 
 **Shipped** lists the pull and merge requests that were merged in the last seven days, by day and
 repository, and **Show older** goes further back. It has the ones Yardbell saw on the branch of a
@@ -1138,6 +1138,13 @@ run, the conversation or the part of Settings it is about.
 The log is in `activity/` in the state folder (`~/.local/state/yardbell`), one file for each month
 with one line of JSON for each entry. When it cannot be written, such as on a full disk, your action
 still goes through, the page says so, and the entries are added once it works again.
+
+**Numbers** counts the last 7 or 30 days of the log: what was merged, the time from ready to
+approved, work that was sent back, runs that waited for your answer, sessions that got stuck or
+ended without a result, repairs and how many helped, how you approved, and what became of
+follow-ups. What never happened is left out. **Suggestions** look at the last 30 days. One appears
+only with enough cases, says the numbers it comes from and opens the setting it is about, such as
+merging low-risk pull requests by themselves after you merged five of them with one tap.
 
 Dispatch reads the log too: ask "what happened while I was away?" or "who approved the commit of
 #77?".

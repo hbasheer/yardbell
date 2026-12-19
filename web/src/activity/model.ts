@@ -32,6 +32,14 @@ export type Page = { entries: Entry[]; cursor?: string | null; unread?: string[]
 export type Places = { machines: string[]; repositories: string[] }
 export type Merged = PullNote & { merged: string; says?: string; release?: string; release_url?: string }
 export type Shipped = { pulls: Merged[]; older?: string | null }
+export type Share = { label: string; count: number }
+export type Numbers = {
+  numbers: { id: string; value: string; label: string; detail: string }[]
+  approvals: Share[]
+  followups: Share[]
+  begins?: string | null
+  suggestions: { id: string; text: string; setting: string; href: string }[]
+}
 
 export const WHO: [Who, string][] = [
   ['you', 'You'],
@@ -112,6 +120,12 @@ export function dayName(day: string, now = new Date()): string {
   if (day === dayOf(now.toISOString())) return 'Today'
   if (day === dayOf(before.toISOString())) return 'Yesterday'
   return dateName(day, now, 'long')
+}
+
+// The day inside a sentence, as in "The log began on Friday 18 December".
+export function onDay(at: string): string {
+  const name = dayName(dayOf(at))
+  return name === 'Today' || name === 'Yesterday' ? name.toLowerCase() : `on ${name}`
 }
 
 export function byDay<T>(items: T[], at: (item: T) => string): [string, T[]][] {

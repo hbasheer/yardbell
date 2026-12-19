@@ -1,12 +1,13 @@
 use super::{ApiError, AppState};
+use crate::journal::numbers::{numbers as counted, suggestions};
 use crate::journal::read::time;
-use crate::journal::{Cursor, Filter};
+use crate::journal::{stamp, Cursor, Filter};
 use axum::extract::{Query, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use chrono::Local;
+use chrono::{Duration, Local};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -19,6 +20,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/activity", get(log))
         .route("/api/activity/places", get(places))
         .route("/api/activity/shipped", get(shipped))
+        .route("/api/activity/numbers", get(numbers))
 }
 
 #[derive(Deserialize)]
@@ -41,6 +43,11 @@ struct LogQuery {
 struct ShippedQuery {
     #[serde(default)]
     before: String,
+}
+
+#[derive(Deserialize)]
+struct NumbersQuery {
+    days: i64,
 }
 
 fn bad(message: String) -> ApiError {
@@ -120,4 +127,29 @@ async fn shipped(
     })
     .await?;
     Ok(Json(shipped).into_response())
+}
+
+async fn numbers(
+    AxState(app): AxState<Arc<AppState>>,
+    Query(q): Query<NumbersQuery>,
+) -> Result<Response, ApiError> {
+    if !matches!(q.days, 7 | 30) {
+        return Err(bad("the numbers are for 7 or 30 days".into()));
+    }
+    let merges_by_itself = app.config()?.pull_requests.auto_merge_low;
+    let journal = app.journal.clone();
+    let answer = reading(move || {
+        journal.flush();
+        let now = Local::now();
+        let from = now - Duration::days(q.days);
+        let month = journal.since(now - Duration::days(30));
+        let first = month.partition_point(|e| time(&e.at).is_some_and(|at| at < from));
+        let begins = journal.begins().filter(|at| *at > from);
+        let mut answer = json!(counted(&month[first..], from));
+        answer["begins"] = json!(begins.map(stamp));
+        answer["suggestions"] = json!(suggestions(&month, merges_by_itself));
+        answer
+    })
+    .await?;
+    Ok(Json(answer).into_response())
 }

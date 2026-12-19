@@ -8902,6 +8902,44 @@ class Suite:
             shutil.rmtree(os.path.join(self.y.state, "activity"))
         self.check_errors("what shipped")
 
+    def test_activity_numbers_with_a_suggestion(self):
+        b = self.b
+        day = 24 * 60
+        pull = lambda n: {"forge": "github", "number": n, "url": f"https://github.com/acme/quokka/pull/{n}", "title": "Quokka", "repo": "acme/quokka"}
+        ready = lambda n, at: (at, {"who": "outside tool", "what": "pull.ready", "text": "Ready", "pull": pull(n)})
+        tap = lambda n, at: (at, {"who": "you", "what": "pull.merged", "text": "Merged", "pull": pull(n), "how": "one_tap", "risk": "low"})
+        figure = lambda id: b.js(f"document.querySelector('[data-number=\"{id}\"]')?.innerText.replace(/\\s+/g, ' ') || null")
+        shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.seed_log(
+            *[e for n in range(1, 5) for e in (ready(n, 20 * day + 60 * n), tap(n, 20 * day + 30 * n))],
+            ready(5, day + 45), tap(5, day),
+        )
+        try:
+            b.goto(self.url("/ui/activity?tab=numbers"))
+            b.wait("document.querySelector('[data-number=merged]')", "the numbers")
+            if figure("merged") != "5 pull requests merged":
+                raise Failure(f"merged reads {figure('merged')}")
+            if figure("until_approved") != "1 h from ready to approved median of 5 approvals":
+                raise Failure(f"the time to an approval reads {figure('until_approved')}")
+            if figure("sent_back") or "0" in b.js("[...document.querySelectorAll('[data-number] > :first-child')].map((x) => x.textContent)"):
+                raise Failure("what never happened is shown")
+            shares = b.js("document.querySelector('section[aria-label=\"How you approved\"] ul').innerText.replace(/\\s+/g, ' ')")
+            if shares != "One tap 5":
+                raise Failure(f"the approvals read {shares}")
+
+            b.js("[...document.querySelectorAll('[aria-label=Period] button')].find((x) => x.textContent === '7 days').click()")
+            b.wait("document.querySelector('[data-number=merged]')?.innerText.startsWith('1') && location.search.includes('days=7')", "the last 7 days")
+            if figure("until_approved"):
+                raise Failure("one approval already has a median")
+            said = b.js("document.querySelector('[data-suggestion=auto_merge]').innerText")
+            if "You merged 5 low-risk pull requests with one tap" not in said:
+                raise Failure(f"the suggestion reads {said}")
+            b.click("[data-suggestion=auto_merge] button")
+            b.wait("location.pathname === '/ui/settings' && document.querySelector('[aria-label=\"Merge low-risk pull requests by themselves\"]')", "the setting it is about")
+        finally:
+            shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.check_errors("the numbers")
+
     def test_a_diagram_can_start_a_pipeline_run(self):
         b = self.b
         folder = self.seed_diagram("<!doctype html><title>x</title>drawn")

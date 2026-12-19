@@ -6,6 +6,7 @@ import {
   details,
   logQuery,
   NO_FILTER,
+  onDay,
   refreshed,
   shippedAgain,
   shippedText,
@@ -161,5 +162,10 @@ describe('what shipped', () => {
     expect(shippedAgain(old, fresh)).toEqual([fresh, week(null)])
     expect(shippedAgain(old, week('2026-12-13T00:00:00+02:00'))).toHaveLength(1)
     expect(shippedAgain([], fresh)).toEqual([fresh])
+  })
+
+  it('names a day inside a sentence', () => {
+    expect(onDay('2026-12-18T08:00:00', now)).toBe('yesterday')
+    expect(onDay('2026-12-01T08:00:00', now)).toBe(`on ${named('2026-12-01', 'long')}`)
   })
 })
