@@ -92,7 +92,7 @@
     });
   }
 
-  const helpers = { confirm: ask, appKey, tabKey, checkBuild };
+  const helpers = { confirm: ask, appKey, tabKey, checkBuild, showStop: () => {} };
   const main = document.getElementById("main");
   // Pages still on the old sidebar have no #main, and Dispatch inside a Workspace pane draws no
   // second shell; both load this file for the helpers only.
@@ -118,6 +118,7 @@
     side: svg('<rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M6 3v10"/>'),
     search: svg('<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/>'),
     logout: svg('<path d="M6.5 3H3.5v10h3M10 5l3 3-3 3M13 8H6.5"/>'),
+    stop: svg('<path d="M5.6 1.5h4.8l3.4 3.4v4.8l-3.4 3.4H5.6L2.2 9.7V4.9z"/><path d="m6 5.8 4 4M10 5.8l-4 4"/>'),
   };
   const PAGES = [
     { page: "dashboard", name: "Dashboard", href: "/", count: "dashboard" },
@@ -154,6 +155,7 @@
       ${columnless ? search : ""}
       ${PAGES.map((p) => `<a class="rail-link" data-page="${p.page}" href="${p.href}" title="${p.name}" aria-label="${p.name}"${current(p.page)}>${ICONS[p.page]}${count(p.count)}</a>`).join("")}
       <span class="rail-gap"></span>
+      <button class="rail-link stop-link" type="button" title="Stop all agents" aria-label="Stop all agents" data-stop>${ICONS.stop}</button>
       <button class="rail-link" type="button" data-theme-toggle></button>
       <button class="rail-link" id="logout" type="button" title="Log out" aria-label="Log out" data-logout>${ICONS.logout}</button>
     </nav>
@@ -169,6 +171,7 @@
         <a class="col-foot-link" data-page="settings" href="/settings" title="Settings" aria-label="Settings"${current("settings")}>${ICONS.settings}</a>
         <button class="col-foot-link" type="button" data-theme-toggle></button>
         <button class="col-foot-link" type="button" title="Log out" aria-label="Log out" data-logout>${ICONS.logout}</button>
+        <button class="col-foot-link stop-link" type="button" title="Stop all agents" aria-label="Stop all agents" data-stop>${ICONS.stop}</button>
       </footer>
     </aside>`}`;
   main.before(shell);
@@ -189,6 +192,7 @@
       <button role="menuitem" type="button" data-status-open="ports">${ICONS.plug}<span class="menu-label">Live ports</span><span class="menu-note" data-status-count="ports">0</span></button>
       <button role="menuitem" type="button" data-theme-toggle></button>
       <button role="menuitem" type="button" data-logout>${ICONS.logout}<span class="menu-label">Log out</span></button>
+      <button role="menuitem" class="danger" type="button" data-stop>${ICONS.stop}<span class="menu-label">Stop all agents</span></button>
     </div>`;
   shell.after(tabbar);
 
@@ -228,6 +232,73 @@
       await fetch("/logout", { method: "POST" }).catch(() => {});
       location.href = "/login";
     });
+  });
+
+  const banner = document.createElement("div");
+  banner.className = "banner stop-banner";
+  banner.id = "stop-banner";
+  banner.setAttribute("role", "status");
+  banner.hidden = true;
+  main.prepend(banner);
+  let stopNote = "";
+
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  function pressedText(p) {
+    const parts = [`Ended ${plural(p.agents.length, "agent", "agents")}.`];
+    if (p.runs) parts.push(`Held ${plural(p.runs, "pipeline step", "pipeline steps")}.`);
+    if (p.dispatch) parts.push(`Stopped ${plural(p.dispatch, "Dispatch reply", "Dispatch replies")}.`);
+    for (const f of p.failed) parts.push(`Could not stop ${f.name} on ${f.machine}: ${f.error}.`);
+    return parts.join(" ");
+  }
+
+  function since(iso) {
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime())) return "";
+    const today = at.toDateString() === new Date().toDateString();
+    return ` since ${at.toLocaleString(undefined, today ? { hour: "numeric", minute: "2-digit" } : { weekday: "short", hour: "numeric", minute: "2-digit" })}`;
+  }
+
+  function showStop(stop) {
+    banner.hidden = !stop;
+    if (!stop) {
+      stopNote = "";
+      banner.innerHTML = "";
+      return;
+    }
+    const markup = `<div class="banner-text"><strong>Emergency stop on${esc(since(stop.since))}.</strong><span>Triggers, pipelines and Dispatch's actions are paused.${stop.why ? ` ${esc(stop.why)}` : ""}</span>${stopNote ? `<span class="stop-pressed">${esc(stopNote)}</span>` : ""}</div><button class="btn" type="button" data-resume>Resume</button>`;
+    if (banner.innerHTML !== markup) banner.innerHTML = markup;
+  }
+  helpers.showStop = showStop;
+
+  async function stopCall(method) {
+    const res = await fetch("/api/stop", { method, headers: { Accept: "application/json", "Content-Type": "application/json" }, body: method === "POST" ? "{}" : undefined });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Yardbell answered ${res.status}`);
+    return data;
+  }
+
+  document.querySelectorAll("[data-stop]").forEach((b) => b.addEventListener("click", async () => {
+    showMore(false);
+    const yes = await ask("Stop everything?", "Ends every agent working in a Yardbell session, on every machine, and pauses triggers, pipelines and Dispatch's actions until you resume. Agents in your own terminals keep running, and you can still start sessions yourself.", { confirm: "Stop everything", danger: true });
+    if (!yes) return;
+    try {
+      const got = await stopCall("POST");
+      stopNote = pressedText(got);
+      showStop({ since: got.since, why: got.why });
+    } catch (err) {
+      stopNote = err.message;
+    }
+    window.YardbellNav?.refresh?.();
+  }));
+  banner.addEventListener("click", async (e) => {
+    if (!e.target.closest("[data-resume]")) return;
+    try {
+      await stopCall("DELETE");
+      showStop(null);
+    } catch (err) {
+      stopNote = err.message;
+    }
+    window.YardbellNav?.refresh?.();
   });
 
   const handlers = [];
@@ -419,6 +490,7 @@
     stateOf: null,
     update(state) {
       this.lastState = state;
+      showStop(state.stop);
       badge("proposals", state.proposals || 0);
       badge("dashboard", (state.problems || []).length);
       window.YardbellStrip?.update(state);

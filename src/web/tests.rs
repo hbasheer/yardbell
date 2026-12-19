@@ -25,6 +25,7 @@ mod memory;
 mod pipeline;
 mod projects;
 mod proposals;
+mod stop;
 mod term;
 mod transcript;
 mod worktrees;
@@ -147,6 +148,7 @@ fn rig() -> Rig {
         dir.path().join("id_ed25519"),
     ));
     let refreshes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stop = Arc::new(crate::stop::Stop::load(dir.path().join("stop.json")));
     let releases_asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let services = Services {
         state,
@@ -172,16 +174,20 @@ fn rig() -> Rig {
         usage: Arc::new(crate::usage::Usage::new(crate::usage::tests::config(
             &dir.path().join("agents"),
         ))),
-        triggers: Arc::new(crate::triggers::Triggers::new(
-            Arc::new(crate::triggers::Live::new(fake.clone())),
-            dir.path().join("triggers.json"),
-        )),
+        triggers: Arc::new(
+            crate::triggers::Triggers::new(
+                Arc::new(crate::triggers::Live::new(fake.clone())),
+                dir.path().join("triggers.json"),
+            )
+            .with_stop(stop.clone()),
+        ),
         insights: Arc::new(crate::insights::Insights::load(
             dir.path().join("insights.json"),
         )),
-        pipelines: Arc::new(crate::pipeline::Pipelines::new(
-            dir.path().join("pipelines-state"),
-        )),
+        pipelines: Arc::new(
+            crate::pipeline::Pipelines::new(dir.path().join("pipelines-state"))
+                .with_stop(stop.clone()),
+        ),
         proposals: Arc::new(crate::proposals::Proposals::load(
             dir.path().join("proposals.json"),
         )),
@@ -195,6 +201,7 @@ fn rig() -> Rig {
             dir.path().join("pulls.json"),
         )),
         awake: Arc::new(crate::awake::Awake::new(Box::new(crate::awake::Pretend))),
+        stop,
         refresh: {
             let refreshes = refreshes.clone();
             Arc::new(move |machine: Option<String>| {

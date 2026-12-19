@@ -1848,6 +1848,54 @@ mod pipelines {
     }
 
     #[tokio::test]
+    async fn nothing_moves_while_stopped() {
+        let (p, _dir) = pipelines();
+        let id = queued_on_hp(&p);
+        let fake = Arc::new(Fake::default());
+        p.stop().set("", chrono::Local::now()).unwrap();
+        tick(&p, &fake, None, chrono::Local::now()).await;
+        assert_eq!(p.run(&id).unwrap().state, RunState::Queued);
+        assert_eq!(fake.calls(), Vec::<String>::new());
+        p.stop().clear().unwrap();
+        tick(&p, &fake, None, chrono::Local::now()).await;
+        assert_eq!(p.run(&id).unwrap().state, RunState::Running);
+        assert_eq!(count(&fake.calls(), "start_session"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_pending_step_is_kept_for_after_the_resume() {
+        let (p, _dir) = pipelines();
+        let id = queued_on_hp(&p);
+        let fake = Arc::new(Fake::default());
+        let mut run = p.run(&id).unwrap();
+        run.state = RunState::Running;
+        run.slot = None;
+        run.pending = Some(Effect::Agent {
+            step: "implement".into(),
+        });
+        p.put(run);
+        p.stop().set("", chrono::Local::now()).unwrap();
+        let world: Arc<dyn World> = fake.clone();
+        p.clone().chain(world, Default::default(), id.clone()).await;
+        assert!(p.run(&id).unwrap().pending.is_some());
+        assert_eq!(fake.calls(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn halt_stops_running_agent_steps_only() {
+        let (p, _dir) = pipelines();
+        let running = queued_on_hp(&p);
+        let fake = Arc::new(Fake::default());
+        tick(&p, &fake, None, chrono::Local::now()).await;
+        assert_eq!(p.run(&running).unwrap().state, RunState::Running);
+        let queued = queued_on_hp(&p);
+        assert_eq!(p.halt(), 1);
+        let run = p.run(&running).unwrap();
+        assert_eq!(run.waiting.map(|w| w.kind), Some(WaitKind::Stopped));
+        assert_eq!(p.run(&queued).unwrap().state, RunState::Queued);
+    }
+
+    #[tokio::test]
     async fn a_short_machine_holds_a_step_until_it_has_stayed_under_the_limit() {
         let (p, _dir) = pipelines();
         let id = queued_on_hp(&p);
@@ -3762,6 +3810,38 @@ async fn dropping_a_run_tells_its_running_command_to_stop() {
         fake.calls()
     );
     assert_eq!(me.run("r-command").unwrap().state, RunState::Dropped);
+}
+
+#[tokio::test]
+async fn the_emergency_stop_tells_a_running_command_to_stop_and_holds_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let me = command_library(dir.path());
+    let fake = std::sync::Arc::new(Fake::default());
+    *fake.hold_commands.lock().unwrap() = Some(std::sync::Arc::new(tokio::sync::Semaphore::new(0)));
+    let world: std::sync::Arc<dyn World> = fake.clone();
+    let handles = me
+        .tick(&world, &Pipelines::default(), None, chrono::Local::now())
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    me.stop().set("", chrono::Local::now()).unwrap();
+    for handle in handles {
+        handle.await.unwrap();
+    }
+    assert!(
+        fake.calls().contains(&"stop command hp /r/w".to_string()),
+        "{:?}",
+        fake.calls()
+    );
+    let run = me.run("r-command").unwrap();
+    assert_eq!(run.state, RunState::Waiting);
+    assert_eq!(
+        run.waiting.unwrap().reason,
+        "The emergency stop ended this step."
+    );
+    assert_eq!(
+        run.steps["test"].outcome, None,
+        "a stopped command neither passed nor failed"
+    );
 }
 
 #[test]

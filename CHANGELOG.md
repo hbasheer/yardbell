@@ -5,6 +5,10 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **An emergency stop.** The stop button in the sidebar ends every agent working in a Yardbell
+  session on every machine, stops Dispatch's reply, holds the pipeline runs it interrupted, and
+  pauses triggers, pipelines, pull request reviews and Dispatch's steps until you press
+  **Resume**. A banner on every page says it is on, and it survives a restart.
 - **Tickets from outside your team wait before an agent reads them.** A Linear ticket made by a
   bot, an integration, a guest or someone outside your team, or whose text one of them changed,
   holds its pipeline run with the reason, and **Start it anyway** or **Drop** decides. Comments

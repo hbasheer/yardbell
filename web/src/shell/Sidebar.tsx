@@ -1,6 +1,6 @@
 // Sidebar chrome adapted from Orca's sidebar (MIT, Lovecast Inc.), see THIRD_PARTY_NOTICES.md
 import { useEffect, useState } from 'react'
-import { Check, ChevronDown, ChevronsDownUp, RotateCcw, SlidersHorizontal, ChevronsUpDown, FolderPlus, LogOut, Monitor, Moon, PanelLeft, Plus, Search, Settings, Sun } from 'lucide-react'
+import { Check, ChevronDown, ChevronsDownUp, RotateCcw, SlidersHorizontal, ChevronsUpDown, FolderPlus, LogOut, Monitor, Moon, OctagonX, PanelLeft, Plus, Search, Settings, Sun } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -22,6 +22,7 @@ import { foldAllProjects, SessionTree, useAnyProjectOpen, type TreeActions } fro
 import { THEME_WORD, type Theme } from './theme'
 import { filtersOn, setTreeOptions, useTreeOptions } from './tree-options'
 import { MODE_EVENT, setWorkspaceMode, workspaceMode, type Mode } from '@/workspace/layout'
+import { pressStop } from './EmergencyStop'
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform)
 const FOLDED_KEY = 'yardbell.side.projectsFolded'
@@ -383,6 +384,11 @@ export function Sidebar({ page, go, state, live, theme, cycleTheme, onSearch, on
             <Hint label="Log out" side="top">
               <Button variant="ghost" size="icon-xs" onClick={logout} aria-label="Log out" className="text-muted-foreground">
                 <LogOut className="size-3.5" />
+              </Button>
+            </Hint>
+            <Hint label="Stop all agents" side="top">
+              <Button variant="ghost-destructive" size="icon-xs" onClick={pressStop} aria-label="Stop all agents" className="text-destructive">
+                <OctagonX className="size-3.5" />
               </Button>
             </Hint>
           </div>

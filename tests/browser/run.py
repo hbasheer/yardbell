@@ -7315,6 +7315,50 @@ class Suite:
             raise Failure(f"the defaults were written out:\n{config}")
         self.check_errors("ticket safety settings")
 
+    # The test server's machine is this computer, so the page gets a made-up reply rather than a
+    # real stop ending agents here.
+    def test_emergency_stop_and_resume(self):
+        b = self.b
+        b.goto(self.url("/proposals"))
+        b.wait("document.querySelector('.col-foot [data-stop]')", "the stop button")
+        b.js("""(() => {
+          window.__stop = null;
+          const real = window.fetch;
+          const json = (v) => new Response(JSON.stringify(v), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          window.fetch = async (url, opts = {}) => {
+            const u = String(url);
+            if (u === '/api/stop') {
+              if (opts.method === 'DELETE') { window.__stop = null; return json({ ok: true }); }
+              window.__stop = { since: new Date().toISOString() };
+              return json({ since: window.__stop.since, why: '', runs: 1, dispatch: 0,
+                agents: [{ machine: 'hp', name: 'hp-busy' }],
+                failed: [{ machine: 'pro', name: 'pro-x', error: 'pro did not answer in time' }] });
+            }
+            const res = await real(url, opts);
+            if (!u.startsWith('/state')) return res;
+            const data = await res.clone().json();
+            data.stop = window.__stop;
+            return new Response(JSON.stringify(data), { status: res.status, headers: res.headers });
+          };
+        })()""")
+        if not b.js("document.getElementById('stop-banner').hidden"):
+            raise Failure("the stop banner shows before anything was stopped")
+        b.click(".col-foot [data-stop]")
+        b.wait("document.querySelector('dialog.confirm[open]')", "the stop asks first")
+        asked = b.js("({ title: document.querySelector('dialog.confirm[open] h2').textContent, yes: document.querySelector('dialog.confirm[open] [data-answer=yes]').textContent.trim() })")
+        if asked != {"title": "Stop everything?", "yes": "Stop everything"}:
+            raise Failure(f"the stop asks the wrong question: {asked}")
+        b.click("dialog.confirm[open] [data-answer=yes]")
+        b.wait("!document.getElementById('stop-banner').hidden", "the stop banner")
+        words = b.js("document.getElementById('stop-banner').textContent")
+        for want in ("Emergency stop on since", "Triggers, pipelines and Dispatch's actions are paused.",
+                     "Ended 1 agent. Held 1 pipeline step. Could not stop pro-x on pro: pro did not answer in time."):
+            if want not in words:
+                raise Failure(f"the stop banner does not say {want!r}: {words}")
+        b.click("#stop-banner [data-resume]")
+        b.wait("document.getElementById('stop-banner').hidden", "the banner gone after Resume")
+        self.check_errors("the emergency stop")
+
     # Last, so the change it saves to the review pipeline comes after the Pipelines tests.
     def test_dispatch_save_pipeline_card(self):
         b = self.b
@@ -8865,7 +8909,7 @@ class Suite:
             b.wait("!document.getElementById('tab-menu').hidden", "the More menu")
             more = b.js("""[...document.querySelectorAll('#tab-menu [role=menuitem]')].filter((el) => el.getClientRects().length)
               .map((el) => el.matches('[data-theme-toggle]') ? 'theme' : el.querySelector('.menu-label').textContent)""")
-            if more != ["Search", "Diagrams", "Proposals", "Settings", "Usage", "Keep computer awake", "Live ports", "theme", "Log out"]:
+            if more != ["Search", "Diagrams", "Proposals", "Settings", "Usage", "Keep computer awake", "Live ports", "theme", "Log out", "Stop all agents"]:
                 raise Failure(f"More holds {more}")
             b.key("Escape")
             b.wait("document.getElementById('tab-menu').hidden", "the More menu to close")

@@ -393,6 +393,7 @@ pub enum Seen {
     Offline,
     Closed(String),
     Outside(String),
+    Halted,
     Refused(String),
     Planned(Result<Plan, String>),
     Pinned {

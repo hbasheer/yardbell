@@ -327,6 +327,9 @@ h1, h2 { text-wrap: balance; }
 .banner-text { flex: 1; display: grid; gap: 2px; }
 .banner-text strong { color: var(--bad-text); font-weight: 600; }
 .banner-text span { color: var(--ink-2); }
+.stop-banner { margin: 10px 12px 0; }
+.stop-banner .stop-pressed { color: var(--muted); }
+:is(.rail-link, .col-foot-link).stop-link { color: var(--bad-text); }
 
 .side-foot { margin-top: auto; padding-top: 16px; border-top: 1px solid var(--line); display: grid; gap: 2px; }
 .side-link {

@@ -89,6 +89,7 @@ pub struct AppState {
     pub worktrees: crate::worktrees::Worktrees,
     pub pulls: Arc<crate::pulls::Pulls>,
     pub awake: Arc<crate::awake::Awake>,
+    pub stop: Arc<crate::stop::Stop>,
     tasks: std::sync::Mutex<HashMap<(String, String), String>>,
     installed: std::sync::Mutex<HashMap<String, (Instant, Vec<String>)>>,
     models: std::sync::Mutex<HashMap<(String, String), ListedModels>>,
@@ -122,6 +123,7 @@ pub struct Services {
     pub worktrees: crate::worktrees::Worktrees,
     pub pulls: Arc<crate::pulls::Pulls>,
     pub awake: Arc<crate::awake::Awake>,
+    pub stop: Arc<crate::stop::Stop>,
     pub refresh: Refresh,
     pub releases: crate::about::Fetch,
 }
@@ -181,6 +183,7 @@ impl AppState {
             worktrees,
             pulls,
             awake,
+            stop,
             refresh,
             releases,
         } = services;
@@ -220,6 +223,7 @@ impl AppState {
             worktrees,
             pulls,
             awake,
+            stop,
             tasks: std::sync::Mutex::new(HashMap::new()),
             installed: std::sync::Mutex::new(HashMap::new()),
             models: std::sync::Mutex::new(HashMap::new()),
@@ -781,6 +785,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(scan_api::routes())
         .merge(pulls_api::routes())
         .merge(triggers_api::routes())
+        .merge(stop_api::routes())
         .merge(worktrees_api::routes())
         .merge(insights_api::routes())
         .merge(diagrams_api::routes())
@@ -982,6 +987,7 @@ struct StateReply {
     problems: Vec<crate::health::Problem>,
     keep_awake: crate::awake::Status,
     projects: Vec<crate::projects::Project>,
+    stop: Option<crate::stop::Stopped>,
 }
 
 async fn state_json(
@@ -1004,6 +1010,7 @@ async fn state_json(
         problems: app.state.problems(),
         keep_awake: app.awake.status(),
         projects,
+        stop: app.stop.now(),
     };
     Ok(([(BUILD_HEADER, page_build())], Json(reply)).into_response())
 }
@@ -2977,6 +2984,7 @@ mod review_api;
 pub mod review_pulls;
 mod scan_api;
 mod settings_api;
+mod stop_api;
 mod term_api;
 mod transcript_api;
 mod triggers_api;

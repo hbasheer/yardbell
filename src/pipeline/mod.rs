@@ -75,6 +75,7 @@ pub struct Pipelines {
     mcp_auth: crate::mcp_client::oauth::Auth,
     due_limit: Mutex<std::time::Duration>,
     hook_window: Mutex<std::collections::HashMap<String, (chrono::DateTime<chrono::Local>, u32)>>,
+    stop: Arc<crate::stop::Stop>,
 }
 
 fn first_step(effects: Vec<Effect>) -> (Option<Effect>, Vec<String>) {
@@ -114,7 +115,40 @@ impl Pipelines {
             mcp_auth: Default::default(),
             due_limit: Mutex::new(DUE_LIMIT),
             hook_window: Mutex::new(Default::default()),
+            stop: Arc::new(crate::stop::Stop::load(dir.join("stop.json"))),
         }
+    }
+
+    pub fn with_stop(mut self, stop: Arc<crate::stop::Stop>) -> Pipelines {
+        self.stop = stop;
+        self
+    }
+
+    pub fn stop(&self) -> &Arc<crate::stop::Stop> {
+        &self.stop
+    }
+
+    // Steps in other states have no agent at work: a queued one waits for the resume, and a
+    // built-in one in progress finishes and starts nothing after it.
+    pub fn halt(&self) -> usize {
+        let working: Vec<String> = self
+            .store
+            .all()
+            .into_iter()
+            .filter(|r| r.state == RunState::Running)
+            .filter(|r| {
+                let agent = r
+                    .def()
+                    .step(&r.step)
+                    .is_some_and(|s| matches!(s.kind, definition::StepKind::Agent { .. }));
+                agent && r.steps.get(&r.step).is_some_and(|s| !s.session.is_empty())
+            })
+            .map(|r| r.id)
+            .collect();
+        for id in &working {
+            self.person(id, Seen::Halted, |_| Ok(())).ok();
+        }
+        working.len()
     }
 
     pub fn library(&self) -> &Library {
@@ -487,6 +521,9 @@ impl Pipelines {
         let Ok(_round) = self.ticking.try_lock() else {
             return Vec::new();
         };
+        if self.stop.is_on() {
+            return Vec::new();
+        }
         *self.cfg.lock().expect("pipelines cfg") = cfg.clone();
         if let Some(src) = sources {
             let limit = *self.due_limit.lock().expect("pipelines due limit");
@@ -666,11 +703,13 @@ impl Pipelines {
         let work = run::act(world, cfg, run, effect);
         tokio::pin!(work);
         let mut told = false;
+        let mut halted = false;
         loop {
             tokio::select! {
-                seen = &mut work => return seen,
+                seen = &mut work => return if halted { vec![Seen::Halted] } else { seen },
                 () = tokio::time::sleep(COMMAND_WATCH), if !told => {
-                    if self.store.get(&run.id).is_none_or(|r| !r.state.active()) {
+                    halted = self.stop.is_on();
+                    if halted || self.store.get(&run.id).is_none_or(|r| !r.state.active()) {
                         told = true;
                         if let Some((machine, path)) = run::work_place(run) {
                             world.stop_command(&machine, &path).await;
@@ -691,6 +730,9 @@ impl Pipelines {
             let Some(effect) = run.pending.clone() else {
                 break;
             };
+            if self.stop.is_on() {
+                break;
+            }
             if run.conversation.is_empty() {
                 let title = format!("{}: {}", run.pipeline_name, run.subject.label());
                 run.conversation = world.open_conversation(&title);

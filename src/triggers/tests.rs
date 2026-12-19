@@ -611,6 +611,32 @@ async fn an_outside_ticket_starts_when_holding_is_off() {
 }
 
 #[tokio::test]
+async fn a_stopped_round_asks_nothing_and_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dispatch(dir.path(), QUICK);
+    d.save_task("Start a ticket", "Start {ticket}", None)
+        .unwrap();
+    let cfg = config(LINEAR);
+    let feeds = Arc::new(FakeFeeds::default());
+    *feeds.linear.lock().unwrap() = vec![linear("i-1", "ENG-1", "One", "Todo")];
+    let stop = Arc::new(crate::stop::Stop::load(dir.path().join("stop.json")));
+    stop.set("", at("2026-06-01 08:00")).unwrap();
+    let triggers = Triggers::new(feeds.clone(), dir.path().join("t.json")).with_stop(stop.clone());
+    let go = launch(&cfg, &d);
+    assert_eq!(triggers.round(&cfg, &go, at("2026-06-01 09:00")).await, 0);
+    assert_eq!(feeds.asked(), 0);
+    assert_eq!(
+        triggers
+            .run_now(&cfg, "My tickets", &go, at("2026-06-01 09:01"))
+            .await
+            .unwrap_err(),
+        crate::stop::REFUSED
+    );
+    assert_eq!(feeds.asked(), 0);
+    assert!(conversations(&d).is_empty());
+}
+
+#[tokio::test]
 async fn new_tickets_wait_while_the_last_run_works() {
     let dir = tempfile::tempdir().unwrap();
     let d = dispatch(dir.path(), "sleep 30");

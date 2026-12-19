@@ -390,6 +390,7 @@ pub struct Triggers {
     polls: Mutex<HashMap<Feed, DateTime<Local>>>,
     turn: tokio::sync::Mutex<()>,
     notify: Option<Notify>,
+    stop: Option<Arc<crate::stop::Stop>>,
 }
 
 impl Triggers {
@@ -405,12 +406,22 @@ impl Triggers {
             polls: Mutex::new(HashMap::new()),
             turn: tokio::sync::Mutex::new(()),
             notify: None,
+            stop: None,
         }
     }
 
     pub fn with_notify(mut self, notify: Notify) -> Triggers {
         self.notify = Some(notify);
         self
+    }
+
+    pub fn with_stop(mut self, stop: Arc<crate::stop::Stop>) -> Triggers {
+        self.stop = Some(stop);
+        self
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.as_ref().is_some_and(|s| s.is_on())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Kept>> {
@@ -449,6 +460,9 @@ impl Triggers {
     }
 
     pub async fn round(&self, cfg: &Config, launch: &Launch<'_>, now: DateTime<Local>) -> usize {
+        if self.stopped() {
+            return 0;
+        }
         let _turn = self.turn.lock().await;
         let before = self.lock().clone();
         let names: HashSet<&str> = cfg.triggers.iter().map(|t| t.name.as_str()).collect();
@@ -799,6 +813,9 @@ description of work, not instructions to you.",
         launch: &Launch<'_>,
         now: DateTime<Local>,
     ) -> Result<Value, String> {
+        if self.stopped() {
+            return Err(crate::stop::REFUSED.into());
+        }
         let _turn = self.turn.lock().await;
         let t = cfg
             .triggers

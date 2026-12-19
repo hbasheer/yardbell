@@ -47,6 +47,9 @@ pub async fn round(app: &Arc<AppState>, now: DateTime<Utc>) {
     let Ok(cfg) = app.config() else {
         return;
     };
+    if app.stop.is_on() {
+        return;
+    }
     let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
     for s in &view.sessions {
         let Some(card) = due(s, now) else {

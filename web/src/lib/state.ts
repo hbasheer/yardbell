@@ -21,7 +21,9 @@ export type Session = {
 }
 export type Project = { id: string; machine: string; path: string; name: string; repo?: string; sessions: string[] }
 export type Agent = { name: string; label: string }
+export type Stop = { since: string; why?: string }
 export type YardbellState = {
+  stop?: Stop | null
   machines: Machine[]
   sessions: Session[]
   projects: Project[]

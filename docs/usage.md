@@ -1032,3 +1032,23 @@ runs Dispatch itself and its model (for Claude Code, Haiku is the fastest), pick
 starts in new sessions from the ones installed on your machines, and chooses whether Dispatch asks you to approve each
 step, goes ahead without asking or is refused, with rules for the steps that should be decided
 differently.
+
+### Emergency stop
+
+When something Yardbell started goes wrong, the stop button at the bottom of the sidebar (under
+**More** on a phone) stops everything at once. It asks first, then:
+
+- ends every agent that is working in a Yardbell session, on every machine, the same as **Stop**
+  on each one. Agents waiting for you or at rest are left, and so are agents you started in a
+  terminal of your own.
+- stops any reply Dispatch is writing.
+- holds every pipeline run whose agent it ended, as **The emergency stop ended this step.**, and
+  tells a running command step to stop.
+- pauses triggers, pipelines, pull request reviews, the resume after a usage limit and Dispatch's
+  follow-ups, and refuses Dispatch steps and proposals that start, type into or move work. Steps
+  that only stop a session, change settings or save something still go through.
+
+A red banner on every page says since when, and what the stop ended or could not reach. It stays
+on after a restart until you press **Resume**. Resuming restarts nothing it ended: queued
+pipeline runs go on as before, and each held run waits for you to **Retry** or **Drop** it. You can still
+start sessions yourself while it is on.

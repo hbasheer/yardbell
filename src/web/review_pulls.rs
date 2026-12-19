@@ -42,6 +42,9 @@ pub(super) async fn round(
         checked.clear();
         return;
     }
+    if app.stop.is_on() {
+        return;
+    }
     checked.retain(|_, at| now.duration_since(*at) < RECHECK);
     for t in crate::pulls::targets(&cfg, &app.state) {
         let key = t.key();

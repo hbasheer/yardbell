@@ -1291,12 +1291,29 @@ fn screenshots(
     })
 }
 
+// None of these starts an agent or moves code. A run answered while stopped only records what
+// to do next; the pipelines carry it out after the resume.
+const ALLOWED_WHILE_STOPPED: [&str; 9] = [
+    "stop_session",
+    "remember",
+    "change_settings",
+    "save_task",
+    "save_connector",
+    "draw_diagram",
+    "save_pipeline",
+    "set_pipeline_enabled",
+    "answer_run",
+];
+
 pub async fn perform(app: &AppState, tool: &str, input: Value) -> Result<Value, ApiError> {
     if !crate::dispatch::changes_something(tool) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             format!("{tool} is not a step that changes anything"),
         ));
+    }
+    if app.stop.is_on() && !ALLOWED_WHILE_STOPPED.contains(&tool) {
+        return Err(ApiError(StatusCode::CONFLICT, crate::stop::REFUSED.into()));
     }
     if tool == "remember" {
         return app

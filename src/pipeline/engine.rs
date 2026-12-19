@@ -784,6 +784,10 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
         }
         Seen::Refused(reason) => wait(run, WaitKind::Refused, &id, reason, ""),
         Seen::Outside(reason) => wait(run, WaitKind::Outside, &id, reason, ""),
+        Seen::Halted if run.state == RunState::Running => {
+            let reason = "The emergency stop ended this step.".to_string();
+            (wait(run, WaitKind::Stopped, &id, reason, "").0, vec![])
+        }
         Seen::ToolChanged {
             hash,
             reason,
@@ -2405,6 +2409,41 @@ pub(crate) mod tests {
             (run.step.as_str(), run.state),
             ("implement", RunState::Queued),
             "the step waits for its slot again"
+        );
+    }
+
+    #[test]
+    fn the_emergency_stop_holds_a_running_step() {
+        let run = at_step("Implement my tickets", "implement");
+        let (run, did) = step(run, Seen::Halted, &cfg(), at(5));
+        assert_eq!(
+            waiting(&run),
+            (
+                WaitKind::Stopped,
+                "implement".into(),
+                "The emergency stop ended this step.".into()
+            )
+        );
+        assert_eq!(did, vec![], "the person pressed it, so nobody is told");
+    }
+
+    #[test]
+    fn the_emergency_stop_leaves_a_run_that_is_not_running() {
+        let run = at_step("Implement my tickets", "implement");
+        let (asked, _) = step(run, Seen::Outside("outside".into()), &cfg(), at(5));
+        let (same, did) = step(asked.clone(), Seen::Halted, &cfg(), at(6));
+        assert_eq!((same.waiting, did), (asked.waiting, vec![]));
+    }
+
+    #[test]
+    fn retry_after_the_emergency_stop_starts_the_step_again() {
+        let run = at_step("Implement my tickets", "implement");
+        let (run, _) = step(run, Seen::Halted, &cfg(), at(5));
+        let (run, _) = step(run, Seen::Retry, &cfg(), at(6));
+        assert!(run.waiting.is_none());
+        assert_eq!(
+            (run.step.as_str(), run.state),
+            ("implement", RunState::Queued)
         );
     }
 

@@ -41,6 +41,7 @@ pub mod shell;
 pub mod snapshot;
 pub mod ssh;
 pub mod state;
+pub mod stop;
 pub mod term;
 #[cfg(test)]
 pub mod testing;

@@ -139,6 +139,7 @@ pub async fn serve(
         }
     });
     let phone = Arc::new(Phone::default());
+    let stop = Arc::new(crate::stop::Stop::load(dir.join("stop.json")));
     let dispatch = Arc::new(crate::dispatch::Dispatch::new(
         runner.clone(),
         dir.join("dispatch"),
@@ -163,6 +164,7 @@ pub async fn serve(
     let awake = Arc::new(crate::awake::Awake::system());
     awake.set_mode(cfg.keep_awake);
     let after_awake = awake.clone();
+    let after_stop = stop.clone();
     let after: AfterTick = Arc::new(move |cfg: &Config| {
         let base = base_url(cfg);
         let host = base
@@ -206,7 +208,12 @@ pub async fn serve(
                 state.touch();
             });
         }
-        for due in after_dispatch.due(&view) {
+        // A group gathered while stopped stays due, so its follow-up comes after the resume.
+        let due = match after_stop.is_on() {
+            true => Vec::new(),
+            false => after_dispatch.due(&view),
+        };
+        for due in due {
             let (dispatch, sessions, state) = (
                 after_dispatch.clone(),
                 after_sessions.clone(),
@@ -252,7 +259,7 @@ pub async fn serve(
             });
         }
     });
-    let pipelines = Arc::new(crate::pipeline::Pipelines::new(dir.clone()));
+    let pipelines = Arc::new(crate::pipeline::Pipelines::new(dir.clone()).with_stop(stop.clone()));
     let owners = pipelines.clone();
     let pulls = Arc::new(
         crate::pulls::Pulls::new(
@@ -295,7 +302,8 @@ pub async fn serve(
                 priority: 3,
                 click: base_url(&cfg).map(|base| format!("{base}/settings#triggers")),
             }]);
-        })),
+        }))
+        .with_stop(stop.clone()),
     );
     triggers
         .clone()
@@ -342,6 +350,7 @@ pub async fn serve(
         pipelines: pipelines.clone(),
         pulls: pulls.clone(),
         awake: awake.clone(),
+        stop: stop.clone(),
         releases: crate::about::github(),
         refresh: Arc::new(move |machine: Option<String>| {
             let poller = poller.clone();

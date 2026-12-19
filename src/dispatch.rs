@@ -723,6 +723,19 @@ impl Dispatch {
         Some(event)
     }
 
+    pub fn stop_all(&self) -> usize {
+        let answering: Vec<_> = self
+            .shared
+            .lock()
+            .values()
+            .filter_map(|c| c.cancel.clone())
+            .collect();
+        for cancel in &answering {
+            cancel.notify_one();
+        }
+        answering.len()
+    }
+
     pub fn stop(&self, id: &str) {
         if let Some(cancel) = self.shared.lock().get(id).and_then(|c| c.cancel.clone()) {
             cancel.notify_one();
@@ -1392,6 +1405,31 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
         assert_eq!(events[0], json!({ "role": "error", "text": "stopped" }));
         assert_eq!(dispatch.clear().unwrap(), 0);
         assert_eq!(dispatch.list(), json!([]));
+    }
+
+    #[tokio::test]
+    async fn stop_all_ends_every_answering_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "sleep 30");
+        let mut answering = Vec::new();
+        for text in ["one", "two"] {
+            answering.push(
+                dispatch
+                    .ask(None, text, 4000, &DispatchSettings::default(), None)
+                    .await
+                    .unwrap()
+                    .1,
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(dispatch.stop_all(), 2);
+        for rx in answering {
+            assert_eq!(
+                drain(rx).await[0],
+                json!({ "role": "error", "text": "stopped" })
+            );
+        }
+        assert_eq!(dispatch.stop_all(), 0);
     }
 
     fn started(name: &str) -> Value {
