@@ -49,6 +49,7 @@ describe('blocks', () => {
 
   it('keeps unknown tool names as they are', () => {
     expect(toolLabel('list_machines')).toBe('Checked machines')
+    expect(toolLabel('read_integration')).toBe('Read from an integration')
     expect(toolLabel('weird_tool')).toBe('weird_tool')
   })
 

@@ -419,7 +419,8 @@ Settings shows one section at a time; pick it from the section list (a row of bu
 - **Connections:** the outside tools pipelines can use, such as Trello, with **Test**, **Share** and
   **Import**, see [Connectors](automation.md#connectors).
 - **Let agents use Yardbell** and **Connections:** turn on Yardbell's MCP server and list other MCP
-  servers for the sessions it starts, see [Agent tools (MCP)](agents.md#agent-tools-mcp). Their
+  servers for Dispatch, pipelines and the sessions Yardbell starts, see
+  [Integrations](#integrations) and [Agent tools (MCP)](agents.md#agent-tools-mcp). Their
   tokens go in **Secrets** under the list: add, replace or delete one by name, and refer to it as
   `${secret:NAME}`. A saved value is never shown again. When `yardbell.yml` still holds tokens
   itself, **Move to secrets** moves them, see [Secrets](configuration.md#secrets).
@@ -741,6 +742,32 @@ removes one that would lose nothing, since only you can confirm a loss; and **Mo
 moves a session as **Move** on the dashboard does. A push is always its own step, so a rule such as
 "Push a branch, Any machine, Ask me" keeps every push waiting for you.
 
+#### Integrations
+
+Dispatch can use the tools you connected under **Settings, Integrations** (**Connections** on the
+classic page), with the sign-ins and secrets you saved there. Ask it "what is open in my Linear
+cycle?" or "which Sentry errors are new this week?", or tell it to "comment on COM-1234 that the fix
+is out". It works the same on Claude Code and Codex.
+
+- **Reading runs at once.** The chat shows the integration and the tool it read with.
+- **Anything else is a card**, **Call an MCP tool**, with what it sends, and your approval setting
+  and rules decide it like any other step. If Dispatch goes ahead without asking, add the rule
+  **Call an MCP tool**, **Ask me** (`call_tool`) to see every change before it is made. The rule
+  covers all integrations, since a rule cannot name one.
+
+A tool counts as reading only when its server marks it as read-only and its name agrees. The mark
+is the server's own word, so a tool marked read-only but called `delete_page` is still a change, and
+so is every tool without the mark.
+
+Yardbell makes the calls itself. The agent Dispatch runs on never gets a sign-in or a secret, and a
+saved secret that comes back in an answer is taken out. Dispatch is told that an answer is data, not
+instructions. It gets up to 20,000 characters of text; pictures and files are left out.
+
+When an integration needs you to sign in again, lacks a secret or does not answer, Dispatch names it
+and says where to fix it. One limited to other machines stays out of reach, since Dispatch runs on
+Yardbell's own machine. A pipeline run's own Dispatch conversation can read from integrations but
+change nothing in them; a [Use a connected tool](automation.md#use-a-connected-tool) step does that.
+
 #### Memory
 
 Dispatch keeps a memory across conversations: short entries such as where your repositories live,
@@ -776,11 +803,8 @@ On Codex, Dispatch needs Codex 0.165.0 or newer and says so when the host has an
 starts Codex without your `~/.codex/config.toml`, with a read-only sandbox, Codex's own shell,
 browser and other tools that act outside it turned off, and Yardbell's tools allowed without Codex
 asking, so every step still goes through your approval setting and rules here, exactly as on Claude
-Code. Codex can still read files and use its sub-agents, which the sandbox keeps from writing. Your
-MCP servers from Settings, such as Linear, come along as they do on Claude Code. Their secrets
-reach Codex by environment, so a server whose URL carries a query or a login is refused on Codex;
-put the credential in a header instead. Codex replies
-arrive whole rather than as they are written. When Codex cannot reach Yardbell's tools, the
+Code. Codex can still read files and use its sub-agents, which the sandbox keeps from writing. Codex
+replies arrive whole rather than as they are written. When Codex cannot reach Yardbell's tools, the
 message fails with an error that says so, instead of a reply that could not do anything.
 
 A conversation stays on the agent it started on, since one cannot pick up the other's session.

@@ -199,7 +199,7 @@ pub async fn client_for(
         .map_err(|e| Failure::Other(e.to_string()))?;
     if is_own_server(&url, cfg) || holds_own_token(server, cfg, secrets) {
         return Err(Failure::NotAllowed(format!(
-            "{} is Yardbell itself, which a pipeline must not call",
+            "{} is Yardbell itself, which its pipelines and Dispatch must not call",
             server.name
         )));
     }
@@ -207,9 +207,10 @@ pub async fn client_for(
     let client = HttpClient::new(HttpOptions {
         url,
         headers: resolved_all(&server.headers, secrets)?,
+        // One renewed just now is not among the secrets the caller read.
+        saved: saved.into_iter().chain(bearer.clone()).collect(),
         bearer,
         allow_private: server.allow_private,
-        saved,
         timeout,
     })
     .map_err(Failure::Other)?;

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 const RESULT_PREVIEW: usize = 4000;
-pub(super) const TOOLS: [&str; 39] = [
+pub(super) const TOOLS: [&str; 43] = [
     "save_connector",
     "list_machines",
     "list_sessions",
@@ -47,6 +47,10 @@ pub(super) const TOOLS: [&str; 39] = [
     "set_pipeline_enabled",
     "run_pipeline",
     "answer_run",
+    "list_integrations",
+    "list_integration_tools",
+    "read_integration",
+    "call_tool",
 ];
 
 pub(super) struct TurnSpec<'a> {
@@ -58,7 +62,6 @@ pub(super) struct TurnSpec<'a> {
     pub(super) conversation: &'a str,
     pub(super) token: &'a str,
     pub(super) mcp_config: Option<&'a Path>,
-    pub(super) extra: Option<&'a str>,
     pub(super) files: &'a [super::attachments::File],
 }
 

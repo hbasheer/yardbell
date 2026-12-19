@@ -1574,12 +1574,6 @@ async fn dispatch_ask(
         .as_deref()
         .map(conversation_id)
         .transpose()?;
-    let host_mcp = match cfg.host() {
-        Some(m) => cfg
-            .mcp_config_for(&m.name, &app.secrets()?)
-            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?,
-        None => None,
-    };
     let mut marks = json!({});
     if let Some(task) = &req.task {
         marks["task"] = json!(task);
@@ -1606,7 +1600,7 @@ async fn dispatch_ask(
             &marks,
             cfg.port,
             &cfg.dispatch,
-            host_mcp.as_deref(),
+            crate::mcp_integrations::names(&cfg).as_deref(),
         )
         .await
         .map_err(|e| ApiError(StatusCode::CONFLICT, e))?;

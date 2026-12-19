@@ -59,8 +59,9 @@ it is one Rust binary with a web UI built in, plus apps for macOS, Linux and And
   Workspace.
 - **Connections.** Sign in to Trello, Jira and other tools from your browser, with no token to paste, or
   connect any MCP server by its address. Trello can start pipeline runs, and a **Use a connected tool** step
-  does one action in any connected tool with no agent. A tool with no MCP server connects with a token, and a token
-  you paste is saved as a secret by itself.
+  does one action in any connected tool with no agent. Dispatch can read from them and, with your rules deciding,
+  make changes there. A tool with no MCP server connects with a token, and a token you paste is saved as a secret
+  by itself.
 - **Proposals.** Changes asked for by other MCP clients, such as Claude Code with Yardbell added, wait
   in one inbox until you approve, edit or reject them.
 - **GitHub and GitLab.** Each session shows its branch's pull or merge request with its state, CI and any merge conflicts, through local `gh` or `glab`, or a token.

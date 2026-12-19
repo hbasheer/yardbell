@@ -21,6 +21,7 @@ pub mod local_server;
 pub mod mcp;
 pub mod mcp_change;
 pub mod mcp_client;
+pub mod mcp_integrations;
 pub mod mcp_pipeline;
 pub mod mcp_read;
 pub mod mesh;

@@ -786,7 +786,7 @@ function ConnectFlow({
                   ))}
                 </div>
                 <small className="text-[11.5px] text-muted-foreground">
-                  Agent sessions on these machines get this connection. None picked means every machine.
+                  Agent sessions on these machines get this connection, and Dispatch does if it runs on one of them. None picked means every machine.
                 </small>
               </div>
               {server.kind === 'url' && (
@@ -1059,7 +1059,7 @@ function Catalog({
       <DialogContent className="flex h-[min(44rem,calc(100vh-2rem))] flex-col gap-0 p-0 sm:max-w-3xl">
         <div className="flex h-16 shrink-0 items-center gap-2 pr-4 pl-6">
           <DialogTitle className="min-w-0 flex-1">Connect a tool</DialogTitle>
-          <DialogDescription className="sr-only">Tools your agent sessions and pipelines can use, signed in with your own account.</DialogDescription>
+          <DialogDescription className="sr-only">Tools that Dispatch, your pipelines and your agent sessions can use, signed in with your own account.</DialogDescription>
           <button
             type="button"
             aria-label="Close"
@@ -1162,7 +1162,7 @@ function Catalog({
           )}
         </div>
         <p className="shrink-0 border-t border-border/50 px-6 py-2.5 text-[11.5px] text-muted-foreground">
-          You sign in in your browser with your own account. Agent sessions get every tool added here and sign in on their own machine.
+          You sign in in your browser with your own account, for Dispatch and your pipelines. Agent sessions get every tool added here too, and sign in on their own machine.
         </p>
       </DialogContent>
     </Dialog>
@@ -1352,7 +1352,7 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
   }
 
   return (
-    <Section title="Integrations" description="The code hosts, trackers and tools Yardbell, its pipelines and your agent sessions can reach.">
+    <Section title="Integrations" description="The code hosts, trackers and tools that Dispatch, your pipelines and your agent sessions can reach.">
       <Group title="Review providers" description="The source hosts Yardbell uses for pull requests, merge requests, checks and review status on sessions, and what pipelines push.">
         <ProviderRow
           icon={<Github className="size-5" />}
@@ -1538,7 +1538,7 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
 
       <Group
         title="Connected tools"
-        description="MCP servers your agent sessions and pipeline steps can use. Agents sign in to each one themselves, on their own machine."
+        description="MCP servers that Dispatch, your pipeline steps and your agent sessions can use. Dispatch and pipelines use the sign-in saved here. Agents sign in themselves, on their own machine."
         action={
           <div className="flex gap-1.5">
             <Button size="sm" variant="ghost" onClick={() => setDialog({ token: { view: 'pick' } })}>
@@ -1596,7 +1596,7 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
                           if (
                             !(await confirmAction({
                               title: `Remove ${srv.name}?`,
-                              body: 'Agent sessions stop getting it. Its saved sign-in goes.',
+                              body: 'Dispatch, pipelines and agent sessions stop getting it. Its saved sign-in goes.',
                               confirm: 'Remove',
                               danger: true
                             }))

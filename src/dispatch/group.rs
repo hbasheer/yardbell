@@ -1000,7 +1000,7 @@ impl Dispatch {
         group: &str,
         port: u16,
         settings: &crate::config::DispatchSettings,
-        extra: Option<&str>,
+        integrations: Option<&str>,
     ) -> Result<bool, String> {
         let (title, instruction) = {
             let chats = self.shared.lock();
@@ -1023,7 +1023,7 @@ gather instruction you gave when you started the group; I did not type it. I may
 so say what you did and what waits for my approval."
         );
         let (_, mut rx) = self
-            .follow_turn(id, &note, &instruction, port, settings, extra)
+            .follow_turn(id, &note, &instruction, port, settings, integrations)
             .await?;
         tokio::spawn(async move { while rx.recv().await.is_some() {} });
         Ok(true)

@@ -299,8 +299,9 @@ connectors:
 
 ### `mcp_servers` (optional)
 
-Other MCP servers that Claude Code sessions started by Yardbell get, through `--mcp-config`. The
-**Connections** section of the Settings page edits this list.
+Other MCP servers for [Dispatch](usage.md#integrations), pipelines and the Claude Code sessions
+Yardbell starts. Yardbell calls them itself for Dispatch and pipelines, and sessions get them through
+`--mcp-config`. The **Connections** section of the Settings page edits this list.
 
 ```yaml
 mcp_servers:
@@ -313,6 +314,9 @@ mcp_servers:
     headers: {Authorization: 'Bearer ${secret:linear}'}
     machines: [mini]                                   # optional; empty means every machine
 ```
+
+`machines` limits the sessions that get a server. Dispatch uses one only when Yardbell's own machine
+is among them, or when the list is empty.
 
 Each server needs either `command` or `url`. Keep tokens out of `yardbell.yml`: store them as
 [secrets](#secrets) and write `${secret:NAME}` where they go, in a header, an `env` value or the
@@ -350,7 +354,8 @@ is no escape: `${secret:` always starts a reference, and one that is not closed 
 bad name stops `yardbell.yml` from loading, with a message that says where.
 
 A reference is filled in only when the value is used: while Yardbell writes a session's MCP config
-on its machine, or Dispatch's on the host, and when it checks the MCP token or the login cookie.
+on its machine, when it calls a server for Dispatch or a pipeline, and when it checks the MCP token
+or the login cookie.
 The filled-in value never goes back into `yardbell.yml`, the logs, `/state`, the Settings page or
 an error message. A session whose servers need a secret that is not set does not start, and the
 message names the server and the secret.

@@ -74,7 +74,7 @@ export function minutes(n: number): string {
 
 export function toolTarget(input: unknown): string {
   const data = (input ?? {}) as Record<string, unknown>
-  const where = [data.machine, data.folder || data.path, data.branch].filter((v): v is string => typeof v === 'string' && v !== '')
+  const where = [data.machine, data.folder || data.path, data.branch, data.server, data.tool].filter((v): v is string => typeof v === 'string' && v !== '')
   return where.length ? where.join(' · ') : ''
 }
 

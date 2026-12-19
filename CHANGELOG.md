@@ -33,6 +33,27 @@ and the project uses [Semantic Versioning](https://semver.org).
   layout. Any other tab loads again when you show it, and its terminal comes back with the
   session's screen. A Dispatch tab remembers its conversation, so it reopens the same one.
   When you leave the Workspace or a classic page for 5 minutes, its tabs are let go too.
+- **Dispatch can use your integrations.** Ask about a ticket, an error or a page in any tool you
+  connected, or have it post a comment there. It uses the sign-ins and secrets saved under Settings,
+  Integrations, on Claude Code and Codex alike. Before, it only got each tool's address, so one that
+  needs a browser sign-in never worked in Dispatch.
+- **Changes in an integration follow your Dispatch rules.** Reading runs at once. Any other call is
+  a **Call an MCP tool** card that shows what it sends, and your approval setting and the rule of
+  that name decide it. A tool connected with a key used to skip both.
+- **Dispatch's agent no longer gets integration secrets.** Yardbell makes the calls and takes saved
+  secrets out of the answers. When it starts, it deletes the files that held them for Dispatch.
+- **Dispatch names an integration that needs you to sign in**, lacks a secret or does not answer,
+  and says where to fix it. A missing secret no longer stops every Dispatch message and trigger.
+- **Pipeline conversations show what a connected tool was sent and what it answered.** The card
+  used to show neither.
+- **Dispatch on Claude Code waits up to five minutes for a step.** Claude Code gives up after one by
+  default, so a slow **Start a session** could be reported as failed while the session started.
+- **A sign-in renewed during a pipeline step stays out of the step's answer and errors.** Saved
+  secrets already did, but a token that new was missed.
+- **An expired sign-in that cannot renew itself says Sign in again** in Settings, not Signed in.
+- **`read_settings` reads `connectors`**, an area it listed but refused.
+- **The phone needs a new build for these cards.** An older one shows only `call_tool`, not what it
+  would send, so update the app before you approve one there.
 
 ## [0.11.113] - 2026-12-19
 

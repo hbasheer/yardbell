@@ -18,6 +18,7 @@ mod diagrams;
 mod files;
 mod health;
 mod insights;
+mod integrations;
 mod mcp_auth;
 mod mcp_change;
 mod mcp_pipeline;

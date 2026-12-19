@@ -361,8 +361,8 @@ conversations, which is what makes it safe to let a trigger fire while you are a
 Each rule names a step, and optionally a machine and a folder, and says **Allow** (run at once),
 **Ask me** (wait for you) or **Deny** (refuse). The steps are: **Start a session**, **Stop a
 session**, **Type into a session**, **Start a review**, **Start a scan**, **Remove a worktree**,
-**Integrate branches**, **Push a branch**, **Move a session**, **Change Dispatch's memory**, or
-**Any step**.
+**Integrate branches**, **Push a branch**, **Move a session**, **Call an MCP tool** (a change in one
+of your [integrations](usage.md#integrations)), **Change Dispatch's memory**, or **Any step**.
 
 When several rules match one step:
 
@@ -1080,11 +1080,11 @@ shows a box. Copy the address of the page that did not load, paste it there, and
 in**.
 
 **Sign in again.** A sign-in can expire or be revoked on the tool's side. The row then says **Sign in
-again**, a trigger starts nothing, and a step that needs it waits and tells you once. No run ever opens
-a browser by itself. Sign in, then retry the run.
+again**, a trigger starts nothing, a step that needs it waits and tells you once, and Dispatch says
+which tool it is. No run ever opens a browser by itself. Sign in, then retry the run.
 
-**Agents sign in separately.** An agent session gets the connection's address, but not Yardbell's
-sign-in, and signs in by itself on its own machine.
+**Agents sign in separately.** Pipelines and Dispatch use the sign-in you make here. An agent session
+gets the connection's address, but not that sign-in, and signs in by itself on its own machine.
 
 ### Use a connected tool
 

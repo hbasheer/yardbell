@@ -537,6 +537,30 @@ async fn a_token_near_expiry_refreshes() {
 }
 
 #[tokio::test]
+async fn a_token_renewed_on_the_way_is_hidden_in_what_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = signing_in(true).await;
+    let (auth, st, srv) = signed_in(&s, &dir).await;
+    set_expired(&st, "tool");
+    s.answer(
+        "/token",
+        200,
+        r#"{"access_token":"acc-renewed-1","refresh_token":"ref-two","expires_in":3600}"#,
+    );
+    s.answer("/mcp", 500, "no to acc-renewed-1");
+    let (cfg, secrets) = (st.load().unwrap(), st.secrets().unwrap());
+    let saved = secrets.values().map(|(_, v)| v.to_string()).collect();
+    let wait = std::time::Duration::from_secs(5);
+    let mut client = super::client_for(&srv, &cfg, &secrets, &auth, &st, saved, wait)
+        .await
+        .unwrap();
+    let Err(super::Failure::Other(said)) = client.connect().await else {
+        panic!("the server answered 500")
+    };
+    assert_eq!(said, "the server answered 500: no to (hidden)");
+}
+
+#[tokio::test]
 async fn two_callers_refresh_once() {
     let dir = tempfile::tempdir().unwrap();
     let s = signing_in(true).await;
@@ -606,6 +630,21 @@ async fn a_network_failure_is_not_a_lost_sign_in() {
         Err(super::Failure::Other(_))
     ));
     assert_eq!(Auth::status(&srv, &st.secrets().unwrap()), "signed_in");
+}
+
+#[tokio::test]
+async fn an_expired_sign_in_that_cannot_be_renewed_is_not_shown_as_signed_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = signing_in(true).await;
+    s.answer(
+        "/token",
+        200,
+        r#"{"access_token":"acc-1","expires_in":3600}"#,
+    );
+    let (_, st, srv) = signed_in(&s, &dir).await;
+    assert_eq!(Auth::status(&srv, &st.secrets().unwrap()), "signed_in");
+    set_expired(&st, "tool");
+    assert_eq!(Auth::status(&srv, &st.secrets().unwrap()), "sign_in_again");
 }
 
 #[tokio::test]

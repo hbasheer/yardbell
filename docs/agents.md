@@ -123,6 +123,16 @@ there, whatever your approval setting or allow rules say (a rule that refuses th
 refuses it). The client's answer names the proposal. A pipeline run's own Dispatch turn cannot call
 any of them, whatever the rules say, so text in a ticket cannot answer the run it belongs to.
 
+Dispatch alone has four more, for your [integrations](usage.md#integrations), the MCP servers under
+**Connections** in Settings. Connect an outside tool to any other client directly.
+
+| Tool | What it does |
+|---|---|
+| `list_integrations` | the integrations, and whether each is ready, needs you to sign in, lacks a secret or is limited to other machines |
+| `list_integration_tools` | what one integration offers: each tool, what it takes and whether it only reads; `search` narrows a long list and `tool` shows one in full |
+| `read_integration` | runs a tool that only reads, at once; one that may change something is refused |
+| `call_tool` | runs any other tool, as a step the approval setting and rules decide |
+
 **Connections** in Settings lists other MCP servers (a command such as
 `npx -y @modelcontextprotocol/server-github`, or a URL) and the machines they are for. Claude Code
 sessions that Yardbell starts get them through `--mcp-config`, without touching the agent's own
@@ -133,8 +143,9 @@ list to a file only your account can read on that machine and gives Claude Code 
 [`mcp_servers`](configuration.md#mcp_servers-optional). Other agents configure MCP their own way
 and do not get them.
 
-Signing in to a server under **Connections** is for Yardbell's own pipeline steps. An agent does not
-get that sign-in, and signs in to the server by itself on its own machine.
+Signing in to a server under **Connections** is for Yardbell itself, so its pipeline steps and
+Dispatch can use it. An agent session does not get that sign-in, and signs in to the server by
+itself on its own machine.
 
 ## Making every session openable
 

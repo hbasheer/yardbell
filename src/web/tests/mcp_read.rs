@@ -1,4 +1,5 @@
 use super::*;
+use crate::mcp_read::AREAS;
 
 fn answer(result: &serde_json::Value) -> serde_json::Value {
     let text = result["content"][0]["text"].as_str().unwrap_or_default();
@@ -11,20 +12,6 @@ fn edit_config(r: &Rig, change: impl FnOnce(&mut Config)) {
     change(&mut cfg);
     cfg.save(&path).unwrap();
 }
-
-const AREAS: [&str; 11] = [
-    "dispatch",
-    "triggers",
-    "worktree_setup",
-    "agents",
-    "session_mcp_servers",
-    "phone",
-    "machines",
-    "pipelines",
-    "pull_requests",
-    "security",
-    "about",
-];
 
 #[tokio::test]
 async fn read_settings_covers_every_area() {

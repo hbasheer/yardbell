@@ -1,5 +1,4 @@
 use super::super::attachments::{text_block, File, Kind};
-use super::super::mcp_config::extra_servers;
 use super::super::usage;
 use super::{assistant, short, tool_text, Backend, Launch, TurnSpec, TOOLS};
 use crate::config::RunsOn;
@@ -21,12 +20,7 @@ impl Backend for Claude {
     }
 
     fn launch(&self, mut argv: Vec<String>, turn: &TurnSpec) -> Result<Launch, String> {
-        let mut allowed: Vec<String> = TOOLS.iter().map(|t| format!("{TOOL_PREFIX}{t}")).collect();
-        allowed.extend(
-            extra_servers(turn.extra)
-                .into_iter()
-                .map(|name| format!("mcp__{name}")),
-        );
+        let allowed = TOOLS.map(|t| format!("{TOOL_PREFIX}{t}"));
         let config = turn
             .mcp_config
             .map(|p| p.display().to_string())
