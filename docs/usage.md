@@ -513,7 +513,16 @@ runs are running, waiting and done, and **Needs you** when one waits.
   minutes because its machine is short of memory.
 - **New pipeline** starts an **Empty pipeline** or copies a template, switched off.
 - **Settings** sets the agent steps at once per machine, a step's time limit, an optional memory limit
-  that holds new steps, and QA notes per folder.
+  that holds new steps, ticket safety, and QA notes per folder.
+
+**Ticket safety** keeps text from outside your team away from your agents. A Linear ticket made by
+a bot, an integration, a guest or someone outside your team, or whose title or description one of
+them changed, waits before any agent or Dispatch plan reads it. The run says who and why: read the
+ticket in Linear, then **Start it anyway** or **Drop** the run. A run you start anyway does not ask
+again. Comments from outside your team are always left out of what agents read, and the prompt says
+how many were left out. Your team is every member of your Linear workspace who is not a guest,
+or, when you list your team's email domains, only the members with those addresses. Turn **Hold
+tickets from outside your team** off to start such tickets without asking.
 
 A run keeps to one agent session: its steps take turns in it, in one worktree. A step marked
 **Review: new read-only session** gets a reviewer of its own, which stops when nothing needs it, as
@@ -852,7 +861,10 @@ Yardbell was not running at one or more scheduled times, it runs the task once w
 and the conversation says which time it is late for. Each trigger's row in Settings shows the next
 run, the last run with a link to its conversation, and anything wrong, such as a missing secret or
 `gh` not logged in. **Run now** starts a scheduled task at once, and **Check now** asks Linear or
-GitHub at once. The switch turns a trigger off or on. [Triggers](automation.md#triggers) has
+GitHub at once. The switch turns a trigger off or on. While **Hold tickets from outside your team**
+is on under Pipelines, Settings, a Linear trigger skips a ticket from outside your team: its last
+run says **Skipped** with the reason, it is never started for that event, and with **Dispatch**
+phone notifications on, your phone is told once. [Triggers](automation.md#triggers) has
 examples for Linear tickets, review requests and schedules, and what triggers do not cover.
 
 Dispatch follows the sessions it starts. When one finishes, stops to wait for an answer, or ends,

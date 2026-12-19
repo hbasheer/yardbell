@@ -338,10 +338,20 @@ pub struct Pipelines {
     pub token_limit: u64,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub qa_notes: BTreeMap<String, String>,
+    // A Linear ticket whose text may come from outside the team waits before an agent reads it.
+    #[serde(skip_serializing_if = "is_true")]
+    pub hold_outside: bool,
+    // Email domains of the team; empty means any member of the Linear workspace who is not a guest.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub team_domains: Vec<String>,
 }
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 impl Default for Pipelines {
@@ -352,6 +362,8 @@ impl Default for Pipelines {
             memory_limit: 0,
             token_limit: 0,
             qa_notes: BTreeMap::new(),
+            hold_outside: true,
+            team_domains: Vec::new(),
         }
     }
 }
@@ -893,6 +905,13 @@ impl Config {
         let limit = self.pipelines.memory_limit;
         if limit != 0 && !(50..=99).contains(&limit) {
             return invalid("pipelines.memory_limit must be 0 (off) or from 50 to 99".into());
+        }
+        if let Some(d) = self.pipelines.team_domains.iter().find(|d| {
+            !d.contains('.') || d.starts_with('.') || d.ends_with('.') || d.contains(['@', ' '])
+        }) {
+            return invalid(format!(
+                "pipelines.team_domains: {d} is not an email domain like acme.com"
+            ));
         }
         if !crate::pipeline::tokens::valid_limit(self.pipelines.token_limit) {
             return invalid(format!(
@@ -1645,6 +1664,29 @@ mod tests {
         assert!(text.contains("cards: false"), "{text}");
         assert!(!text.contains("gitlab"), "{text}");
         assert!(!text.contains("review_sessions"), "{text}");
+    }
+
+    #[test]
+    fn ticket_safety_holds_by_default_and_keeps_its_domains() {
+        let cfg = load_str(BASE).unwrap();
+        assert!(cfg.pipelines.hold_outside);
+        assert!(cfg.pipelines.team_domains.is_empty());
+        assert!(cfg.pipelines.is_default());
+        let set = load_str(&format!(
+            "{BASE}pipelines:\n  hold_outside: false\n  team_domains: [acme.com, acme.io]\n"
+        ))
+        .unwrap();
+        assert!(!set.pipelines.hold_outside);
+        assert_eq!(set.pipelines.team_domains, vec!["acme.com", "acme.io"]);
+        let saved = serde_yaml::to_string(&set).unwrap();
+        assert_eq!(load_str(&saved).unwrap().pipelines, set.pipelines);
+        let err = load_str(&format!("{BASE}pipelines:\n  team_domains: [acme]\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("pipelines.team_domains: acme is not an email domain like acme.com"),
+            "{err}"
+        );
     }
 
     #[test]

@@ -345,6 +345,8 @@ pub struct Launch<'a> {
     pub settings: &'a DispatchSettings,
     pub extra: Result<Option<String>, String>,
     pub linear_key: Result<String, String>,
+    // The team's email domains while Linear tickets from outside the team are held; None starts them.
+    pub hold_outside: Option<&'a [String]>,
 }
 
 impl<'a> Launch<'a> {
@@ -371,9 +373,15 @@ impl<'a> Launch<'a> {
             settings: &cfg.dispatch,
             extra,
             linear_key,
+            hold_outside: cfg
+                .pipelines
+                .hold_outside
+                .then_some(cfg.pipelines.team_domains.as_slice()),
         }
     }
 }
+
+pub type Notify = Box<dyn Fn(&str) + Send + Sync>;
 
 pub struct Triggers {
     feeds: Arc<dyn Feeds>,
@@ -381,6 +389,7 @@ pub struct Triggers {
     kept: Mutex<BTreeMap<String, Kept>>,
     polls: Mutex<HashMap<Feed, DateTime<Local>>>,
     turn: tokio::sync::Mutex<()>,
+    notify: Option<Notify>,
 }
 
 impl Triggers {
@@ -395,7 +404,13 @@ impl Triggers {
             kept: Mutex::new(kept),
             polls: Mutex::new(HashMap::new()),
             turn: tokio::sync::Mutex::new(()),
+            notify: None,
         }
+    }
+
+    pub fn with_notify(mut self, notify: Notify) -> Triggers {
+        self.notify = Some(notify);
+        self
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Kept>> {
@@ -613,6 +628,32 @@ impl Triggers {
             });
             return None;
         }
+        if let Some(why) = self.outside(t, &first.ticket, launch).await {
+            self.edit(&t.name, |k| match &why {
+                Ok(_) => {
+                    for e in found.iter().filter(|e| e.ticket.id == first.ticket.id) {
+                        k.seen.insert(e.key.clone(), today.clone());
+                    }
+                }
+                Err(e) => {
+                    k.note = format!("Could not check who wrote {}: {e}", first.ticket.ticket)
+                }
+            });
+            let reason = why.ok()?;
+            let text = format!(
+                "Skipped {}: {}",
+                first.ticket.ticket,
+                reason.trim_end_matches('.')
+            );
+            self.record(t, now, "skipped", text, None);
+            if let Some(notify) = &self.notify {
+                notify(&format!(
+                    "{} skipped {}: {reason}",
+                    t.name, first.ticket.ticket
+                ));
+            }
+            return None;
+        }
         let outcome = self
             .start(t, Some((&first.ticket, &first.what)), None, launch, now)
             .await;
@@ -632,6 +673,24 @@ impl Triggers {
         let said = format!("Started for {} {}", first.ticket.ticket, first.what);
         self.finish(t, now, outcome, said)
             .then_some(first.ticket.ticket)
+    }
+
+    // Some(Ok(reason)) when the Linear ticket comes from outside the team, Some(Err) when that could not be checked.
+    async fn outside(
+        &self,
+        t: &Trigger,
+        ticket: &Ticket,
+        launch: &Launch<'_>,
+    ) -> Option<Result<String, String>> {
+        let domains = launch.hold_outside?;
+        if !matches!(t.kind(), Some(Kind::Linear(_))) {
+            return None;
+        }
+        let key = launch.linear_key.as_ref().ok()?;
+        match self.feeds.outside(key, &ticket.id, domains).await {
+            Ok(reason) if reason.is_empty() => None,
+            other => Some(other),
+        }
     }
 
     fn finish(

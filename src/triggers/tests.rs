@@ -110,6 +110,7 @@ fn launch<'a>(cfg: &'a Config, dispatch: &'a Dispatch) -> Launch<'a> {
         settings: &cfg.dispatch,
         extra: Ok(None),
         linear_key: Ok("lin_api_test".into()),
+        hold_outside: Some(&cfg.pipelines.team_domains),
     }
 }
 
@@ -151,6 +152,7 @@ struct FakeFeeds {
     linear_down: Mutex<Option<String>>,
     github: Mutex<HashMap<GhList, Result<Vec<Ticket>, String>>>,
     asked: Mutex<Vec<String>>,
+    outside: Mutex<HashMap<String, String>>,
 }
 
 impl Feeds for FakeFeeds {
@@ -169,6 +171,16 @@ impl Feeds for FakeFeeds {
         _filter: &'a LinearFilter,
     ) -> BoxFuture<'a, Result<Vec<Ticket>, String>> {
         self.linear(key)
+    }
+
+    fn outside<'a>(
+        &'a self,
+        _key: &'a str,
+        linear_id: &'a str,
+        _domains: &'a [String],
+    ) -> BoxFuture<'a, Result<String, String>> {
+        let why = self.outside.lock().unwrap().get(linear_id).cloned();
+        Box::pin(async move { Ok(why.unwrap_or_default()) })
     }
 
     fn github(&self, list: GhList) -> BoxFuture<'_, Result<Vec<Ticket>, String>> {
@@ -527,6 +539,75 @@ async fn linear_tickets_start_once_each_even_across_restarts() {
         2,
         "still once after another restart"
     );
+}
+
+const EVE: &str = "It was made by Eve, who is not on your team.";
+
+async fn outside_round(
+    hold: bool,
+) -> (
+    Triggers,
+    Dispatch,
+    Arc<Mutex<Vec<String>>>,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dispatch(dir.path(), QUICK);
+    d.save_task("Start a ticket", "Start {ticket}", None)
+        .unwrap();
+    let cfg = config(LINEAR);
+    let feeds = Arc::new(FakeFeeds::default());
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let heard = told.clone();
+    let triggers = Triggers::new(feeds.clone(), dir.path().join("triggers.json")).with_notify(
+        Box::new(move |text: &str| heard.lock().unwrap().push(text.to_string())),
+    );
+    let t0 = at("2026-06-01 09:00");
+    let mut go = launch(&cfg, &d);
+    if !hold {
+        go.hold_outside = None;
+    }
+    triggers.round(&cfg, &go, t0).await;
+    *feeds.linear.lock().unwrap() = vec![linear("i-2", "ENG-2", "From the shop", "Todo")];
+    feeds
+        .outside
+        .lock()
+        .unwrap()
+        .insert("i-2".into(), EVE.into());
+    for minutes in [3, 6] {
+        triggers
+            .round(&cfg, &go, t0 + Duration::minutes(minutes))
+            .await;
+    }
+    settled(&d).await;
+    (triggers, d, told, dir)
+}
+
+#[tokio::test]
+async fn an_outside_ticket_is_skipped_and_told_once() {
+    let (triggers, d, told, _dir) = outside_round(true).await;
+    let kept = last(&triggers, "My tickets").last.unwrap();
+    assert_eq!(kept.outcome, "skipped");
+    assert_eq!(
+        kept.text, "Skipped ENG-2: It was made by Eve, who is not on your team",
+        "the page adds the full stop"
+    );
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec![format!("My tickets skipped ENG-2: {EVE}")]
+    );
+    assert!(conversations(&d).is_empty(), "nothing started");
+}
+
+#[tokio::test]
+async fn an_outside_ticket_starts_when_holding_is_off() {
+    let (triggers, d, told, _dir) = outside_round(false).await;
+    assert_eq!(
+        last(&triggers, "My tickets").last.unwrap().outcome,
+        "started"
+    );
+    assert!(told.lock().unwrap().is_empty());
+    assert_eq!(conversations(&d).len(), 1);
 }
 
 #[tokio::test]

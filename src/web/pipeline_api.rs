@@ -1016,8 +1016,14 @@ async fn hook(
 
 async fn settings(
     AxState(app): AxState<Arc<AppState>>,
-    Json(req): Json<crate::config::Pipelines>,
+    Json(mut req): Json<crate::config::Pipelines>,
 ) -> Result<Response, ApiError> {
+    req.team_domains = req
+        .team_domains
+        .iter()
+        .map(|d| d.trim().trim_start_matches('@').to_lowercase())
+        .filter(|d| !d.is_empty())
+        .collect();
     app.settings.set_pipelines(req.clone()).map_err(bad)?;
     app.state.touch();
     Ok(Json(json!(req)).into_response())

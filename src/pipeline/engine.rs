@@ -659,6 +659,9 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             if kind == Some(WaitKind::TokenUnknown) {
                 run.tokens.go_on_unknown = true;
             }
+            if kind == Some(WaitKind::Outside) {
+                run.trusted = true;
+            }
             let at = w.map_or(id, |w| w.step);
             // Going on past a token wait says nothing about the code, so a review of code it
             // already judged still stops and asks.
@@ -780,6 +783,7 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             wait(run, WaitKind::Closed, &id, reason, "")
         }
         Seen::Refused(reason) => wait(run, WaitKind::Refused, &id, reason, ""),
+        Seen::Outside(reason) => wait(run, WaitKind::Outside, &id, reason, ""),
         Seen::ToolChanged {
             hash,
             reason,
@@ -2378,6 +2382,30 @@ pub(crate) mod tests {
         let (run, _) = step(run, ended("review", Outcome::Pass), &cfg(), at(7));
         assert_eq!(run.state, RunState::Queued, "it does not ask twice");
         assert_eq!(run.tokens.unknown.len(), 1, "the page still says so");
+    }
+
+    #[test]
+    fn an_outside_ticket_waits() {
+        let why = "COM-1: It was made by Eve, who is not on your team.";
+        let run = at_step("Implement my tickets", "implement");
+        let (run, _) = step(run, Seen::Outside(why.into()), &cfg(), at(5));
+        assert_eq!(waiting(&run).0, WaitKind::Outside);
+        assert_eq!(waiting(&run).2, why);
+        assert!(!run.trusted);
+    }
+
+    #[test]
+    fn starting_it_anyway_trusts_the_ticket() {
+        let run = at_step("Implement my tickets", "implement");
+        let (run, _) = step(run, Seen::Outside("outside".into()), &cfg(), at(5));
+        let (run, _) = step(run, Seen::Retry, &cfg(), at(6));
+        assert!(run.trusted);
+        assert!(run.waiting.is_none());
+        assert_eq!(
+            (run.step.as_str(), run.state),
+            ("implement", RunState::Queued),
+            "the step waits for its slot again"
+        );
     }
 
     #[test]

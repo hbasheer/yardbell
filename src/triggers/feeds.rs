@@ -99,6 +99,13 @@ pub trait Feeds: Send + Sync {
         key: &'a str,
         filter: &'a LinearFilter,
     ) -> BoxFuture<'a, Result<Vec<Ticket>, String>>;
+    // Why the ticket's text may come from outside the team; empty when it does not.
+    fn outside<'a>(
+        &'a self,
+        key: &'a str,
+        linear_id: &'a str,
+        domains: &'a [String],
+    ) -> BoxFuture<'a, Result<String, String>>;
     fn github(&self, list: GhList) -> BoxFuture<'_, Result<Vec<Ticket>, String>>;
 }
 
@@ -133,6 +140,19 @@ impl Feeds for Live {
         filter: &'a LinearFilter,
     ) -> BoxFuture<'a, Result<Vec<Ticket>, String>> {
         Box::pin(self.ask_linear(key, filter))
+    }
+
+    fn outside<'a>(
+        &'a self,
+        key: &'a str,
+        linear_id: &'a str,
+        domains: &'a [String],
+    ) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            let linear = crate::pipeline::linear::Linear::with_url(&self.linear_url);
+            let (text, _) = linear.ticket(key, linear_id, domains).await?;
+            Ok(text.outside)
+        })
     }
 
     fn github(&self, list: GhList) -> BoxFuture<'_, Result<Vec<Ticket>, String>> {

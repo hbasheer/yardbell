@@ -274,10 +274,29 @@ pub async fn serve(
     pulls
         .clone()
         .start(path.clone(), state.clone(), dispatch.clone());
-    let triggers = Arc::new(crate::triggers::Triggers::new(
-        Arc::new(crate::triggers::Live::new(runner.clone())),
-        dir.join("triggers.json"),
-    ));
+    let trigger_phone = phone.clone();
+    let trigger_cfg = path.clone();
+    let triggers = Arc::new(
+        crate::triggers::Triggers::new(
+            Arc::new(crate::triggers::Live::new(runner.clone())),
+            dir.join("triggers.json"),
+        )
+        .with_notify(Box::new(move |text| {
+            let Ok(cfg) = Config::load(&trigger_cfg) else {
+                return;
+            };
+            if !cfg.phone_notifications.dispatch {
+                return;
+            }
+            trigger_phone.inbox.add(&[crate::phone::Push {
+                title: "Yardbell triggers".into(),
+                message: text.to_string(),
+                tags: vec![],
+                priority: 3,
+                click: base_url(&cfg).map(|base| format!("{base}/settings#triggers")),
+            }]);
+        })),
+    );
     triggers
         .clone()
         .start_loop(path.clone(), state.clone(), dispatch.clone());

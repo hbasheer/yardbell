@@ -539,6 +539,14 @@ pub(crate) mod tests {
             self.linear_asked.lock().unwrap().push(filter.clone());
             self.linear(key)
         }
+        fn outside<'a>(
+            &'a self,
+            _key: &'a str,
+            _linear_id: &'a str,
+            _domains: &'a [String],
+        ) -> BoxFuture<'a, Result<String, String>> {
+            panic!("a pipeline trigger starts the run, and the run holds an outside ticket")
+        }
         fn github(&self, list: GhList) -> BoxFuture<'_, Result<Vec<Ticket>, String>> {
             assert_eq!(list, GhList::ReviewRequested);
             let out = self.reviews.lock().unwrap().clone();

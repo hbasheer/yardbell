@@ -93,6 +93,7 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
   const [raise, setRaise] = useState('')
   const w = run.waiting || { kind: '', step: '' }
   const tokenWait = w.kind === 'token_limit' || w.kind === 'token_unknown'
+  const outside = w.kind === 'outside'
   const answerable = ANSWERABLE.includes(w.kind)
   const open = (run.questions || []).filter((q) => !q.answer)
   const step = d.steps.find((s) => s.id === w.step)
@@ -148,6 +149,7 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
         </>
       )}
       {w.kind === 'token_unknown' && <p className={help}>Starting it anyway leaves its use out of the total, and the run does not ask again.</p>}
+      {outside && <p className={help}>No agent has read it yet. Once you start it, the run does not ask about this ticket again.</p>}
       {w.screen && <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px]">{w.screen}</pre>}
       {command && !didRun && <p className={help}>This command has not run in this attempt, so the step cannot continue on pass.</p>}
       {command && didRun && !ran!.passed && <p className={help}>This command failed. If you continue on pass, the run records that you overrode it.</p>}
@@ -171,10 +173,10 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
           </Button>
         ) : (
           <Button size="sm" variant="outline" disabled={a.busy} onClick={() => a.act(run, 'retry')}>
-            {tokenWait ? 'Start this step anyway' : w.kind === 'unchanged' ? 'Run it again' : 'Retry step'}
+            {outside ? 'Start it anyway' : tokenWait ? 'Start this step anyway' : w.kind === 'unchanged' ? 'Run it again' : 'Retry step'}
           </Button>
         )}
-        {!tokenWait && (
+        {!tokenWait && !outside && (
           <>
             <Button size="sm" variant="outline" disabled={a.busy} onClick={() => a.act(run, 'continue', { outcome: 'fail' })}>
               Continue on fail

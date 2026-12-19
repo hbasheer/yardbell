@@ -646,6 +646,10 @@ def pipeline_runs(root):
                   "tokens": {"sources": {"nowhere:a.jsonl": {"input": 1000, "output": 2000}},
                              "unknown": {"test": "Test runs on codex, which does not report tokens"},
                              "limit": 500000, "raised": True}},
+        "run-g": run("run-g", 95, "Feedback from the shop", "waiting", "understand", [],
+                     {"kind": "outside", "step": "understand",
+                      "reason": "COM-1295: It was made for or by Shop Feedback Bot, who is not on your team. "
+                                "Read it in Linear, then start it anyway or drop the run."}),
     }
 
 
@@ -6596,7 +6600,7 @@ class Suite:
         b.wait(f"document.querySelector('{card}')", "the review pipeline's card")
         text = b.js(f"document.querySelector('{card}').textContent.replace(/\\s+/g, ' ')")
         for want in ("When a GitLab merge request on git.example.com adds me as reviewer",
-                     "Understand", "Test ⟲ Root cause", "v1", "1 running · 4 waiting · 1 held a long time · 2 done", "Needs you"):
+                     "Understand", "Test ⟲ Root cause", "v1", "1 running · 5 waiting · 1 held a long time · 2 done", "Needs you"):
             if want not in text:
                 raise Failure(f"the card does not say {want!r}: {text}")
         if b.js(f"document.querySelector('{card} input[type=checkbox]').checked"):
@@ -6606,7 +6610,7 @@ class Suite:
                "the checks' problem when switching on")
         b.wait(f"!document.querySelector('{card} input[type=checkbox]').checked", "the switch back off")
         b.click("#pl-waiting-toggle")
-        b.wait("document.querySelectorAll('#pl-waiting .pl-wait-item').length === 5", "four waiting runs and one held too long")
+        b.wait("document.querySelectorAll('#pl-waiting .pl-wait-item').length === 6", "five waiting runs and one held too long")
         if "!87 COM-1287 Fix the webhook dedup" not in b.js("document.getElementById('pl-waiting').textContent"):
             raise Failure("the waiting list does not name the merge request")
         self.check_errors("the Pipelines list")
@@ -7125,6 +7129,21 @@ class Suite:
             raise Failure("the waiting box does not offer to go on")
         self.check_errors("the unknown use")
 
+    def test_an_outside_ticket_waits_until_started_anyway(self):
+        b = self.b
+        b.goto(self.url("/pipeline?p=review&run=run-g"))
+        b.wait("document.querySelector('#pl-need')?.textContent.includes('Shop Feedback Bot')", "why the ticket waits")
+        words = b.js("document.getElementById('pl-need').textContent")
+        if "No agent has read it yet" not in words:
+            raise Failure(f"the waiting box does not say nothing read the ticket: {words}")
+        buttons = b.js("[...document.querySelectorAll('#pl-need button')].map((x) => x.textContent.trim())")
+        if buttons != ["Drop", "Start it anyway"]:
+            raise Failure(f"the waiting box offers the wrong choices: {buttons}")
+        b.js("[...document.querySelectorAll('#pl-need button')].find((x) => x.textContent.trim() === 'Start it anyway').click()")
+        b.wait("(async () => { const r = (await (await fetch('/api/runs')).json()).runs.find((r) => r.id === 'run-g'); return r.trusted === true && r.state !== 'waiting'; })()",
+               "the run trusted and going on")
+        self.check_errors("the outside ticket")
+
     def test_a_limit_with_an_agent_that_cannot_report_warns_in_the_builder(self):
         b = self.b
         b.goto(self.url("/pipeline?p=review&tab=build"))
@@ -7264,6 +7283,37 @@ class Suite:
         with open(self.y.config) as f:
             if "memory_limit: 0" not in f.read():
                 raise Failure("turning the hold off did not write memory_limit: 0")
+
+    def test_pipeline_settings_ticket_safety(self):
+        b = self.b
+        b.goto(self.url("/pipeline"))
+        b.click("#pl-settings-open")
+        b.wait("document.querySelector('#pl-settings input[name=hold_outside]')", "the ticket safety switch")
+        if not b.js("document.querySelector('#pl-settings input[name=hold_outside]').checked"):
+            raise Failure("holding outside tickets is not on by default")
+        self.set_field("#pl-settings input[name=team_domains]", "@Acme.com, acme.io")
+        b.click("#pl-settings input[name=hold_outside]")
+        b.click("#pl-settings-save")
+        b.wait("document.getElementById('pl-settings') === null", "the settings saved")
+        with open(self.y.config) as f:
+            config = f.read()
+        for want in ("hold_outside: false", "- acme.com", "- acme.io"):
+            if want not in config:
+                raise Failure(f"yardbell.yml does not hold {want!r}:\n{config}")
+        b.click("#pl-settings-open")
+        b.wait("document.querySelector('#pl-settings input[name=team_domains]')?.value === 'acme.com, acme.io'", "the domains shown again")
+        b.click("#pl-settings input[name=hold_outside]")
+        self.set_field("#pl-settings input[name=team_domains]", "acme")
+        b.click("#pl-settings-save")
+        b.wait("document.getElementById('toast').textContent.includes('acme is not an email domain like acme.com')", "a bad domain refused")
+        self.set_field("#pl-settings input[name=team_domains]", "")
+        b.click("#pl-settings-save")
+        b.wait("document.getElementById('pl-settings') === null", "the settings saved again")
+        with open(self.y.config) as f:
+            config = f.read()
+        if "hold_outside" in config or "team_domains" in config:
+            raise Failure(f"the defaults were written out:\n{config}")
+        self.check_errors("ticket safety settings")
 
     # Last, so the change it saves to the review pipeline comes after the Pipelines tests.
     def test_dispatch_save_pipeline_card(self):

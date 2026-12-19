@@ -573,6 +573,23 @@ async fn settings_are_saved_to_yardbell_yml() {
 }
 
 #[tokio::test]
+async fn team_domains_are_cleaned_when_saved() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let body = json!({
+        "per_machine": 2,
+        "minutes": 120,
+        "hold_outside": false,
+        "team_domains": [" @Acme.COM ", "", "acme.io"]
+    });
+    let (status, body) = call(&r, &c, "PUT", "/api/pipelines/settings", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cfg = r.app.config().unwrap();
+    assert!(!cfg.pipelines.hold_outside);
+    assert_eq!(cfg.pipelines.team_domains, vec!["acme.com", "acme.io"]);
+}
+
+#[tokio::test]
 async fn an_empty_pipeline_is_created_and_cannot_run() {
     let r = rig();
     let c = cookie(&r.app).await;

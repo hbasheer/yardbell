@@ -29,6 +29,8 @@ export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData;
   const [tokenLimit, setTokenLimit] = useState(s.token_limit ? String(s.token_limit) : '')
   const [memoryOn, setMemoryOn] = useState(s.memory_limit > 0)
   const [memory, setMemory] = useState(s.memory_limit ? String(s.memory_limit) : '')
+  const [holdOutside, setHoldOutside] = useState(s.hold_outside !== false)
+  const [domains, setDomains] = useState((s.team_domains || []).join(', '))
   const [notes, setNotes] = useState(Object.entries(s.qa_notes || {}).map(([folder, note]) => ({ folder, note })))
   const [busy, setBusy] = useState(false)
 
@@ -41,7 +43,9 @@ export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData;
         minutes: Number(minutes),
         memory_limit: memoryOn ? Number(memory) : 0,
         token_limit: Number(tokenLimit) || 0,
-        qa_notes
+        qa_notes,
+        hold_outside: holdOutside,
+        team_domains: domains.split(',').map((d) => d.trim()).filter(Boolean)
       })
       toast('Saved to yardbell.yml')
       await onSaved()
@@ -101,6 +105,25 @@ export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData;
             Off unless you switch it on. To turn it on, switch it on and enter the percent of memory in use, from 50 to 99, that holds new steps. New agent steps on that machine then wait until it has stayed under for two minutes, and at most one starts a minute. Running steps are never stopped. On a
             Mac this figure can read well above what macOS itself reports, so look at each machine's figure when it is idle before you choose.
           </p>
+        </div>
+      </section>
+
+      <section className="grid gap-2">
+        <h2 className={sectionTitle}>Ticket safety</h2>
+        <div className="grid gap-3 rounded-xl border border-border bg-card p-4">
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-[13px] font-medium">Hold tickets from outside your team</span>
+            <Switch checked={holdOutside} onCheckedChange={setHoldOutside} aria-label="Hold tickets from outside your team" />
+          </div>
+          <p className={helpText}>
+            On by default. A Linear ticket made by a bot, an integration, a guest or someone outside your team, or whose text one of them changed, waits before any agent reads it. Read it in Linear, then start it anyway or drop the run. Comments from outside your team are always left out of
+            what agents read.
+          </p>
+          <label className="grid gap-1">
+            <span className="text-[13px] font-medium">Your team's email domains</span>
+            <input placeholder="acme.com, acme.io" value={domains} onChange={(e) => setDomains(e.target.value)} className={input} />
+            <span className={helpText}>Separate them with commas. Empty means every member of your Linear workspace who is not a guest.</span>
+          </label>
         </div>
       </section>
 

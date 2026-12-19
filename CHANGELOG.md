@@ -5,6 +5,13 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Tickets from outside your team wait before an agent reads them.** A Linear ticket made by a
+  bot, an integration, a guest or someone outside your team, or whose text one of them changed,
+  holds its pipeline run with the reason, and **Start it anyway** or **Drop** decides. Comments
+  from outside your team are left out of what agents read. A legacy Linear trigger skips such a
+  ticket and says so. **Ticket safety** under Pipelines, Settings turns the hold off and limits
+  your team to its email domains.
+
 ## [0.11.112] - 2026-11-28
 
 - **A pipeline run on the phone loads only that run**, through a new `GET /api/runs/{id}`, instead

@@ -27,7 +27,15 @@ export type Definition = {
 export type Counts = { running?: number; waiting?: number; held?: number; done?: number }
 export type Listed = { definition: Definition; runs: Counts; problem?: string }
 export type Connector = { id: string; name: string; params?: { name: string; label?: string; filter?: boolean }[]; calls?: { name: string; kind?: string }[] }
-export type Settings = { per_machine: number; minutes: number; memory_limit: number; token_limit?: number; qa_notes?: Record<string, string> }
+export type Settings = {
+  per_machine: number
+  minutes: number
+  memory_limit: number
+  token_limit?: number
+  qa_notes?: Record<string, string>
+  hold_outside?: boolean
+  team_domains?: string[]
+}
 export type PipelinesData = {
   pipelines: Listed[]
   templates: string[]

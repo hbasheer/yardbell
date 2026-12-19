@@ -1,4 +1,5 @@
 use super::prompts::TicketText;
+use super::trust;
 use crate::triggers::{parse_linear, LinearFilter, LINEAR_API, LINEAR_SECRET};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -17,7 +18,12 @@ pub struct Ticket {
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 const TICKET: &str = "query($id: String!) { issue(id: $id) { identifier description \
-state { type } comments(first: 50) { nodes { body user { name } } } } }";
+state { type } creator { name email guest app active } botActor { name } \
+externalUserCreator { name } asksExternalUserRequester { name } \
+comments(first: 50) { nodes { body createdAt botActor { name } externalUser { name } \
+user { name email guest app active } } } \
+history(first: 100) { pageInfo { hasNextPage } nodes { updatedDescription toTitle \
+botActor { name } actor { name email guest app active } } } } }";
 const STATES: &str =
     "query($id: String!) { issue(id: $id) { identifier team { states { nodes { id name } } } } }";
 const MOVE: &str = "mutation($id: String!, $state: String!) { issueUpdate(id: $id, \
@@ -113,24 +119,24 @@ impl Linear {
             .collect())
     }
 
-    // The ticket's text, and whether it is closed (done or canceled).
-    pub async fn ticket(&self, key: &str, linear_id: &str) -> Result<(TicketText, bool), String> {
+    // The ticket's text with only colleagues' comments, why it may come from outside the team,
+    // and whether it is closed (done or canceled).
+    pub async fn ticket(
+        &self,
+        key: &str,
+        linear_id: &str,
+        domains: &[String],
+    ) -> Result<(TicketText, bool), String> {
         let data = self.data(key, TICKET, json!({ "id": linear_id })).await?;
         let issue = &data["issue"];
         if issue.is_null() {
             return Err(format!("Linear has no ticket {linear_id}"));
         }
-        let comments = issue["comments"]["nodes"]
+        let nodes = issue["comments"]["nodes"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .map(|c| {
-                (
-                    c["user"]["name"].as_str().unwrap_or("Someone").to_string(),
-                    c["body"].as_str().unwrap_or_default().to_string(),
-                )
-            })
-            .collect();
+            .cloned()
+            .unwrap_or_default();
+        let (comments, left_out) = trust::colleagues_comments(&nodes, domains);
         let closed = matches!(
             issue["state"]["type"].as_str(),
             Some("completed" | "canceled")
@@ -142,6 +148,8 @@ impl Linear {
                     .unwrap_or_default()
                     .to_string(),
                 comments,
+                outside: trust::outside_author(issue, domains).unwrap_or_default(),
+                left_out,
             },
             closed,
         ))
@@ -207,8 +215,15 @@ mod tests {
                         ]}}}}})
                     } else if query.contains("comments") {
                         let kind = if id == "u-closed" { "completed" } else { "started" };
+                        let carol = json!({"name":"carol","email":"carol@acme.com","guest":false,"app":false,"active":true});
+                        let bot = if id == "u-bot" { json!({"name":"Shop Feedback Bot"}) } else { Value::Null };
                         json!({"data":{"issue":{"identifier":"COM-1","description":"The redirect loops.","state":{"type":kind},
-                            "comments":{"nodes":[{"body":"Safari only.","user":{"name":"carol"}},{"body":"From a bot.","user":null}]}}}})
+                            "creator":carol,"botActor":bot,"externalUserCreator":null,"asksExternalUserRequester":null,
+                            "history":{"pageInfo":{"hasNextPage":false},"nodes":[]},
+                            "comments":{"nodes":[
+                                {"body":"Safari only.","createdAt":"2026-12-01T00:00:00Z","user":carol,"botActor":null,"externalUser":null},
+                                {"body":"From a bot.","createdAt":"2026-12-02T00:00:00Z","user":null,"botActor":{"name":"Zapier"},"externalUser":null}
+                            ]}}}})
                     } else {
                         return (StatusCode::BAD_REQUEST, "unknown query".to_string());
                     };
@@ -235,22 +250,56 @@ mod tests {
     #[tokio::test]
     async fn a_ticket_with_its_comments() {
         let linear = Linear::with_url(&fake(Arc::default()).await);
-        let (text, closed) = linear.ticket(KEY, "u-1").await.unwrap();
+        let (text, closed) = linear.ticket(KEY, "u-1", &[]).await.unwrap();
         assert_eq!(text.description, "The redirect loops.");
         assert_eq!(
             text.comments,
-            vec![
-                ("carol".to_string(), "Safari only.".to_string()),
-                ("Someone".to_string(), "From a bot.".to_string())
-            ]
+            vec![("carol".to_string(), "Safari only.".to_string())]
         );
+        assert_eq!(text.outside, "");
         assert!(!closed);
+    }
+
+    #[test]
+    fn the_history_read_matches_the_limit_the_rules_name() {
+        let read = format!("history(first: {})", trust::HISTORY_MAX);
+        assert!(TICKET.contains(&read), "{TICKET}");
+    }
+
+    #[tokio::test]
+    async fn outside_comments_are_left_out_of_the_text() {
+        let linear = Linear::with_url(&fake(Arc::default()).await);
+        let (text, _) = linear.ticket(KEY, "u-1", &[]).await.unwrap();
+        assert_eq!(text.left_out, 1);
+        assert!(text.comments.iter().all(|(_, body)| body != "From a bot."));
+    }
+
+    #[tokio::test]
+    async fn a_bots_ticket_says_why() {
+        let linear = Linear::with_url(&fake(Arc::default()).await);
+        let (text, _) = linear.ticket(KEY, "u-bot", &[]).await.unwrap();
+        assert!(
+            text.outside.contains("Shop Feedback Bot"),
+            "{}",
+            text.outside
+        );
+    }
+
+    #[tokio::test]
+    async fn team_domains_reach_the_rules() {
+        let linear = Linear::with_url(&fake(Arc::default()).await);
+        let (text, _) = linear
+            .ticket(KEY, "u-1", &["other.com".to_string()])
+            .await
+            .unwrap();
+        assert!(text.outside.contains("carol"), "{}", text.outside);
+        assert_eq!(text.comments, vec![]);
     }
 
     #[tokio::test]
     async fn a_closed_ticket_says_so() {
         let linear = Linear::with_url(&fake(Arc::default()).await);
-        let (_, closed) = linear.ticket(KEY, "u-closed").await.unwrap();
+        let (_, closed) = linear.ticket(KEY, "u-closed", &[]).await.unwrap();
         assert!(closed);
     }
 
@@ -278,7 +327,7 @@ mod tests {
         let wrong = "lin_api_wrong_key_123";
         for err in [
             linear.open(wrong).await.unwrap_err(),
-            linear.ticket(wrong, "u-1").await.unwrap_err(),
+            linear.ticket(wrong, "u-1", &[]).await.unwrap_err(),
             linear.move_to(wrong, "u-1", "Todo").await.unwrap_err(),
         ] {
             assert!(err.starts_with("Linear"), "{err}");

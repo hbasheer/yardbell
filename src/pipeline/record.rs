@@ -196,6 +196,7 @@ pub enum WaitKind {
     TokenLimit,
     TokenUnknown,
     CiUnsettled,
+    Outside,
 }
 
 impl WaitKind {
@@ -296,6 +297,9 @@ pub struct Run {
     pub notes: Vec<String>,
     pub report: String,
     pub tokens: super::tokens::TokenUse,
+    // The person read a ticket from outside the team and started it anyway.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trusted: bool,
 }
 
 impl Run {
@@ -388,6 +392,7 @@ pub enum Seen {
     Held(Option<(HoldKind, String, String)>),
     Offline,
     Closed(String),
+    Outside(String),
     Refused(String),
     Planned(Result<Plan, String>),
     Pinned {

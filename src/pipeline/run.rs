@@ -230,12 +230,19 @@ pub(super) fn work_place(run: &Run) -> Option<(String, String)> {
         .map(|st| (st.machine.clone(), st.path.clone()))
 }
 
-async fn ticket_text(world: &dyn World, run: &Run) -> Result<TicketText, Seen> {
+async fn ticket_text(world: &dyn World, cfg: &Cfg, run: &Run) -> Result<TicketText, Seen> {
     let Some(t) = &run.subject.ticket else {
         return Ok(TicketText::default());
     };
     match world.ticket(t).await {
         Ok((_, true)) => Err(Seen::Closed("closed".into())),
+        Ok((text, false)) if cfg.hold_outside && !text.outside.is_empty() && !run.trusted => {
+            Err(Seen::Outside(format!(
+                "{}: {} Read it in Linear, then start it anyway or drop the run.",
+                run.subject.label(),
+                text.outside
+            )))
+        }
         Ok((text, false)) => Ok(text),
         // A pull request's ticket is only a name found in its branch or title, so one Linear
         // cannot read leaves the step without the ticket's text rather than stopping it.
@@ -509,7 +516,7 @@ async fn start_agent(world: &dyn World, cfg: &Cfg, run: &Run, step: &Step) -> Ve
     else {
         return vec![];
     };
-    let text = match ticket_text(world, run).await {
+    let text = match ticket_text(world, cfg, run).await {
         Ok(t) => t,
         Err(seen) => return vec![seen],
     };
@@ -898,9 +905,10 @@ pub async fn act(world: &dyn World, cfg: &Cfg, run: &Run, effect: &Effect) -> Ve
     let step_of = |id: &str| run.def().step(id).cloned();
     match effect {
         Effect::Plan { step } => {
-            let text = match ticket_text(world, run).await {
+            let text = match ticket_text(world, cfg, run).await {
                 Ok(t) => t,
                 Err(Seen::Closed(c)) => return vec![Seen::Closed(c)],
+                Err(Seen::Outside(why)) => return vec![Seen::Outside(why)],
                 Err(_) => TicketText::default(),
             };
             let mut machines = match step_of(step).map(|s| s.kind) {
@@ -1650,7 +1658,7 @@ impl World for Live {
             if ticket.source == WEBHOOK_SOURCE || ticket.source == crate::diagrams::SOURCE {
                 let text = TicketText {
                     description: ticket.description.clone(),
-                    comments: Vec::new(),
+                    ..TicketText::default()
                 };
                 return Ok((text, false));
             }
@@ -1665,11 +1673,17 @@ impl World for Live {
                 let item = client.read(&ticket.vars()).await?;
                 let text = TicketText {
                     description: item.description,
-                    comments: Vec::new(),
+                    ..TicketText::default()
                 };
                 return Ok((text, item.closed));
             }
-            self.linear.ticket(self.key()?, &ticket.item_id).await
+            self.linear
+                .ticket(
+                    self.key()?,
+                    &ticket.item_id,
+                    &self.cfg.pipelines.team_domains,
+                )
+                .await
         })
     }
 

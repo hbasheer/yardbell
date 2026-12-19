@@ -12,6 +12,7 @@ pub mod templates;
 pub mod tokens;
 pub mod transcript;
 pub mod triggers;
+pub mod trust;
 pub mod watch;
 
 #[cfg(test)]

@@ -189,7 +189,8 @@ function settingsForm() {
   const setNote = (i, key, value) => { notes[i] = { ...notes[i], [key]: value }; draw(); };
   const save = () => doing(async () => {
     const qa_notes = Object.fromEntries(notes.filter((n) => n.folder.trim()).map((n) => [n.folder.trim(), n.note]));
-    await api("PUT", "/api/pipelines/settings", { per_machine: Number(s.per_machine), minutes: Number(s.minutes), memory_limit: s.memory_on ? Number(s.memory_limit) : 0, token_limit: Number(s.token_limit) || 0, qa_notes });
+    const team_domains = s.team_domains.split(",").map((d) => d.trim()).filter(Boolean);
+    await api("PUT", "/api/pipelines/settings", { per_machine: Number(s.per_machine), minutes: Number(s.minutes), memory_limit: s.memory_on ? Number(s.memory_limit) : 0, token_limit: Number(s.token_limit) || 0, qa_notes, hold_outside: s.hold_outside, team_domains });
     toast("Saved to yardbell.yml", "ok");
     show.settings = false;
     await load();
@@ -216,6 +217,17 @@ function settingsForm() {
         <small>Off unless you switch it on. To turn it on, switch it on and enter the percent of memory in use, from 50 to 99, that holds new steps. New agent steps on that machine then wait until it has stayed under for two minutes, and at most one starts a minute. Running steps are never stopped. On a Mac this figure can read well above what macOS itself reports, so look at each machine's figure when it is idle before you choose.</small>
       </div>
     </div>
+    <h2 class="pl-group-title">Ticket safety</h2>
+    <div class="pl-fields pl-rows">
+      <div class="pl-field pl-memory">
+        <label class="pl-switch-label" for="pl-hold-outside">Hold tickets from outside your team</label>
+        <input type="checkbox" class="switch" id="pl-hold-outside" name="hold_outside" .checked=${s.hold_outside} @change=${(e) => set("hold_outside", e.target.checked)}>
+        <small>On by default. A Linear ticket made by a bot, an integration, a guest or someone outside your team, or whose text one of them changed, waits before any agent reads it. Read it in Linear, then start it anyway or drop the run. Comments from outside your team are always left out of what agents read.</small>
+      </div>
+      <label class="pl-field"><span>Your team's email domains</span>
+        <input name="team_domains" placeholder="acme.com, acme.io" .value=${s.team_domains} @input=${(e) => set("team_domains", e.target.value)}>
+        <small>Separate them with commas. Empty means every member of your Linear workspace who is not a guest.</small></label>
+    </div>
     <div class="pl-group-head">
       <h2 class="pl-group-title">QA notes per folder</h2>
       <button class="btn" type="button" id="pl-note-add" @click=${() => { notes.push({ folder: "", note: "" }); draw(); }}>Add a note</button>
@@ -241,7 +253,7 @@ function listView() {
   const openSettings = () => {
     if (show.settings) return;
     const s = data.settings;
-    settings = { per_machine: s.per_machine, minutes: s.minutes, memory_on: s.memory_limit > 0, memory_limit: s.memory_limit || "", token_limit: s.token_limit, notes: Object.entries(s.qa_notes || {}).map(([folder, note]) => ({ folder, note })) };
+    settings = { per_machine: s.per_machine, minutes: s.minutes, memory_on: s.memory_limit > 0, memory_limit: s.memory_limit || "", token_limit: s.token_limit, hold_outside: s.hold_outside !== false, team_domains: (s.team_domains || []).join(", "), notes: Object.entries(s.qa_notes || {}).map(([folder, note]) => ({ folder, note })) };
     show.settings = true;
     show.waiting = false;
     draw();
@@ -414,6 +426,7 @@ function tokenLimitForm(d, redraw) {
 function needBox(run, d) {
   const w = run.waiting || {};
   const tokenWait = w.kind === "token_limit" || w.kind === "token_unknown";
+  const outside = w.kind === "outside";
   const answerable = ANSWERABLE.includes(w.kind);
   const open = (run.questions || []).filter((q) => !q.answer);
   const text = answers.get(run.id) || "";
@@ -428,6 +441,7 @@ function needBox(run, d) {
     ${w.kind === "unchanged" ? html`<p class="help">Yardbell did not start this step and did not reuse its last verdict. Run it again to read the same code, or continue on pass or fail to take that line yourself.</p>` : nothing}
     ${w.kind === "token_limit" ? html`<p class="help">This step uses tokens and was not started. Raise the limit to go on, or start this one step and the run waits again after it.</p>${raiseLimit(run)}` : nothing}
     ${w.kind === "token_unknown" ? html`<p class="help">Starting it anyway leaves its use out of the total, and the run does not ask again.</p>` : nothing}
+    ${outside ? html`<p class="help">No agent has read it yet. Once you start it, the run does not ask about this ticket again.</p>` : nothing}
     ${w.screen ? html`<pre class="session-screen">${w.screen}</pre>` : nothing}
     ${command && !didRun ? html`<p class="help">This command has not run in this attempt, so the step cannot continue on pass.</p>` : nothing}
     ${command && didRun && !ran.passed ? html`<p class="help">This command failed. If you continue on pass, the run records that you overrode it.</p>` : nothing}
@@ -435,8 +449,8 @@ function needBox(run, d) {
       <textarea id="pl-answer" rows="3" placeholder="Your answer" .value=${text} @input=${(e) => { answers.set(run.id, e.target.value); draw(); }}></textarea>` : nothing}
     <div class="pl-need-actions">
       <button class="btn quiet danger" type="button" ?disabled=${busy} @click=${() => act(run, "drop")}>Drop</button>
-      ${w.kind === "tool_changed" ? html`<button class="btn primary" type="button" ?disabled=${busy} @click=${() => act(run, "accept-tool")}>Accept and run</button>` : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "retry")}>${tokenWait ? "Start this step anyway" : w.kind === "unchanged" ? "Run it again" : "Retry step"}</button>`}
-      ${tokenWait ? nothing : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "continue", { outcome: "fail" })}>Continue on fail</button>
+      ${w.kind === "tool_changed" ? html`<button class="btn primary" type="button" ?disabled=${busy} @click=${() => act(run, "accept-tool")}>Accept and run</button>` : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "retry")}>${outside ? "Start it anyway" : tokenWait ? "Start this step anyway" : w.kind === "unchanged" ? "Run it again" : "Retry step"}</button>`}
+      ${tokenWait || outside ? nothing : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "continue", { outcome: "fail" })}>Continue on fail</button>
       ${command && !didRun ? nothing : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "continue", { outcome: "pass" })}>Continue on pass</button>`}`}
       ${answerable ? html`<button class="btn primary" type="button" ?disabled=${busy || !text.trim()} @click=${() => act(run, "answer", { text })}>Send answer</button>` : nothing}
     </div>
