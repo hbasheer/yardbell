@@ -24,6 +24,7 @@ mod mcp_pipeline;
 mod mcp_read;
 mod memory;
 mod pipeline;
+mod progress;
 mod projects;
 mod proposals;
 mod stop;
@@ -975,7 +976,7 @@ async fn new_session_defaults_to_claude_and_rejects_unknown_agents() {
     assert_eq!(status, StatusCode::OK);
     let call = r.fake.calls().pop().unwrap();
     assert!(
-        call.last().unwrap().contains(r"'\''claude'\'' || exit $?"),
+        call.last().unwrap().contains(r"'\''claude --settings "),
         "{call:?}"
     );
     let (status, body) =
@@ -2704,7 +2705,10 @@ async fn a_group_starts_each_child_as_the_rules_say() {
         .is_empty());
     let due = r.app.dispatch.due_at(&view, late);
     assert_eq!(due.len(), 1);
-    assert!(!r.app.dispatch.gathered(&due[0], &[None, None]));
+    assert!(!r
+        .app
+        .dispatch
+        .gathered(&due[0], &[Default::default(), Default::default()]));
     let results = last_event(&r, &id);
     assert_eq!(results["role"], "results");
     let card = event_count(&r, &id) - 1;
@@ -2797,6 +2801,7 @@ async fn a_review_is_requested_approved_and_its_findings_sent_back() {
                 path: "/r/slots/slot2".into(),
                 state: "idle",
                 review,
+                look: false,
             },
             screen,
         );
@@ -2935,6 +2940,7 @@ async fn a_review_card_shows_its_diff_and_screenshots() {
         path: "/r/slots/slot2".into(),
         state: "idle",
         review: Some(of),
+        look: false,
     };
     r.app
         .dispatch
@@ -3093,6 +3099,7 @@ async fn an_answer_to_a_waiting_session_is_kept_in_the_conversation() {
             path: "/r/slots/slot2".into(),
             state: "blocked",
             review: None,
+            look: false,
         },
         "Run the migration?\n ❯ 1. Yes\n   2. No",
     );
@@ -4436,6 +4443,7 @@ fn finished_scan(r: &Rig, id: &str, of: crate::dispatch::ReviewOf, screen: &str)
             path: of.path.clone(),
             state: "idle",
             review: Some(of),
+            look: false,
         },
         screen,
     );
@@ -4455,6 +4463,7 @@ async fn a_scan_starts_from_a_session_card_or_a_folder() {
             path: "/r/slots/slot2".into(),
             state: "idle",
             review: None,
+            look: false,
         },
         "Done.",
     );
@@ -5001,6 +5010,7 @@ fn finished_review(r: &Rig, id: &str, pin: Value) -> usize {
             path: "/r/slots/slot2".into(),
             state: "idle",
             review: Some(of),
+            look: false,
         },
         "YARDBELL REVIEW\nverdict: ready\nsummary: Fine.\n- none\nEND REVIEW",
     );
@@ -5020,6 +5030,7 @@ fn session_card(r: &Rig, id: &str) -> usize {
             path: "/r/slots/slot2".into(),
             state: "idle",
             review: None,
+            look: false,
         },
         "done",
     );
@@ -5191,6 +5202,7 @@ async fn a_review_card_says_when_the_branch_moved_on() {
                     serde_json::from_value(json!({ "machine": "hp", "name": "x", "path": "/r" }))
                         .unwrap(),
                 ),
+                look: false,
             },
             "YARDBELL REVIEW\nverdict: ready\nsummary: Old.\n- none\nEND REVIEW",
         );
@@ -5230,6 +5242,7 @@ async fn a_finished_review_notes_when_the_code_changed_while_it_ran() {
         path: "/r/slots/slot2".into(),
         state: "idle",
         review: Some(of),
+        look: false,
     };
     stub_pin(&r, PIN_B, "");
     r.app

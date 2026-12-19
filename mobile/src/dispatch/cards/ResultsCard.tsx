@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from 'react-native'
 import { ClipboardList, Search, SquareTerminal } from 'lucide-react-native'
 import type { ResultChild, ResultsEvent } from '../types'
 import { colors, spacing, themedStyleSheet, useColorScheme } from '../../ui/theme'
-import { resultBadge, resultsHead, resultsTrail, type LiveLookup } from './model'
+import { lastWords, resultBadge, resultsHead, resultsTrail, resultWhere, type LiveLookup } from './model'
 import { Buttons, CardButton, CardFrame, CardHead, ClampedText, Fold, MonoBox, NoteLine, Pill } from './parts'
 
 export type ResultsCardProps = {
@@ -35,6 +35,7 @@ function Row({ child, index, live, onReview, onOpen }: { child: ResultChild; ind
   const [error, setError] = useState<string | null>(null)
   const badge = resultBadge(child)
   const result = child.result
+  const last = lastWords(child)
   const running = Boolean(child.started && child.name && child.machine && child.state !== 'ended' && (live ? live(child.machine, child.name) !== null : true))
 
   async function review() {
@@ -58,7 +59,7 @@ function Row({ child, index, live, onReview, onOpen }: { child: ResultChild; ind
             {child.label}
           </Text>
           <Text style={styles.childWhere} numberOfLines={2}>
-            {child.started ? `${child.name} on ${child.machine}${child.branch ? ` · ${child.branch}` : ''}` : (child.note ?? '').replace(/^./, (c) => c.toUpperCase())}
+            {resultWhere(child)}
           </Text>
         </View>
         <Pill badge={badge} />
@@ -75,9 +76,7 @@ function Row({ child, index, live, onReview, onOpen }: { child: ResultChild; ind
         </View>
       ) : null}
       {child.started && !result ? (
-        <Fold summary={child.screen ? 'No result block. Where its screen ended' : 'No result block, and no screen to show'}>
-          {child.screen ? <MonoBox text={child.screen} /> : null}
-        </Fold>
+        <Fold summary={last.summary}>{last.text ? <MonoBox text={last.text} /> : null}</Fold>
       ) : null}
       {said ? <NoteLine text={said} tone="ok" /> : null}
       {error ? <NoteLine text={error} tone="error" /> : null}

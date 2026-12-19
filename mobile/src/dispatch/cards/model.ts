@@ -192,10 +192,12 @@ export function childState(child: GroupChild, step: ActionEvent | undefined, dec
   const session = step.result?.session
   const seen = session && live ? live(session.machine, session.name) : null
   const state = seen ? (seen === 'active' ? 'working' : seen) : child.state || 'started'
+  const working: Badge = { label: 'Working', tone: 'muted' }
+  const quiet: Badge = child.worked ? { label: 'Done', tone: 'ok' } : { label: 'Idle', tone: 'muted' }
   const badges: Record<string, Badge> = {
-    working: { label: 'Working', tone: 'muted' },
+    working,
     blocked: { label: 'Needs you', tone: 'warn' },
-    idle: child.worked ? { label: 'Done', tone: 'ok' } : { label: 'Idle', tone: 'muted' },
+    idle: child.waits ? working : quiet,
     ended: { label: 'Ended', tone: 'muted' }
   }
   return { key: state as ChildKey, badge: badges[state] ?? { label: 'Started', tone: 'muted' }, step, session }
@@ -204,7 +206,10 @@ export function childState(child: GroupChild, step: ActionEvent | undefined, dec
 export function childNote(child: GroupChild, st: ChildState): { text: string; tone: Tone } | null {
   if (child.refused) return { text: `Not started: ${child.refused}.`, tone: 'error' }
   if (st.key === 'failed') return { text: st.step?.result?.text ?? 'It could not start.', tone: 'error' }
-  if (st.session) return { text: `${st.key === 'ended' ? 'Was' : 'Running as'} ${st.session.name} on ${st.session.machine}`, tone: 'muted' }
+  if (st.session) {
+    const waits = st.key === 'idle' && child.waits ? `, waiting for ${child.waits.join(' and ')}` : ''
+    return { text: `${st.key === 'ended' ? 'Was' : 'Running as'} ${st.session.name} on ${st.session.machine}${waits}`, tone: 'muted' }
+  }
   return null
 }
 
@@ -252,6 +257,17 @@ export function resultBadge(c: ResultChild): Badge {
   if (c.state === 'needs input') return { label: 'Needs you', tone: 'warn' }
   if (c.state === 'still working') return { label: 'Still working', tone: 'muted' }
   return { label: 'No result', tone: 'muted' }
+}
+
+export function resultWhere(c: ResultChild): string {
+  if (!c.started) return (c.note ?? '').replace(/^./, (first) => first.toUpperCase())
+  return [`${c.name} on ${c.machine}`, c.branch, c.updated && 'newer result'].filter(Boolean).join(' · ')
+}
+
+export function lastWords(c: ResultChild): { summary: string; text?: string } {
+  if (c.said && c.state !== 'needs input') return { summary: 'No result block. The last it said', text: c.said }
+  if (c.screen) return { summary: 'No result block. Where its screen ended', text: c.screen }
+  return { summary: 'No result block, and no screen to show' }
 }
 
 export function resultsHead(e: ResultsEvent): { title: string; summary: string; badge: Badge; timedOut: boolean } {

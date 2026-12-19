@@ -62,6 +62,7 @@ export type GroupChild = {
   rule?: string
   state?: string
   worked?: boolean
+  waits?: string[]
 }
 
 export type GroupEvent = {
@@ -89,6 +90,8 @@ export type ResultChild = {
   branch?: string
   state?: string
   screen?: string
+  said?: string
+  updated?: boolean
   result?: { status: string; summary?: string; details?: string[] }
 }
 

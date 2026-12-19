@@ -63,6 +63,7 @@ LIMIT_CHAT = "browserlimit0001"
 MERGED_CHAT = "browsermerged001"
 GROUP_CHAT = "browsergroup0001"
 RESULTS_CHAT = "browserresults01"
+PROGRESS_CHAT = "browserprogress1"
 MEMORY_CHAT = "browsermemory001"
 MEMORY_OLD = "Run docker on hp"
 MEMORY_NEW = "Always use the shared docker stack on hp"
@@ -321,7 +322,8 @@ def group_chat(root):
     ])
 
 
-# A group that timed out: one child reported a result, one waits for an answer, one never started.
+# A group that timed out: one child reported a result, one waits for an answer, one for the tests
+# it left running, and one never started.
 def results_chat(root):
     repo = os.path.join(root, "demo-app")
     started = lambda name, branch: {"ok": True, "text": "{}", "at": "2026-01-01T10:01:00+00:00",
@@ -330,15 +332,18 @@ def results_chat(root):
              "follow": True, "minutes": 30, "status": "gathered", "by": "dispatch", "at": "2026-01-01T10:00:00+00:00",
              "started": "2026-01-01T10:01:00+00:00", "gathered": "2026-01-01T10:31:00+00:00",
              "children": [{"label": "Guard", "step": "chldgrd1", "state": "ended"}, {"label": "Router", "step": "chldrtr1", "state": "ended"},
+                          {"label": "Cookie", "step": "chldcki1", "state": "idle", "worked": True, "waits": ["cargo test"]},
                           {"label": "Pro", "input": {"machine": "pro", "folder": "demo-app"}, "refused": REFUSED}]}
     results = {"role": "results", "group": "grp00002", "title": "Three ways to fix the redirect", "why": "timeout", "minutes": 30,
                "gather": "pick the smallest fix", "follow": True, "at": "2026-01-01T10:31:00+00:00", "children": [
                    {"label": "Guard", "started": True, "machine": MACHINE, "name": "hp-demo-app-7", "path": repo, "branch": "fix-guard",
-                    "state": "finished", "screen": "YARDBELL RESULT\nstatus: done\nEND RESULT",
+                    "state": "finished", "screen": "YARDBELL RESULT\nstatus: done\nEND RESULT", "updated": True,
                     "result": {"status": "done", "summary": "Moved the redirect into the guard.", "branch": "fix-guard",
                                "details": ["12 tests pass", "Touches the session middleware"]}},
                    {"label": "Router", "started": True, "machine": MACHINE, "name": "hp-demo-app-8", "path": repo, "branch": "fix-router",
                     "state": "needs input", "screen": "Run the migration?\n ❯ 1. Yes\n   2. No"},
+                   {"label": "Cookie", "started": True, "machine": MACHINE, "name": "hp-demo-app-9", "path": repo, "branch": "fix-cookie",
+                    "state": "still working", "screen": "1 shell still running", "said": "The cookie is fixed. The tests run now."},
                    {"label": "Pro", "started": False, "note": f"refused: {REFUSED}"},
                ]}
     return conversation(RESULTS_CHAT, "Three ways to fix the redirect", [
@@ -348,6 +353,8 @@ def results_chat(root):
                    "approved", started("hp-demo-app-7", "fix-guard")),
         child_step("chldrtr1", "grp00002", "Router", {"machine": MACHINE, "path": repo, "branch": "fix-router", "prompt": "Fix it in the router."},
                    "approved", started("hp-demo-app-8", "fix-router")),
+        child_step("chldcki1", "grp00002", "Cookie", {"machine": MACHINE, "path": repo, "branch": "fix-cookie", "prompt": "Fix it in the cookie."},
+                   "approved", started("hp-demo-app-9", "fix-cookie")),
         results,
         {"role": "user", "text": "pick the smallest fix", "by": "yardbell"},
     ])
@@ -475,6 +482,28 @@ def inbox_proposals():
                                            "diff": [{"op": "add", "text": "Sum up my day."}]}),
         proposal("inbxpip1", "save_pipeline", pipeline),
     ]
+
+
+# A conversation that started a run, which now waits for a person, and a session that is long over.
+def progress_chat(repo):
+    name = "hp-demo-app-closed"
+    def card(state, at, **more):
+        return {"role": "session", "machine": MACHINE, "name": name, "path": repo, "state": state,
+                "screen": "$ npm test\n12 passed", "options": [], "at": f"2026-01-01T10:{at}:00+00:00", **more}
+    def step(id, tool, input, result):
+        return {"role": "action", "id": id, "tool": tool, "by": "dispatch", "status": "approved",
+                "at": "2026-01-01T10:00:00+00:00", "input": input, "result": {"ok": True, "at": "2026-01-01T10:00:01+00:00", **result}}
+    chat = conversation(PROGRESS_CHAT, "Progress of the webhook fix", [
+        {"role": "user", "text": "Review !87 and fix the cookie"},
+        step("progrun1", "run_pipeline", {"id": "review", "name": "Review my merge requests", "prs": ["!87"]},
+             {"text": json.dumps({"runs": [{"id": "run-a", "subject": "!87"}]})}),
+        step("progses1", "start_session", {"machine": MACHINE, "folder": "demo-app", "prompt": "Fix the cookie"},
+             {"text": "{}", "session": {"machine": MACHINE, "name": name, "path": repo}}),
+        card("idle", "10", said="I am running the tests."),
+        card("idle", "20", said="**Done.** The cookie keeps its path."),
+        card("ended", "30"),
+    ])
+    return {**chat, "sessions": [{"machine": MACHINE, "name": name, "path": repo, "last": "ended"}]}
 
 
 def run_steps_chat():
@@ -912,7 +941,7 @@ cookie_key: {base64.b64encode(os.urandom(64)).decode()}
                      "risk": {"level": "low"}},
             "checks": [], "notes": [], "more": 0, "instruction": "", "at": "2026-01-01T11:00:00+00:00",
         }])
-        for chat in (short, long, review, review_again, pull, merge_request, limit, merged, scan, group_chat(self.root), results_chat(self.root), memory_chat(), insight,
+        for chat in (short, long, review, review_again, pull, merge_request, limit, merged, scan, group_chat(self.root), results_chat(self.root), memory_chat(), insight, progress_chat(repo),
                      settings_chat(SETTINGS_CHAT, "setstep1", 7), settings_chat(SETTINGS_EDIT_CHAT, "setstep2", 9), task_chat(),
                      review_card_chat(), run_steps_chat(),
                      proposed_pipeline(PROPOSAL_CHAT, (("propstp1", "Built in the builder"),
@@ -6278,15 +6307,24 @@ class Suite:
         card = "#dispatch-log .results-card"
         b.wait(f"document.querySelector('{card}')?.textContent.includes('Results of Three ways to fix the redirect')", "the seeded results card")
         badges = b.js(f"[...document.querySelectorAll('{card} .group-child .badge')].map((x) => x.textContent).join()")
-        if badges != "Done,Needs you,Did not start":
+        if badges != "Done,Needs you,Still working,Did not start":
             raise Failure(f"the children's badges are {badges!r}")
         text = b.js(f"document.querySelector('{card}').innerText")
-        for expected in ("Timed out", "Gathered after 30 min, 1 of 2 sessions finished", "Moved the redirect into the guard.",
-                         "12 tests pass", "fix-guard", "hp-demo-app-8 on hp", "Run the migration?", REFUSED, "pick the smallest fix"):
+        for expected in ("Timed out", "Gathered after 30 min, 1 of 3 sessions finished", "Moved the redirect into the guard.",
+                         "12 tests pass", "fix-guard · newer result", "hp-demo-app-8 on hp", "Run the migration?", REFUSED, "pick the smallest fix"):
             if expected not in text:
                 raise Failure(f"the results card does not show {expected!r}:\n{text}")
-        if b.js(f"document.querySelectorAll('{card} .group-child-actions .btn').length") != 2:
+        if b.js(f"document.querySelectorAll('{card} .group-child-actions .btn').length") != 3:
             raise Failure("each child that started has Review branch, and only those")
+        said = b.js(f"document.querySelector('{card} .group-child:nth-child(3) details').textContent.replace(/\\s+/g, ' ').trim()")
+        if said != "No result block. The last it said The cookie is fixed. The tests run now.":
+            raise Failure(f"the child without a result shows {said!r}")
+        waiting = b.js("""(() => {
+          const row = document.querySelector('#dispatch-log .group-card .group-child:nth-child(3)');
+          return [row.querySelector('.badge').textContent, row.querySelector('.group-child-note').textContent.trim()].join(': ');
+        })()""")
+        if waiting != "Working: Running as hp-demo-app-9 on hp, waiting for cargo test":
+            raise Failure(f"the child that waits for its tests shows {waiting!r}")
         if b.js("document.querySelector('#dispatch-log .group-card .step-card-head .badge').textContent") != "Results below":
             raise Failure("the group card does not point at its results")
         if b.js("document.querySelectorAll('#dispatch-log article.step-card:not(.group-card):not(.results-card)').length"):
@@ -6301,6 +6339,151 @@ class Suite:
             })()""",
             "a review of the child's branch, waiting to be started",
         )
+
+    STRIP = "[aria-label=\"In progress\"]"
+
+    # The server works the lines out and its own tests cover that, so here the page is handed them.
+    def hand_progress(self, lines, events=None):
+        chat = {"progress": lines}
+        if events is not None:
+            chat.update(events=events, updated=str(time.time()))
+        self.b.js("""((chat) => {
+          window.__chat = chat;
+          if (window.__chat_real) return;
+          const real = window.__chat_real = window.fetch;
+          window.fetch = async (url, init) => {
+            const own = String(url).startsWith('/dispatch/conversations/%s');
+            if (own && String(url).endsWith('/answers')) {
+              window.__answered = JSON.parse(init.body);
+              const card = window.__chat.events[window.__answered.card];
+              return new Response(JSON.stringify({ ...card, answer: { key: '1', label: 'Yes' } }), { status: 200 });
+            }
+            const got = await real(url, init);
+            if (!own || !got.ok) return got;
+            return new Response(JSON.stringify({ ...(await got.json()), ...window.__chat }), { status: 200 });
+          };
+        })(%s)""" % (PROGRESS_CHAT, json.dumps(chat)))
+
+    def progress_line(self, name, state, now, marks, **more):
+        names = ["Started", "Working", "Pull request", "CI", "Review", "Merged"]
+        words = {"d": "done", "n": "now", "x": "failed", "-": "next"}
+        return {"kind": "session", "machine": MACHINE, "name": name, "title": f"Task of {name}", "state": state, "now": now,
+                "stages": [{"name": n, "state": words[m]} for n, m in zip(names, marks)],
+                "open": state not in ("done", "ended"), "since": "2026-01-01T10:00:00+00:00", **more}
+
+    def strip_lines(self):
+        return self.b.js(f"[...document.querySelectorAll('{self.STRIP} [data-line]')].map((l) => l.dataset.line)")
+
+    def test_dispatch_progress_strip_updates_in_place(self):
+        b = self.b
+        b.goto(self.url(f"/ui/dispatch?c={PROGRESS_CHAT}"))
+        b.wait(f"document.querySelector('{self.STRIP}')?.innerText.includes('Root cause needs you')", "the run that waits for a person")
+        if self.strip_lines() != ["run:run-a"]:
+            raise Failure(f"the strip shows {self.strip_lines()}, only the run is in progress")
+        steps = b.js(f"[...document.querySelectorAll('{self.STRIP} ol li')].map((l) => l.textContent)")
+        if steps[:2] != ["Understand: done", "Root cause: now"]:
+            raise Failure(f"the run's steps are {steps}")
+        told = b.js("document.querySelector('[aria-label=\"Dispatch conversation\"]').innerText")
+        if "!87 COM-1287 Fix the webhook dedup" not in told:
+            raise Failure(f"the step that started the run does not show how it goes:\n{told}")
+
+        lines = [self.progress_line("hp-a", "blocked", "It asks you something", "dn"),
+                 self.progress_line("hp-b", "waiting", "CI running", "dddn--"),
+                 self.progress_line("hp-c", "working", "Working", "dn"),
+                 self.progress_line("hp-d", "waiting", "Waiting for cargo test", "dn"),
+                 self.progress_line("hp-e", "done", "Merged", "dddddd")]
+        self.hand_progress(lines)
+        b.wait(f"document.querySelector('{self.STRIP}')?.innerText.includes('CI running')", "the new lines", timeout=12)
+        if self.strip_lines() != [f"{MACHINE}/hp-{x}" for x in "abc"]:
+            raise Failure(f"the strip shows {self.strip_lines()}, not the first three that are in progress")
+        b.js(f"document.querySelector('{self.STRIP} [data-line$=hp-b]').__same = true")
+        lines[1] = self.progress_line("hp-b", "failed", "CI failed: lint", "dddx--")
+        self.hand_progress(lines)
+        b.wait(f"document.querySelector('{self.STRIP} [data-line$=hp-b]')?.innerText.includes('CI failed: lint')", "the line to change", timeout=12)
+        if not b.js(f"document.querySelector('{self.STRIP} [data-line$=hp-b]').__same"):
+            raise Failure("the line was drawn anew instead of changing in place")
+        b.js(f"[...document.querySelectorAll('{self.STRIP} button')].find((x) => x.textContent === '1 more').click()")
+        b.wait(f"document.querySelectorAll('{self.STRIP} [data-line]').length === 4", "all four lines that are in progress")
+        self.hand_progress([{**line, "open": False, "state": "done"} for line in lines])
+        b.wait(f"!document.querySelector('{self.STRIP}')", "the strip to go once nothing is in progress", timeout=12)
+
+    def test_dispatch_link_to_settings_keeps_its_section(self):
+        b = self.b
+        b.goto(self.url(f"/ui/dispatch?c={PROGRESS_CHAT}"))
+        b.wait("document.querySelector('[aria-label=\"Dispatch conversation\"]')?.innerText.includes('Review !87')", "the conversation")
+        b.js("[...document.querySelectorAll('header button')].find((x) => x.textContent.trim() === 'Settings').click()")
+        b.wait("location.pathname === '/ui/settings'", "Settings")
+        b.pump(0.3)
+        if b.js("location.hash") != "#dispatch":
+            raise Failure(f"Settings opened at {b.js('location.href')}, not at its Dispatch section")
+
+    def test_dispatch_progress_line_opens_what_it_is_about(self):
+        b = self.b
+        b.goto(self.url(f"/ui/dispatch?c={PROGRESS_CHAT}"))
+        b.wait(f"document.querySelector('{self.STRIP} [data-line=\"run:run-a\"] button')", "the run's line")
+        b.js(f"document.querySelector('{self.STRIP} [data-line=\"run:run-a\"] button').click()")
+        b.wait("location.pathname === '/ui/pipeline' && new URLSearchParams(location.search).get('run') === 'run-a'", "the run's page")
+        b.wait("document.getElementById('root').innerText.includes('Root cause needs you')", "the run itself")
+
+        name = "progress-live"
+        self.y.tmux("new-session", "-d", "-s", name, "-c", os.path.join(self.y.root, "demo-app"), self.y.shell)
+        try:
+            b.goto(self.url(f"/ui/dispatch?c={PROGRESS_CHAT}"))
+            b.wait(f"document.querySelector('{self.STRIP}')", "the conversation")
+            self.hand_progress([self.progress_line(name, "working", "Working", "dn"), self.progress_line("hp-gone", "blocked", "It asks you something", "dn")])
+            b.wait(f"document.querySelector('{self.STRIP} [data-line$={name}] button')", "the line of a session that is open", timeout=20)
+            if b.js(f"document.querySelector('{self.STRIP} [data-line$=hp-gone] button')"):
+                raise Failure("the line of a session that is not there can be clicked")
+            b.js(f"document.querySelector('{self.STRIP} [data-line$={name}] button').click()")
+            b.wait("location.pathname === '/ui/workspace'", "the Workspace")
+            b.wait(f"document.querySelector('iframe[data-key=\"{MACHINE}/{name}\"]')?.getClientRects().length", "the session's terminal")
+        finally:
+            self.y.tmux("kill-session", "-t", name)
+
+    def test_dispatch_progress_folds_a_sessions_older_updates(self):
+        b = self.b
+        b.goto(self.url(f"/ui/dispatch?c={PROGRESS_CHAT}"))
+        card = f"[data-session=\"{MACHINE}/hp-demo-app-closed\"]"
+        b.wait(f"document.querySelector('{card}')", "the closed session's card")
+        if b.js(f"document.querySelectorAll('{card}').length") != 1:
+            raise Failure("one session has more than one card")
+        text = b.js(f"document.querySelector('{card}').innerText")
+        for expected in ("Done. The cookie keeps its path.", "Finished", "2 earlier updates", "Where its screen ended"):
+            if expected not in text:
+                raise Failure(f"the card does not show {expected!r}:\n{text}")
+        for hidden in ("I am running the tests.", "12 passed"):
+            if hidden in text:
+                raise Failure(f"{hidden!r} shows before it is asked for:\n{text}")
+        b.js(f"[...document.querySelectorAll('{card} summary')].find((x) => x.textContent.includes('earlier updates')).click()")
+        b.wait(f"document.querySelector('{card}').innerText.includes('I am running the tests.')", "the earlier updates")
+        b.js(f"[...document.querySelectorAll('{card} summary')].find((x) => x.textContent.includes('Where its screen ended')).click()")
+        b.wait(f"document.querySelector('{card}').innerText.includes('12 passed')", "its screen")
+
+    def test_dispatch_progress_keeps_a_waiting_question_in_full(self):
+        b = self.b
+        b.goto(self.url(f"/ui/dispatch?c={PROGRESS_CHAT}"))
+        b.wait(f"document.querySelector('{self.STRIP}')", "the conversation")
+        def update(name, state, **more):
+            return {"role": "session", "machine": MACHINE, "name": name, "path": "/r/app", "state": state, "screen": "", "options": [],
+                    "at": "2026-01-01T10:00:00+00:00", **more}
+        choices = [{"key": "1", "label": "Yes"}, {"key": "2", "label": "No"}]
+        events = [update("hp-a", "blocked", screen="Run the old command?", options=choices), update("hp-b", "idle", said="B is done."),
+                  update("hp-a", "idle", said="Nothing yet."),
+                  update("hp-a", "blocked", screen="Delete the old builds?\n\n  rm -rf build\n  rm -rf dist\n  rm -rf tmp\n\nThis cannot be undone.", options=choices)]
+        self.hand_progress([self.progress_line("hp-a", "blocked", "It asks you something", "dn")], events)
+        card = f"[data-session=\"{MACHINE}/hp-a\"]"
+        b.wait(f"document.querySelector('{card}')?.innerText.includes('This cannot be undone.')", "the question", timeout=12)
+        if b.js("[...document.querySelectorAll('[data-session]')].map((c) => c.dataset.session)") != [f"{MACHINE}/hp-b", f"{MACHINE}/hp-a"]:
+            raise Failure("each session has one card, at its newest update")
+        text = b.js(f"document.querySelector('{card}').innerText")
+        if "Run the old command?" in text or "Waiting for you" not in text:
+            raise Failure(f"the card shows the wrong question:\n{text}")
+        if "Delete the old builds?" not in text:
+            raise Failure(f"the answers show beside a question that is cut short:\n{text}")
+        b.js(f"[...document.querySelectorAll('{card} button')].find((x) => x.textContent === 'Yes').click()")
+        b.wait("window.__answered", "the answer to be sent")
+        if b.js("window.__answered") != {"card": 3, "key": "1"}:
+            raise Failure(f"the answer went to the wrong event: {b.js('window.__answered')}")
 
     def test_dispatch_group_card_approves_all_its_children(self):
         b = self.b

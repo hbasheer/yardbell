@@ -736,6 +736,7 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             let st = run.state_of(&id);
             if !retried {
                 st.runs += 1;
+                st.typed = false;
             }
             st.started = now.to_rfc3339();
             st.machine = machine;
@@ -837,10 +838,30 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             st.session = session;
             st.machine = machine;
             st.path = path;
+            // The try that got the task typed is the step's first, whatever it took to get there.
+            if !std::mem::replace(&mut st.typed, true) {
+                run.retried = false;
+            }
             (run, vec![])
         }
         Seen::Started { result: Err(e), .. } => again(run, &e, now),
-        Seen::NoResult { screen, .. } => again(run, &screen, now),
+        Seen::Busy {
+            step,
+            at: (session, machine, path),
+        } => {
+            let st = run.state_of(&step);
+            st.session = session;
+            st.machine = machine;
+            st.path = path;
+            run.retried = false;
+            (run, vec![])
+        }
+        Seen::NoResult { screen, .. } => {
+            if !run.state_of(&id).typed {
+                run.retried = false;
+            }
+            again(run, &screen, now)
+        }
         Seen::Sent(Err(e)) => again(run, &e, now),
         Seen::PersonStopped(name) if run.steps.get(&id).is_some_and(|s| s.session == name) => wait(
             run,
@@ -856,19 +877,15 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             "The agent is asking something".into(),
             &screen,
         ),
-        Seen::Ended {
-            step,
-            outcome,
-            report,
-            details,
-        } => {
+        Seen::Ended { step, result } => {
             let st = run.state_of(&step);
-            st.report = report;
-            st.details = details;
+            st.report = result.report;
+            st.details = result.details;
+            st.sections = result.sections;
             st.judged = st.pin.clone();
             st.again = false;
             run.step = step;
-            follow(run, outcome, now)
+            follow(run, result.outcome, now)
         }
         // A fix pushed again goes to the pull or merge request the first push opened.
         Seen::Pushed(Ok(())) if run.pull.is_some() => follow(run, Outcome::Pass, now),
@@ -1070,7 +1087,9 @@ pub fn admit(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::pipeline::record::{Plan, PullRef, RunState, Subject, TicketRef, WaitKind};
+    use crate::pipeline::record::{
+        Plan, PullRef, RunState, StepResult, Subject, TicketRef, WaitKind,
+    };
     use chrono::TimeZone;
 
     pub(crate) fn cfg() -> Cfg {
@@ -1122,9 +1141,7 @@ pub(crate) mod tests {
     fn ended(step: &str, outcome: Outcome) -> Seen {
         Seen::Ended {
             step: step.into(),
-            outcome,
-            report: format!("{step} {}", outcome.word()),
-            details: vec![],
+            result: StepResult::new(outcome, format!("{step} {}", outcome.word())),
         }
     }
 
@@ -1269,7 +1286,94 @@ pub(crate) mod tests {
         run.slot = Some("hp".into());
         run.state_of(id).runs = 1;
         run.state_of(id).machine = "hp".into();
+        run.state_of(id).typed = true;
         run
+    }
+
+    fn no_result(id: &str) -> Seen {
+        Seen::NoResult {
+            step: id.into(),
+            screen: String::new(),
+        }
+    }
+
+    fn got_its_task(id: &str) -> Seen {
+        Seen::Started {
+            step: id.into(),
+            result: Ok(("hp-main".into(), "hp".into(), "/r/main".into())),
+        }
+    }
+
+    fn busy(id: &str) -> Seen {
+        Seen::Busy {
+            step: id.into(),
+            at: ("hp-main".into(), "hp".into(), "/r/main".into()),
+        }
+    }
+
+    fn feed(run: Run, seen: Seen) -> Run {
+        step(run, seen, &cfg(), at(5)).0
+    }
+
+    #[test]
+    fn a_session_that_stays_busy_never_uses_up_the_steps_tries() {
+        let mut run = at_step("Implement my tickets", "fix");
+        run.state_of("fix").typed = false;
+        for _ in 0..4 {
+            run = feed(run, busy("fix"));
+            let st = &run.steps["fix"];
+            assert_eq!(
+                (st.session.as_str(), st.path.as_str()),
+                ("hp-main", "/r/main")
+            );
+            run = feed(run, no_result("fix"));
+            assert_eq!(run.state, RunState::Queued, "its task is still to be typed");
+            run = feed(run, Seen::Admitted);
+        }
+        assert_eq!(run.steps["fix"].runs, 1, "one run of the step");
+    }
+
+    #[test]
+    fn a_step_that_got_its_task_late_is_still_asked_for_its_result() {
+        let mut run = at_step("Implement my tickets", "fix");
+        run.state_of("fix").typed = false;
+        for seen in [
+            busy("fix"),
+            no_result("fix"),
+            Seen::Admitted,
+            got_its_task("fix"),
+        ] {
+            run = feed(run, seen);
+        }
+        assert!(run.steps["fix"].typed);
+        run = feed(run, no_result("fix"));
+        assert_eq!((run.state, run.retried), (RunState::Queued, true));
+        run = feed(feed(run, Seen::Admitted), no_result("fix"));
+        assert_eq!(waiting(&run).0, WaitKind::NoResult);
+    }
+
+    #[test]
+    fn a_session_that_works_again_before_it_is_asked_keeps_its_second_try() {
+        let mut run = at_step("Implement my tickets", "fix");
+        for seen in [
+            no_result("fix"),
+            Seen::Admitted,
+            busy("fix"),
+            no_result("fix"),
+        ] {
+            run = feed(run, seen);
+        }
+        assert_eq!(run.state, RunState::Queued);
+        assert!(run.steps["fix"].typed, "it has its task already");
+    }
+
+    #[test]
+    fn a_new_run_of_a_step_needs_its_task_typed() {
+        let mut run = at_step("Implement my tickets", "fix");
+        run.state = RunState::Queued;
+        assert!(!feed(run.clone(), Seen::Admitted).steps["fix"].typed);
+        run.retried = true;
+        assert!(feed(run, Seen::Admitted).steps["fix"].typed, "the same run");
     }
 
     fn waiting(run: &Run) -> (WaitKind, String, String) {
@@ -1806,9 +1910,7 @@ pub(crate) mod tests {
             run,
             Seen::Ended {
                 step: "implement".into(),
-                outcome: Outcome::NeedsYou,
-                report: "Which page?".into(),
-                details: vec![],
+                result: StepResult::new(Outcome::NeedsYou, "Which page?"),
             },
             &cfg(),
             at(5),
@@ -1948,9 +2050,7 @@ pub(crate) mod tests {
             run,
             Seen::Ended {
                 step: "implement".into(),
-                outcome: Outcome::NeedsYou,
-                report: "Which page?".into(),
-                details: vec![],
+                result: StepResult::new(Outcome::NeedsYou, "Which page?"),
             },
             &cfg(),
             at(5),

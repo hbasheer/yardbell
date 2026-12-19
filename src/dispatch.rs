@@ -6,6 +6,7 @@ mod follow;
 mod group;
 mod mcp_config;
 mod memory;
+pub mod progress;
 mod prompt;
 mod pull;
 pub use pull::Place as PullPlace;
@@ -20,7 +21,7 @@ mod usage;
 pub use actions::{changes_something, result as step_result, valid_id as valid_action_id, By};
 pub use attachments::{Attachment, Kind as AttachmentKind};
 pub use diff::{Op as DiffOp, Part as DiffPart};
-pub use follow::Change;
+pub use follow::{Change, Heard};
 pub use group::{
     clash as group_clash, clash_message as group_clash_message, parse as parse_result,
     plan as plan_group, with_request as with_result_request, ChildStart, Due as GroupDue,
@@ -263,6 +264,20 @@ impl Dispatch {
             "trigger": c.stored.trigger,
             "backend": c.stored.backend,
         }))
+    }
+
+    pub fn progress(
+        &self,
+        id: &str,
+        runs: &[crate::pipeline::record::Run],
+        view: &crate::state::StateView,
+    ) -> Vec<progress::Progress> {
+        let chats = self.shared.lock();
+        let Some(c) = chats.get(id) else {
+            return Vec::new();
+        };
+        let (events, sessions) = (&c.stored.events, &c.stored.sessions);
+        progress::of(id, events, sessions, runs, view, chrono::Local::now())
     }
 
     // Where a session Dispatch started came from: the task it was given, and the saved task
@@ -591,13 +606,26 @@ impl Dispatch {
     }
 
     pub fn observe(&self, view: &crate::state::StateView) -> Vec<Change> {
+        self.observe_at(view, chrono::Local::now())
+    }
+
+    pub fn observe_at(
+        &self,
+        view: &crate::state::StateView,
+        at: chrono::DateTime<chrono::Local>,
+    ) -> Vec<Change> {
         let mut found = Vec::new();
         let mut touched = Vec::new();
         {
             let mut chats = self.shared.lock();
             for c in chats.values_mut() {
                 let before = c.stored.sessions.clone();
-                found.extend(follow::changes(&c.stored.id, &mut c.stored.sessions, view));
+                found.extend(follow::changes(
+                    &c.stored.id,
+                    &mut c.stored.sessions,
+                    view,
+                    at,
+                ));
                 if c.stored.sessions != before {
                     touched.push(c.stored.id.clone());
                 }
@@ -609,13 +637,41 @@ impl Dispatch {
         found
     }
 
-    pub fn report(&self, change: &Change, screen: &str) {
-        if self.group_report(change, screen) {
+    // A session whose agent only waits for a command it left running is not done, so it gets no
+    // card yet. A report that is already written counts whatever still runs.
+    fn is_news(&self, change: &Change, heard: &Heard) -> bool {
+        let news = {
+            let mut chats = self.shared.lock();
+            let Some(c) = chats.get_mut(&change.conversation) else {
+                return true;
+            };
+            let said = heard.turn.as_ref().map_or("", |t| t.text.as_str());
+            let finished = match &change.review {
+                Some(of) if of.scan_kind().is_some() => review::parse_scan(said).is_some(),
+                Some(_) => review::parse(said).is_some(),
+                None => group::finished(&c.stored.events, &change.machine, &change.name, said),
+            };
+            let followed = &mut c.stored.sessions;
+            let Some(t) = followed
+                .iter_mut()
+                .find(|t| t.is(&change.machine, &change.name))
+            else {
+                return true;
+            };
+            t.heard(change, heard.turn.as_ref(), finished, chrono::Local::now())
+        };
+        self.shared.save(&change.conversation);
+        news
+    }
+
+    pub fn report(&self, change: &Change, heard: impl Into<Heard>) {
+        let heard = &heard.into();
+        if !self.is_news(change, heard) || self.group_report(change, heard) {
             return;
         }
         let event = self
-            .review_result(change, screen)
-            .unwrap_or_else(|| follow::event(change, screen));
+            .review_result(change, heard)
+            .unwrap_or_else(|| follow::event(change, heard));
         self.shared.push(&change.conversation, event);
         self.shared.save(&change.conversation);
     }
@@ -625,14 +681,15 @@ impl Dispatch {
     pub async fn report_from(
         &self,
         change: &Change,
-        screen: &str,
+        heard: impl Into<Heard>,
         folders: &crate::folders::Folders,
         m: &crate::config::Machine,
     ) {
-        if self.group_report(change, screen) {
+        let heard = &heard.into();
+        if !self.is_news(change, heard) || self.group_report(change, heard) {
             return;
         }
-        let event = match self.review_result(change, screen) {
+        let event = match self.review_result(change, heard) {
             Some(scan) if scan["of"]["scan"].is_string() => scan,
             Some(review) => {
                 let store = self.evidence_dir(&change.conversation);
@@ -644,7 +701,7 @@ impl Dispatch {
                 }
                 card
             }
-            None => follow::event(change, screen),
+            None => follow::event(change, heard),
         };
         self.shared.push(&change.conversation, event);
         self.shared.save(&change.conversation);
@@ -685,11 +742,11 @@ impl Dispatch {
     // A reviewer that finished with its report gives a review result instead of a session card,
     // once: the same report seen again, after the person typed into the reviewer, is a card.
     // A scanner's report is read the same way, from its own block.
-    fn review_result(&self, change: &Change, screen: &str) -> Option<Value> {
+    fn review_result(&self, change: &Change, heard: &Heard) -> Option<Value> {
         let of = change.review.as_ref().filter(|_| change.state == "idle")?;
         let report = match of.scan_kind() {
-            Some(_) => review::parse_scan(screen)?.to_scan_json(),
-            None => review::parse(screen)?.to_json(),
+            Some(_) => heard.find(review::parse_scan)?.to_scan_json(),
+            None => heard.find(review::parse)?.to_json(),
         };
         let chats = self.shared.lock();
         let earlier = chats
@@ -835,6 +892,7 @@ fn track(stored: &mut Stored, action: &Value) {
         return;
     };
     t.review = serde_json::from_value(action["review"].clone()).ok();
+    t.since = now();
     let known = stored
         .sessions
         .iter()
@@ -1528,5 +1586,87 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
         let argv = std::fs::read_to_string(&args).unwrap();
         assert!(argv.contains("Fix the bugs"));
         assert!(!argv.contains("version"), "{argv}");
+    }
+
+    // A conversation that started one session, which is at work.
+    async fn following(dir: &Path, review: Option<ReviewOf>) -> (Dispatch, String) {
+        use crate::snapshot::Activity;
+        let dispatch = fake_claude(dir, "true");
+        let id = conversation(&dispatch, "fix it").await;
+        let step = dispatch
+            .propose(&id, "start_session", start_input(), By::You, review, None)
+            .unwrap();
+        let step = step["id"].as_str().unwrap();
+        dispatch.approve(&id, step, None).unwrap();
+        let place = json!({ "machine": "hp", "name": "hp-app", "path": "/r/app" });
+        dispatch.ran(&id, step, &Ok(place)).unwrap();
+        let working = view(Some(Activity::Active), "hp-app");
+        assert!(dispatch.observe(&working).is_empty());
+        (dispatch, id)
+    }
+
+    fn said(text: &str, running: &[&str], screen: &str) -> Heard {
+        Heard {
+            turn: Some(crate::turns::Turn {
+                text: text.into(),
+                running: running.iter().map(|r| r.to_string()).collect(),
+                resumes: false,
+            }),
+            screen: screen.into(),
+        }
+    }
+
+    fn events(dispatch: &Dispatch, id: &str) -> Vec<Value> {
+        let all = dispatch.get(id).unwrap()["events"].clone();
+        all.as_array().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn a_session_that_waits_for_its_tests_posts_no_card_until_it_ends() {
+        use crate::snapshot::Activity;
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id) = following(dir.path(), None).await;
+        let before = events(&dispatch, &id).len();
+        let idle = view(Some(Activity::Idle), "hp-app");
+        let now = chrono::Local::now();
+        let change = dispatch.observe_at(&idle, now).pop().unwrap();
+        dispatch.report(&change, said("Running the tests.", &["cargo test"], "❯"));
+        assert_eq!(events(&dispatch, &id).len(), before, "a pause is no news");
+        let followed = dispatch.get(&id).unwrap()["sessions"][0].clone();
+        assert_eq!(followed["paused"]["on"], json!(["cargo test"]));
+
+        let look = dispatch
+            .observe_at(&idle, now + chrono::Duration::seconds(40))
+            .pop()
+            .expect("it is looked at again");
+        dispatch.report(&look, said("All green.", &[], "❯"));
+        let events = events(&dispatch, &id);
+        assert_eq!(events.len(), before + 1);
+        let card = events.last().unwrap();
+        assert_eq!(
+            (&card["state"], &card["said"]),
+            (&json!("idle"), &json!("All green."))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reviewers_report_is_taken_from_its_own_words_before_its_screen() {
+        use crate::snapshot::Activity;
+        let dir = tempfile::tempdir().unwrap();
+        let of: ReviewOf =
+            serde_json::from_value(json!({ "machine": "hp", "name": "hp-x", "path": "/r/app" }))
+                .unwrap();
+        let (dispatch, id) = following(dir.path(), Some(of)).await;
+        let idle = view(Some(Activity::Idle), "hp-app");
+        let change = dispatch.observe(&idle).pop().unwrap();
+        let report = "YARDBELL REVIEW\nverdict: ready\nsummary: Reads well.\n- none\nEND REVIEW";
+        let cut_off = "summary: Reads w\nEND REVIEW";
+        dispatch.report(&change, said(report, &["npm run dev"], cut_off));
+        let card = events(&dispatch, &id).pop().unwrap();
+        assert_eq!(
+            (&card["role"], &card["summary"]),
+            (&json!("review"), &json!("Reads well.")),
+            "its report is there, whatever it left running"
+        );
     }
 }

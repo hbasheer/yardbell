@@ -172,6 +172,7 @@ async fn a_reviewers_own_report_on_the_pushed_commit_is_enough() {
         path: "/r/slots/slot2".into(),
         state: "idle",
         review: Some(of),
+        look: false,
     };
     r.app
         .dispatch

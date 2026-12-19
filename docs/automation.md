@@ -554,16 +554,31 @@ END RESULT
 ```
 
 The `step:` line names the step, its run count and the run, so a result is matched to the exact try
-it answers, even in a shared session. Yardbell reads the block from the terminal's screen. For Claude
-Code it also reads the session's transcript in `~/.claude/projects`, because agents draw on tmux's
-alternate screen, where only what fits in the pane can be seen. A long result, a small terminal or a
-view scrolled up cannot hide it there.
+it answers, even in a shared session. Yardbell looks for it in what the agent itself reported, then in
+its result file, then on the terminal's screen, and for Claude Code also in the session's transcript in
+`~/.claude/projects`. The screen alone is not enough, because agents draw on tmux's alternate screen,
+where only what fits in the pane can be seen. A long result, a small terminal or a view scrolled up
+cannot hide it in the others.
+
+**What the agent itself reports.** A screen looks the same when an agent is done and when it only waits
+for a command it left running, such as a test suite. So in a session Yardbell starts, Claude Code and
+Codex also report each time they end a turn, with their whole last answer. Claude Code adds which
+commands it left running and whether it will wake itself up later. Nothing is installed for this:
+Yardbell adds an option to the command that starts the session, `--settings` with two hooks for Claude
+Code and `-c notify=...` for Codex, and the answer is kept on that machine in
+`~/.cache/yardbell/turns/<session>.json`, readable only by you. The next prompt to Claude Code removes
+it, a new session with the same name starts without it, and files older than 30 days are deleted.
+
+- A step ends when its result is there, not when the agent goes quiet.
+- An agent that waits for its own command or wakes itself is left alone for up to 20 minutes.
+- If your command for the agent already has `--settings`, or sets `notify`, Yardbell leaves it as it is.
+  The same goes for a `notify` line in Codex's own `config.toml`. Those sessions, the ones you start
+  yourself and all other agents are read as before, from the file, the screen and the transcript.
 
 **Result files.** So a result never has to fit on the screen, the task also asks the agent to save the
 same block with a shell command to the file that `git rev-parse --git-path yardbell-result/<step line>`
-prints. That is inside the worktree's git folder, so the branch does not change. When the agent goes
-quiet, Yardbell reads the file first, then the screen, then the transcript. The `step:` line must still
-match, so an old file or another try's file is never accepted. The file is read the same way as the
+prints. That is inside the worktree's git folder, so the branch does not change. The `step:` line must
+still match, so an old file or another try's file is never accepted. The file is read the same way as the
 screen and trusted no more: it is limited to 64 KB, a symbolic link is refused, and one that does not
 hold up is ignored. An agent that does not write it reports as it always did. When the run ends, its
 own files are removed, and the folder too once it is empty, whoever else works in that worktree.
@@ -573,17 +588,17 @@ or take an agent past its read-only limit:
 
 | Agent | Asked for the file? |
 |---|---|
-| Claude Code | Only when its command turns permissions off, with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`. In every other mode it prompts before any write to `.git`, whatever your allow rules say, and the transcript already has its result. A reviewer's `--disallowed-tools` does not block shell commands, so a reviewer can write it. |
-| Codex | Only when not read only and its command has `--sandbox danger-full-access`, `--yolo` or `--dangerously-bypass-approvals-and-sandbox`. Its result is otherwise read from the screen. `--sandbox read-only` blocks the write, so a read-only Codex is never asked. |
+| Claude Code | Only when its command turns permissions off, with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`. In every other mode it prompts before any write to `.git`, whatever your allow rules say, and its own report and the transcript already have its result. A reviewer's `--disallowed-tools` does not block shell commands, so a reviewer can write it. |
+| Codex | Only when not read only and its command has `--sandbox danger-full-access`, `--yolo` or `--dangerously-bypass-approvals-and-sandbox`. Its result is otherwise read from its own report or the screen. `--sandbox read-only` blocks the write, so a read-only Codex is never asked. |
 | Any other agent | Always, also when read only, since those are read only by instruction. An agent that asks before running a shell command will ask here too, and the run waits for you as it does for any other prompt. |
 
 A permission mode set in a settings file rather than in the command cannot be seen, so that agent is not
 asked and reports as before.
 
-If a step goes quiet with no result, it gets one more try after a 2 minute wait: a reviewer is asked to
-print its result again, and a writer gets its task again. After that the run waits and says **ended
-without a result**, and **Show terminal** shows what the agent did. Your **Retry step** starts a
-reviewer afresh.
+If a step goes quiet with no result and nothing left running, its agent is asked once, after a 2 minute
+wait, to finish what is still open and give its result. It does not get its task again. After that the
+run waits and says **ended without a result**, and **Show terminal** shows what the agent did. Your
+**Retry step** starts a reviewer afresh.
 
 ### Steps
 
@@ -961,10 +976,12 @@ pipelines:
 ### Limits
 
 - Plan can only pick a folder a machine already has; otherwise it says so and waits.
-- An agent step reports through its result block. One that ends without it gets one more try, then
-  waits for you. Only Claude Code's result is also read from its transcript. An agent that is not asked
-  for a result file, or does not write one, and has no transcript must fit its result on the terminal's
-  screen. **Result files** under [How a run works](#how-a-run-works) says which agents are asked.
+- An agent step reports through its result block. One that ends without it is asked for it once, then
+  waits for you. Claude Code and Codex report their whole last answer themselves. Any other agent that
+  does not write its result file must fit its result on the terminal's screen. **Results** and **Result
+  files** under [How a run works](#how-a-run-works) have the details.
+- An agent that waits longer than 20 minutes for its own command is asked for its result all the same,
+  because a server it left running never ends.
 
 ## Health checks
 

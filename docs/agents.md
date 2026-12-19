@@ -46,6 +46,11 @@ Codex, Yardbell also reads whether an idle agent's last turn ended on an error, 
 those two print (checked against Claude Code 2.1.319 and Codex 0.165.0); other agents show Idle
 after an error.
 
+In a session Yardbell starts, Claude Code and Codex also report their last answer themselves when a
+turn ends, and Claude Code says which commands it left running. Dispatch and pipelines use that to tell
+an agent that is done from one that waits for its tests. How it works, and when Yardbell leaves it out,
+is under **What the agent itself reports** in [automation.md](automation.md#how-a-run-works).
+
 Ended sessions resume with the agent they ran. Memory used by every agent process counts toward the
 blue share of the memory bar.
 

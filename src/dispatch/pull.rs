@@ -70,6 +70,8 @@ fn conversation_in(chats: &mut HashMap<String, Conversation>, at: &Place) -> Str
                 path: at.path.to_string(),
                 last: String::new(),
                 review: None,
+                paused: None,
+                since: String::new(),
             }],
             ..Stored::default()
         }),

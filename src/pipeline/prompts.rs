@@ -1,5 +1,5 @@
 use super::definition::{Outcome, Step, StepKind};
-use super::record::{Plan, Run};
+use super::record::{Plan, Run, Sections, StepResult};
 use crate::dispatch::{bullet, clip, is_marker, unframed, value_of};
 use crate::sessions::{RESULT_FILE_MAX, RESULT_FOLDER};
 use regex::Regex;
@@ -52,14 +52,29 @@ fn report_of(run: &Run, step: &Step) -> String {
     let text = run
         .steps
         .get(&step.id)
-        .map(|s| s.report.as_str())
-        .unwrap_or("");
+        .map(|s| {
+            [vec![s.report.clone()], told(&s.sections)]
+                .concat()
+                .join("\n")
+        })
+        .unwrap_or_default();
     let text = if text.trim().is_empty() {
         "(no report yet)"
     } else {
-        text
+        &text
     };
     fenced(&format!("This is {}'s report, quoted.", step.name), text)
+}
+
+fn told(s: &Sections) -> Vec<String> {
+    let line = |name: &str, text: &String| format!("{name}: {text}");
+    let one = |name: &'static str, text: &String| (!text.is_empty()).then(|| line(name, text));
+    one("What changes", &s.changes)
+        .into_iter()
+        .chain(s.check.iter().flatten().map(|t| line("To check", t)))
+        .chain(one("Tested", &s.tested))
+        .chain(s.left.iter().map(|t| line("Left", t)))
+        .collect()
 }
 
 // The report of the step whose line led here: the newest finished step.
@@ -132,9 +147,12 @@ fn result_block(marker: &str) -> String {
     format!(
         "When you are done, end your reply with this block and nothing after it, so Yardbell can \
 read your result. Copy the step line as it is:\n\n{RESULT}\nstep: {marker}\nstatus: pass, fail, or needs you\nsummary: one to three sentences \
-on what you did and what you found\n- one line for each detail worth knowing, such as a test \
-result or a risk\n{RESULT_END}\n\nSay needs you, with your question in the summary, when you need \
-an answer from the person to go on."
+on what you did and what you found\n- one line for each detail worth knowing, such as a test result \
+or a risk\nchanges: what is different now for the people who use it, in plain words\ncheck: one thing \
+the person should look at before approving, one line for each, or the word nothing\ntested: what you \
+ran and what it showed, and what nothing covers\nleft: what is not done, one line for each, or the \
+word nothing\n{RESULT_END}\n\nLeave out a line that does not fit this step. Say needs you, with \
+your question in the summary, when you need an answer from the person to go on."
     )
 }
 
@@ -200,7 +218,8 @@ pub fn written_result(lines: &str, marker: &str) -> Option<String> {
 
 pub fn result_reminder(marker: &str) -> String {
     format!(
-        "Your result for this step did not reach Yardbell. Do no new work.\n\n{}",
+        "Your result for this step did not reach Yardbell. Finish only what is still open, such as \
+a command you left running, and do not start the step over. Then end with your result.\n\n{}",
         result_block(marker)
     )
 }
@@ -380,10 +399,9 @@ pub fn branch_for(id: &str, title: &str) -> String {
     branch
 }
 
-// The outcome, report and detail lines in the last result block on a screen, when it is the one
-// this run of the step was asked for. The block the prompt shows ("pass, fail, or needs you") is
-// no outcome.
-pub fn outcome(screen: &str, marker: &str) -> Option<(Outcome, String, Vec<String>)> {
+// What the last result block in a text says, when it is the one this run of the step was asked
+// for. The block the prompt shows ("pass, fail, or needs you") is no outcome.
+pub fn outcome(screen: &str, marker: &str) -> Option<StepResult> {
     let lines: Vec<&str> = screen.lines().map(unframed).collect();
     let inside = block(&lines, RESULT, RESULT_END)?;
     let at = inside.iter().find_map(|l| value_of(l, "step"))?;
@@ -398,27 +416,122 @@ pub fn outcome(screen: &str, marker: &str) -> Option<(Outcome, String, Vec<Strin
         _ => return None,
     };
     // A long line comes off the screen wrapped, so what follows a line belongs to it.
-    let mut summary = String::new();
-    let mut details: Vec<String> = Vec::new();
-    let mut in_summary = false;
+    let mut said: Vec<(Part, String)> = Vec::new();
+    let mut listed = false;
     for line in inside.iter().filter(|l| !l.is_empty()) {
-        if let Some(text) = value_of(line, "summary") {
-            summary = text.to_string();
-            in_summary = true;
-        } else if value_of(line, "status").is_some() || value_of(line, "step").is_some() {
-            in_summary = false;
+        let in_list = || {
+            bullet(line)
+                .and_then(part_of)
+                .filter(|(p, _)| p.is_section())
+        };
+        if let Some((part, text)) = part_of(line).or_else(in_list) {
+            listed = text.is_empty() && part.is_section();
+            said.push((part, text.to_string()));
         } else if let Some(item) = bullet(line) {
-            in_summary = false;
-            details.push(item.to_string());
-        } else if in_summary {
-            summary = format!("{summary} {line}");
-        } else if let Some(last) = details.last_mut() {
-            *last = format!("{last} {line}");
+            let part = match said.last() {
+                Some((part, _)) if listed => *part,
+                _ => Part::Detail,
+            };
+            said.push((part, item.to_string()));
+        } else if let Some((_, last)) = said.last_mut() {
+            *last = format!("{last} {line}").trim().to_string();
         }
     }
-    let summary = clip(summary.trim());
-    let details = details.iter().map(|d| clip(d)).collect();
-    Some((outcome, summary, details))
+    let items = |want: Part| -> Vec<String> {
+        said.iter()
+            .filter(|(part, text)| *part == want && !text.is_empty())
+            .map(|(_, text)| clip(text))
+            .collect()
+    };
+    let real = |want: Part| -> Vec<String> {
+        items(want)
+            .into_iter()
+            .filter(|text| !says_nothing(text))
+            .collect()
+    };
+    Some(StepResult {
+        outcome,
+        report: items(Part::Summary).pop().unwrap_or_default(),
+        details: items(Part::Detail),
+        sections: Sections {
+            changes: real(Part::Changes).join("\n"),
+            check: said
+                .iter()
+                .any(|(part, _)| *part == Part::Check)
+                .then(|| real(Part::Check)),
+            tested: items(Part::Tested).join("\n"),
+            left: real(Part::Left),
+        },
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Part {
+    Head,
+    Summary,
+    Changes,
+    Check,
+    Tested,
+    Left,
+    Detail,
+}
+
+impl Part {
+    fn is_section(self) -> bool {
+        matches!(
+            self,
+            Part::Changes | Part::Check | Part::Tested | Part::Left
+        )
+    }
+}
+
+fn part_of(line: &str) -> Option<(Part, &str)> {
+    let (_, part) = [
+        ("step", Part::Head),
+        ("status", Part::Head),
+        ("summary", Part::Summary),
+        ("changes", Part::Changes),
+        ("check", Part::Check),
+        ("tested", Part::Tested),
+        ("left", Part::Left),
+    ]
+    .into_iter()
+    .find(|(key, _)| value_of(line, key).is_some())?;
+    let bold = |c: char| matches!(c, '*' | '_') || c.is_whitespace();
+    let (_, text) = line.trim_matches(bold).split_once(':')?;
+    Some((part, text.trim_start_matches(bold).trim()))
+}
+
+// "Nothing. The specs cover it." says nothing, "Nothing, but look at the total." does not.
+fn says_nothing(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let whole = text.trim_matches(|c: char| matches!(c, '.' | '!') || c.is_whitespace());
+    let ends = ['.', ',', ';', ':', '(', '!', '\u{2013}', '\u{2014}'];
+    let (word, reason) = text.split_at(text.find(ends).unwrap_or(text.len()));
+    let takes_it_back = || {
+        reason.split(|c: char| !c.is_alphanumeric()).any(|w| {
+            matches!(
+                w,
+                "but"
+                    | "except"
+                    | "apart"
+                    | "besides"
+                    | "however"
+                    | "although"
+                    | "though"
+                    | "only"
+                    | "other"
+                    | "still"
+                    | "unless"
+                    | "yet"
+            )
+        })
+    };
+    matches!(whole, "" | "-" | "no")
+        || matches!(
+            word.trim(),
+            "nothing" | "none" | "n/a" | "nothing to check" | "nothing left" | "nothing else"
+        ) && !takes_it_back()
 }
 
 pub fn report(run: &Run) -> String {
@@ -470,7 +583,7 @@ pub fn parse_report(reply: &str) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::pipeline::engine::tests::run_of;
-    use crate::pipeline::record::PrRef;
+    use crate::pipeline::record::{Entry, PrRef};
 
     #[test]
     fn a_diagram_is_quoted_so_it_cannot_give_orders() {
@@ -660,9 +773,169 @@ mod tests {
     #[test]
     fn a_summary_over_several_lines_is_read_whole() {
         let block = "YARDBELL RESULT\nstep: s-1\nstatus: needs you\nsummary: The branch is clean. Should\n  I add MCP tools?\n- 13 specs fail\n  on the key\nEND RESULT";
-        let (_, report, details) = outcome(block, "s-1").unwrap();
-        assert_eq!(report, "The branch is clean. Should I add MCP tools?");
-        assert_eq!(details, vec!["13 specs fail on the key"]);
+        let r = outcome(block, "s-1").unwrap();
+        assert_eq!(r.report, "The branch is clean. Should I add MCP tools?");
+        assert_eq!(r.details, vec!["13 specs fail on the key"]);
+    }
+
+    fn result(lines: &str) -> StepResult {
+        let block = format!("YARDBELL RESULT\nstep: s-1\nstatus: pass\n{lines}\nEND RESULT");
+        outcome(&block, "s-1").unwrap()
+    }
+
+    #[test]
+    fn a_result_carries_its_sections() {
+        let r = result(
+            "summary: Fixed the login.\nchanges: People land on the page they came from.\ncheck: Open https://app.test/login?next=/orders: it should end on the orders.\n**Check:** the redirect list in `config/routes.rb`\ntested: bin/rspec, 48 passed. Nothing covers Safari.\nleft: the same fix for the phone app\n- rspec: 48 passed",
+        );
+        assert_eq!(r.report, "Fixed the login.");
+        assert_eq!(r.details, vec!["rspec: 48 passed"]);
+        assert_eq!(
+            r.sections,
+            Sections {
+                changes: "People land on the page they came from.".into(),
+                check: Some(vec![
+                    "Open https://app.test/login?next=/orders: it should end on the orders.".into(),
+                    "the redirect list in `config/routes.rb`".into(),
+                ]),
+                tested: "bin/rspec, 48 passed. Nothing covers Safari.".into(),
+                left: vec!["the same fix for the phone app".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn nothing_to_check_is_not_the_same_as_saying_nothing() {
+        for word in ["nothing", "None.", "n/a", "-", "Nothing to check."] {
+            let r = result(&format!("summary: Done.\ncheck: {word}\nleft: {word}"));
+            assert_eq!(r.sections.check, Some(vec![]), "{word}");
+            assert!(r.sections.left.is_empty(), "{word}");
+        }
+        let silent = result("summary: Done.\nchanges: A new button.");
+        assert_eq!(silent.sections.check, None);
+        let real = result("summary: Done.\ncheck: Nothing covers the export, so open one.");
+        assert_eq!(real.sections.check.unwrap().len(), 1);
+        let untested = result("summary: Done.\nchanges: nothing\ntested: nothing");
+        assert_eq!(untested.sections.changes, "");
+        assert_eq!(untested.sections.tested, "nothing", "worth knowing");
+    }
+
+    #[test]
+    fn a_wrapped_section_line_is_one_item() {
+        let r = result(
+            "summary: Done.\ncheck: Open the orders page and\n  look at the total.\nchanges: The total counts\n  refunds.\n- one detail\n  over two lines",
+        );
+        assert_eq!(
+            r.sections.check.unwrap(),
+            vec!["Open the orders page and look at the total."]
+        );
+        assert_eq!(r.sections.changes, "The total counts refunds.");
+        assert_eq!(r.details, vec!["one detail over two lines"]);
+    }
+
+    #[test]
+    fn items_listed_under_a_section_belong_to_it() {
+        let r = result(
+            "summary: Done.\ncheck:\n- the total\n- the refund note\nleft:\n1. the phone app\ntested: by hand",
+        );
+        assert_eq!(
+            r.sections.check.unwrap(),
+            vec!["the total", "the refund note"]
+        );
+        assert_eq!(r.sections.left, vec!["the phone app"]);
+        assert_eq!(r.sections.tested, "by hand");
+        assert!(r.details.is_empty());
+    }
+
+    #[test]
+    fn a_result_without_sections_still_reads() {
+        let r = result("summary: Checked it.\n- rspec: 12 passed");
+        assert_eq!(r.report, "Checked it.");
+        assert_eq!(r.details, vec!["rspec: 12 passed"]);
+        assert!(r.sections.is_empty());
+    }
+
+    #[test]
+    fn an_agent_is_asked_for_every_section() {
+        let (run, step) = with("Do it.");
+        let text = agent(&run, &step, &ticket(), None, "");
+        for line in ["\nchanges: ", "\ncheck: ", "\ntested: ", "\nleft: "] {
+            assert!(text.contains(line), "{line:?} is not asked for: {text}");
+        }
+        assert!(text.contains("Leave out a line that does not fit this step."));
+        let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("no {what:?}"));
+        assert!(at("\nsummary: ") < at("\n- one line for each detail"));
+        assert!(at("\n- one line for each detail") < at("\nchanges: "));
+        for line in ["\ncheck: ", "\nleft: "] {
+            let line = text[at(line) + 1..].lines().next().unwrap();
+            assert!(line.contains("or the word nothing"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_section_written_as_a_bullet_is_still_a_section() {
+        let r = result(
+            "summary: Done.\n- check: the total\n- **Left:**\n  - the phone app\n  - the docs\n- tested: by hand\n- rspec: 48 passed\n- status: green",
+        );
+        assert_eq!(r.sections.check.unwrap(), vec!["the total"]);
+        assert_eq!(r.sections.left, vec!["the phone app", "the docs"]);
+        assert_eq!(r.sections.tested, "by hand");
+        assert_eq!(r.details, vec!["rspec: 48 passed", "status: green"]);
+        assert_eq!((r.outcome, r.report.as_str()), (Outcome::Pass, "Done."));
+    }
+
+    #[test]
+    fn a_reason_for_nothing_is_still_nothing() {
+        let check = |text: &str| {
+            let said = result(&format!("summary: Done.\ncheck: {text}"));
+            said.sections.check.unwrap()
+        };
+        for text in [
+            "Nothing. The specs cover it.",
+            "None, the specs cover it",
+            "N/A (docs)",
+            "nothing to check; it is a comment",
+            "Nothing: the specs cover it.",
+        ] {
+            assert!(check(text).is_empty(), "{text}");
+        }
+        for text in [
+            "Nothing, but look at the total.",
+            "None, except the invoice page",
+            "Nothing covers the export, so open one.",
+            "No, look at the total.",
+            "(the total)",
+        ] {
+            assert_eq!(check(text), vec![text]);
+        }
+    }
+
+    #[test]
+    fn the_final_report_is_written_from_the_sections_too() {
+        let (mut run, step) = with("Do it.");
+        run.history = vec![Entry {
+            step: step.id.clone(),
+            outcome: Some(Outcome::Pass),
+            ..Entry::default()
+        }];
+        let st = run.state_of(&step.id);
+        st.report = "Fixed it.".into();
+        st.sections = Sections {
+            changes: "A new button.".into(),
+            check: Some(vec!["the button".into(), "its label".into()]),
+            tested: "by hand".into(),
+            left: vec!["the phone app".into()],
+        };
+        let text = report(&run);
+        for fact in [
+            "What changes: A new button.",
+            "To check: the button",
+            "To check: its label",
+            "Tested: by hand",
+            "Left: the phone app",
+        ] {
+            assert!(text.contains(fact), "{fact} is missing: {text}");
+        }
     }
 
     #[test]
@@ -680,7 +953,7 @@ mod tests {
         );
         let lines = format!("{asked}\n{}\n{}\n", said("fail"), said("pass"));
         let text = written_result(&lines, "s-1").expect("the newest result");
-        assert_eq!(outcome(&text, "s-1").unwrap().0, Outcome::Pass);
+        assert_eq!(outcome(&text, "s-1").unwrap().outcome, Outcome::Pass);
         assert_eq!(written_result(&lines, "s-2"), None);
     }
 
@@ -721,10 +994,10 @@ mod tests {
     fn a_result_file_is_read_like_the_screen_and_trusted_no_more() {
         let block = "YARDBELL RESULT\nstep: s-1-ab\nstatus: needs you\nsummary: Should\n  I go on?\n- one\nEND RESULT\n";
         let text = filed_result(block, "s-1-ab").unwrap();
-        let (found, report, details) = outcome(&text, "s-1-ab").unwrap();
-        assert_eq!(found, Outcome::NeedsYou);
-        assert_eq!(report, "Should I go on?");
-        assert_eq!(details, vec!["one"]);
+        let r = outcome(&text, "s-1-ab").unwrap();
+        assert_eq!(r.outcome, Outcome::NeedsYou);
+        assert_eq!(r.report, "Should I go on?");
+        assert_eq!(r.details, vec!["one"]);
 
         assert_eq!(filed_result(block, "s-2-ab"), None, "another try's");
         assert_eq!(filed_result("", "s-1-ab"), None);
@@ -771,10 +1044,10 @@ mod tests {
             ("needs you", Outcome::NeedsYou),
             ("needs_you", Outcome::NeedsYou),
         ] {
-            let (o, report, details) = outcome(&block(word), "s-1").unwrap();
-            assert_eq!(o, want, "{word}");
-            assert_eq!(report, "Checked it.");
-            assert_eq!(details, vec!["rspec: 12 passed"]);
+            let r = outcome(&block(word), "s-1").unwrap();
+            assert_eq!(r.outcome, want, "{word}");
+            assert_eq!(r.report, "Checked it.");
+            assert_eq!(r.details, vec!["rspec: 12 passed"]);
         }
         assert_eq!(outcome(&block("maybe"), "s-1"), None);
     }

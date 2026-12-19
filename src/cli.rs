@@ -1,4 +1,5 @@
 use crate::config::{expand_tilde, Config};
+use crate::dispatch::Heard;
 use crate::onboarding::ssh_config::SshConfig;
 use crate::onboarding::Onboarding;
 use crate::phone::{base_url, Phone};
@@ -195,14 +196,11 @@ pub async fn serve(
                 after_folders.clone(),
                 after_state.clone(),
             );
-            // A reviewer's report can run long, and it is read from the screen.
+            // A reviewer's report can run long, and some agents only leave it on the screen.
             let lines = if change.review.is_some() { 400 } else { 60 };
             tokio::spawn(async move {
-                let screen = sessions
-                    .read(&m, &change.name, lines)
-                    .await
-                    .unwrap_or_default();
-                dispatch.report_from(&change, &screen, &folders, &m).await;
+                let heard = Heard::of(&sessions, &m, &change.name, lines).await;
+                dispatch.report_from(&change, heard, &folders, &m).await;
                 // The session card lands after the check that found the change, so open
                 // Dispatch pages are told again.
                 state.touch();
@@ -221,14 +219,14 @@ pub async fn serve(
             );
             let (cfg, path) = (cfg.clone(), after_path.clone());
             tokio::spawn(async move {
-                let mut screens = Vec::new();
+                let mut heard = Vec::new();
                 for child in &due.children {
-                    screens.push(match cfg.machine(&child.machine) {
-                        Some(m) if child.live => sessions.read(m, &child.name, 400).await.ok(),
-                        _ => None,
+                    heard.push(match cfg.machine(&child.machine) {
+                        Some(m) => Heard::of(&sessions, m, &child.name, 400).await,
+                        None => Heard::default(),
                     });
                 }
-                let follow = dispatch.gathered(&due, &screens);
+                let follow = dispatch.gathered(&due, &heard);
                 state.touch();
                 if !follow {
                     return;

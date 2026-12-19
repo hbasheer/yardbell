@@ -4,8 +4,21 @@ export type Task = { name: string; text: string; version: number; builtin?: bool
 export type RunsOn = { runs_on: string; agents?: Record<string, { label?: string; model?: string }>; voice_input?: boolean; voice_mode?: string }
 export type Event = { role: string; [k: string]: any }
 export type Trigger = { name: string; task?: string; version?: number; what?: string; at?: string; slot?: string; url?: string }
-export type Tracked = { machine: string; name: string }
-export type Conversation = { id: string; events: Event[]; updated: string; busy: boolean; backend?: string; trigger?: Trigger; sessions?: Tracked[] }
+export type Stage = { name: string; state: 'done' | 'now' | 'failed' | 'next' }
+export type Progress = {
+  kind: 'session' | 'run'
+  machine: string
+  name: string
+  title: string
+  state: 'blocked' | 'failed' | 'working' | 'waiting' | 'offline' | 'done' | 'ended'
+  now: string
+  stages: Stage[]
+  open: boolean
+  since: string
+  run?: string
+  pipeline?: string
+}
+export type Conversation = { id: string; events: Event[]; updated: string; busy: boolean; backend?: string; trigger?: Trigger; progress?: Progress[] }
 
 export const CLAUDE_MODELS: Record<string, string> = { fable: 'Fable 5.2', opus: 'Opus 5.5', sonnet: 'Sonnet 5.5', haiku: 'Haiku 5.5' }
 
@@ -81,13 +94,20 @@ export function serverTime(stamp?: string) {
   return `${day}, ${m[2]}`
 }
 
+export const sessionKey = (s: { machine: string; name: string }) => `${s.machine}/${s.name}`
+export const lineKey = (l: Progress) => (l.run ? `run:${l.run}` : sessionKey(l))
+
 export type Chip = { name: string; input: any; result: Event | null }
-export type Block = { kind: 'tools'; key: number; chips: Chip[] } | { kind: string; key: number; event: Event }
+export type Block = { kind: 'tools'; key: number; chips: Chip[] } | { kind: string; key: number; event: Event; earlier?: Event[] }
 
 // Tool calls in a row share one line of chips, and each result lands on the first chip of its name
-// still waiting for one. Steps that change something are cards of their own.
+// still waiting for one. Steps that change something are cards of their own. A session has one card,
+// at its newest update or its report, and that card holds the updates before it.
 export function blocks(list: Event[], steps: any): Block[] {
   const out: Block[] = []
+  const told = (e: Event) => e.role === 'session' || e.role === 'review'
+  const newest = new Map(list.flatMap((e, i) => (told(e) ? [[sessionKey(e as any), i] as const] : [])))
+  const earlier = new Map<string, Event[]>()
   const waiting: Chip[] = []
   const legacy: any[] = []
   let group: { kind: 'tools'; key: number; chips: Chip[] } | null = null
@@ -114,9 +134,18 @@ export function blocks(list: Event[], steps: any): Block[] {
       if (e.role === 'tool_result') chip.result = e
       return
     }
+    if (e.role === 'session' && newest.get(sessionKey(e as any)) !== i) {
+      earlier.set(sessionKey(e as any), [...(earlier.get(sessionKey(e as any)) || []), e])
+      return
+    }
     group = null
     if (e.role === 'action' && e.group) return
-    out.push({ kind: e.role, key: i, event: e })
+    if (!told(e)) {
+      out.push({ kind: e.role, key: i, event: e })
+      return
+    }
+    out.push({ kind: e.role, key: i, event: e, earlier: earlier.get(sessionKey(e as any)) })
+    earlier.delete(sessionKey(e as any))
   })
   return out
 }

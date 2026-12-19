@@ -1,7 +1,9 @@
 use super::definition::{Outcome, SessionChoice, StepKind};
 use super::engine::{self, tests::run_of};
 use super::prompts::{marker, TicketText};
-use super::record::{Effect, HoldKind, PrRef, PullRef, Run, RunState, Seen, TicketRef, WaitKind};
+use super::record::{
+    Effect, HoldKind, PrRef, PullRef, Run, RunState, Seen, StepResult, TicketRef, WaitKind,
+};
 use super::run::{act, needless_sessions, World};
 use super::tokens::{Tokens, TranscriptRead};
 use super::watch;
@@ -9,6 +11,7 @@ use crate::config::Pipelines;
 use crate::dispatch::ReviewOf;
 use crate::snapshot::{Activity, Health};
 use crate::state::{MachineView, SessionView, StateView};
+use crate::turns::Turn;
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -37,6 +40,7 @@ pub(crate) struct Fake {
     pub stop_fails: Mutex<bool>,
     pub hold_stops: Mutex<Option<std::sync::Arc<tokio::sync::Semaphore>>>,
     pub transcript: Mutex<HashMap<String, String>>,
+    pub turns: Mutex<HashMap<String, Turn>>,
     pub no_result_file: Mutex<bool>,
     pub result_files: Mutex<HashMap<String, String>>,
     pub result_file_reads: Mutex<u32>,
@@ -193,6 +197,10 @@ impl World for Fake {
 
     fn screen<'a>(&'a self, _machine: &'a str, name: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move { self.screens.lock().unwrap().get(name).cloned() })
+    }
+
+    fn turn<'a>(&'a self, _machine: &'a str, name: &'a str) -> BoxFuture<'a, Option<Turn>> {
+        Box::pin(async move { self.turns.lock().unwrap().get(name).cloned() })
     }
 
     fn events(&self, _conversation: &str) -> Vec<Value> {
@@ -551,6 +559,13 @@ impl World for Fake {
 pub(crate) const PLANNED: &str = "TRIAGE\ndecision: start\nmachine: hp\nfolder: acme/app\nbranch: com-1-fix-the-login\nreason: hp has acme/app\nEND TRIAGE";
 pub(crate) const REPORTED: &str = "REPORT\nAll steps passed.\nEND REPORT";
 
+fn heard(text: Option<&str>) -> watch::Heard {
+    watch::Heard {
+        text: text.map(String::from),
+        ..Default::default()
+    }
+}
+
 fn result(marker: &str, outcome: &str, summary: &str) -> String {
     format!("YARDBELL RESULT\nstep: {marker}\nstatus: {outcome}\nsummary: {summary}\n- 12 passed\nEND RESULT")
 }
@@ -608,7 +623,12 @@ async fn drive_with(fake: &Fake, mut run: Run, script: &[(&str, &str)], cfg: &Pi
                     .unwrap_or_default();
                 fake.session(&machine, &session, "com-1", Activity::Idle);
                 let screen = fake.screens.lock().unwrap().get(&session).cloned();
-                match watch::seen(&run, &fake.view(), screen.as_deref(), chrono::Local::now()) {
+                match watch::seen(
+                    &run,
+                    &fake.view(),
+                    &heard(screen.as_deref()),
+                    chrono::Local::now(),
+                ) {
                     Some(seen) => {
                         let (r, effects) = engine::step(run, seen, cfg, chrono::Local::now());
                         run = r;
@@ -1162,7 +1182,12 @@ async fn a_blocked_shared_session_is_not_typed_into() {
     );
     assert_eq!(run.steps["fix"].session, "hp-main");
     assert!(matches!(
-        watch::seen(&run, &fake.view(), Some("Allow?"), chrono::Local::now()),
+        watch::seen(
+            &run,
+            &fake.view(),
+            &heard(Some("Allow?")),
+            chrono::Local::now()
+        ),
         Some(Seen::Waiting { .. })
     ));
 }
@@ -1187,13 +1212,19 @@ async fn a_busy_shared_session_is_typed_into_once_it_is_idle() {
         chrono::Local::now(),
     );
     assert_eq!(
-        watch::seen(&run, &fake.view(), None, chrono::Local::now()),
+        watch::seen(&run, &fake.view(), &heard(None), chrono::Local::now()),
         None
     );
     fake.session("hp", "hp-main", "b", Activity::Idle);
     let (run, effects) = engine::step(
         run.clone(),
-        watch::seen(&run, &fake.view(), Some("no result"), chrono::Local::now()).unwrap(),
+        watch::seen(
+            &run,
+            &fake.view(),
+            &heard(Some("no result")),
+            chrono::Local::now(),
+        )
+        .unwrap(),
         &Pipelines::default(),
         chrono::Local::now(),
     );
@@ -1447,6 +1478,52 @@ async fn a_quiet_reviewer_is_asked_for_its_result_not_stopped() {
         sent.contains("--git-path yardbell-result/review-1-r1"),
         "{sent}"
     );
+}
+
+#[tokio::test]
+async fn a_quiet_writer_is_asked_for_its_result_not_given_its_task_again() {
+    for typed in [true, false] {
+        let fake = Fake::default();
+        let mut run = run_of("Implement my tickets");
+        set_session(&mut run, "implement", "hp", "hp-main", "/r/main");
+        run.state_of("implement").runs = 1;
+        run.state_of("implement").typed = typed;
+        run.retried = true;
+        fake.session("hp", "hp-main", "b", Activity::Idle);
+        let calls = enter_step(&fake, &mut run, "implement").await;
+        let sent = calls
+            .iter()
+            .find(|c| c.starts_with("send_to_session"))
+            .expect("something is typed");
+        assert!(sent.contains("step: implement-1-r1"), "{sent}");
+        assert_eq!(sent.contains("did not reach Yardbell"), typed, "{sent}");
+        assert_eq!(sent.contains("COM-1"), !typed, "the task: {sent}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_typed_into_a_session_that_went_on_working() {
+    for (step, session) in [("implement", "hp-main"), ("review", "hp-review")] {
+        let fake = Fake::default();
+        let mut run = run_of("Implement my tickets");
+        set_session(&mut run, "implement", "hp", "hp-main", "/r/main");
+        set_session(&mut run, "review", "hp", "hp-review", "/r/main");
+        run.step = step.into();
+        run.state = RunState::Running;
+        run.retried = true;
+        run.state_of(step).typed = true;
+        fake.session("hp", session, "b", Activity::Active);
+        let effect = Effect::Agent { step: step.into() };
+        let seen = act(&fake, &Pipelines::default(), &run, &effect).await;
+        assert_eq!(
+            seen,
+            vec![Seen::Busy {
+                step: step.into(),
+                at: (session.into(), "hp".into(), "/r/main".into()),
+            }]
+        );
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    }
 }
 
 #[tokio::test]
@@ -2127,6 +2204,145 @@ mod pipelines {
         let run = p.run(&id).unwrap();
         assert_eq!(run.steps["review"].outcome, Some(Outcome::Fail));
         assert!(run.steps["review"].report.starts_with("A summary far"));
+    }
+
+    fn reported(text: &str, running: &[&str]) -> Turn {
+        Turn {
+            text: text.into(),
+            running: running.iter().map(|r| r.to_string()).collect(),
+            resumes: false,
+        }
+    }
+
+    fn reports(fake: &Fake, turn: Turn) {
+        fake.turns.lock().unwrap().insert("hp-review".into(), turn);
+    }
+
+    // The step has been at work for an hour, and its session went quiet only now.
+    fn long_review(p: &Pipelines) -> (String, String, Arc<Fake>, chrono::DateTime<chrono::Local>) {
+        let (id, marker, fake) = quiet_review(p);
+        let now = chrono::Local::now();
+        let mut run = p.run(&id).unwrap();
+        run.step_since = (now - chrono::Duration::minutes(60)).to_rfc3339();
+        run.state_of("review").typed = true;
+        p.put(run);
+        (id, marker, fake, now)
+    }
+
+    async fn asked_for_its_result(
+        p: &Arc<Pipelines>,
+        fake: &Arc<Fake>,
+        id: &str,
+        now: chrono::DateTime<chrono::Local>,
+    ) -> bool {
+        tick(p, fake, None, now).await;
+        p.run(id).unwrap().retried
+    }
+
+    #[tokio::test]
+    async fn what_the_agent_reported_comes_before_every_other_source() {
+        let (p, _dir) = pipelines();
+        let (id, marker, fake) = quiet_review(&p);
+        reports(
+            &fake,
+            reported(&result(&marker, "pass", "Its own words."), &[]),
+        );
+        fake.screens
+            .lock()
+            .unwrap()
+            .insert("hp-review".into(), result(&marker, "fail", "The screen."));
+        tick(&p, &fake, None, chrono::Local::now()).await;
+        assert_eq!(p.run(&id).unwrap().steps["review"].report, "Its own words.");
+        assert_eq!(*fake.result_file_reads.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_later_turn_does_not_hide_a_result_given_before_it() {
+        let (p, _dir) = pipelines();
+        let (id, marker, fake) = quiet_review(&p);
+        reports(&fake, reported("The dev server stopped.", &[]));
+        fake.transcript
+            .lock()
+            .unwrap()
+            .insert(marker.clone(), result(&marker, "pass", "Given before."));
+        tick(&p, &fake, None, chrono::Local::now()).await;
+        assert_eq!(p.run(&id).unwrap().steps["review"].report, "Given before.");
+    }
+
+    #[tokio::test]
+    async fn a_result_is_read_after_its_session_is_gone() {
+        let (p, _dir) = pipelines();
+        let (id, marker, fake) = quiet_review(&p);
+        fake.sessions.lock().unwrap().clear();
+        reports(
+            &fake,
+            reported(&result(&marker, "pass", "Last words."), &[]),
+        );
+        tick(&p, &fake, None, chrono::Local::now()).await;
+        assert_eq!(p.run(&id).unwrap().steps["review"].report, "Last words.");
+    }
+
+    #[tokio::test]
+    async fn a_paused_agent_is_left_to_finish() {
+        let (p, _dir) = pipelines();
+        let (id, marker, fake, now) = long_review(&p);
+        let at = |m| now + chrono::Duration::minutes(m);
+        reports(&fake, reported("Waiting for the tests.", &["cargo test"]));
+        for minutes in [0, 5, 19] {
+            assert!(
+                !asked_for_its_result(&p, &fake, &id, at(minutes)).await,
+                "{minutes}"
+            );
+        }
+        reports(
+            &fake,
+            reported("Waiting for the linter.", &["cargo clippy"]),
+        );
+        assert!(
+            !asked_for_its_result(&p, &fake, &id, at(21)).await,
+            "it moved on"
+        );
+        assert!(!asked_for_its_result(&p, &fake, &id, at(40)).await);
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        reports(&fake, reported(&result(&marker, "pass", "All green."), &[]));
+        tick(&p, &fake, None, at(40)).await;
+        assert_eq!(p.run(&id).unwrap().steps["review"].report, "All green.");
+    }
+
+    #[tokio::test]
+    async fn a_pause_that_never_ends_is_asked_for_its_result() {
+        let (p, _dir) = pipelines();
+        let (id, _, fake, now) = long_review(&p);
+        let at = |m| now + chrono::Duration::minutes(m);
+        reports(&fake, reported("The page is up.", &["npm run dev"]));
+        assert!(!asked_for_its_result(&p, &fake, &id, at(0)).await);
+        assert!(asked_for_its_result(&p, &fake, &id, at(20)).await);
+        tick(&p, &fake, None, at(21)).await;
+        let calls = fake.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("send_to_session") && c.contains("did not reach Yardbell")),
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_without_a_signal_has_two_quiet_minutes() {
+        let (p, _dir) = pipelines();
+        let (id, _, fake, now) = long_review(&p);
+        let at = |m| now + chrono::Duration::minutes(m);
+        assert!(!asked_for_its_result(&p, &fake, &id, at(0)).await);
+        fake.session("hp", "hp-review", "b", Activity::Active);
+        assert!(!asked_for_its_result(&p, &fake, &id, at(1)).await);
+        fake.session("hp", "hp-review", "b", Activity::Idle);
+        for minutes in [2, 3] {
+            assert!(
+                !asked_for_its_result(&p, &fake, &id, at(minutes)).await,
+                "{minutes}"
+            );
+        }
+        assert!(asked_for_its_result(&p, &fake, &id, at(4)).await);
     }
 
     #[tokio::test]
@@ -3482,9 +3698,7 @@ fn a_memory_hold_and_a_token_wait_each_work_when_a_step_is_entered() {
         under.clone(),
         Seen::Ended {
             step: "implement".into(),
-            outcome: Outcome::Pass,
-            report: "done".into(),
-            details: vec![],
+            result: StepResult::new(Outcome::Pass, "done"),
         },
         &cfg,
         chrono::Local::now(),
@@ -3506,9 +3720,7 @@ fn a_memory_hold_and_a_token_wait_each_work_when_a_step_is_entered() {
         under,
         Seen::Ended {
             step: "implement".into(),
-            outcome: Outcome::Pass,
-            report: "done".into(),
-            details: vec![],
+            result: StepResult::new(Outcome::Pass, "done"),
         },
         &cfg,
         chrono::Local::now(),
@@ -4162,9 +4374,7 @@ mod ci_wait {
             run,
             Seen::Ended {
                 step: "fix".into(),
-                outcome: Outcome::Pass,
-                report: "fixed".into(),
-                details: vec![],
+                result: StepResult::new(Outcome::Pass, "fixed"),
             },
             &cfg,
             later(3),
@@ -4742,9 +4952,7 @@ mod ci_wait {
             run,
             Seen::Ended {
                 step: "fix".into(),
-                outcome: Outcome::Pass,
-                report: "nothing to do".into(),
-                details: vec![],
+                result: StepResult::new(Outcome::Pass, "nothing to do"),
             },
             &cfg,
             later(3),

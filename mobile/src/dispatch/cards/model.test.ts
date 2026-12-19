@@ -10,6 +10,7 @@ import {
   groupBadge,
   groupGather,
   isLate,
+  lastWords,
   mergedLine,
   optionLabel,
   pendingSteps,
@@ -18,6 +19,7 @@ import {
   readable,
   resultBadge,
   resultsHead,
+  resultWhere,
   screenView,
   sendable,
   sentNote,
@@ -124,6 +126,16 @@ describe('group cards', () => {
     expect(childState({ label: 'x' }, started, false).badge.label).toBe('Started')
   })
 
+  it('counts a child that waits for its own command as working', () => {
+    const started = step({ status: 'approved', result: { ok: true, text: 'ok', session: { machine: 'hp', name: 'a-1' } } })
+    const child = { label: 'x', worked: true, waits: ['cargo test', 'npm test'] }
+    const waiting = childState(child, started, false, live('idle'))
+    expect(waiting.badge.label).toBe('Working')
+    expect(childNote(child, waiting)?.text).toBe('Running as a-1 on hp, waiting for cargo test and npm test')
+    expect(groupBadge({ ...group, children: [child] }, [waiting]).label).toBe('0 of 1 done')
+    expect(childNote(child, childState(child, started, false, live('active')))?.text).toBe('Running as a-1 on hp')
+  })
+
   it('explains a refused or failed child', () => {
     const refused = { label: 'x', refused: 'your rule refuses it' }
     expect(childNote(refused, childState(refused, undefined, false))?.text).toBe('Not started: your rule refuses it.')
@@ -156,6 +168,20 @@ describe('results cards', () => {
     expect(resultBadge({ label: 'x', started: true, state: 'needs input' }).label).toBe('Needs you')
     expect(resultBadge({ label: 'x', started: true, state: 'still working' }).label).toBe('Still working')
     expect(resultBadge({ label: 'x', started: true }).label).toBe('No result')
+  })
+
+  it('shows the last words of a child without a result, or else its screen', () => {
+    expect(lastWords({ label: 'x', said: 'Running the tests now.', screen: '$' })).toEqual({ summary: 'No result block. The last it said', text: 'Running the tests now.' })
+    expect(lastWords({ label: 'x', screen: '$' })).toEqual({ summary: 'No result block. Where its screen ended', text: '$' })
+    expect(lastWords({ label: 'x' })).toEqual({ summary: 'No result block, and no screen to show' })
+    expect(lastWords({ label: 'x', state: 'needs input', said: 'Done.', screen: 'Go on? 1. Yes' }).text).toBe('Go on? 1. Yes')
+  })
+
+  it('says where a child ran and that its result was replaced', () => {
+    const child = { label: 'x', started: true, name: 'a-1', machine: 'hp', branch: 'fix' }
+    expect(resultWhere(child)).toBe('a-1 on hp · fix')
+    expect(resultWhere({ ...child, updated: true })).toBe('a-1 on hp · fix · newer result')
+    expect(resultWhere({ label: 'x', note: 'refused: no' })).toBe('Refused: no')
   })
 
   it('heads a finished and a timed out card', () => {

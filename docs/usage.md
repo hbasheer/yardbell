@@ -714,10 +714,16 @@ done, partial or failed, `summary:`, `branch:` and a line per detail, then `END 
 shows each child's state as it runs: working, needs you, done or ended. A child that asks a
 question also gets a session card, so you can answer it from Dispatch. When every child that
 started is done (it went quiet after working, or it ended), or when the group's time is up (60
-minutes by default, counted from when the last child was decided), Yardbell reads each child's
-screen and posts one **Results** card: per child the status, summary, details and branch, the end
-of its screen when it wrote no result block, and **Open** and **Review branch**. A child still
-waiting for an answer shows as **Needs you** and does not hold the results past the time limit.
+minutes by default, counted from when the last child was decided), Yardbell reads what each child
+reported and posts one **Results** card: per child the status, summary, details and branch, its last
+words or the end of its screen when it gave no result block, and **Open** and **Review branch**. A
+child still waiting for an answer shows as **Needs you** and does not hold the results past the time
+limit.
+
+A Claude Code child that only waits for a command it left running, such as its tests, is not done. Its
+row says **Waiting for** and the command, and the group waits with it, up to 10 minutes for the same
+command. A child that goes on after the **Results** card and gives a newer result replaces the older one
+on that card, and Dispatch hears of it with your next message.
 Dispatch hears the results with your next message. When Dispatch said what it will do with them
 (say, compare them and recommend one), Yardbell starts that one turn as soon as the results are
 in, shown as a message sent by Yardbell, unless the conversation is answering or has steps waiting

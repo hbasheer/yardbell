@@ -1498,10 +1498,15 @@ async fn dispatch_get(
     if q.opened.is_some() {
         app.dispatch.opened(id);
     }
-    app.dispatch
+    let mut found = app
+        .dispatch
         .get(id)
-        .map(|c| Json(c).into_response())
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such conversation".into()))
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such conversation".into()))?;
+    let view = app
+        .state
+        .view(&app.config()?, app.ports.as_ref(), "localhost");
+    found["progress"] = json!(app.dispatch.progress(id, &app.pipelines.runs(), &view));
+    Ok(Json(found).into_response())
 }
 
 #[derive(Deserialize)]

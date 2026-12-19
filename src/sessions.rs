@@ -2,6 +2,7 @@ use crate::agents::Agent;
 use crate::config::{HostTerminal, Machine};
 use crate::shell::{expand_home, login_shell, quote, without_shell_noise, Duration, Runner};
 use crate::ssh::Ssh;
+use crate::turns::{self, Turn};
 use crate::viewers::Plan;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -298,13 +299,15 @@ fn start_script(m: &Machine, name: &str, folder_path: &str, run: &str, agent: &A
         "command -v {} >/dev/null 2>&1 || {{ echo {missing} >&2; exit 127; }}; \
          n={name}; i=2; \
          while tmux has-session -t \"=$n\" 2>/dev/null; do n={name}-$i; i=$((i+1)); done; \
+         {}; \
          tmux new -d -s \"$n\" -c {} {} || exit $?; \
          sleep 1; \
          tmux has-session -t \"=$n\" 2>/dev/null || {{ echo {stopped} >&2; exit 1; }}; \
          echo \"$n\"",
         quote(program),
+        turns::clear_script(),
         quote(folder_path),
-        quote(run),
+        turns::start_word(agent, run),
     )
 }
 
@@ -477,6 +480,11 @@ impl Sessions {
             ),
         )
         .await
+    }
+
+    pub async fn turn(&self, m: &Machine, name: &str) -> Option<Turn> {
+        let out = self.output(m, &turns::read_command(name)).await.ok()?;
+        turns::parse(&out)
     }
 
     pub async fn transcript_lines(&self, m: &Machine, path: &str, needle: &str) -> Option<String> {
@@ -1267,13 +1275,18 @@ mod tests {
                 "claude --continue",
                 &claude()
             ),
-            "command -v 'claude' >/dev/null 2>&1 || { echo 'Claude Code is not installed on hp' >&2; exit 127; }; \
+            format!(
+                "command -v 'claude' >/dev/null 2>&1 || {{ echo 'Claude Code is not installed on hp' >&2; exit 127; }}; \
              n='hp-app'; i=2; \
              while tmux has-session -t \"=$n\" 2>/dev/null; do n='hp-app'-$i; i=$((i+1)); done; \
-             tmux new -d -s \"$n\" -c '/r/my app' 'claude --continue' || exit $?; \
+             rm -f \"$HOME/.cache/yardbell/turns/$n.json\"; \
+             [ ! -d \"$HOME/.cache/yardbell/turns\" ] || find \"$HOME/.cache/yardbell/turns\" -type f -mtime +30 -exec rm -f '{{}}' + 2>/dev/null; \
+             tmux new -d -s \"$n\" -c '/r/my app' {} || exit $?; \
              sleep 1; \
-             tmux has-session -t \"=$n\" 2>/dev/null || { echo 'Claude Code stopped as soon as it started on hp' >&2; exit 1; }; \
-             echo \"$n\""
+             tmux has-session -t \"=$n\" 2>/dev/null || {{ echo 'Claude Code stopped as soon as it started on hp' >&2; exit 1; }}; \
+             echo \"$n\"",
+                quote(&signalled("claude --continue"))
+            )
         );
     }
 
@@ -1624,6 +1637,23 @@ mod tests {
         crate::agents::builtin().remove(0)
     }
 
+    fn signalled(run: &str) -> String {
+        format!("{run} {}", turns::flag(&claude()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_sessions_last_turn_is_read_from_its_machine() {
+        let fake = Arc::new(FakeRunner::default());
+        fake.stub(
+            "yardbell/turns\"/'hp-app.json'",
+            Output::ok_with("{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"Done.\"}"),
+        );
+        let s = sessions(fake.clone());
+        let turn = s.turn(&machine(false), "hp-app").await.unwrap();
+        assert_eq!((turn.text.as_str(), turn.paused()), ("Done.", false));
+        assert_eq!(s.turn(&machine(false), "hp-other").await, None);
+    }
+
     fn last_command(fake: &FakeRunner) -> String {
         fake.calls().pop().unwrap().last().unwrap().clone()
     }
@@ -1696,7 +1726,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(last_command(&fake).contains(r"'\''claude --continue'\'' || exit $?"));
+        assert!(last_command(&fake).contains(r"'\''claude --continue --settings "));
     }
 
     #[tokio::test]
@@ -1722,7 +1752,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(last_command(&fake).contains(r"'\''codex'\'' || exit $?"));
+        assert!(last_command(&fake).contains(r"printf %s '\''codex'\''; grep "));
         s.create(
             &machine(false),
             Launch {
@@ -1737,7 +1767,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(last_command(&fake).contains(r"'\''codex resume --last'\'' || exit $?"));
+        assert!(last_command(&fake).contains(r"printf %s '\''codex resume --last'\''; grep "));
     }
 
     #[tokio::test]

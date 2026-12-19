@@ -127,6 +127,45 @@ pub struct CommandRan {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
+pub struct Sections {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub changes: String,
+    // None when the agent did not say, an empty list when it said there is nothing to check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tested: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+}
+
+impl Sections {
+    pub fn is_empty(&self) -> bool {
+        *self == Sections::default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepResult {
+    pub outcome: Outcome,
+    pub report: String,
+    pub details: Vec<String>,
+    pub sections: Sections,
+}
+
+impl StepResult {
+    pub fn new(outcome: Outcome, report: impl Into<String>) -> StepResult {
+        StepResult {
+            outcome,
+            report: report.into(),
+            details: Vec::new(),
+            sections: Sections::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct StepState {
     pub runs: u32,
     pub session: String,
@@ -139,9 +178,14 @@ pub struct StepState {
     pub outcome: Option<Outcome>,
     pub report: String,
     pub details: Vec<String>,
+    #[serde(skip_serializing_if = "Sections::is_empty")]
+    pub sections: Sections,
     pub started: String,
     pub ended: String,
     pub answer: String,
+    // This run of the step got its task typed, so a second try only asks for its result.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub typed: bool,
     // A read-only step's code: what this run of it read, what its last result was about, and
     // whether the person asked for the same code to be read again.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -408,11 +452,14 @@ pub enum Seen {
         step: String,
         result: Result<(String, String, String), String>,
     },
+    // Its session was working or asking, so nothing was typed into it.
+    Busy {
+        step: String,
+        at: (String, String, String),
+    },
     Ended {
         step: String,
-        outcome: Outcome,
-        report: String,
-        details: Vec<String>,
+        result: StepResult,
     },
     NoResult {
         step: String,
@@ -481,6 +528,24 @@ mod tests {
                 .unwrap();
         assert_eq!(t.item_id, "u-1");
         assert!(t.is_linear());
+    }
+
+    #[test]
+    fn a_run_saved_before_sections_loads() {
+        let old = r#"{"id":"r-1","steps":{"implement":{"runs":1,"report":"Done.","details":["12 passed"]}}}"#;
+        let run: Run = serde_json::from_str(old).unwrap();
+        let st = &run.steps["implement"];
+        assert!(st.sections.is_empty());
+        assert!(!serde_json::to_string(st).unwrap().contains("sections"));
+
+        let mut now = run.clone();
+        now.state_of("implement").sections = Sections {
+            check: Some(vec![]),
+            ..Sections::default()
+        };
+        let text = serde_json::to_string(&now).unwrap();
+        assert!(text.contains(r#""sections":{"check":[]}"#), "{text}");
+        assert_eq!(serde_json::from_str::<Run>(&text).unwrap(), now);
     }
 
     #[test]

@@ -3,14 +3,17 @@ use super::definition::{Outcome, Step, StepKind, UpdateAction, Workspace};
 use super::forge::{Draft, Forge};
 use super::linear::Linear;
 use super::prompts::{self, TicketText};
-use super::record::{Effect, PullRef, Run, Seen, StepState, TicketRef};
+use super::record::{Effect, PullRef, Run, RunState, Seen, StepResult, StepState, TicketRef};
 use super::tokens::{self, Tokens};
+use super::watch::Heard;
 use crate::config::{Approval, Config, Pipelines as Cfg};
 use crate::dispatch::{By, ReviewOf, ReviewPin};
 use crate::phone::Push;
 use crate::secrets::Secrets;
+use crate::snapshot::Activity;
 use crate::state::{SessionView, StateView};
 use crate::triggers::LINEAR_SECRET;
+use crate::turns::Turn;
 use crate::web::AppState;
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
@@ -23,6 +26,7 @@ pub trait World: Send + Sync {
     fn machines(&self) -> Vec<String>;
     fn notes(&self, folder: &str) -> String;
     fn screen<'a>(&'a self, machine: &'a str, name: &'a str) -> BoxFuture<'a, Option<String>>;
+    fn turn<'a>(&'a self, machine: &'a str, name: &'a str) -> BoxFuture<'a, Option<Turn>>;
     fn events(&self, conversation: &str) -> Vec<Value>;
     fn open_conversation(&self, title: &str) -> String;
     fn record(
@@ -230,27 +234,27 @@ pub(super) fn work_place(run: &Run) -> Option<(String, String)> {
         .map(|st| (st.machine.clone(), st.path.clone()))
 }
 
-async fn ticket_text(world: &dyn World, cfg: &Cfg, run: &Run) -> Result<TicketText, Seen> {
+async fn ticket_text(world: &dyn World, cfg: &Cfg, run: &Run) -> Result<TicketText, Box<Seen>> {
     let Some(t) = &run.subject.ticket else {
         return Ok(TicketText::default());
     };
     match world.ticket(t).await {
-        Ok((_, true)) => Err(Seen::Closed("closed".into())),
+        Ok((_, true)) => Err(Box::new(Seen::Closed("closed".into()))),
         Ok((text, false)) if cfg.hold_outside && !text.outside.is_empty() && !run.trusted => {
-            Err(Seen::Outside(format!(
+            Err(Box::new(Seen::Outside(format!(
                 "{}: {} Read it in Linear, then start it anyway or drop the run.",
                 run.subject.label(),
                 text.outside
-            )))
+            ))))
         }
         Ok((text, false)) => Ok(text),
         // A pull request's ticket is only a name found in its branch or title, so one Linear
         // cannot read leaves the step without the ticket's text rather than stopping it.
         Err(_) if run.subject.pr.is_some() => Ok(TicketText::default()),
-        Err(e) => Err(Seen::Started {
+        Err(e) => Err(Box::new(Seen::Started {
             step: run.step.clone(),
             result: Err(e),
-        }),
+        })),
     }
 }
 
@@ -312,6 +316,54 @@ fn asking_for_file(world: &dyn World, step: &Step, marker: &str, mut text: Strin
         text.push_str(&prompts::result_file_request(marker).unwrap_or_default());
     }
     text
+}
+
+// What a quiet session, or one that is gone, can still give: the first source that holds this
+// step's result, or else the agent's last words. None while the agent works.
+pub async fn listen(world: &dyn World, run: &Run, view: &StateView) -> Option<Heard> {
+    let st = run.steps.get(&run.step).filter(|s| !s.session.is_empty())?;
+    let shown = session(view, &st.session);
+    let activity = shown.map(|s| s.activity);
+    if run.state != RunState::Running || activity == Some(Activity::Active) {
+        return None;
+    }
+    let (machine, path) = shown.map_or((&st.machine, &st.path), |s| (&s.machine, &s.path));
+    if activity == Some(Activity::Blocked) {
+        return Some(Heard {
+            text: world.screen(machine, &st.session).await,
+            ..Heard::default()
+        });
+    }
+    if !view.machines.iter().any(|m| m.name == *machine && m.up) {
+        return Some(Heard::default());
+    }
+    let marker = prompts::marker(run, &run.step);
+    let holds = |text: &String| prompts::outcome(text, &marker).is_some();
+    let turn = world.turn(machine, &st.session).await;
+    let said = turn.as_ref().map(|t| t.text.clone());
+    let mut text = said.clone().filter(holds);
+    if text.is_none() {
+        text = filed_result(world, run, machine, path, &marker).await;
+    }
+    let mut screen = None;
+    if text.is_none() && shown.is_some() {
+        screen = world.screen(machine, &st.session).await;
+        text = screen.clone().filter(holds);
+    }
+    if text.is_none() {
+        let chosen = run.def().step(&run.step).and_then(agent_of);
+        let agent = match (shown, chosen) {
+            (Some(s), _) => s.agent.as_str(),
+            (None, Some((agent, _))) if !agent.is_empty() => agent,
+            _ => &view.default_agent,
+        };
+        text = world.written_result(machine, agent, path, &marker).await;
+    }
+    Some(Heard {
+        text: text.or(said.filter(|t| !t.trim().is_empty())).or(screen),
+        turn,
+        quiet: None,
+    })
 }
 
 // This try's saved result, when its agent was asked for one and it holds up.
@@ -518,7 +570,7 @@ async fn start_agent(world: &dyn World, cfg: &Cfg, run: &Run, step: &Step) -> Ve
     };
     let text = match ticket_text(world, cfg, run).await {
         Ok(t) => t,
-        Err(seen) => return vec![seen],
+        Err(seen) => return vec![*seen],
     };
     let state = run.steps.get(&step.id).cloned().unwrap_or_default();
     let notes = cfg
@@ -537,14 +589,19 @@ async fn start_agent(world: &dyn World, cfg: &Cfg, run: &Run, step: &Step) -> Ve
         let live_machine = live.map_or_else(|| machine.clone(), |s| s.machine.clone());
         // Typing into an agent that is asking or working would answer its question or land in
         // its turn. The step takes the session now: the watcher asks the person, and once the
-        // agent is quiet with no result for this step, the step runs again and types its task.
+        // agent is quiet, the step types its task.
         if live.is_some_and(|s| s.activity != crate::snapshot::Activity::Idle) {
-            return vec![Seen::Started {
+            return vec![Seen::Busy {
                 step: step.id.clone(),
-                result: Ok((shared.session, live_machine, shared.path)),
+                at: (shared.session, live_machine, shared.path),
             }];
         }
-        let input = json!({ "machine": live_machine, "name": shared.session, "text": prompt });
+        let has_its_task = run.retried && state.typed && shared.session == state.session;
+        let text = match has_its_task {
+            true => asking_for_file(world, step, &marker, prompts::result_reminder(&marker)),
+            false => prompt,
+        };
+        let input = json!({ "machine": live_machine, "name": shared.session, "text": text });
         return match run_step(world, run, "send_to_session", input).await {
             Ok(_) => vec![Seen::Started {
                 step: step.id.clone(),
@@ -561,7 +618,10 @@ async fn start_agent(world: &dyn World, cfg: &Cfg, run: &Run, step: &Step) -> Ve
             // have one that never showed. A person's Retry clears `retried` and starts afresh.
             if run.retried {
                 if old.activity != crate::snapshot::Activity::Idle {
-                    return vec![];
+                    return vec![Seen::Busy {
+                        step: step.id.clone(),
+                        at: (state.session, old.machine.clone(), state.path),
+                    }];
                 }
                 let text = asking_for_file(world, step, &marker, prompts::result_reminder(&marker));
                 let input = json!({ "machine": old.machine, "name": state.session, "text": text });
@@ -907,8 +967,9 @@ pub async fn act(world: &dyn World, cfg: &Cfg, run: &Run, effect: &Effect) -> Ve
         Effect::Plan { step } => {
             let text = match ticket_text(world, cfg, run).await {
                 Ok(t) => t,
-                Err(Seen::Closed(c)) => return vec![Seen::Closed(c)],
-                Err(Seen::Outside(why)) => return vec![Seen::Outside(why)],
+                Err(seen) if matches!(*seen, Seen::Closed(_) | Seen::Outside(_)) => {
+                    return vec![*seen]
+                }
                 Err(_) => TicketText::default(),
             };
             let mut machines = match step_of(step).map(|s| s.kind) {
@@ -1030,9 +1091,7 @@ pub async fn act(world: &dyn World, cfg: &Cfg, run: &Run, effect: &Effect) -> Ve
                 }
                 UpdateAction::Comment => vec![Seen::Ended {
                     step: step.clone(),
-                    outcome: Outcome::Pass,
-                    report: comment(run),
-                    details: vec![],
+                    result: StepResult::new(Outcome::Pass, comment(run)),
                 }],
             }
         }
@@ -1548,6 +1607,13 @@ impl World for Live {
         Box::pin(async move {
             let m = self.cfg.machine(machine)?.clone();
             self.app.sessions.read(&m, name, 60).await.ok()
+        })
+    }
+
+    fn turn<'a>(&'a self, machine: &'a str, name: &'a str) -> BoxFuture<'a, Option<Turn>> {
+        Box::pin(async move {
+            let m = self.cfg.machine(machine)?;
+            self.app.sessions.turn(m, name).await
         })
     }
 

@@ -5,6 +5,13 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Yardbell hears it from the agent when its turn is over.** Claude Code and Codex now report their
+  whole last answer themselves, in every session Yardbell starts, and Claude Code says which commands
+  it left running. A pipeline step ends when its result is there, so an agent that waits for its own
+  tests is no longer taken for finished, and one that stops without a result is asked only for the
+  result instead of getting its task again. In a group, a child that waits for its tests keeps the
+  group waiting, and a newer result replaces the older one on the **Results** card. Nothing is
+  installed on your machines, and other agents are read from their screen as before.
 - **Risk levels on pull requests.** An open pull or merge request shows low, medium or high risk
   from the files it changes, with the reason on hover. A low-risk one merges with one tap, without
   an approval on GitHub or GitLab. **Merge low-risk pull requests by themselves**, off by default,

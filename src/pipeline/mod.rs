@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex};
 use store::Store;
 use tokio::task::JoinHandle;
 
+use crate::turns::Turn;
+
 const HOOKS_PER_MINUTE: u32 = 30;
 // A connector can take minutes to give up, and pipelines keep stepping only after this round's
 // triggers are read. What was not reached is asked again on the next round.
@@ -61,6 +63,13 @@ fn state_word(state: RunState) -> &'static str {
     }
 }
 
+// Since when a run's session is quiet. A new report from its agent means it worked in between.
+struct Quiet {
+    marker: String,
+    turn: Option<Turn>,
+    since: chrono::DateTime<chrono::Local>,
+}
+
 pub struct Pipelines {
     library: Library,
     store: Store,
@@ -69,6 +78,7 @@ pub struct Pipelines {
     busy: Mutex<HashSet<String>>,
     cfg: Mutex<crate::config::Pipelines>,
     memory: Mutex<engine::MemoryWatch>,
+    quiet: Mutex<std::collections::HashMap<String, Quiet>>,
     ticking: tokio::sync::Mutex<()>,
     linear: Mutex<Arc<linear::Linear>>,
     connector_health: crate::connectors::Health,
@@ -109,6 +119,7 @@ impl Pipelines {
             busy: Mutex::new(HashSet::new()),
             cfg: Mutex::new(crate::config::Pipelines::default()),
             memory: Mutex::new(Default::default()),
+            quiet: Mutex::new(Default::default()),
             ticking: tokio::sync::Mutex::new(()),
             linear: Mutex::new(Arc::new(linear::Linear::new())),
             connector_health: Default::default(),
@@ -322,6 +333,36 @@ impl Pipelines {
 
     fn busy(&self, id: &str) -> bool {
         self.busy.lock().expect("pipelines busy").contains(id)
+    }
+
+    async fn hear(
+        &self,
+        world: &dyn World,
+        run: &Run,
+        view: &crate::state::StateView,
+        now: chrono::DateTime<chrono::Local>,
+    ) -> watch::Heard {
+        let heard = run::listen(world, run, view).await;
+        let mut quiet = self.quiet.lock().expect("pipelines quiet");
+        let before = quiet.remove(&run.id);
+        let Some(mut heard) = heard else {
+            return watch::Heard::default();
+        };
+        let marker = prompts::marker(run, &run.step);
+        let since = before
+            .filter(|q| q.marker == marker && q.turn == heard.turn)
+            .map_or(now, |q| q.since);
+        heard.quiet = Some(since);
+        let turn = heard.turn.clone();
+        quiet.insert(
+            run.id.clone(),
+            Quiet {
+                marker,
+                turn,
+                since,
+            },
+        );
+        heard
     }
 
     // Feeds what was seen to the engine and saves the result. The next step to carry out is
@@ -579,6 +620,10 @@ impl Pipelines {
                 self.apply(world.as_ref(), &run.id, Seen::Held(wanted.cloned()), now);
             }
         }
+        self.quiet.lock().expect("pipelines quiet").retain(|id, _| {
+            all.iter()
+                .any(|r| r.id == *id && r.state == RunState::Running)
+        });
         let mut handles = Vec::new();
         for run in self.store.all() {
             if matches!(run.state, RunState::Running | RunState::Waiting)
@@ -621,47 +666,8 @@ impl Pipelines {
             if !watched || self.busy(&run.id) || run.pending.is_some() {
                 continue;
             }
-            let name = run
-                .steps
-                .get(&run.step)
-                .map(|s| s.session.clone())
-                .unwrap_or_default();
-            let shown = view
-                .sessions
-                .iter()
-                .find(|s| !name.is_empty() && s.tmux.as_deref() == Some(name.as_str()));
-            let screen = match shown {
-                Some(s) if s.activity != crate::snapshot::Activity::Active => {
-                    let marker = prompts::marker(&run, &run.step);
-                    let quiet = run.state == RunState::Running
-                        && s.activity == crate::snapshot::Activity::Idle;
-                    let filed = match quiet {
-                        true => {
-                            run::filed_result(world.as_ref(), &run, &s.machine, &s.path, &marker)
-                                .await
-                        }
-                        false => None,
-                    };
-                    if filed.is_some() {
-                        filed
-                    } else {
-                        let on_screen = world.screen(&s.machine, &name).await;
-                        let seen_it = on_screen
-                            .as_deref()
-                            .is_some_and(|text| prompts::outcome(text, &marker).is_some());
-                        if quiet && !seen_it {
-                            world
-                                .written_result(&s.machine, &s.agent, &s.path, &marker)
-                                .await
-                                .or(on_screen)
-                        } else {
-                            on_screen
-                        }
-                    }
-                }
-                _ => None,
-            };
-            if let Some(seen) = watch::seen(&run, &view, screen.as_deref(), now) {
+            let heard = self.hear(world.as_ref(), &run, &view, now).await;
+            if let Some(seen) = watch::seen(&run, &view, &heard, now) {
                 if matches!(seen, Seen::Ended { .. }) {
                     if let Some(used) = tokens::read(world.as_ref(), &run, &view, true).await {
                         self.apply(world.as_ref(), &run.id, used, now);

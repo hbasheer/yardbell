@@ -47,6 +47,7 @@ pub mod term;
 pub mod testing;
 pub mod triggers;
 pub mod tunnels;
+pub mod turns;
 pub mod usage;
 pub mod viewers;
 pub mod voice;

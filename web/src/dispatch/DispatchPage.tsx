@@ -10,7 +10,9 @@ import { Markdown } from '@/lib/markdown'
 import type { YardbellState } from '@/lib/state'
 import { Composer, type Attached, type ComposerHandle } from './Composer'
 import { loadLegacy, type Legacy } from './legacy'
+import { ProgressBar, ProgressLine, ProgressStrip, STANDINGS } from './Progress'
 import { openInsights } from '@/insights/Insights'
+import { pageOfPath } from '@/shell/pages'
 import {
   ago,
   api,
@@ -18,9 +20,11 @@ import {
   CLAUDE_MODELS,
   folderOf,
   LABELS,
+  lineKey,
   optionLabel,
   readable,
   serverTime,
+  sessionKey,
   short,
   target,
   termUrl,
@@ -29,9 +33,9 @@ import {
   type Convo,
   type Conversation,
   type Event,
+  type Progress,
   type RunsOn,
   type Task,
-  type Tracked,
   type Trigger
 } from './model'
 
@@ -41,6 +45,9 @@ const SESSION_STATES: Record<string, { tone: string; word: string; hint: string 
   idle: { tone: '', word: 'Stopped', hint: 'Finished, or waiting for the next step.' },
   ended: { tone: '', word: 'Ended', hint: 'The session is gone.' }
 }
+
+const PAST: Record<string, string> = { blocked: 'Asked you something', idle: 'Stopped', ended: 'Closed' }
+const LONG_WORDS = 900
 
 const conversationOfUrl = () => new URLSearchParams(location.search).get('c')
 
@@ -53,10 +60,24 @@ function Lit({ legacy, tpl }: { legacy: Legacy; tpl: unknown }) {
   return <div ref={ref} className="yb-legacy" />
 }
 
-function sessionWord(t: Tracked, state: YardbellState | null) {
-  const s = state?.sessions.find((x) => x.machine === t.machine && x.tmux === t.name && !x.stale)
-  const word = !s ? 'ended' : s.activity === 'blocked' ? 'needs you' : s.activity === 'active' ? 'working' : (s as any).stopped ? 'stopped on an error' : 'idle'
-  return { s, word }
+// The earlier updates of a session, folded into its newest card.
+function Earlier({ updates }: { updates?: Event[] }) {
+  if (!updates?.length) return null
+  return (
+    <details className="text-xs">
+      <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+        {updates.length} earlier {updates.length === 1 ? 'update' : 'updates'}
+      </summary>
+      <ul className="mt-1.5 grid gap-1 border-l border-border pl-3">
+        {updates.map((u, i) => (
+          <li key={i} className="flex min-w-0 gap-2 text-muted-foreground">
+            <span className="shrink-0">{[PAST[u.state] || u.state, u.at && ago(u.at)].filter(Boolean).join(' · ')}</span>
+            <span className="min-w-0 truncate text-foreground/80">{u.answer ? `You answered ${optionLabel(u.answer.label)}` : u.said || readable(u.screen || '').split('\n').at(-1)}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  )
 }
 
 export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: string, name: string) => void }) {
@@ -72,7 +93,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
   const [, setVersion] = useState(0)
   const [trigger, setTrigger] = useState<Trigger | null>(null)
   const [triggerInfo, setTriggerInfo] = useState<{ triggers: { trigger: { name: string; enabled: boolean } }[] } | null>(null)
-  const [tracked, setTracked] = useState<Tracked[]>([])
+  const [progress, setProgress] = useState<Progress[]>([])
   const [backend, setBackend] = useState('claude')
   const [tab, setTab] = useState<'chats' | 'tasks'>('chats')
   const [side, setSide] = useState(() => localStorage.getItem('yardbell.dispatch.side') !== 'hidden')
@@ -148,9 +169,12 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
   const catchUp = useCallback(
     async (showNew = true) => {
       const id = currentRef.current
-      if (!id || busyRef.current) return
+      if (!id) return
+      const answering = busyRef.current
       const convo = await api<Conversation>('GET', `/dispatch/conversations/${encodeURIComponent(id)}`).catch(() => null)
-      if (!convo || currentRef.current !== id || busyRef.current) return
+      if (!convo || currentRef.current !== id) return
+      setProgress(convo.progress || [])
+      if (answering || busyRef.current) return
       const grew = convo.events.length > shown.current.count
       if (convo.updated !== shown.current.updated || grew) {
         events.current = convo.events.slice()
@@ -158,7 +182,6 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
         if (showNew && grew) requestAnimationFrame(scrollDown)
       }
       shown.current = { count: convo.events.length, updated: convo.updated }
-      setTracked(convo.sessions || [])
     },
     [legacy]
   )
@@ -195,7 +218,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
     legacy?.steps.reset()
     legacy?.groups.reset()
     setBusy(false)
-    setTracked([])
+    setProgress([])
     shown.current = { count: 0, updated: '' }
     draw()
     if (!id) {
@@ -210,7 +233,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       setBackend(convo.backend || 'claude')
       setTrigger(convo.trigger || null)
       if (convo.trigger) api('GET', '/api/triggers').then(setTriggerInfo, () => {})
-      setTracked(convo.sessions || [])
+      setProgress(convo.progress || [])
       setBusy(convo.busy)
       draw()
       requestAnimationFrame(scrollDown)
@@ -420,6 +443,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       }
     }, 5000)
     const back = () => {
+      if (pageOfPath(location.pathname) !== 'dispatch') return
       const id = conversationOfUrl()
       if (id !== currentRef.current && !busyRef.current) open(id)
     }
@@ -592,27 +616,64 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
     )
   }
 
-  const sessionCard = (e: Event, index: number) => {
-    const st = e.answer
-      ? { tone: '', word: 'Answered', hint: 'You answered its question here.' }
-      : SESSION_STATES[e.state] || { tone: '', word: e.state, hint: '' }
+  const alive = (l: { machine: string; name: string }) => Boolean(state?.sessions.some((s) => s.machine === l.machine && s.tmux === l.name && !s.stale))
+  const openLine = (l: Progress) => {
+    if (!l.run) return onOpenSession(l.machine, l.name)
+    const href = `${location.origin}/pipeline?p=${encodeURIComponent(l.pipeline || '')}&tab=runs&run=${encodeURIComponent(l.run)}`
+    window.postMessage({ yardbell: 'go', href }, location.origin)
+  }
+  const opener = (l: Progress) => (l.run || alive(l) ? openLine : undefined)
+
+  // What a step started: the runs always, a session only once it is over and left no card of its own.
+  const startedBy = (e: Event) => {
+    if (!e.result?.ok) return []
+    if (e.tool === 'run_pipeline') return progress.filter((l) => l.run && String(e.result.text).includes(`"${l.run}"`))
+    const s = e.tool === 'start_session' && e.result.session
+    if (!s || events.current.some((x) => (x.role === 'session' || x.role === 'review') && sessionKey(x as any) === sessionKey(s))) return []
+    return progress.filter((l) => !l.run && !l.open && lineKey(l) === sessionKey(s))
+  }
+
+  const sessionCard = (e: Event, index: number, earlier: Event[] = []) => {
+    const line = progress.find((l) => !l.run && lineKey(l) === sessionKey(e as any))
+    const asks = e.state === 'blocked' && !e.answer && (!line || ['blocked', 'offline'].includes(line.state))
+    const st = line
+      ? {
+          tone: line.state === 'blocked' ? 'warn' : line.state === 'failed' ? 'bad' : '',
+          word: line.open && line.state !== 'blocked' ? line.now : STANDINGS[line.state].word,
+          hint: line.now
+        }
+      : e.answer
+        ? { tone: '', word: 'Answered', hint: 'You answered its question here.' }
+        : SESSION_STATES[e.state] || { tone: '', word: e.state, hint: '' }
     const answer = e.answer || answers.current.get(`${view.current}:${index}`)
     const reviewable = (e.state === 'idle' || e.state === 'ended') && !e.review
     const key = `${view.current}:${index}`
     const lines = e.screen ? readable(e.screen).split('\n') : []
     const opened = screens.current.has(key)
-    const long = lines.length > SCREEN_TAIL
+    const long = !asks && lines.length > SCREEN_TAIL
+    const said = asks ? '' : [e, ...earlier.slice().reverse()].map((u) => u.said).find(Boolean) || ''
+    const wordy = said.length > LONG_WORDS
+    const toggle = () => {
+      if (opened) screens.current.delete(key)
+      else screens.current.add(key)
+      draw()
+    }
+    const screen = (tail: boolean) => (
+      <pre className="max-h-80 overflow-auto rounded-lg bg-muted/50 px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap">
+        {(tail ? lines.slice(-SCREEN_TAIL) : lines).join('\n')}
+      </pre>
+    )
     return (
-      <div className={cn('overflow-hidden rounded-xl border bg-card', !e.answer && e.state === 'blocked' ? 'border-status-warning/50' : 'border-border')}>
+      <div data-session={sessionKey(e as any)} className={cn('overflow-hidden rounded-xl border bg-card', asks ? 'border-status-warning/50' : 'border-border')}>
         <header className="flex items-start gap-3 px-4 pt-3.5">
-          <span className={cn('grid size-[30px] shrink-0 place-items-center rounded-lg', !e.answer && e.state === 'blocked' ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400' : 'bg-muted text-muted-foreground')}>
+          <span className={cn('grid size-[30px] shrink-0 place-items-center rounded-lg', asks ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400' : 'bg-muted text-muted-foreground')}>
             <SquareTerminal className="size-4" />
           </span>
           <div className="grid min-w-0 flex-1 gap-0.5">
-            <strong className="truncate text-[13.5px] font-semibold">{e.name}</strong>
+            <strong className="truncate text-[13.5px] font-semibold">{line?.title || e.name}</strong>
             <span className="truncate text-xs text-muted-foreground" title={e.path ? short(e.path) : undefined}>
-              on {e.machine}
-              {e.path && (
+              {line?.title ? `${e.name} ` : ''}on {e.machine}
+              {e.path && !e.name.endsWith(folderOf(e.path)) && (
                 <>
                   {' · '}
                   <code className="font-mono">{folderOf(e.path)}</code>
@@ -623,36 +684,51 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
           <span
             title={st.hint}
             className={cn(
-              'inline-flex h-5 shrink-0 items-center rounded-full border px-2 text-[11px] font-medium',
-              st.tone === 'warn' ? 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'border-border bg-muted/60 text-muted-foreground'
+              'inline-flex h-5 max-w-[50%] shrink-0 items-center rounded-full border px-2 text-[11px] font-medium',
+              st.tone === 'warn'
+                ? 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                : st.tone === 'bad'
+                  ? 'border-destructive/30 bg-destructive/5 text-destructive'
+                  : 'border-border bg-muted/60 text-muted-foreground'
             )}
           >
-            {st.word}
+            <span className="truncate">{st.word}</span>
           </span>
         </header>
-        {e.screen && (
-          <div className="mt-2.5 mr-4 ml-[58px]">
-            {long && (
-              <button
-                type="button"
-                aria-expanded={opened}
-                onClick={() => {
-                  if (opened) screens.current.delete(key)
-                  else screens.current.add(key)
-                  draw()
-                }}
-                className="mb-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-              >
-                {opened ? 'Show the end only' : `Show all ${lines.length} lines`}
-              </button>
-            )}
-            <pre className="max-h-80 overflow-auto rounded-lg bg-muted/50 px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap">
-              {(long && !opened ? lines.slice(-SCREEN_TAIL) : lines).join('\n')}
-            </pre>
-          </div>
-        )}
+        <div className="mt-3 mr-4 ml-[58px] grid gap-2.5 max-sm:ml-4">
+          {line && <ProgressBar line={line} labels />}
+          {said && (
+            <div className="text-sm leading-relaxed">
+              <div className={cn(wordy && !opened && 'max-h-44 overflow-hidden [mask-image:linear-gradient(black_70%,transparent)]')}>
+                <Markdown text={said} />
+              </div>
+              {wordy && (
+                <button type="button" aria-expanded={opened} onClick={toggle} className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+                  {opened ? 'Show less' : 'Show all of it'}
+                </button>
+              )}
+            </div>
+          )}
+          {e.screen && said && (
+            <details className="text-xs">
+              <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Where its screen ended</summary>
+              <div className="mt-1.5">{screen(false)}</div>
+            </details>
+          )}
+          {e.screen && !said && (
+            <div>
+              {long && (
+                <button type="button" aria-expanded={opened} onClick={toggle} className="mb-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+                  {opened ? 'Show the end only' : `Show all ${lines.length} lines`}
+                </button>
+              )}
+              {screen(long && !opened)}
+            </div>
+          )}
+          <Earlier updates={earlier} />
+        </div>
         <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border/60 px-4 py-3">
-          {(e.options || []).map((o: { key: string; label: string }) => {
+          {(asks || e.answer ? e.options || [] : []).map((o: { key: string; label: string }) => {
             const label = optionLabel(o.label)
             return (
               <Button
@@ -764,10 +840,32 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
     const e = (b as any).event as Event
     if (!legacy) return null
     switch (b.kind) {
-      case 'action':
-        return <Lit legacy={legacy} tpl={legacy.steps.stepCard(e)} />
+      case 'action': {
+        const lines = startedBy(e)
+        return (
+          <>
+            <Lit legacy={legacy} tpl={legacy.steps.stepCard(e)} />
+            {lines.length > 0 && (
+              <div className="mt-2 grid gap-0.5 rounded-xl border border-border bg-card p-1.5">
+                {lines.map((l) => (
+                  <ProgressLine key={lineKey(l)} line={l} labels onOpen={opener(l)} />
+                ))}
+              </div>
+            )}
+          </>
+        )
+      }
       case 'review':
-        return <Lit legacy={legacy} tpl={legacy.steps.reviewCard(e, b.key)} />
+        return (
+          <>
+            <Lit legacy={legacy} tpl={legacy.steps.reviewCard(e, b.key)} />
+            {(b as any).earlier && (
+              <div className="mt-1.5 px-1">
+                <Earlier updates={(b as any).earlier} />
+              </div>
+            )}
+          </>
+        )
       case 'pull':
         return <Lit legacy={legacy} tpl={legacy.pulls.pullCard(e, b.key)} />
       case 'group':
@@ -775,7 +873,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       case 'results':
         return <Lit legacy={legacy} tpl={legacy.groups.resultsCard(e, b.key)} />
       case 'session':
-        return sessionCard(e, b.key)
+        return sessionCard(e, b.key, (b as any).earlier)
       case 'user': {
         const by =
           e.by === 'yardbell'
@@ -932,39 +1030,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
             </Hint>
           )}
         </header>
-        {tracked.length > 0 && !side && (
-          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/60 px-4 py-1.5 text-xs">
-            <span className="font-medium text-muted-foreground">Sessions</span>
-            {tracked.map((t) => {
-              const { s, word } = sessionWord(t, state)
-              const tone = !s
-                ? 'bg-muted-foreground/40'
-                : s.activity === 'blocked'
-                  ? 'bg-status-warning'
-                  : s.activity === 'active'
-                    ? 'bg-status-success'
-                    : (s as any).stopped
-                      ? 'bg-destructive'
-                      : 'bg-muted-foreground/60'
-              return (
-                <span key={`${t.machine}/${t.name}`} className="inline-flex items-center gap-1.5">
-                  <span className={cn('size-1.5 rounded-full', tone)} />
-                  {s ? (
-                    <button type="button" onClick={() => onOpenSession(t.machine, t.name)} className="font-medium hover:underline">
-                      {t.name}
-                    </button>
-                  ) : (
-                    <span className="font-medium">{t.name}</span>
-                  )}
-                  <span className="text-muted-foreground">
-                    {t.machine} · {word}
-                  </span>
-                </span>
-              )
-            })}
-          </div>
-        )}
-        <div ref={scroller} onClick={follow} className="scrollbar-sleek min-h-0 flex-1 overflow-y-auto" aria-live="polite">
+        <div ref={scroller} onClick={follow} role="log" aria-label="Dispatch conversation" className="scrollbar-sleek min-h-0 flex-1 overflow-y-auto" aria-live="polite">
           <div className="mx-auto grid w-full max-w-3xl gap-4 px-4 py-6">
             {loadError && <p className="text-sm text-destructive">The cards could not load: {loadError}</p>}
             {!current && !events.current.length ? (
@@ -979,7 +1045,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
                   </p>
                 )}
                 {list.map((b) => (
-                  <div key={`${view.current}:${b.key}`}>{block(b)}</div>
+                  <div key={`${view.current}:${b.kind === 'session' ? sessionKey((b as any).event) : b.key}`}>{block(b)}</div>
                 ))}
                 {legacy && <Lit legacy={legacy} tpl={legacy.steps.waitingBar(events.current)} />}
               </>
@@ -996,6 +1062,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
             )}
           </div>
         </div>
+        <ProgressStrip key={current} lines={progress} opener={opener} />
         <Composer
           ref={composer}
           conversation={current}
@@ -1118,34 +1185,22 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
                   >
                     <X className="size-3.5" />
                   </button>
-                  {c.id === current && tracked.length > 0 && (
+                  {c.id === current && progress.length > 0 && (
                     <div className="ml-3 flex flex-col gap-0.5 border-l border-border pb-1.5 pl-2">
-                      {tracked.map((t) => {
-                        const { s, word } = sessionWord(t, state)
-                        const tone = !s
-                          ? 'bg-muted-foreground/40'
-                          : s.activity === 'blocked'
-                            ? 'bg-status-warning'
-                            : s.activity === 'active'
-                              ? 'bg-status-success'
-                              : (s as any).stopped
-                                ? 'bg-destructive'
-                                : 'bg-muted-foreground/60'
-                        return (
-                          <button
-                            key={`${t.machine}/${t.name}`}
-                            type="button"
-                            disabled={!s}
-                            onClick={() => onOpenSession(t.machine, t.name)}
-                            title={`${t.name} on ${t.machine}: ${word}`}
-                            className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] text-muted-foreground enabled:hover:bg-background enabled:hover:text-foreground"
-                          >
-                            <span className={cn('size-1.5 shrink-0 rounded-full', tone)} />
-                            <span className="truncate font-medium">{t.name}</span>
-                            <span className="ml-auto shrink-0">{word}</span>
-                          </button>
-                        )
-                      })}
+                      {progress.map((l) => (
+                        <button
+                          key={lineKey(l)}
+                          type="button"
+                          disabled={!opener(l)}
+                          onClick={() => openLine(l)}
+                          title={`${l.name}${l.machine ? ` on ${l.machine}` : ''}: ${l.now}`}
+                          className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] text-muted-foreground enabled:hover:bg-background enabled:hover:text-foreground"
+                        >
+                          <span className={cn('size-1.5 shrink-0 rounded-full', STANDINGS[l.state].dot)} />
+                          <span className="truncate font-medium">{l.name}</span>
+                          <span className="ml-auto shrink-0">{STANDINGS[l.state].word}</span>
+                        </button>
+                      ))}
                     </div>
                   )}
                 </div>
