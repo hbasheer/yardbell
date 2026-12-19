@@ -118,8 +118,11 @@ export function dropRun(server: PairedServer, id: string): Promise<Run> {
   return client(server).post(runPath(id, '/drop'), {})
 }
 
-export function continueRun(server: PairedServer, id: string, outcome: Exclude<Outcome, 'needs_you'>): Promise<Run> {
-  return client(server).post(runPath(id, '/continue'), { outcome })
+// What the card showed when it was decided: the commit on it and how many seconds it was open.
+export type Shown = { head?: string; read?: number }
+
+export function continueRun(server: PairedServer, id: string, outcome: Exclude<Outcome, 'needs_you'>, shown: Shown = {}): Promise<Run> {
+  return client(server).post(runPath(id, '/continue'), { outcome, ...shown })
 }
 
 export function setTokenLimit(server: PairedServer, id: string, limit: number): Promise<Run> {

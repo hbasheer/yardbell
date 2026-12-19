@@ -9,7 +9,7 @@
       if (!a || a.target || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
       const url = new URL(a.href, location.href);
       if (url.origin !== location.origin || url.pathname === location.pathname) return;
-      if (!["/", "/workspace", "/pipeline", "/diagrams", "/dispatch", "/proposals", "/settings"].includes(url.pathname)) return;
+      if (!["/", "/workspace", "/pipeline", "/diagrams", "/dispatch", "/ui/activity", "/proposals", "/settings"].includes(url.pathname)) return;
       e.preventDefault();
       parent.postMessage({ yardbell: "go", href: url.pathname + url.search }, location.origin);
     }, true);
@@ -108,6 +108,7 @@
     pipeline: svg('<circle cx="3.5" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="12.5" cy="8" r="1.5"/><path d="M5 8h1.5M9.5 8H11"/>'),
     diagrams: svg('<rect x="5.5" y="2" width="5" height="3.5" rx="1"/><rect x="1.5" y="10.5" width="5" height="3.5" rx="1"/><rect x="9.5" y="10.5" width="5" height="3.5" rx="1"/><path d="M8 5.5V8M4 10.5V8h8v2.5"/>'),
     dispatch: svg('<path d="M2.5 4.5h11v6h-6l-3 2.5v-2.5h-2z"/>'),
+    activity: svg('<path d="M3 8a5 5 0 1 0 1.6-3.7L3 5.8M3 2.8v3h3M8 5.2V8l2 1.3"/>'),
     proposals: svg('<path d="M2.5 9.5 4 3.5h8l1.5 6v3h-11z"/><path d="M2.5 9.5h3.5l.5 1.5h3l.5-1.5h3.5"/>'),
     settings: svg('<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>', 24, ' style="stroke-width:2.3"'),
     board: svg('<rect x="2" y="3" width="3.5" height="10" rx="1"/><rect x="6.25" y="3" width="3.5" height="7" rx="1"/><rect x="10.5" y="3" width="3.5" height="8.5" rx="1"/>'),
@@ -126,6 +127,7 @@
     { page: "pipeline", name: "Pipelines", href: "/pipeline", count: "pipelines" },
     { page: "diagrams", name: "Diagrams", href: "/diagrams" },
     { page: "dispatch", name: "Dispatch", href: "/dispatch" },
+    { page: "activity", name: "Activity", href: "/ui/activity" },
     { page: "proposals", name: "Proposals", href: "/proposals", count: "proposals" },
     { page: "settings", name: "Settings", href: "/settings" },
   ];
@@ -135,7 +137,7 @@
     { page: "pipeline", name: "Pipelines", href: "/pipeline", icon: "pipeline", count: "pipelines" },
     { page: "dispatch", name: "Dispatch", href: "/dispatch", icon: "dispatch" },
   ];
-  const MORE = ["diagrams", "proposals", "settings"];
+  const MORE = ["diagrams", "activity", "proposals", "settings"];
   const key = mac ? "⌘K" : "Ctrl+K";
   const columnless = document.body.dataset.column === "none";
   const here = document.body.dataset.page;

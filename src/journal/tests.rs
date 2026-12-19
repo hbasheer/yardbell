@@ -1,0 +1,741 @@
+use super::*;
+use chrono::{Duration as Span, TimeZone};
+use serde_json::json;
+
+fn at(month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Local> {
+    Local
+        .with_ymd_and_hms(2026, month, day, hour, minute, 0)
+        .unwrap()
+}
+
+struct Rig {
+    dir: tempfile::TempDir,
+    journal: Journal,
+}
+
+fn rig_with(saved: &'static [&'static str]) -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = Box::new(move || saved.iter().map(|s| s.to_string()).collect());
+    let journal = Journal::start(dir.path().join("activity"), saved);
+    Rig { dir, journal }
+}
+
+fn rig() -> Rig {
+    rig_with(&[])
+}
+
+impl Rig {
+    fn file(&self, month: &str) -> PathBuf {
+        self.dir
+            .path()
+            .join("activity")
+            .join(format!("{month}.jsonl"))
+    }
+
+    fn lines(&self, month: &str) -> Vec<Value> {
+        self.journal.flush();
+        std::fs::read_to_string(self.file(month))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap_or(Value::Null))
+            .collect()
+    }
+
+    fn put(&self, entry: Entry) {
+        self.journal.record(entry);
+        self.journal.flush();
+    }
+
+    fn texts(&self, filter: &Filter) -> Vec<String> {
+        self.journal
+            .page(filter, None, 50)
+            .entries
+            .into_iter()
+            .map(|l| l.entry.text)
+            .collect()
+    }
+}
+
+fn note(text: &str, at: DateTime<Local>) -> Entry {
+    Entry::by(Who::You, "session.started", text).at(at)
+}
+
+fn view(number: u64) -> PullView {
+    serde_json::from_value(json!({
+        "forge": "github",
+        "number": number,
+        "url": format!("https://github.com/acme/demo-app/pull/{number}"),
+        "title": "Fix the inbox",
+        "state": "open",
+        "draft": false,
+        "review": "approved",
+        "ci": "passing",
+        "head": "0123456789abcdef0123456789abcdef01234567",
+        "risk": { "level": "medium" }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn an_entry_is_one_line_in_the_file_of_its_month() {
+    let r = rig();
+    r.put(note("one", at(11, 30, 23, 59)));
+    r.put(note("two", at(12, 1, 0, 0)));
+    r.put(note("three", at(12, 1, 0, 1)));
+    let november = r.lines("2026-11");
+    let december = r.lines("2026-12");
+    assert_eq!(november.len(), 1);
+    assert_eq!(november[0]["text"], "one");
+    assert_eq!(november[0]["who"], "you");
+    assert_eq!(november[0]["at"], stamp(at(11, 30, 23, 59)));
+    assert_eq!(december.len(), 2);
+    assert!(november[0].get("machine").is_none(), "{}", november[0]);
+}
+
+#[test]
+fn a_restart_only_adds_to_the_file() {
+    let r = rig();
+    r.put(note("before", at(12, 1, 9, 0)));
+    let before = std::fs::read(r.file("2026-12")).unwrap();
+    let again = Journal::start(r.dir.path().join("activity"), Box::new(Vec::new));
+    again.record(note("after", at(12, 1, 9, 1)));
+    again.flush();
+    let after = std::fs::read(r.file("2026-12")).unwrap();
+    assert!(after.starts_with(&before) && after.len() > before.len());
+    assert_eq!(r.texts(&Filter::default()), ["after", "before"]);
+}
+
+#[test]
+fn the_files_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = rig();
+    r.put(note("one", at(12, 1, 9, 0)));
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&r.file("2026-12")), 0o600);
+    assert_eq!(mode(&r.dir.path().join("activity")), 0o700);
+}
+
+#[test]
+fn a_line_that_cannot_be_read_is_skipped() {
+    let r = rig();
+    r.put(note("one", at(12, 1, 9, 0)));
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(r.file("2026-12"))
+        .unwrap();
+    file.write_all(b"not json\n{}\n{\"at\":\"soon\",\"what\":\"x\"}\n\n\xff\xfe\n")
+        .unwrap();
+    r.put(note("two", at(12, 1, 9, 1)));
+    assert_eq!(r.texts(&Filter::default()), ["two", "one"]);
+}
+
+#[test]
+fn a_half_line_left_by_a_crash_does_not_swallow_the_next_one() {
+    let r = rig();
+    r.put(note("one", at(12, 1, 9, 0)));
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(r.file("2026-12"))
+        .unwrap();
+    file.write_all(b"{\"at\":\"2026-12-01T09:00:30+02:00\",\"wh")
+        .unwrap();
+    r.put(note("two", at(12, 1, 9, 1)));
+    assert_eq!(r.texts(&Filter::default()), ["two", "one"]);
+}
+
+#[test]
+fn an_entry_waits_while_the_log_cannot_be_written() {
+    let r = rig();
+    let folder = r.dir.path().join("activity");
+    std::fs::write(&folder, "in the way").unwrap();
+    r.put(note("one", at(12, 1, 9, 0)));
+    let first = r.journal.problem().expect("the problem is told");
+    assert_eq!((first.waiting, first.lost), (1, 0));
+    assert!(!first.why.is_empty());
+    r.put(note("two", at(12, 1, 9, 1)));
+    let second = r.journal.problem().unwrap();
+    assert_eq!((second.waiting, &second.since), (2, &first.since));
+
+    std::fs::remove_file(&folder).unwrap();
+    r.put(note("three", at(12, 1, 9, 2)));
+    assert_eq!(r.journal.problem(), None);
+    assert_eq!(r.texts(&Filter::default()), ["three", "two", "one"]);
+}
+
+#[test]
+fn a_log_that_lost_entries_says_so() {
+    let r = rig();
+    let folder = r.dir.path().join("activity");
+    std::fs::write(&folder, "in the way").unwrap();
+    for i in 0..KEPT_WAITING + 3 {
+        r.journal.record(note(&format!("{i}"), at(12, 1, 9, 0)));
+    }
+    r.journal.flush();
+    assert_eq!(r.journal.problem().unwrap().lost, 3);
+    std::fs::remove_file(&folder).unwrap();
+    r.put(note("last", at(12, 1, 9, 1)));
+    let gap = r.journal.page(&Filter::default(), None, 5).entries;
+    assert_eq!(gap[0].entry.what, "log.gap");
+    assert!(
+        gap[0].entry.text.starts_with("3 entries"),
+        "{}",
+        gap[0].entry.text
+    );
+}
+
+#[test]
+fn a_saved_secret_never_reaches_the_file() {
+    let r = rig_with(&["hunter2hunter2"]);
+    r.put(
+        Entry::by(Who::You, "step.approved", "Sent hunter2hunter2 to hp-app")
+            .outside("token ghp_0123456789012345678901234567890123456789")
+            .branch("fix-hunter2hunter2"),
+    );
+    let month = Local::now().format("%Y-%m").to_string();
+    let text = std::fs::read_to_string(r.file(&month)).unwrap();
+    assert!(!text.contains("hunter2"), "{text}");
+    assert!(!text.contains("ghp_0123"), "{text}");
+    assert!(text.contains("Sent (hidden) to hp-app"), "{text}");
+}
+
+#[test]
+fn long_and_broken_text_becomes_one_short_line() {
+    let r = rig();
+    r.put(note("first\n\n  second\tthird\u{1b}[31m", at(12, 1, 9, 0)));
+    r.put(note(&"x".repeat(5000), at(12, 1, 9, 1)));
+    let lines = r.lines("2026-12");
+    assert_eq!(lines[0]["text"], "first second third[31m");
+    assert_eq!(
+        lines[1]["text"].as_str().unwrap().chars().count(),
+        MAX_TEXT + 1
+    );
+}
+
+#[test]
+fn a_journal_that_is_off_takes_and_gives_nothing() {
+    let journal = Journal::default();
+    journal.record(note("one", at(12, 1, 9, 0)));
+    journal.flush();
+    assert_eq!(journal.problem(), None);
+    assert_eq!(journal.page(&Filter::default(), None, 50), Page::default());
+    assert!(journal.since(at(1, 1, 0, 0)).is_empty());
+}
+
+#[test]
+fn a_merge_names_the_pull_request_the_whole_commit_and_the_risk() {
+    let entry = Entry::by(Who::You, "pull.merged", "Merged #34")
+        .pull(&view(34))
+        .how(How::OneTap);
+    let saved = serde_json::to_value(&entry).unwrap();
+    assert_eq!(saved["pull"]["repo"], "acme/demo-app");
+    assert_eq!(saved["pull"]["number"], 34);
+    assert_eq!(saved["commit"], "0123456789abcdef0123456789abcdef01234567");
+    assert_eq!(saved["risk"], "medium");
+    assert_eq!(saved["how"], "one_tap");
+    assert_eq!(serde_json::from_value::<Entry>(saved).unwrap(), entry);
+}
+
+#[tokio::test]
+async fn an_entry_is_by_whoever_the_work_is_for() {
+    let here = || Entry::acted("session.started", "Started");
+    let by = |e: Entry| (e.who, e.from, e.quiet);
+    let none = String::new;
+    assert_eq!(by(here()), (Who::Yardbell, none(), false));
+    let you = acting(Who::You, async { here() }).await;
+    assert_eq!(by(you), (Who::You, none(), false));
+    let tool = acting_for_tool("codex", async { here() }).await;
+    assert_eq!(by(tool), (Who::OutsideTool, "codex".into(), false));
+    let step = acting(Who::Dispatch, in_step(async { here() })).await;
+    assert_eq!(by(step), (Who::Dispatch, none(), true));
+    let inside = in_step(acting(Who::Pipeline, async { here() })).await;
+    assert_eq!(by(inside), (Who::Pipeline, none(), true));
+}
+
+#[tokio::test]
+async fn spawned_work_is_for_the_same_one_when_it_is_told() {
+    let here = || Entry::acted("session.started", "Started").who;
+    let lost = acting(Who::You, async {
+        tokio::spawn(async move { here() }).await
+    });
+    assert_eq!(lost.await.unwrap(), Who::Yardbell);
+    let kept = acting(Who::You, async {
+        tokio::spawn(inherited(async move { here() })).await
+    });
+    assert_eq!(kept.await.unwrap(), Who::You);
+}
+
+#[test]
+fn how_long_it_took_is_said_in_words() {
+    let since = stamp(at(12, 1, 9, 0));
+    let after = |span: Span| took(&since, at(12, 1, 9, 0) + span);
+    assert_eq!(after(Span::seconds(30)), "");
+    assert_eq!(after(Span::minutes(12)), " after 12 min");
+    assert_eq!(after(Span::hours(2)), " after 2 h");
+    assert_eq!(after(Span::minutes(130)), " after 2 h 10 min");
+    assert_eq!(after(Span::hours(50)), " after 2 days");
+    assert_eq!(took("", at(12, 1, 9, 0)), "");
+    assert_eq!(took(&stamp(at(12, 1, 10, 0)), at(12, 1, 9, 0)), "");
+}
+
+#[test]
+fn pages_go_back_fifty_at_a_time_across_months() {
+    let r = rig();
+    let start = at(11, 30, 22, 0);
+    for i in 0..120 {
+        r.journal
+            .record(note(&format!("{i}"), start + Span::minutes(i)));
+    }
+    r.journal.flush();
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    let mut sizes = Vec::new();
+    loop {
+        let page = r.journal.page(&Filter::default(), cursor.as_ref(), 50);
+        sizes.push(page.entries.len());
+        seen.extend(page.entries.into_iter().map(|l| l.entry.text));
+        r.put(note("new", start + Span::days(1)));
+        match page.cursor {
+            Some(c) => cursor = Some(Cursor::parse(&c).unwrap()),
+            None => break,
+        }
+    }
+    let expected: Vec<String> = (0..120).rev().map(|i| i.to_string()).collect();
+    assert_eq!(sizes, [50, 50, 20]);
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn a_line_longer_than_a_block_is_read_whole() {
+    let r = rig();
+    std::fs::create_dir_all(r.dir.path().join("activity")).unwrap();
+    let entry = |text: &str| json!({ "at": stamp(at(12, 1, 9, 0)), "what": "x", "text": text });
+    let long = "y".repeat(200_000);
+    let text = format!("{}\n{}\n{}\n", entry("a"), entry(&long), entry("b"));
+    std::fs::write(r.file("2026-12"), text).unwrap();
+    assert_eq!(r.texts(&Filter::default()), ["b", &long, "a"]);
+}
+
+#[test]
+fn a_search_stops_after_so_many_lines_and_goes_on_from_there() {
+    let r = rig();
+    std::fs::create_dir_all(r.dir.path().join("activity")).unwrap();
+    let line = |text: &str| json!({ "at": stamp(at(12, 1, 9, 0)), "what": "x", "text": text });
+    let mut text = format!("{}\n", line("needle"));
+    for _ in 0..read::SCAN {
+        text.push_str(&format!("{}\n", line("hay")));
+    }
+    std::fs::write(r.file("2026-12"), text).unwrap();
+    let wanted = Filter {
+        text: "needle".into(),
+        ..Filter::default()
+    };
+    let first = r.journal.page(&wanted, None, 50);
+    assert!(first.entries.is_empty());
+    let cursor = Cursor::parse(&first.cursor.expect("there is more to read")).unwrap();
+    let second = r.journal.page(&wanted, Some(&cursor), 50);
+    assert_eq!(second.entries.len(), 1);
+    assert_eq!(second.cursor, None);
+}
+
+#[test]
+fn equal_entries_in_a_row_are_one_line_with_a_count() {
+    let r = rig();
+    r.put(note("other", at(12, 1, 8, 0)));
+    for minute in 0..3 {
+        r.put(note("same", at(12, 1, 9, minute)));
+    }
+    r.put(note("same", at(12, 2, 9, 0)));
+    r.put(note("same", at(12, 2, 9, 1)).session("hp", "hp-app"));
+    let page = r.journal.page(&Filter::default(), None, 50);
+    let shown: Vec<(&str, usize, &str)> = page
+        .entries
+        .iter()
+        .map(|l| (l.entry.text.as_str(), l.count, l.since.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("same", 1, stamp(at(12, 2, 9, 1)).as_str()),
+            ("same", 1, stamp(at(12, 2, 9, 0)).as_str()),
+            ("same", 3, stamp(at(12, 1, 9, 0)).as_str()),
+            ("other", 1, stamp(at(12, 1, 8, 0)).as_str()),
+        ]
+    );
+}
+
+#[test]
+fn equal_entries_at_the_edge_of_a_page_stay_together() {
+    let r = rig();
+    for minute in 0..4 {
+        r.put(note("same", at(12, 1, 9, minute)));
+    }
+    r.put(note("newest", at(12, 1, 9, 5)));
+    let first = r.journal.page(&Filter::default(), None, 2);
+    assert_eq!(first.entries[1].count, 4);
+    assert_eq!(first.cursor, None);
+}
+
+#[test]
+fn merges_of_two_commits_never_fold() {
+    let r = rig();
+    let merge = |commit: &str| {
+        Entry::by(Who::You, "pull.merged", "Merged")
+            .commit(commit)
+            .at(at(12, 1, 9, 0))
+    };
+    r.put(merge("aaa"));
+    r.put(merge("bbb"));
+    assert_eq!(
+        r.journal.page(&Filter::default(), None, 50).entries.len(),
+        2
+    );
+}
+
+#[test]
+fn what_says_little_is_left_out_until_it_is_asked_for() {
+    let r = rig();
+    r.put(Entry::by(Who::Yardbell, "session.idle", "idle").at(at(12, 1, 9, 0)));
+    r.put(note("step", at(12, 1, 9, 1)).quiet(true));
+    r.put(note("loud", at(12, 1, 9, 2)));
+    assert_eq!(r.texts(&Filter::default()), ["loud"]);
+    let all = Filter {
+        all: true,
+        ..Filter::default()
+    };
+    assert_eq!(r.texts(&all), ["loud", "step", "idle"]);
+}
+
+#[test]
+fn every_filter_keeps_what_it_names() {
+    let r = rig();
+    let when = at(12, 1, 9, 0);
+    r.put(
+        Entry::by(Who::You, "pull.merged", "merge")
+            .pull(&view(34))
+            .session("hp", "hp-app")
+            .folder("slot2")
+            .at(when),
+    );
+    r.put(
+        Entry::by(Who::Pipeline, "run.finished", "run")
+            .run("r1", "p1")
+            .ticket("ENG-1301")
+            .at(when + Span::hours(1)),
+    );
+    r.put(
+        Entry::by(Who::Dispatch, "step.approved", "step")
+            .tool("send_to_session")
+            .session("mini", "app")
+            .outside("the tests were red")
+            .at(when + Span::hours(2)),
+    );
+    r.put(
+        Entry::by(Who::Dispatch, "step.approved", "memory")
+            .tool("remember")
+            .at(when + Span::hours(3)),
+    );
+    r.put(Entry::by(Who::You, "settings.changed", "settings").at(when + Span::hours(4)));
+
+    let who = |who| Filter {
+        who: Some(who),
+        ..Filter::default()
+    };
+    assert_eq!(r.texts(&who(Who::Pipeline)), ["run"]);
+    assert_eq!(r.texts(&who(Who::You)), ["settings", "merge"]);
+
+    let kind = |kind| Filter {
+        kind: Some(kind),
+        ..Filter::default()
+    };
+    assert_eq!(r.texts(&kind(Kind::Pulls)), ["merge"]);
+    assert_eq!(r.texts(&kind(Kind::Runs)), ["run"]);
+    assert_eq!(r.texts(&kind(Kind::Sessions)), ["step"]);
+    assert_eq!(r.texts(&kind(Kind::Decisions)), ["memory", "step", "merge"]);
+    assert_eq!(r.texts(&kind(Kind::Settings)), ["settings", "memory"]);
+
+    let place = |place: &str| Filter {
+        place: place.into(),
+        ..Filter::default()
+    };
+    assert_eq!(r.texts(&place("mini")), ["step"]);
+    assert_eq!(r.texts(&place("acme/demo-app")), ["merge"]);
+    assert_eq!(r.texts(&place("Demo-App")), ["merge"]);
+    assert_eq!(r.texts(&place("slot2")), ["merge"]);
+
+    let text = |text: &str| Filter {
+        text: text.into(),
+        ..Filter::default()
+    };
+    assert_eq!(r.texts(&text("INBOX fix")), ["merge"]);
+    assert_eq!(r.texts(&text("#34")), ["merge"]);
+    assert_eq!(r.texts(&text("0123456789abc")), ["merge"]);
+    assert_eq!(r.texts(&text("eng-1301")), ["run"]);
+    assert_eq!(r.texts(&text("tests red")), ["step"]);
+    assert!(r.texts(&text("inbox nowhere")).is_empty());
+
+    let time = |from: i64, to: i64| Filter {
+        from: Some(when + Span::hours(from)),
+        to: Some(when + Span::hours(to)),
+        ..Filter::default()
+    };
+    assert_eq!(r.texts(&time(1, 3)), ["step", "run"]);
+    assert_eq!(r.texts(&time(0, 1)), ["merge"]);
+}
+
+#[test]
+fn a_time_range_ends_the_reading() {
+    let r = rig();
+    r.put(note("old", at(10, 1, 9, 0)));
+    r.put(note("new", at(12, 1, 9, 0)));
+    let page = r.journal.page(
+        &Filter {
+            from: Some(at(11, 30, 0, 0)),
+            ..Filter::default()
+        },
+        None,
+        1,
+    );
+    assert_eq!((page.entries.len(), page.cursor), (1, None));
+    let since = r.journal.since(at(9, 1, 0, 0));
+    let texts: Vec<&str> = since.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(texts, ["old", "new"]);
+    assert_eq!(r.journal.since(at(11, 1, 0, 0)).len(), 1);
+}
+
+#[test]
+fn a_cursor_is_a_month_and_a_place_in_it() {
+    let cursor = Cursor::parse("2026-12:345").unwrap();
+    assert_eq!(cursor.to_string(), "2026-12:345");
+    for bad in ["", "2026-12", "../etc:3", "2026-12:x", "2026/12:1"] {
+        assert_eq!(Cursor::parse(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_month_that_cannot_be_read_is_named() {
+    let r = rig();
+    r.put(note("one", at(12, 1, 9, 0)));
+    std::fs::create_dir(r.file("2026-11")).unwrap();
+    let page = r.journal.page(&Filter::default(), None, 50);
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.unread, ["2026-11"]);
+}
+
+mod of_runs {
+    use super::super::runs::{approved, changed, Shown};
+    use super::*;
+    use crate::dispatch::ReviewPin;
+    use crate::pipeline::definition::Outcome;
+    use crate::pipeline::record::{Entry as Past, PullRef, Run, RunState, Seen, WaitKind, Waiting};
+
+    fn run() -> Run {
+        let mut run = crate::pipeline::engine::tests::run_of("Implement my tickets");
+        run.state = RunState::Running;
+        run.step = "implement".into();
+        run
+    }
+
+    fn with(change: impl FnOnce(&mut Run)) -> Run {
+        let mut run = run();
+        change(&mut run);
+        run
+    }
+
+    fn waits(kind: WaitKind) -> Run {
+        with(|run| {
+            run.state = RunState::Waiting;
+            run.waiting = Some(Waiting {
+                kind,
+                step: run.step.clone(),
+                reason: "which one?".into(),
+                screen: String::new(),
+                tool_hash: String::new(),
+            });
+        })
+    }
+
+    fn only(before: &Run, after: &Run, seen: Seen) -> Entry {
+        let mut told = changed(before, after, &seen);
+        assert_eq!(told.len(), 1, "{told:?}");
+        told.remove(0)
+    }
+
+    #[test]
+    fn a_run_that_waits_says_why_in_a_word_that_can_be_counted() {
+        for (kind, why) in [
+            (WaitKind::WaitStep, "wait_step"),
+            (WaitKind::Asking, "asking"),
+            (WaitKind::NoResult, "no_result"),
+        ] {
+            let e = only(&run(), &waits(kind), Seen::Tick);
+            assert_eq!((e.who, e.what.as_str()), (Who::Pipeline, "run.waiting"));
+            assert_eq!(e.why, why);
+            assert_eq!(e.outside, "which one?");
+            assert_eq!((e.run.as_str(), e.ticket.as_str()), ("r1", "COM-1"));
+        }
+        let still = waits(WaitKind::Asking);
+        let mut later = still.clone();
+        later.tries += 1;
+        assert!(changed(&still, &later, &Seen::Tick).is_empty());
+    }
+
+    #[test]
+    fn what_the_stop_does_to_a_run_is_told_by_the_stop() {
+        assert!(only(&run(), &waits(WaitKind::Stopped), Seen::Halted).quiet);
+    }
+
+    #[test]
+    fn a_run_that_ends_says_how_it_ended_and_how_long_it_took() {
+        let ended = |outcome| {
+            with(|run| {
+                run.state = RunState::Done;
+                run.started = stamp(Local::now() - Span::minutes(130));
+                run.history.push(Past {
+                    outcome: Some(outcome),
+                    ..Past::default()
+                });
+                run.state_of("implement").sections.changes = "The login works again.".into();
+            })
+        };
+        let before = with(|run| run.started = ended(Outcome::Pass).started);
+        let e = only(&before, &ended(Outcome::Pass), Seen::Tick);
+        assert_eq!((e.what.as_str(), e.why.as_str()), ("run.finished", "pass"));
+        assert_eq!(
+            e.text,
+            "\"Implement my tickets\" for COM-1 finished after 2 h 10 min"
+        );
+        assert_eq!(e.outside, "The login works again.");
+        let e = only(&before, &ended(Outcome::Fail), Seen::Tick);
+        assert_eq!(e.why, "fail");
+        assert!(e.text.contains("ended on a failed step"), "{}", e.text);
+    }
+
+    #[test]
+    fn a_ticket_a_run_moves_and_a_draft_it_opens_are_logged_with_the_run() {
+        let moving = |step: &str| with(|run| run.step = step.into());
+        let def = run().def().clone();
+        let step = def
+            .steps
+            .iter()
+            .find(|s| json!(s)["action"] == "move")
+            .expect("the template moves the ticket");
+        let state = json!(step)["state"].as_str().unwrap().to_string();
+        let e = only(&moving(&step.id), &moving("report"), Seen::Linear(Ok(())));
+        assert_eq!((e.who, e.what.as_str()), (Who::Pipeline, "linear.moved"));
+        assert_eq!(e.text, format!("Moved COM-1 to {state}"));
+        let refused = Seen::Linear(Err("no such state".into()));
+        assert!(changed(&moving(&step.id), &moving("report"), &refused).is_empty());
+
+        let pull = PullRef {
+            url: "https://github.com/acme/app/pull/7".into(),
+            number: 7,
+        };
+        let after = with(|run| run.pull = Some(pull.clone()));
+        let e = only(&run(), &after, Seen::Opened(Ok(pull)));
+        assert_eq!(e.what, "pull.opened");
+        assert_eq!(e.pull.unwrap().number, 7);
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_by_whoever_gave_it_and_is_not_hidden_by_its_step() {
+        let (asks, goes_on) = (waits(WaitKind::Questions), run());
+        let answer = Seen::Answer("the second one".into());
+        let told = acting(
+            Who::Dispatch,
+            in_step(async { only(&asks, &goes_on, answer) }),
+        );
+        let e = told.await;
+        assert_eq!((e.who, e.what.as_str()), (Who::Dispatch, "run.answered"));
+        assert_eq!(e.outside, "the second one");
+        assert!(!e.quiet);
+    }
+
+    #[test]
+    fn the_approved_commit_is_the_one_shown_then_the_pull_requests_then_the_reviewed_one() {
+        let pin = |head: &str| ReviewPin {
+            head: head.into(),
+            ..ReviewPin::default()
+        };
+        let run = with(|run| {
+            for (step, ended, head) in [("review", "2026-12-01", "r1"), ("qa", "2026-12-02", "r2")]
+            {
+                let st = run.state_of(step);
+                st.ended = ended.into();
+                st.judged = Some(pin(head));
+            }
+        });
+        let entry = || Entry::by(Who::You, "run.approved", "Approved");
+        let shown = Shown {
+            head: "shown".into(),
+            seconds: Some(40),
+        };
+        let pull = view(34);
+        let e = approved(entry(), &run, Some(&pull), &shown);
+        assert_eq!((e.commit.as_str(), e.read), ("shown", Some(40)));
+        let e = approved(entry(), &run, Some(&pull), &Shown::default());
+        assert_eq!(e.commit, pull.head);
+        let e = approved(entry(), &run, None, &Shown::default());
+        assert_eq!(e.commit, "r2", "the newest review's");
+    }
+}
+
+mod of_steps {
+    use super::super::steps;
+    use super::*;
+
+    fn step(tool: &str, input: Value) -> Value {
+        json!({ "tool": tool, "input": input })
+    }
+
+    #[test]
+    fn a_runs_own_steps_are_quiet_until_one_fails() {
+        let stop = step("stop_session", json!({ "machine": "hp", "name": "hp-x" }));
+        let ran = |outcome| steps::ran(Who::Pipeline, "c1", &stop, &outcome);
+        assert!(ran(Ok(Value::Null)).quiet);
+        let failed = ran(Err("no server running".into()));
+        assert!(!failed.quiet);
+        assert_eq!(failed.outside, "no server running");
+        assert_eq!(failed.conversation, "c1");
+    }
+
+    #[test]
+    fn a_message_yardbell_sends_by_itself_is_not_an_approval() {
+        let send = step(
+            "send_to_session",
+            json!({ "machine": "hp", "name": "hp-x", "text": "continue" }),
+        );
+        let e = steps::approved("c1", &send);
+        assert_eq!((e.who, e.what.as_str()), (Who::Yardbell, "message.sent"));
+        assert_eq!(e.text, "Sent a message to hp-x on hp");
+        assert_eq!(e.outside, "continue", "what it says is not in the sentence");
+    }
+
+    #[tokio::test]
+    async fn an_edited_step_is_logged_as_it_ran() {
+        let mut stop = step("stop_session", json!({ "machine": "hp", "name": "hp-new" }));
+        stop["original"] = json!({ "machine": "hp", "name": "hp-old" });
+        let e = acting(Who::You, async { steps::approved("c1", &stop) }).await;
+        assert_eq!(e.text, "Edited and approved stopping hp-new on hp");
+        assert_eq!((e.who, e.session.as_str()), (Who::You, "hp-new"));
+    }
+
+    #[test]
+    fn a_finished_review_names_the_commit_it_read() {
+        let review = json!({
+            "role": "review", "machine": "hp", "name": "hp-x-2", "verdict": "changes",
+            "summary": "One thing is off.",
+            "findings": [{ "severity": "high", "place": "a.rs:1", "text": "wrong" }],
+            "of": {
+                "machine": "hp", "name": "hp-x", "branch": "eng-1",
+                "pin": { "head": "cafe42" },
+                "pull": { "forge": "github", "number": 7, "url": "https://github.com/acme/app/pull/7" },
+            },
+        });
+        let e = steps::reviewed("c1", &review);
+        assert_eq!((e.who, e.what.as_str()), (Who::Dispatch, "review.finished"));
+        assert_eq!((e.commit.as_str(), e.branch.as_str()), ("cafe42", "eng-1"));
+        assert_eq!(e.pull.unwrap().number, 7);
+        assert_eq!(e.outside, "One thing is off.");
+        assert!(e.text.ends_with("changes needed"), "{}", e.text);
+    }
+}

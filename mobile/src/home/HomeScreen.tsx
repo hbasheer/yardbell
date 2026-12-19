@@ -1,9 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useIsFocused, useRouter } from 'expo-router'
-import { Gauge, LayoutList, MessagesSquare, SquareTerminal } from 'lucide-react-native'
+import { Gauge, LayoutList, MessagesSquare, Server, SquareTerminal } from 'lucide-react-native'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, BackHandler, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { activityHref } from '@/activity/model'
 import { ListScreen } from '@/dispatch/ListScreen'
 import { activeCount, dispatchHref, dispatchWaiting, feedPick, type ConversationRow } from '@/dispatch/listModel'
 import { useConversations } from '@/dispatch/useConversations'
@@ -14,6 +15,7 @@ import type { Connection } from '@/state/liveSocket'
 import type { StateView } from '@/state/types'
 import { stateKey, useServerState } from '@/state/useServerState'
 import { feedSections, type MachineRow, type ServerSession, type ServerState } from '@/state/views'
+import { ActionSheet } from '@/ui/ActionSheet'
 import { Fab } from '@/ui/Fab'
 import { TAB_BAR_HEIGHT, TabBar, type TabBarItem } from '@/ui/TabBar'
 import { bottomBarPadding } from '@/ui/bottomInset'
@@ -64,6 +66,7 @@ export function HomeScreen() {
   const [visited, setVisited] = useState<Set<TabId>>(new Set(['feed']))
   const [refreshing, setRefreshing] = useState(false)
   const [menuFor, setMenuFor] = useState<MachineRow | null>(null)
+  const [choosing, setChoosing] = useState(false)
 
   useEffect(() => {
     listServers()
@@ -122,6 +125,7 @@ export function HomeScreen() {
   const openMachine = (row: MachineRow) =>
     router.push(machineHref(row) as never)
   const openSettings = () => router.push('/settings' as never)
+  const openActivity = (server: PairedServer) => router.push(activityHref(server.id) as never)
   const pair = () => router.push('/pair')
 
   const reconnectAll = () => {
@@ -177,6 +181,7 @@ export function HomeScreen() {
           refreshing={refreshing}
           onRefresh={() => void refresh()}
           onOpenSettings={openSettings}
+          onOpenActivity={() => (servers.length === 1 ? openActivity(servers[0]) : setChoosing(true))}
           onOpenSession={openSession}
           onOpenMachine={openMachine}
           onMachineMenu={(row) => {
@@ -230,6 +235,12 @@ export function HomeScreen() {
         onPress={() => newSession.open()}
       />
       <TabBar tabs={tabs} active={tab} bottomInset={insets.bottom} onSelect={select} />
+      <ActionSheet
+        visible={choosing}
+        title="Which server for its activity?"
+        actions={servers.map((server) => ({ label: server.machine, icon: Server, onPress: () => openActivity(server) }))}
+        onClose={() => setChoosing(false)}
+      />
       <ServerMenus
         server={menuServer}
         title={menuFor?.machine}

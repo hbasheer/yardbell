@@ -19,9 +19,10 @@ import { DiagramsPage } from '@/diagrams/DiagramsPage'
 import { SettingsPage } from '@/settings/SettingsPage'
 import { DispatchPage } from '@/dispatch/DispatchPage'
 import { DashboardPage } from '@/dashboard/DashboardPage'
+import { ActivityPage } from '@/activity/ActivityPage'
 import { applyDisplayPrefs } from '@/settings/General'
 
-const NATIVE: PageId[] = ['dashboard', 'workspace', 'pipeline', 'diagrams', 'settings', 'dispatch']
+const NATIVE: PageId[] = ['dashboard', 'workspace', 'pipeline', 'diagrams', 'settings', 'dispatch', 'activity']
 import { pageOfLegacy, useRoute, type PageId } from './pages'
 import { Sidebar, SIDEBAR_WIDTH } from './Sidebar'
 import { StatusBar } from './StatusBar'
@@ -220,6 +221,11 @@ export function App() {
               {page === 'dispatch' && (
                 <div className="absolute inset-0 flex flex-col">
                   <DispatchPage onOpenSession={(machine, name) => openKey(`${machine}/${name}`)} />
+                </div>
+              )}
+              {page === 'activity' && (
+                <div className="absolute inset-0 flex flex-col">
+                  <ActivityPage sessions={state?.sessions || []} onOpenSession={(machine, name) => openKey(`${machine}/${name}`)} />
                 </div>
               )}
               {page === 'settings' && (

@@ -99,6 +99,7 @@ that uses one shows its `${secret:NAME}` reference, and any other credential sho
 | `list_pipelines`, `read_pipeline` | pipelines with their run counts; one definition and its versions |
 | `list_runs`, `read_run` | pipeline runs as summaries, newest first; one run in full |
 | `read_insights` | a session's working, waiting and idle time and its commands, or every session seen on a machine |
+| `read_activity` | the [action log](usage.md#activity): what happened in a time range, newest first, at most 200 entries, filtered as the Activity page filters it; words that came from outside are under `quoted` |
 | `list_pulls` | pull and merge requests for watched branches, with review state, CI and failing jobs |
 | `read_usage` | Claude and Codex usage as the sidebar shows it |
 

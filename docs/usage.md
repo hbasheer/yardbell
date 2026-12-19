@@ -640,9 +640,10 @@ mutes it at once. The same switch is under Settings, Voice, and is saved per dev
 
 Dispatch also reads Yardbell itself, so you can ask about it in the same words: "which triggers
 run on weekdays?", "what did the review pipeline find on !87?", "why did that run stop?", "how
-much Claude usage is left?" or "which pull requests have failing CI?". It reads Settings, its
-other conversations, your saved tasks, pipelines and their runs, Insights, pull and merge requests
-and usage; these reads change nothing and never show a secret.
+much Claude usage is left?", "which pull requests have failing CI?" or "what happened while I was
+away?". It reads Settings, its other conversations, your saved tasks, pipelines and their runs,
+Insights, the [action log](#activity), pull and merge requests and usage; these reads change nothing
+and never show a secret.
 
 It can change Yardbell too: "phone me only after 10 minutes", "add a trigger that runs Morning
 summary on weekdays at 08:30", "save this as a task" or "run the Tickets trigger now". Each change
@@ -1097,3 +1098,31 @@ A red banner on every page says since when, and what the stop ended or could not
 on after a restart until you press **Resume**. Resuming restarts nothing it ended: queued
 pipeline runs go on as before, and each held run waits for you to **Retry** or **Drop** it. You can still
 start sessions yourself while it is on.
+
+### Activity
+
+**Activity** in the sidebar (under **More** on a phone) keeps a permanent record of what Yardbell did
+and what you decided. Nothing in Yardbell deletes it. In the phone app it opens with the clock at the
+top of the Feed, or from the menu of Dispatch.
+
+**Log** shows it by day, newest first: the steps you approved or refused in Dispatch, sessions that
+started, stopped or ended, the messages Yardbell sent to sessions by itself, pipeline runs, reviews,
+merges, triggers that fired, the emergency stop, tickets moved in Linear, and which settings changed,
+never with the value of a secret. Each entry says who did it: you, Dispatch, a pipeline, a trigger,
+Yardbell by itself, or an outside tool by its name. Click the text to open the run, the conversation or
+the part of Settings it is about.
+
+- **Which commit was approved:** an approval or a merge has the pull request, the commit, its risk and
+  how it was approved: with one tap, after the card (and for how long the card was open), on GitHub or
+  GitLab, or automatically. Click the short commit id to copy the full one.
+- **Find an entry:** pick a kind, who did it, or a repository or machine, or search for words, a
+  ticket, `#12` or a commit id. The address keeps the filters, so you can bookmark them.
+- **Show all** adds what says little and is left out otherwise, such as a session that went idle or
+  checks that finished. Equal entries in a row are one line with a count.
+- **Show older** reads on, fifty entries at a time.
+
+The log is in `activity/` in the state folder (`~/.local/state/yardbell`), one file for each month with
+one line of JSON for each entry. When it cannot be written, such as on a full disk, your action still
+goes through, the page says so, and the entries are added once it works again.
+
+Dispatch reads the log too: ask "what happened while I was away?" or "who approved the commit of #77?".

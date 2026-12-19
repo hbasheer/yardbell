@@ -2137,7 +2137,7 @@ class Suite:
           current: document.querySelector('#rail [aria-current=page]')?.title,
           side: document.querySelector('.ws-side') !== null,
         }))()""")
-        want = ["Dashboard", "Workspace", "Pipelines", "Diagrams", "Dispatch", "Proposals", "Settings"]
+        want = ["Dashboard", "Workspace", "Pipelines", "Diagrams", "Dispatch", "Activity", "Proposals", "Settings"]
         if rail["pages"] != want:
             raise Failure(f"the rail reads {rail['pages']}")
         if rail["current"] != "Workspace":
@@ -8781,6 +8781,73 @@ class Suite:
         finally:
             shutil.rmtree(os.path.dirname(folder), ignore_errors=True)
 
+    def seed_log(self, *entries):
+        folder = os.path.join(self.y.state, "activity")
+        os.makedirs(folder, exist_ok=True)
+        for minutes, entry in sorted(entries, key=lambda e: -e[0]):
+            at = ago_stamp(minutes)
+            with open(os.path.join(folder, f"{at[:7]}.jsonl"), "a") as f:
+                f.write(entry if isinstance(entry, str) else json.dumps({"at": at, **entry}))
+                f.write("\n")
+
+    def log_lines(self):
+        return self.b.js("[...document.querySelectorAll('main li[data-what]')].map((x) => [x.dataset.what, x.innerText.replace(/\\s+/g, ' ').trim()])")
+
+    def test_activity_log_by_day_with_filters(self):
+        b = self.b
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        pull = {"forge": "github", "number": 77, "url": "https://github.com/acme/quokka/pull/77", "title": "Count refunds", "repo": "acme/quokka"}
+        day = 24 * 60
+        self.seed_log(
+            *[(40 * day + n, {"who": "you", "what": "settings.changed", "text": f"Quokka setting {n}"}) for n in range(60)],
+            (2 * day, "quokka: not a line of JSON"),
+            (day, {"who": "you", "what": "pull.merged", "text": "Merged pull request #77 in acme/quokka", "pull": pull,
+                   "commit": commit, "risk": "low", "how": "one_tap", "machine": MACHINE}),
+            *[(3 - n * 0.1, {"who": "trigger", "what": "trigger.fired", "text": "The trigger \"Quokka\": started"}) for n in range(3)],
+            (2, {"who": "yardbell", "what": "session.idle", "text": "hp-quokka went idle", "machine": MACHINE}),
+            (1, {"who": "pipeline", "what": "run.finished", "text": "\"Review\" for quokka finished", "outside": "Quokka says <img src=x onerror=window.__bad=1>",
+                 "run": "run-c", "pipeline": "review"}),
+        )
+        try:
+            b.goto(self.url("/ui/activity?tab=log&q=quokka"))
+            b.wait("document.querySelector('li[data-what=\"pull.merged\"]')", "the log")
+            lines = self.log_lines()
+            if [what for what, _ in lines[:3]] != ["run.finished", "trigger.fired", "pull.merged"]:
+                raise Failure(f"the log reads {lines[:4]}")
+            if "3 times" not in lines[1][1]:
+                raise Failure(f"three equal entries are not one line: {lines[1]}")
+            for want in ("You", "one tap", "low risk", "acme/quokka #77", commit[:8]):
+                if want not in lines[2][1]:
+                    raise Failure(f"the merge does not say {want!r}: {lines[2]}")
+            if not b.js(f"document.querySelector('button[title=\"Copy the commit {commit}\"]')"):
+                raise Failure("the whole commit cannot be copied")
+            days = b.js("[...document.querySelectorAll('main section h2')].map((x) => x.textContent)")
+            if "Yesterday" not in days[:2] or len(days) < 2:
+                raise Failure(f"the days are {days}")
+            if b.js("window.__bad") or "<img" not in lines[0][1]:
+                raise Failure(f"words from outside are not shown as they are: {lines[0]}")
+
+            shown = len(lines)
+            b.js("[...document.querySelectorAll('main button')].find((x) => x.textContent === 'Show older').click()")
+            b.wait(f"document.querySelectorAll('main li[data-what]').length > {shown}", "older entries")
+            b.wait("![...document.querySelectorAll('main button')].some((x) => x.textContent === 'Show older')", "the end of the log")
+            if len(self.log_lines()) != 63:
+                raise Failure(f"{len(self.log_lines())} lines, not 63")
+
+            b.click("[aria-label='Show all entries']")
+            b.wait("document.querySelector('li[data-what=\"session.idle\"]') && location.search.includes('all=1')", "what says little")
+            b.js("[...document.querySelectorAll('[aria-label=Kind] button')].find((x) => x.textContent === 'Pull requests').click()")
+            b.wait("location.search.includes('kind=pulls') && document.querySelectorAll('main li[data-what]').length === 1", "only pull requests")
+            b.goto(self.url("/ui/activity?tab=log&q=quokka&kind=runs"))
+            b.wait("document.querySelector('li[data-what=\"run.finished\"] a')", "the run's line")
+            b.click("li[data-what='run.finished'] a")
+            b.wait("location.pathname === '/ui/pipeline' && new URLSearchParams(location.search).get('run') === 'run-c'", "the run's page")
+            b.goto(self.url("/ui/activity?tab=log&q=quokka&who=you&kind=runs"))
+            b.wait("document.querySelector('main').innerText.includes('Nothing matches')", "what an empty filter says")
+        finally:
+            shutil.rmtree(os.path.join(self.y.state, "activity"))
+        self.check_errors("the activity log")
+
     def test_a_diagram_can_start_a_pipeline_run(self):
         b = self.b
         folder = self.seed_diagram("<!doctype html><title>x</title>drawn")
@@ -9204,7 +9271,7 @@ class Suite:
             b.wait("!document.getElementById('tab-menu').hidden", "the More menu")
             more = b.js("""[...document.querySelectorAll('#tab-menu [role=menuitem]')].filter((el) => el.getClientRects().length)
               .map((el) => el.matches('[data-theme-toggle]') ? 'theme' : el.querySelector('.menu-label').textContent)""")
-            if more != ["Search", "Diagrams", "Proposals", "Settings", "Usage", "Keep computer awake", "Live ports", "theme", "Log out", "Stop all agents"]:
+            if more != ["Search", "Diagrams", "Activity", "Proposals", "Settings", "Usage", "Keep computer awake", "Live ports", "theme", "Log out", "Stop all agents"]:
                 raise Failure(f"More holds {more}")
             b.key("Escape")
             b.wait("document.getElementById('tab-menu').hidden", "the More menu to close")
@@ -9390,6 +9457,37 @@ class Suite:
             self.api("DELETE", f"/api/runs/{run}")
             b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone")
         self.check_errors("the approval card")
+
+    def test_an_approval_keeps_the_commit_on_the_card(self):
+        b = self.b
+        made = []
+        try:
+            for page, head in zip(self.RUN_PAGES, ("c0ffee01" * 5, "c0ffee02" * 5)):
+                b.goto(self.url(page))
+                pipeline, run = self.waiting_for_approval()
+                made.append((pipeline, run))
+                b.goto(self.url(f"{page}?p={pipeline}&run={run}"))
+                b.wait("document.querySelector('#pl-need')", f"the question on {page}")
+                pull = {"forge": "github", "number": 7, "url": "https://github.com/acme/app/pull/7", "title": "Count refunds", "state": "open",
+                        "draft": False, "review": "none", "ci": "passing", "head": head}
+                said = {"open": True, "says_check": True, "check": [], "changes": [], "tested": [], "left": []}
+                self.with_run(run, {"card": {**said, "pull": pull}})
+                b.wait("document.querySelector('#pl-card [data-part=pull]')", f"the pull request on {page}")
+                b.pump(1.2)
+                b.js("[...document.querySelectorAll('#pl-need button')].find((x) => x.textContent.trim() === 'Approve').click()")
+                b.wait(f"(async () => (await (await fetch('/api/runs/{run}')).json()).state === 'done')()", f"the run going on after Approve on {page}")
+                log = [e for e in self.api("GET", "/api/activity?kind=decisions")["entries"] if e.get("run") == run]
+                if len(log) != 1 or log[0]["what"] != "run.approved" or log[0].get("commit") != head or log[0]["who"] != "you":
+                    raise Failure(f"the approval on {page} is logged as {log}")
+                if not 1 <= log[0].get("read", 0) <= 60:
+                    raise Failure(f"the card on {page} was read for {log[0].get('read')} s")
+        finally:
+            for _, run in made:
+                if self.api("GET", f"/api/runs/{run}")["state"] == "waiting":
+                    self.api("POST", f"/api/runs/{run}/drop", {})
+            for pipeline, _ in made:
+                b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone", timeout=30)
+        self.check_errors("an approval in the log")
 
     def test_pipeline_finished_run_shows_its_card_once(self):
         b = self.b

@@ -1,5 +1,6 @@
 use crate::config::{expand_tilde, Config};
 use crate::dispatch::Heard;
+use crate::journal::Journal;
 use crate::onboarding::ssh_config::SshConfig;
 use crate::onboarding::Onboarding;
 use crate::phone::{base_url, Phone};
@@ -111,6 +112,7 @@ pub async fn serve(
     let secrets = crate::secrets::Secrets::for_config(&path)?;
     cfg.cookie_key(&secrets).map_err(anyhow::Error::msg)?;
     let dir = state_dir();
+    let journal = journal(&dir, &path);
     let runner: Arc<dyn Runner> = Arc::new(RealRunner::default());
     let ssh = Ssh::new(dir.clone());
     let state = State::default();
@@ -141,10 +143,10 @@ pub async fn serve(
     });
     let phone = Arc::new(Phone::default());
     let stop = Arc::new(crate::stop::Stop::load(dir.join("stop.json")));
-    let dispatch = Arc::new(crate::dispatch::Dispatch::new(
-        runner.clone(),
-        dir.join("dispatch"),
-    ));
+    let dispatch = Arc::new(
+        crate::dispatch::Dispatch::new(runner.clone(), dir.join("dispatch"))
+            .with_journal(journal.clone()),
+    );
     let usage = Arc::new(crate::usage::Usage::new(crate::usage::Config::system(&dir)));
     let usage_dispatch = dispatch.clone();
     let usage_check = usage.clone();
@@ -257,7 +259,18 @@ pub async fn serve(
             });
         }
     });
-    let pipelines = Arc::new(crate::pipeline::Pipelines::new(dir.clone()).with_stop(stop.clone()));
+    let pipelines = Arc::new(
+        crate::pipeline::Pipelines::new(dir.clone())
+            .with_stop(stop.clone())
+            .with_journal(journal.clone()),
+    );
+    let (runs, reviews) = (pipelines.clone(), dispatch.clone());
+    insights.log_to(
+        journal.clone(),
+        Box::new(move |machine, name| {
+            runs.has_session(machine, name) || reviews.is_reviewer(machine, name)
+        }),
+    );
     let owners = pipelines.clone();
     let pulls = Arc::new(
         crate::pulls::Pulls::new(
@@ -301,7 +314,8 @@ pub async fn serve(
                 click: base_url(&cfg).map(|base| format!("{base}/settings#triggers")),
             }]);
         }))
-        .with_stop(stop.clone()),
+        .with_stop(stop.clone())
+        .with_journal(journal.clone()),
     );
     triggers
         .clone()
@@ -327,16 +341,19 @@ pub async fn serve(
     let services = Services {
         state,
         ports: tunnels.clone(),
-        sessions: Sessions::new(runner.clone(), ssh.clone()),
+        sessions: Sessions::new(runner.clone(), ssh.clone()).with_journal(journal.clone()),
         onboarding,
         host_mesh: crate::mesh::HostMesh::new(runner.clone()),
         folders: crate::folders::Folders::new(runner.clone(), ssh.clone()),
         worktrees: crate::worktrees::Worktrees::new(runner.clone(), ssh.clone()),
-        settings: Arc::new(crate::settings::Settings::new(
-            path.clone(),
-            expand_tilde("~/.ssh/config"),
-            Arc::new(chrono::Local::now),
-        )),
+        settings: Arc::new(
+            crate::settings::Settings::new(
+                path.clone(),
+                expand_tilde("~/.ssh/config"),
+                Arc::new(chrono::Local::now),
+            )
+            .with_journal(journal.clone()),
+        ),
         phone,
         dispatch,
         usage,
@@ -349,6 +366,7 @@ pub async fn serve(
         pulls: pulls.clone(),
         awake: awake.clone(),
         stop: stop.clone(),
+        journal: journal.clone(),
         releases: crate::about::github(),
         refresh: Arc::new(move |machine: Option<String>| {
             let poller = poller.clone();
@@ -404,7 +422,20 @@ pub async fn serve(
     for s in servers {
         s.abort();
     }
+    tokio::task::spawn_blocking(move || journal.flush())
+        .await
+        .ok();
     Ok(())
+}
+
+fn journal(dir: &std::path::Path, cfg_path: &std::path::Path) -> Journal {
+    let cfg_path = cfg_path.to_path_buf();
+    let saved = move || {
+        crate::secrets::Secrets::for_config(&cfg_path)
+            .map(|s| crate::mcp_read::values_in(&s))
+            .unwrap_or_default()
+    };
+    Journal::start(dir.join("activity"), Box::new(saved))
 }
 
 fn open_browser(url: &str) {

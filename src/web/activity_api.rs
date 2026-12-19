@@ -1,0 +1,95 @@
+use super::{ApiError, AppState};
+use crate::journal::{Cursor, Filter};
+use axum::extract::{Query, State as AxState};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+const PAGE: usize = 50;
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/activity", get(log))
+        .route("/api/activity/places", get(places))
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    #[serde(default)]
+    who: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    place: String,
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    all: String,
+    #[serde(default)]
+    cursor: String,
+}
+
+fn bad(message: String) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, message)
+}
+
+// One of the words the log itself uses, or nothing for an empty one.
+pub(crate) fn word<T: DeserializeOwned>(name: &str, text: &str) -> Result<Option<T>, String> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_value(Value::String(text.to_string()))
+        .map(Some)
+        .map_err(|_| format!("{text:?} is not a {name} of the log"))
+}
+
+// Reading the files blocks, so it stays off the threads that answer everybody else.
+pub(super) async fn reading<T: Send + 'static>(
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))
+}
+
+async fn log(
+    AxState(app): AxState<Arc<AppState>>,
+    Query(q): Query<LogQuery>,
+) -> Result<Response, ApiError> {
+    let filter = Filter {
+        who: word("person or part", &q.who).map_err(bad)?,
+        kind: word("kind", &q.kind).map_err(bad)?,
+        place: q.place.trim().to_string(),
+        text: q.q,
+        all: q.all == "1",
+        ..Filter::default()
+    };
+    let cursor = match q.cursor.as_str() {
+        "" => None,
+        text => Some(
+            Cursor::parse(text)
+                .ok_or_else(|| bad(format!("{text:?} is not a place in the log")))?,
+        ),
+    };
+    let journal = app.journal.clone();
+    let page = reading(move || {
+        journal.flush();
+        journal.page(&filter, cursor.as_ref(), PAGE)
+    })
+    .await?;
+    let mut answer = json!(page);
+    answer["problem"] = json!(app.journal.problem());
+    Ok(Json(answer).into_response())
+}
+
+async fn places(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+    let machines: Vec<String> = app.config()?.machines.into_iter().map(|m| m.name).collect();
+    let journal = app.journal.clone();
+    let repositories = reading(move || journal.places()).await?;
+    Ok(Json(json!({ "machines": machines, "repositories": repositories })).into_response())
+}

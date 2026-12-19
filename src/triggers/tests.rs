@@ -298,6 +298,47 @@ async fn missed_slots_run_once_after_a_restart() {
 }
 
 #[tokio::test]
+async fn a_trigger_that_fires_or_fails_is_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = dispatch(dir.path(), QUICK);
+    chat.save_task("T", "Look around", None).unwrap();
+    let cfg = config("  - {name: Hourly, task: T, schedule: every 1 hour}\n  - {name: Lost, task: Gone, schedule: every 1 hour}\n");
+    let journal = Journal::start(dir.path().join("activity"), Box::new(Vec::new));
+    let triggers = Triggers::new(
+        Arc::new(FakeFeeds::default()),
+        dir.path().join("triggers.json"),
+    )
+    .with_journal(journal.clone());
+    let go = launch(&cfg, &chat);
+    triggers.round(&cfg, &go, at("2026-06-01 09:00")).await;
+    triggers.round(&cfg, &go, at("2026-06-01 10:01")).await;
+    settled(&chat).await;
+    let by_hand = triggers.run_now(&cfg, "Hourly", &go, at("2026-06-01 10:05"));
+    crate::journal::acting(Who::You, by_hand).await.unwrap();
+    journal.flush();
+    let all = journal.since(Local::now() - Duration::days(1));
+    let told: Vec<(Who, &str)> = all.iter().map(|e| (e.who, e.what.as_str())).collect();
+    assert_eq!(
+        told,
+        [
+            (Who::Trigger, "trigger.fired"),
+            (Who::Trigger, "trigger.failed"),
+            (Who::You, "trigger.fired"),
+        ]
+    );
+    assert!(
+        all[0].text.starts_with("The trigger \"Hourly\": "),
+        "{}",
+        all[0].text
+    );
+    assert!(
+        !all[0].conversation.is_empty(),
+        "it links to the conversation"
+    );
+    assert!(all[1].outside.contains("Gone"), "{:?}", all[1]);
+}
+
+#[tokio::test]
 async fn a_run_still_working_is_not_stacked() {
     let dir = tempfile::tempdir().unwrap();
     let d = dispatch(dir.path(), "sleep 30");

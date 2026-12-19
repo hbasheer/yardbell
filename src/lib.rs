@@ -17,6 +17,7 @@ pub mod folders;
 pub mod health;
 pub mod history;
 pub mod insights;
+pub mod journal;
 pub mod local_server;
 pub mod mcp;
 pub mod mcp_change;

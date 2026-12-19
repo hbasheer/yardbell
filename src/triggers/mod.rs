@@ -7,6 +7,7 @@ pub use schedule::Schedule;
 
 use crate::config::{Config, DispatchSettings};
 use crate::dispatch::Dispatch;
+use crate::journal::{Entry, Journal, Who};
 use crate::secrets::Secrets;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
@@ -391,6 +392,7 @@ pub struct Triggers {
     turn: tokio::sync::Mutex<()>,
     notify: Option<Notify>,
     stop: Option<Arc<crate::stop::Stop>>,
+    journal: Journal,
 }
 
 impl Triggers {
@@ -407,7 +409,13 @@ impl Triggers {
             turn: tokio::sync::Mutex::new(()),
             notify: None,
             stop: None,
+            journal: Journal::default(),
         }
+    }
+
+    pub fn with_journal(mut self, journal: Journal) -> Triggers {
+        self.journal = journal;
+        self
     }
 
     pub fn with_notify(mut self, notify: Notify) -> Triggers {
@@ -714,6 +722,7 @@ impl Triggers {
         outcome: Result<String, String>,
         said: String,
     ) -> bool {
+        self.log(t, &outcome, &said);
         match outcome {
             Ok(id) => {
                 self.record(t, now, "started", said, Some(id));
@@ -724,6 +733,24 @@ impl Triggers {
                 false
             }
         }
+    }
+
+    fn log(&self, t: &Trigger, outcome: &Result<String, String>, said: &str) {
+        let name = &t.name;
+        let entry = match outcome {
+            Ok(id) => Entry::acted("trigger.fired", format!("The trigger \"{name}\": {said}"))
+                .conversation(id),
+            Err(e) => Entry::acted(
+                "trigger.failed",
+                format!("The trigger \"{name}\" could not start"),
+            )
+            .outside(e.as_str()),
+        };
+        let who = match entry.who {
+            Who::Yardbell => Who::Trigger,
+            by => by,
+        };
+        self.journal.record(Entry { who, ..entry });
     }
 
     fn record(

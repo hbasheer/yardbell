@@ -1,0 +1,39 @@
+import { useMemo } from 'react'
+import { cn } from '@/lib/class-names'
+import type { Session } from '@/lib/state'
+import { useQuery } from '@/pipelines/PipelinesPage'
+import { LogTab } from './LogTab'
+
+const TABS: [string, string][] = [['log', 'Log']]
+
+export function ActivityPage({ sessions, onOpenSession }: { sessions: Session[]; onOpenSession: (machine: string, name: string) => void }) {
+  const [query, setQuery] = useQuery()
+  const asked = query.get('tab') || ''
+  const tab = TABS.some(([id]) => id === asked) ? asked : TABS[0][0]
+  const live = useMemo(() => new Set(sessions.filter((s) => s.tmux).map((s) => `${s.machine}/${s.tmux}`)), [sessions])
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <header className="shrink-0 border-b border-border/60">
+        <div className="flex min-h-12 w-full items-center gap-3 px-3 md:px-5">
+          <nav aria-label="Activity" className="flex min-w-0 flex-1 items-center gap-1">
+            {TABS.map(([id, name]) => (
+              <button
+                key={id}
+                type="button"
+                aria-current={tab === id ? 'page' : undefined}
+                onClick={() => setQuery({ tab: id === TABS[0][0] ? null : id })}
+                className={cn(
+                  '-mb-px flex h-12 items-center gap-1.5 border-b-2 px-2 text-sm transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
+                  tab === id ? 'border-foreground font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {name}
+              </button>
+            ))}
+          </nav>
+        </div>
+      </header>
+      {tab === 'log' && <LogTab query={query} setQuery={setQuery} live={live} onOpenSession={onOpenSession} />}
+    </div>
+  )
+}

@@ -129,6 +129,11 @@ fn page(status: StatusCode, heading: &str, detail: &str) -> Response {
         .into_response()
 }
 
+fn signed_in(app: &AppState, server: &str) {
+    app.settings
+        .log("session_mcp_servers", &format!("Signed in to {server}"));
+}
+
 async fn callback(
     AxState(app): AxState<Arc<AppState>>,
     Query(q): Query<CallbackQuery>,
@@ -147,6 +152,7 @@ async fn callback(
         .await
     {
         Ok(server) => {
+            signed_in(&app, &server);
             if let Err(e) = super::connectors_api::switch_on_after_sign_in(&app, &server) {
                 tracing::warn!(error = %e.1, server = %server, "could not switch a connection on");
             }
@@ -178,6 +184,7 @@ async fn finish(
         .finish(&state, &code, &app.settings)
         .await
         .map_err(bad)?;
+    signed_in(&app, &server);
     super::connectors_api::switch_on_after_sign_in(&app, &server)?;
     Ok(Json(json!({ "server": server })).into_response())
 }
@@ -192,6 +199,10 @@ async fn sign_out(
         .sign_out(&server, &app.settings)
         .await
         .map_err(bad)?;
+    app.settings.log(
+        "session_mcp_servers",
+        &format!("Signed out of {}", server.name),
+    );
     Ok(Json(json!({ "ok": true })).into_response())
 }
 

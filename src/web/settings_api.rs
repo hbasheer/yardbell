@@ -559,7 +559,11 @@ async fn device_revoke(
     AxState(app): AxState<Arc<AppState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Response, ApiError> {
+    let name = app.devices.list().into_iter().find(|d| d.id == id);
     if app.devices.revoke(&id).map_err(bad)? {
+        let name = name.map(|d| d.name).unwrap_or_default();
+        let text = format!("Removed the phone {name}");
+        app.settings.log("devices", &text);
         return Ok(Json(json!({ "ok": true })).into_response());
     }
     Err(ApiError(

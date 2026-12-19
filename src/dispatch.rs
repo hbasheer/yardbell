@@ -19,6 +19,7 @@ mod turn;
 mod usage;
 
 pub use actions::{changes_something, result as step_result, valid_id as valid_action_id, By};
+pub(crate) use actions::{review_told, subject as step_subject};
 pub use attachments::{Attachment, Kind as AttachmentKind};
 pub use diff::{Op as DiffOp, Part as DiffPart};
 pub use follow::{Change, Heard};
@@ -54,6 +55,7 @@ pub use turn::{Message, Opening};
 pub use usage::ClaudeAccount;
 
 use crate::config::RunsOn;
+use crate::journal::{steps, Journal, Who};
 use crate::shell::Runner;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -95,6 +97,7 @@ pub struct Dispatch {
     on_waiting: Mutex<Option<WaitingHook>>,
     on_withdrawn: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     told: Mutex<HashSet<String>>,
+    journal: Journal,
 }
 
 pub type WaitingHook = Arc<dyn Fn(&str, bool) + Send + Sync>;
@@ -121,6 +124,7 @@ impl Dispatch {
             on_waiting: Mutex::new(None),
             on_withdrawn: Mutex::new(None),
             told: Mutex::new(HashSet::new()),
+            journal: Journal::default(),
             shared: Arc::new(Shared {
                 dir,
                 chats,
@@ -129,6 +133,11 @@ impl Dispatch {
                 codex_home: backend::codex::home(),
             }),
         }
+    }
+
+    pub fn with_journal(mut self, journal: Journal) -> Dispatch {
+        self.journal = journal;
+        self
     }
 
     // Called with a conversation's id each time it gains a step that waits for the person, and
@@ -446,6 +455,19 @@ impl Dispatch {
         if recorded.is_ok() {
             self.shared.send_live(id, &event);
         }
+        let who = match by {
+            By::You => Who::You,
+            By::Dispatch => Who::Dispatch,
+            By::Pipeline => Who::Pipeline,
+            By::Yardbell => Who::Yardbell,
+        };
+        self.journal.record(steps::ran(who, id, &event, outcome));
+    }
+
+    fn log(&self, id: &str, action: &str, entry: fn(&str, &Value) -> crate::journal::Entry) {
+        if let Some(step) = self.step(id, action) {
+            self.journal.record(entry(id, &step));
+        }
     }
 
     // Claims the step for the person who approved it, so a second click or a second device
@@ -456,10 +478,12 @@ impl Dispatch {
         action: &str,
         edited: Option<Value>,
     ) -> Result<(String, Value), Refusal> {
-        self.shared.edit(id, |s| {
+        let claimed = self.shared.edit(id, |s| {
             let a = undecided(&mut s.events, action)?;
             Ok(claimed(a, edited))
-        })
+        })?;
+        self.log(id, action, steps::approved);
+        Ok(claimed)
     }
 
     // A review of code that has one already stays waiting and says so, unless the person asked for
@@ -502,6 +526,9 @@ impl Dispatch {
             out
         };
         self.shared.save(id);
+        if out.is_ok() {
+            self.log(id, action, steps::approved);
+        }
         Ok(out)
     }
 
@@ -540,12 +567,14 @@ impl Dispatch {
 
     pub fn reject(&self, id: &str, action: &str) -> Result<Value, Refusal> {
         let at = now();
-        self.shared.edit(id, |s| {
+        let rejected = self.shared.edit(id, |s| {
             let a = undecided(&mut s.events, action)?;
             a["status"] = json!("rejected");
             a["decided"] = json!(at);
             Ok(a.clone())
-        })
+        })?;
+        self.journal.record(steps::refused(id, &rejected));
+        Ok(rejected)
     }
 
     pub fn ran(
@@ -555,13 +584,23 @@ impl Dispatch {
         outcome: &Result<Value, String>,
     ) -> Result<Value, Refusal> {
         let at = now();
-        self.shared.edit(id, |s| {
+        let event = self.shared.edit(id, |s| {
             let a = actions::find(&mut s.events, action).ok_or_else(|| missing("step"))?;
             a["result"] = actions::result(outcome, &at);
             let event = a.clone();
             track(s, &event);
             Ok(event)
-        })
+        })?;
+        match outcome {
+            // A group's child that the rules allow was never approved by anybody.
+            _ if event["status"] == "auto" => {
+                let ran = steps::ran(Who::Dispatch, id, &event, outcome);
+                self.journal.record(ran);
+            }
+            Err(e) => self.journal.record(steps::failed(id, &event, e)),
+            Ok(_) => {}
+        }
+        Ok(event)
     }
 
     pub fn answered(
@@ -590,7 +629,7 @@ impl Dispatch {
 
     pub fn review_outcome(&self, id: &str, index: usize, outcome: Value) -> Result<Value, Refusal> {
         let at = now();
-        self.shared.edit(id, |s| {
+        let review = self.shared.edit(id, |s| {
             let review = s
                 .events
                 .get_mut(index)
@@ -602,7 +641,9 @@ impl Dispatch {
             review["outcome"] = outcome;
             review["outcome"]["at"] = json!(at);
             Ok(review.clone())
-        })
+        })?;
+        self.journal.record(steps::settled(id, &review));
+        Ok(review)
     }
 
     pub fn observe(&self, view: &crate::state::StateView) -> Vec<Change> {
@@ -672,6 +713,14 @@ impl Dispatch {
         let event = self
             .review_result(change, heard)
             .unwrap_or_else(|| follow::event(change, heard));
+        self.tell(change, event);
+    }
+
+    fn tell(&self, change: &Change, event: Value) {
+        if event["role"] == "review" {
+            let reviewed = steps::reviewed(&change.conversation, &event);
+            self.journal.record(reviewed);
+        }
         self.shared.push(&change.conversation, event);
         self.shared.save(&change.conversation);
     }
@@ -703,8 +752,7 @@ impl Dispatch {
             }
             None => follow::event(change, heard),
         };
-        self.shared.push(&change.conversation, event);
-        self.shared.save(&change.conversation);
+        self.tell(change, event);
     }
 
     fn evidence_dir(&self, id: &str) -> PathBuf {

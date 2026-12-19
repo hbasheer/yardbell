@@ -34,7 +34,7 @@ import type { Data } from './Forms'
 const POLL = 5000
 const FULL_KEY = 'yb-pipeline-full'
 
-function useQuery(): [URLSearchParams, (change: Record<string, string | null>, push?: boolean) => void] {
+export function useQuery(): [URLSearchParams, (change: Record<string, string | null>, push?: boolean) => void] {
   const [query, setQueryState] = useState(() => new URLSearchParams(location.search))
   useEffect(() => {
     const back = () => setQueryState(new URLSearchParams(location.search))

@@ -688,6 +688,11 @@ async fn a_webhook_starts_a_run() {
         ),
         ("webhook", "T-9", "Fix it", "Long")
     );
+    r.app.journal.flush();
+    let day = chrono::Local::now() - chrono::Duration::days(1);
+    let started = r.app.journal.since(day);
+    let started = started.iter().find(|e| e.what == "run.started").unwrap();
+    assert_eq!(started.who, Who::OutsideTool);
 }
 
 #[tokio::test]

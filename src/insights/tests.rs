@@ -372,3 +372,69 @@ fn a_pull_request_older_than_the_session_is_already_open_when_first_seen() {
         (at(12, 0).to_rfc3339(), "Pull request #12 already open: Fix")
     );
 }
+
+fn logging(dir: &std::path::Path) -> (Insights, Journal) {
+    let insights = Insights::load(dir.join("insights.json"));
+    let journal = Journal::start(dir.join("activity"), Box::new(Vec::new));
+    insights.log_to(journal.clone(), Box::new(|_, name| name == "hp-run"));
+    (insights, journal)
+}
+
+fn told(journal: &Journal) -> Vec<(String, String, bool)> {
+    journal.flush();
+    journal
+        .since(at(0, 0))
+        .into_iter()
+        .map(|e| (e.what.clone(), e.text.clone(), e.is_quiet()))
+        .collect()
+}
+
+#[test]
+fn the_end_of_a_session_is_logged_with_how_long_it_ran() {
+    let dir = tempfile::tempdir().unwrap();
+    let (insights, journal) = logging(dir.path());
+    let both = |state| {
+        vec![
+            session("hp-app", state),
+            session("hp-run", Activity::Active),
+        ]
+    };
+    insights.observe("hp", &snap(vec![], &[]), at(0, 0));
+    insights.observe("hp", &snap(both(Activity::Active), &[]), at(1, 0));
+    insights.observe("hp", &snap(both(Activity::Idle), &[]), at(30, 0));
+    insights.observe("hp", &snap(vec![], &[]), at(61, 0));
+    insights.observe("hp", &snap(vec![], &[]), at(62, 0));
+    let line = |what: &str, text: &str, quiet| (what.to_string(), text.to_string(), quiet);
+    assert_eq!(
+        told(&journal),
+        [
+            line("session.idle", "hp-app went idle on hp", true),
+            line("session.finished", "hp-app ended on hp after 1 h", false),
+            line("session.finished", "hp-run ended on hp after 1 h", true),
+        ]
+    );
+}
+
+#[test]
+fn a_session_that_was_just_stopped_does_not_also_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let (insights, journal) = logging(dir.path());
+    let live = || snap(vec![session("hp-app", Activity::Active)], &[]);
+    insights.observe("hp", &live(), at(0, 0));
+    journal.record(lines::stopped("hp", "hp-app").at(at(1, 0)));
+    insights.observe("hp", &snap(vec![], &[]), at(2, 0));
+    assert_eq!(told(&journal).len(), 1, "{:?}", told(&journal));
+}
+
+#[test]
+fn an_agent_in_a_plain_terminal_comes_and_goes_unlogged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (insights, journal) = logging(dir.path());
+    let loose = Session {
+        tmux: None,
+        ..session("", Activity::Active)
+    };
+    insights.observe("hp", &snap(vec![loose], &[]), at(0, 0));
+    insights.observe("hp", &snap(vec![], &[]), at(2, 0));
+    assert!(told(&journal).is_empty());
+}

@@ -1,4 +1,5 @@
 use super::AppState;
+use crate::journal::{pulls as lines, How};
 use crate::pulls::risk::Level;
 use crate::pulls::{noun_of, Ci, MergeAt, Mergeable, PullView, Pulls, Target};
 use serde_json::json;
@@ -56,6 +57,13 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
         if let Err(why) = &merged {
             tracing::warn!(machine = %t.machine, branch = %t.branch, "{} did not merge by itself: {why}", p.url);
         }
+        let entry = match &merged {
+            Ok(pull) => lines::merged(pull, How::Automatic),
+            Err(why) => lines::not_merged(p, why),
+        };
+        let session = t.sessions.first().map_or("", String::as_str);
+        app.journal
+            .record(entry.session(&t.machine, session).branch(&t.branch));
         post(app, &t, p, merged);
     }
 }

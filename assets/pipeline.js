@@ -357,6 +357,16 @@ async function clearRuns(d) {
   });
 }
 
+const cardsOpened = new Map();
+
+// Kept in the action log with the approval: the commit on the card and how long it was read.
+function goOn(run, outcome) {
+  const read = Math.round((Date.now() - cardsOpened.get(openedKey(run))) / 1000);
+  act(run, "continue", { outcome, head: run.card?.pull?.head, read });
+}
+
+const openedKey = (run) => `${run.id} ${run.step_since}`;
+
 function act(run, what, body) {
   doing(async () => {
     await api("POST", `/api/runs/${encodeURIComponent(run.id)}/${what}`, body || {});
@@ -459,6 +469,7 @@ function stepCard(s) {
 }
 
 function needBox(run, d) {
+  if (!cardsOpened.has(openedKey(run))) cardsOpened.set(openedKey(run), Date.now());
   const w = run.waiting || {};
   const tokenWait = w.kind === "token_limit" || w.kind === "token_unknown";
   const outside = w.kind === "outside";
@@ -487,8 +498,8 @@ function needBox(run, d) {
     <div class="pl-need-actions">
       <button class="btn quiet danger" type="button" ?disabled=${busy} @click=${() => act(run, "drop")}>Drop</button>
       ${w.kind === "tool_changed" ? html`<button class="btn primary" type="button" ?disabled=${busy} @click=${() => act(run, "accept-tool")}>Accept and run</button>` : approval ? nothing : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "retry")}>${outside ? "Start it anyway" : tokenWait ? "Start this step anyway" : w.kind === "unchanged" ? "Run it again" : "Retry step"}</button>`}
-      ${tokenWait || outside ? nothing : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "continue", { outcome: "fail" })}>${approval ? "Reject" : "Continue on fail"}</button>
-      ${command && !didRun ? nothing : html`<button class=${approval ? "btn primary" : "btn"} type="button" ?disabled=${busy} @click=${() => act(run, "continue", { outcome: "pass" })}>${approval ? "Approve" : "Continue on pass"}</button>`}`}
+      ${tokenWait || outside ? nothing : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => goOn(run, "fail")}>${approval ? "Reject" : "Continue on fail"}</button>
+      ${command && !didRun ? nothing : html`<button class=${approval ? "btn primary" : "btn"} type="button" ?disabled=${busy} @click=${() => goOn(run, "pass")}>${approval ? "Approve" : "Continue on pass"}</button>`}`}
       ${answerable ? html`<button class="btn primary" type="button" ?disabled=${busy || !text.trim()} @click=${() => act(run, "answer", { text })}>Send answer</button>` : nothing}
     </div>
   </div>`;
