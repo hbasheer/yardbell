@@ -18,6 +18,7 @@ pub mod followups;
 pub mod health;
 pub mod history;
 pub mod insights;
+pub mod linear_states;
 pub mod local_server;
 pub mod mcp;
 pub mod mcp_change;

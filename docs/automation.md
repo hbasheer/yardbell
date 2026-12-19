@@ -851,6 +851,37 @@ that counts on the badge.
   run takes it, and starts after **Resume**.
 - Decided ones are kept for 90 days.
 
+### Linear tickets that move by themselves
+
+With **Move Linear tickets by itself** on, under Settings, Integrations, **Linear tickets**, you do not need
+a step for it. It is off until you turn it on, because your team sees the moves. No agent and no rule can
+turn it on.
+
+| When | State |
+|---|---|
+| **Work started:** a run begins to write code, or a session opens a draft pull request | `In Progress` |
+| **Pull request ready for review:** it is not a draft, or not any more | `Ready for Review` |
+| **Merged:** and no other pull request of the ticket is open | `Ready for deploy` |
+
+Change a name there when your team uses another one, or leave it empty to do nothing then. If the team has
+no state with that name, the ticket stays where it is and the page says so beside the switch.
+
+- **Which tickets:** the one that a run works on, and the one that the branch of a session's pull request
+  names, such as `com-12-fix-login`. A session's ticket moves only when it is assigned to you. A run that
+  only reviews moves nothing.
+- Yardbell knows the pull requests of sessions only while **Show them on sessions** is on, a little
+  further down under **Pull and merge requests**.
+- **Only forward**, in the order of the team's own workflow. A ticket that is done or canceled stays.
+- **People go first.** When someone moves a ticket after Yardbell did, Yardbell leaves it there until it
+  starts new work on that ticket.
+- Turning it on moves nothing by itself. It begins with what happens from then on.
+- **Update the ticket** in a pipeline still does exactly what it says, and counts as Yardbell's move.
+- Yardbell looks every half minute and moves up to 4 tickets each time. After an error a ticket waits 10
+  minutes. While the [emergency stop](usage.md#emergency-stop) is on nothing moves, and what was due is
+  done after **Resume**.
+- A merge is also noticed after the session is gone, as long as its folder is still there. Yardbell asks
+  once an hour, for 30 days.
+
 ### Set one up
 
 1. Save your Linear API key as the secret `linear` (Settings, Connections, Secrets), for Linear

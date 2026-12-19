@@ -190,7 +190,7 @@ fn session<'a>(view: &'a StateView, name: &str) -> Option<&'a SessionView> {
         .flatten()
 }
 
-fn branch(run: &Run) -> String {
+pub(crate) fn branch(run: &Run) -> String {
     match &run.subject.pr {
         Some(pr) if !pr.branch.is_empty() => pr.branch.clone(),
         _ => run.place.branch.clone(),
@@ -1761,7 +1761,11 @@ impl World for Live {
         Box::pin(async move {
             self.linear
                 .move_to(self.key()?, &ticket.item_id, state)
-                .await
+                .await?;
+            let now = chrono::Local::now().timestamp();
+            let states = self.app.pipelines.linear_states();
+            states.moved(&ticket.id.to_uppercase(), state, now);
+            Ok(())
         })
     }
 

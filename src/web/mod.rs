@@ -3002,6 +3002,7 @@ mod scan_api;
 mod settings_api;
 mod stop_api;
 mod term_api;
+pub mod ticket_mover;
 mod transcript_api;
 mod triggers_api;
 mod voice_api;

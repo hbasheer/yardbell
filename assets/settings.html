@@ -584,7 +584,11 @@
       <div id="linear-tickets" hidden>
         <div class="section-head sub-head"><h3>Linear tickets</h3></div>
         <p class="help">What Yardbell writes in Linear, beside the steps of your pipelines.</p>
-        <div class="conn-settings">
+        <div class="conn-settings" id="linear-settings">
+          <label class="conn-setting"><span><strong>Move Linear tickets by itself</strong><small>Yardbell moves a ticket to the next state as the work on it goes on, and your team sees that. Only forward, only tickets that are assigned to you or that a run works on, and never one that is done or that someone else moved. <span data-moment>Leave a name empty to do nothing then.</span></small><small class="linear-trouble" id="linear-trouble" role="status" hidden></small></span><input type="checkbox" class="switch" name="move_tickets"></label>
+          <label class="conn-setting" data-moment><span><strong>Work started</strong><small>A run begins to write code, or a session opens a draft pull request.</small></span><input type="text" name="started" maxlength="100" placeholder="Do nothing" spellcheck="false"></label>
+          <label class="conn-setting" data-moment><span><strong>Pull request ready for review</strong><small>It is not a draft, or not any more.</small></span><input type="text" name="review" maxlength="100" placeholder="Do nothing" spellcheck="false"></label>
+          <label class="conn-setting" data-moment><span><strong>Merged</strong><small>When no other pull request of the ticket is open.</small></span><input type="text" name="merged" maxlength="100" placeholder="Do nothing" spellcheck="false"></label>
           <div class="conn-setting"><span><strong>Team for new tickets</strong><small id="linear-team"></small></span><button class="btn small-link" type="button" id="linear-team-forget">Ask me again</button></div>
         </div>
       </div>

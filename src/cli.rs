@@ -371,6 +371,10 @@ pub async fn serve(
     crate::health::Ledger::load(dir.join("health.json")).start_loop(app.clone());
     crate::web::review_pulls::start(app.clone(), pulls);
     crate::web::limits::start_loop(app.clone());
+    crate::web::ticket_mover::start_loop(
+        app.clone(),
+        crate::pipeline::forge::Forge::new(runner.clone(), ssh.clone()),
+    );
     pipelines.clone().start_loop(
         app.clone(),
         crate::pipeline::forge::Forge::new(runner.clone(), ssh.clone()),

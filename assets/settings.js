@@ -1036,8 +1036,15 @@ function renderPullRequests() {
 }
 
 function renderLinearTickets() {
-  const { team } = data.linear;
+  const { team, move_tickets, names, missing, problem } = data.linear;
   $("linear-tickets").hidden = !(data.secrets?.list || []).some((x) => x.name === "linear");
+  $("linear-settings").querySelector("[name=move_tickets]").checked = move_tickets;
+  for (const part of $("linear-settings").querySelectorAll("[data-moment]")) part.hidden = !move_tickets;
+  for (const [name, state] of Object.entries(names)) $("linear-settings").querySelector(`[name=${name}]`).value = state;
+  const told = missing.map((m) => `${m.team} has no state named ${m.state}, so its tickets stay where they are.`);
+  if (problem) told.push(`The last try did not work: ${problem}`);
+  $("linear-trouble").textContent = told.join(" ");
+  $("linear-trouble").hidden = !told.length;
   $("linear-team").textContent = team
     ? `A follow-up goes to the team of the ticket its work is for. Without one it goes to ${team.name}.`
     : "A follow-up goes to the team of the ticket its work is for. Without one, Yardbell asks you once and remembers the team.";
@@ -1293,6 +1300,15 @@ $("pr-hosts").addEventListener("click", (e) => {
   if (!button) return;
   gitlabHosts.splice(Number(button.dataset.removeHost), 1);
   renderHosts();
+});
+
+$("linear-settings").addEventListener("change", ({ target }) => {
+  const value = target.type === "checkbox" ? target.checked : target.value;
+  const words = {
+    true: "Yardbell moves Linear tickets from now on.",
+    false: "Yardbell leaves Linear tickets where they are.",
+  };
+  saveLinearTickets({ [target.name]: value }, words[value] || "The state for that moment is changed.");
 });
 
 $("linear-team-forget").addEventListener("click", () => saveLinearTickets({ forget_team: true }, "Yardbell asks for the team again."));

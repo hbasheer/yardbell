@@ -2,6 +2,7 @@ use super::prompts::TicketText;
 use super::trust;
 use crate::config::LinearTeam;
 use crate::followups::Made;
+use crate::linear_states::State;
 use crate::triggers::{parse_linear, LinearFilter, LINEAR_API, LINEAR_SECRET};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -31,9 +32,21 @@ const STATES: &str =
 const MOVE: &str = "mutation($id: String!, $state: String!) { issueUpdate(id: $id, \
 input: { stateId: $state }) { success } }";
 const TEAMS: &str = "query { teams(first: 100) { nodes { id name } } }";
+const STANDING: &str = "query($id: String!) { viewer { id } issue(id: $id) { id assignee { id } \
+state { id name type position } team { name states(first: 100) { nodes { id name type position } } } } }";
 const PLACE: &str = "query($id: String!) { issue(id: $id) { url team { id name } } }";
 const CREATE: &str = "mutation($input: IssueCreateInput!) { issueCreate(input: $input) \
 { success issue { identifier url } } }";
+
+#[derive(Debug, PartialEq)]
+pub struct Standing {
+    pub id: String,
+    // It is assigned to the person whose key it is.
+    pub mine: bool,
+    pub state: State,
+    pub team: String,
+    pub states: Vec<State>,
+}
 
 pub struct Linear {
     url: String,
@@ -107,9 +120,9 @@ impl Linear {
     }
 
     // None for a ticket that Linear does not know: a branch can be named like one.
-    async fn issue(&self, key: &str, query: &str, id: &str) -> Result<Option<Value>, String> {
+    async fn about(&self, key: &str, query: &str, id: &str) -> Result<Option<Value>, String> {
         match self.data(key, query, json!({ "id": id })).await {
-            Ok(mut data) => Ok(Some(data["issue"].take()).filter(|i| !i.is_null())),
+            Ok(data) => Ok(Some(data).filter(|d| !d["issue"].is_null())),
             Err(e) if e.to_lowercase().contains("not found") => Ok(None),
             Err(e) => Err(e),
         }
@@ -121,15 +134,42 @@ impl Linear {
             .map_err(|_| "Linear's list of teams could not be read".to_string())
     }
 
-    // A ticket's team, and its link.
     pub async fn place(&self, key: &str, id: &str) -> Result<Option<(LinearTeam, String)>, String> {
-        let Some(mut issue) = self.issue(key, PLACE, id).await? else {
+        let Some(mut data) = self.about(key, PLACE, id).await? else {
             return Ok(None);
         };
+        let issue = &mut data["issue"];
         let url = issue["url"].as_str().unwrap_or_default().to_string();
         let team = serde_json::from_value(issue["team"].take())
             .map_err(|_| format!("Linear did not say which team {id} is in"))?;
         Ok(Some((team, url)))
+    }
+
+    pub async fn standing(&self, key: &str, id: &str) -> Result<Option<Standing>, String> {
+        let Some(mut data) = self.about(key, STANDING, id).await? else {
+            return Ok(None);
+        };
+        let viewer = data["viewer"]["id"].take();
+        let issue = &mut data["issue"];
+        let unread = |_| format!("Linear's answer about {id} could not be read");
+        Ok(Some(Standing {
+            id: issue["id"].as_str().unwrap_or(id).to_string(),
+            mine: viewer.is_string() && issue["assignee"]["id"] == viewer,
+            state: serde_json::from_value(issue["state"].take()).map_err(unread)?,
+            team: issue["team"]["name"].as_str().unwrap_or_default().into(),
+            states: serde_json::from_value(issue["team"]["states"]["nodes"].take())
+                .map_err(unread)?,
+        }))
+    }
+
+    pub async fn put(&self, key: &str, id: &str, state: &State) -> Result<(), String> {
+        let done = self
+            .data(key, MOVE, json!({ "id": id, "state": state.id }))
+            .await?;
+        match done["issueUpdate"]["success"] == true {
+            true => Ok(()),
+            false => Err(format!("Linear did not move a ticket to {}", state.name)),
+        }
     }
 
     // The new ticket has no assignee and no priority: only a person decides on those.
@@ -274,6 +314,11 @@ mod tests {
                         json!({"data":{"teams":{"nodes":[{"id":"t-1","name":"Commslayer"},{"id":"t-2","name":"Design"}]}}})
                     } else if id == "FIX-2" {
                         json!({"errors":[{"message":"Entity not found: Issue"}],"data":null})
+                    } else if query.contains("viewer { id }") {
+                        let state = |id: &str, name: &str, position: i64| json!({"id":id,"name":name,"type":"started","position":position});
+                        let who = if id == "COM-1" { "me" } else { "somebody" };
+                        json!({"data":{"viewer":{"id":"me"},"issue":{"id":"u-1","assignee":{"id":who},"state":state("s-doing", "In Progress", 2),
+                            "team":{"name":"Commslayer","states":{"nodes":[state("s-doing", "In Progress", 2), state("s-review", "In Review", 3)]}}}}})
                     } else if query.contains("url team") {
                         json!({"data":{"issue":{"url":"https://linear.app/c/issue/COM-1","team":{"id":"t-1","name":"Commslayer"}}}})
                     } else if query.contains("states") {
@@ -417,6 +462,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_tickets_standing_says_whose_it_is_and_where_it_can_go() {
+        let moves = Arc::new(Mutex::new(Vec::new()));
+        let linear = Linear::with_url(&fake(moves.clone()).await);
+        let at = linear.standing(KEY, "COM-1").await.unwrap().unwrap();
+        assert_eq!(
+            (at.id.as_str(), at.mine, at.team.as_str()),
+            ("u-1", true, "Commslayer")
+        );
+        assert_eq!(
+            (at.state.name.as_str(), at.state.position),
+            ("In Progress", 2.0)
+        );
+        assert!(!linear.standing(KEY, "COM-2").await.unwrap().unwrap().mine);
+        assert_eq!(linear.standing(KEY, "FIX-2").await.unwrap(), None);
+        linear.put(KEY, &at.id, &at.states[1]).await.unwrap();
+        assert_eq!(
+            *moves.lock().unwrap(),
+            vec![json!({"id":"u-1","state":"s-review"})]
+        );
+    }
+
+    #[tokio::test]
     async fn an_unknown_state_is_named() {
         let linear = Linear::with_url(&fake(Arc::default()).await);
         let err = linear.move_to(KEY, "u-1", "Shipped").await.unwrap_err();
@@ -433,6 +500,7 @@ mod tests {
             linear.move_to(wrong, "u-1", "Todo").await.unwrap_err(),
             linear.teams(wrong).await.unwrap_err(),
             linear.place(wrong, "COM-1").await.unwrap_err(),
+            linear.standing(wrong, "COM-1").await.unwrap_err(),
             linear.create(wrong, "t-1", "a", "b").await.unwrap_err(),
         ] {
             assert!(err.starts_with("Linear"), "{err}");

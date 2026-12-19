@@ -30,6 +30,7 @@ use store::Store;
 use tokio::task::JoinHandle;
 
 use crate::followups::{FollowUps, Listed, Source, Work};
+use crate::linear_states::LinearStates;
 use crate::turns::Turn;
 
 const HOOKS_PER_MINUTE: u32 = 30;
@@ -89,6 +90,7 @@ pub struct Pipelines {
     hook_window: Mutex<std::collections::HashMap<String, (chrono::DateTime<chrono::Local>, u32)>>,
     stop: Arc<crate::stop::Stop>,
     followups: Arc<FollowUps>,
+    linear_states: LinearStates,
 }
 
 fn first_step(effects: Vec<Effect>) -> (Option<Effect>, Vec<String>) {
@@ -164,6 +166,7 @@ impl Pipelines {
             hook_window: Mutex::new(Default::default()),
             stop: Arc::new(crate::stop::Stop::load(dir.join("stop.json"))),
             followups: Arc::new(FollowUps::load(dir.join("followups.json"))),
+            linear_states: LinearStates::load(dir.join("linear-states.json")),
         }
     }
 
@@ -291,6 +294,10 @@ impl Pipelines {
                 .is_some_and(|s| matches!(s.kind, definition::StepKind::Checks { .. }));
             at_wait && run.state.active() && pull_of_run(run, url, machine, path)
         })
+    }
+
+    pub fn linear_states(&self) -> &LinearStates {
+        &self.linear_states
     }
 
     pub fn linear(&self) -> Arc<linear::Linear> {
@@ -487,8 +494,6 @@ impl Pipelines {
         })
     }
 
-    // Follow-ups the person wants in this change too: the run goes back to the step that writes
-    // it, and from there through the steps after it again.
     pub fn take_more(&self, id: &str, texts: Vec<String>) -> Result<Run, String> {
         self.person(id, Seen::Also(texts), |r| match engine::takes_more(r) {
             Some(_) => Ok(()),

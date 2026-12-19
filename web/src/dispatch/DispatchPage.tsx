@@ -738,7 +738,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
           )}
           {noticed && (
             <div className="grid gap-1.5">
-              <p className="text-xs font-semibold">Follow-ups</p>
+              <p className="text-xs font-medium text-muted-foreground">Follow-ups</p>
               <FollowUps group={noticed} reload={() => catchUp(false)} />
             </div>
           )}

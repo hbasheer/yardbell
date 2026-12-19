@@ -6348,8 +6348,7 @@ class Suite:
                          "12 tests pass", "fix-guard · newer result", "hp-demo-app-8 on hp", "Run the migration?", REFUSED, "pick the smallest fix"):
             if expected not in text:
                 raise Failure(f"the results card does not show {expected!r}:\n{text}")
-        if b.js(f"document.querySelectorAll('{card} .group-child-actions .btn').length") != 3:
-            raise Failure("each child that started has Review branch, and only those")
+        b.wait(f"document.querySelectorAll('{card} .group-child-actions .btn').length === 3", "Review branch on each child that started, and nothing to open once the page knows the sessions")
         said = b.js(f"document.querySelector('{card} .group-child:nth-child(3) details').textContent.replace(/\\s+/g, ' ').trim()")
         if said != "No result block. The last it said The cookie is fixed. The tests run now.":
             raise Failure(f"the child without a result shows {said!r}")
@@ -7916,6 +7915,63 @@ class Suite:
         finally:
             self.api("POST", "/api/settings/secrets/delete", {"name": "linear"})
         self.check_errors("follow-ups that become tickets")
+
+    # Hands both Settings pages what the server says when a team has no state with that name.
+    def with_linear_trouble(self):
+        self.b.js("""(() => {
+          const real = window.fetch;
+          window.fetch = async (url, init) => {
+            const res = await real(url, init);
+            if (String(url) !== '/api/settings') return res;
+            const body = await res.json();
+            Object.assign(body.linear, { missing: [{ team: 'Web', state: 'Ready for deploy' }], problem: 'Linear answered 503' });
+            return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          };
+        })()""")
+
+    def test_linear_tickets_move_only_once_it_is_turned_on(self):
+        b = self.b
+        kept = lambda: self.api("GET", "/api/settings")["linear"]
+        trouble = "Web has no state named Ready for deploy"
+        b.goto(self.url("/proposals"))
+        self.api("POST", "/api/settings/secrets", {"name": "linear", "value": "lin_api_BROWSER"})
+        try:
+            if kept()["move_tickets"]:
+                raise Failure("tickets move before anybody turned it on")
+            b.goto(self.url("/settings#connections"))
+            names = "[...document.querySelectorAll('#linear-settings [data-moment]:not([hidden]) input')].map((x) => x.value).join()"
+            b.wait("!document.getElementById('linear-tickets').hidden", "the Linear settings")
+            if b.js(names) != "":
+                raise Failure("the states show while nothing moves")
+            self.with_linear_trouble()
+            b.click("#linear-settings [name=move_tickets]")
+            b.wait(f"{names} === 'In Progress,Ready for Review,Ready for deploy'", "the states that each moment uses")
+            b.wait(f"document.getElementById('linear-trouble').textContent.includes({json.dumps(trouble)})", "the name that the team does not have")
+            self.set_field("#linear-settings [name=merged]", "")
+            b.wait(f"{names} === 'In Progress,Ready for Review,'", "one that does nothing")
+            if not kept()["move_tickets"] or kept()["names"]["merged"] != "":
+                raise Failure(f"the old Settings saved {kept()}")
+
+            b.goto(self.url("/ui/settings#integrations"))
+            state = lambda label: f"document.querySelector('[aria-label=\"State for {label}\"]')"
+            b.wait(f"{state('Merged')}?.value === ''", "the same in Settings")
+            self.with_linear_trouble()
+            b.click("[aria-label='State for Work started']")
+            b.key("a", "Control")
+            b.type("Doing")
+            # This window never has the focus, so leaving a field sends no event by itself.
+            b.js(f"{state('Work started')}.dispatchEvent(new FocusEvent('focusout', {{ bubbles: true }}))")
+            b.wait(f"document.body.textContent.includes({json.dumps(trouble)})", "the name that the team does not have in Settings")
+            if kept()["names"]["started"] != "Doing":
+                raise Failure(f"Settings saved {kept()}")
+            b.click("[aria-label='Move Linear tickets by itself']")
+            b.wait(f"!{state('Merged')}", "the states gone with the switch off")
+            if kept()["move_tickets"]:
+                raise Failure("the switch is still on")
+        finally:
+            self.api("POST", "/api/settings/linear", {"move_tickets": False, "started": "In Progress", "merged": "Ready for deploy"})
+            self.api("POST", "/api/settings/secrets/delete", {"name": "linear"})
+        self.check_errors("the settings for Linear tickets")
 
     def test_settings_saves_a_teardown_command(self):
         b = self.b

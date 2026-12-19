@@ -1771,6 +1771,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_child_without_a_result_is_quoted_without_its_follow_ups() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let t0 = Local::now();
+        check(&dispatch, &working(), t0);
+        let (_, due) = check(&dispatch, &quiet(), t0);
+        let words = "Guarded it.\n\nFollow-ups:\n- The README names the old port";
+        assert!(dispatch.gathered(&due[0], &[DONE.into(), said(words, &[])]));
+        let router = last(&dispatch, &id)["children"][1].clone();
+        assert_eq!(router["said"], "Guarded it.");
+    }
+
+    #[tokio::test]
     async fn a_timeout_says_what_a_waiting_child_said_last() {
         let dir = tempfile::tempdir().unwrap();
         let (dispatch, id, _, _) = started(dir.path()).await;

@@ -49,7 +49,6 @@ struct Item {
     note: String,
 }
 
-// The follow-ups of one run or session, which are decided together.
 #[derive(Debug, Serialize)]
 pub(super) struct Group {
     pub(super) from: Source,
@@ -68,8 +67,6 @@ struct Origins<'a> {
 }
 
 impl Origins<'_> {
-    // Whether the agent can get more work now: a run that waits for approval, or a session that
-    // is there and asks nothing.
     fn takes(&self, from: &Source) -> bool {
         match from {
             Source::Run { run, .. } => {
@@ -110,8 +107,7 @@ impl Origins<'_> {
         }
     }
 
-    // In the list of things to decide: kept for later, urgent, or left over. One that was just
-    // dropped stays where it was, for its Undo.
+    // One that was just dropped stays where it was, for its Undo.
     fn listed(&self, f: &FollowUp) -> bool {
         let choice = match f.choice {
             Some(Choice::Drop) if f.on_card(self.at) => f.was,
@@ -159,7 +155,6 @@ impl Origins<'_> {
     }
 }
 
-// What the cards of runs and sessions show.
 pub(super) fn on_cards(
     app: &AppState,
     view: &StateView,
@@ -239,7 +234,6 @@ async fn undo(
 struct Chosen {
     ids: Vec<String>,
     choice: Choice,
-    // Where new tickets go, as answered when it was asked.
     #[serde(default)]
     team: String,
 }
@@ -310,7 +304,9 @@ async fn do_now(app: &Arc<AppState>, ids: &[String]) -> Result<Value, ApiError> 
     let claimed = store
         .claim(ids, Choice::Now, Local::now())
         .map_err(refused)?;
-    let texts: Vec<String> = claimed.into_iter().map(|f| f.text).collect();
+    let saved = saved_values(app);
+    let clean = |f: &FollowUp| scrubbed(&f.text, &saved);
+    let texts: Vec<String> = claimed.iter().map(clean).collect();
     let sent = match &from {
         Source::Run { run, .. } => app
             .pipelines
@@ -443,8 +439,7 @@ fn after(made: &[followups::Made], error: &str) -> String {
     format!("Made {}. Then this went wrong: {error}", ids.join(", "))
 }
 
-// The team for work without a ticket: the one the person just named, the one named before, or the
-// only one there is. Otherwise the teams to ask about.
+// The inner error holds the teams to ask the person about.
 async fn other_team(
     app: &Arc<AppState>,
     linear: &crate::pipeline::linear::Linear,

@@ -30,6 +30,7 @@ mod projects;
 mod proposals;
 mod stop;
 mod term;
+mod ticket_mover;
 mod transcript;
 mod worktrees;
 

@@ -475,6 +475,13 @@ Linear has a row under **Settings, Connections** for its API key, saved as the s
 If you also have an MCP server at `mcp.linear.app`, it shares that row, which names the machines whose agents
 use it, and **Edit** has a section for each.
 
+**Linear tickets**, further down under **Integrations**, is there once that key is saved. **Move Linear
+tickets by itself** is off until you turn it on, because your team sees the moves. Then a ticket goes to
+**In Progress** when a run starts to write code for it, to **Ready for Review** when its pull request is
+ready for review, and to **Ready for deploy** when it is merged. You can change each name, and an empty
+one means that nothing moves then.
+[Linear tickets that move by themselves](automation.md#linear-tickets-that-move-by-themselves) has the rules.
+
 GitHub and GitLab are rows under **Settings, Connections**, each with a **How it connects** choice:
 
 | Service | Choice | What it needs |
@@ -1095,9 +1102,10 @@ When something Yardbell started goes wrong, the stop button at the bottom of the
 - stops any reply Dispatch is writing.
 - holds every pipeline run whose agent it ended, as **The emergency stop ended this step.**, and
   tells a running command step to stop.
-- pauses triggers, pipelines, pull request reviews, the resume after a usage limit and Dispatch's
-  follow-ups, and refuses Dispatch steps and proposals that start, type into or move work. Steps
-  that only stop a session, change settings or save something still go through.
+- pauses triggers, pipelines, pull request reviews, the resume after a usage limit, Dispatch's own
+  follow-up messages and the Linear tickets that move by themselves, and refuses Dispatch steps and
+  proposals that start, type into or move work. Steps that only stop a session, change settings or
+  save something still go through.
 
 A red banner on every page says since when, and what the stop ended or could not reach. It stays
 on after a restart until you press **Resume**. Resuming restarts nothing it ended: queued

@@ -595,6 +595,17 @@ mod tests {
     }
 
     #[test]
+    fn only_the_person_lets_yardbell_move_linear_tickets() {
+        let (settings, _dir) = settings();
+        let on = json!({ "move_tickets": true });
+        let err = apply(&settings, "linear", on, &[]).unwrap_err();
+        assert!(
+            err.contains("linear cannot be changed through tools"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn machines_cannot_be_added_or_removed() {
         let (settings, dir) = settings();
         let cfg = Config::load(&dir.path().join("yardbell.yml")).unwrap();

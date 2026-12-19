@@ -142,7 +142,7 @@ async fn show(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
             "status": app.state.pull_health(),
             "risk_defaults": crate::pulls::risk::RiskRules::default(),
         },
-        "linear": { "team": cfg.linear.team },
+        "linear": linear_view(&app, &cfg.linear),
         "can_undo": app.settings.can_undo(),
         "undo_note": app.settings.undo_note(),
         "service_installed": crate::service::installed(),
@@ -322,10 +322,26 @@ async fn pull_requests_save(
     Ok(Json(json!({ "saved": true })).into_response())
 }
 
+fn linear_view(app: &AppState, linear: &crate::config::LinearTickets) -> serde_json::Value {
+    let (missing, problem) = app.pipelines.linear_states().trouble(linear);
+    json!({
+        "team": linear.team,
+        "move_tickets": linear.move_tickets,
+        "names": { "started": linear.started, "review": linear.review, "merged": linear.merged },
+        "missing": missing,
+        "problem": problem,
+    })
+}
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LinearEdit {
     #[serde(default)]
     forget_team: bool,
+    move_tickets: Option<bool>,
+    started: Option<String>,
+    review: Option<String>,
+    merged: Option<String>,
 }
 
 async fn linear_save(
@@ -333,8 +349,19 @@ async fn linear_save(
     Json(edit): Json<LinearEdit>,
 ) -> Result<Response, ApiError> {
     let save = |cfg: &mut crate::config::Config| {
+        let linear = &mut cfg.linear;
         if edit.forget_team {
-            cfg.linear.team = None;
+            linear.team = None;
+        }
+        linear.move_tickets = edit.move_tickets.unwrap_or(linear.move_tickets);
+        for (name, new) in [
+            (&mut linear.started, edit.started),
+            (&mut linear.review, edit.review),
+            (&mut linear.merged, edit.merged),
+        ] {
+            if let Some(new) = new {
+                *name = new.trim().to_string();
+            }
         }
         Ok(())
     };

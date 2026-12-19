@@ -2510,11 +2510,14 @@ button.back-link { justify-self: start; border: 0; background: none; font-family
 .fu-state { flex: none; font-size: 12px; }
 .fu-state :is(a, button) { color: var(--ink); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
 .fu-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.fu-all { margin-left: 4px; color: var(--muted); }
+.fu .fu-actions .fu-all { margin-left: 4px; color: var(--muted); text-decoration: none; }
+.fu .fu-actions .fu-all:hover { color: var(--ink); text-decoration: underline; }
 .fu-team { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--side); }
 .fu-team label, .fu-team .help { margin: 0; }
 .fu-team select { width: 100%; max-width: 260px; height: 32px; font-weight: 400; }
 .fu-on-card { display: grid; gap: 6px; min-width: 0; }
+.fu-on-card + :is(.session-card-actions, .group-child-actions) { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
+:is(#pl-card [data-part=followups]:not(:last-child), .pl-need [data-part=followups]) { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .fu-card { padding: 12px 14px; gap: 10px; }
 .fu-card > .step-card-head { padding: 0; }
 .pl-one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2646,6 +2649,8 @@ div.conn-setting { cursor: default; }
 .conn-setting strong { font-size: 13px; font-weight: 550; color: var(--ink); }
 .conn-setting small { color: var(--muted); font-size: 12.5px; }
 .conn-setting > select { width: auto; flex: none; margin: 0; }
+.conn-setting > input[type="text"] { flex: none; width: 200px; margin: 0; }
+.conn-setting .linear-trouble { color: var(--warn-text); }
 .conn-seconds { display: inline-flex; align-items: center; gap: 8px; flex: none; color: var(--ink-2); font-size: 13px; }
 .conn-seconds input { width: 84px; }
 label.conn-setting.risk-rules { display: grid; grid-template-columns: 1fr; align-items: start; cursor: default; }
@@ -2670,6 +2675,8 @@ label.conn-setting.risk-rules { display: grid; grid-template-columns: 1fr; align
   .secret-row .conn-type { display: block; grid-column: 1; }
   .secret-row .conn-actions { grid-column: 2; grid-row: 1 / span 3; }
   :is(label, div).conn-setting { align-items: flex-start; }
+  .conn-setting[data-moment] { flex-wrap: wrap; gap: 8px; }
+  .conn-setting[data-moment] > input { width: 100%; }
 }
 
 .pl-step-form textarea.mono { font: 12.5px/1.5 var(--mono); }
@@ -3366,16 +3373,16 @@ html.embedded :is(.dispatch-log, .dispatch-thinking, .dispatch-sessions, .dispat
 .settings-main .about .facts > :nth-child(n+3) { border-top: 1px solid var(--set-rule); }
 .settings-main .about .about-links { margin: 0; padding: 12px 0; }
 .settings-main .about .about-links:empty { display: none; }
-.settings-main :is(#conn-home, #pull-requests, #servers) > :is(.help, .conn-guide) { padding: 0 4px; }
+.settings-main :is(#conn-home, #pull-requests, #linear-tickets, #servers) > :is(.help, .conn-guide) { padding: 0 4px; }
 .settings-main .page-body > section > .help.set-empty { padding: 14px 20px; border: 1px solid var(--set-card-border); border-radius: 10px; background: var(--set-card); font-size: 13px; }
 .settings-main .danger-zone .set-label { color: var(--ink); font-weight: 500; }
 .settings-main .machine-forms { gap: 28px; }
 .settings-main .machine-form .set-group-head { margin-top: 0; }
 .settings-main .machine-form .note { margin-left: 6px; font-weight: 400; }
 .settings-main .machine-form input[name=root] { width: 360px; }
-.settings-main :is(#conn-home, #pull-requests, #servers) { display: grid; gap: 12px; }
-.settings-main :is(#conn-home, #pull-requests, #servers) > * { margin-top: 0; margin-bottom: 0; }
-.settings-main :is(#conn-home, #pull-requests, #servers) > .sub-head { margin-top: 16px; }
+.settings-main :is(#conn-home, #pull-requests, #linear-tickets, #servers) { display: grid; gap: 12px; }
+.settings-main :is(#conn-home, #pull-requests, #linear-tickets, #servers) > * { margin-top: 0; margin-bottom: 0; }
+.settings-main :is(#conn-home, #pull-requests, #linear-tickets, #servers) > .sub-head { margin-top: 16px; }
 .settings-main .conn-head { padding: 8px 16px 8px 20px; border-radius: 10px 10px 0 0; background: transparent; }
 .settings-main .pr-folders .pr-folder { padding: 10px 16px 10px 20px; }
 
@@ -3578,6 +3585,7 @@ a.pg-chip:hover { color: var(--ink); border-color: var(--pg-control-border); }
   .page-tools .segmented.pill-tabs { display: flex; flex: 1 1 100%; margin: 0; }
   .proposals-main #pr-tabs { flex: 1 1 100%; }
   .segmented.pill-tabs button { flex: 1 1 0; justify-content: center; min-width: 0; height: 36px; padding: 0 8px; }
+  .proposals-main #pr-tabs button { flex: 1 1 auto; white-space: nowrap; }
   .tools-sep { display: none; }
   .page-tools .search { flex: 1 1 100%; }
   .dashboard-main .page-tools .search input[type=search] { height: 40px; }

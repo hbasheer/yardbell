@@ -70,7 +70,7 @@ fn choices(r: &Rig) -> Vec<Value> {
 }
 
 // A run that waits for approval after its step Implement listed these.
-fn run_lists(r: &Rig, texts: &[&str]) -> String {
+pub(super) fn run_lists(r: &Rig, texts: &[&str]) -> String {
     let cfg = r.app.config().unwrap();
     let def = r
         .app
@@ -273,6 +273,21 @@ fn events_of(r: &Rig, id: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn a_saved_secret_that_an_agent_wrote_down_is_not_sent_back_to_it() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    linear(&r, 1, 0).await;
+    session_lists(&r, &[&format!("The key {KEY} is in the log")]).await;
+    r.fake.stub("load-buffer", Output::ok_with(""));
+    set_rules(&r, "ask", json!([]));
+    let (status, body) = decide(&r, &c, &ids(&r), "now").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sent = typed(&r).remove(0);
+    assert!(sent.contains("is in the log"), "{sent}");
+    assert!(!sent.contains(KEY), "{sent}");
+}
+
+#[tokio::test]
 async fn do_it_now_that_cannot_be_sent_leaves_them_undecided() {
     let r = rig();
     let c = cookie(&r.app).await;
@@ -354,7 +369,8 @@ async fn a_ticket_goes_to_the_team_of_the_work_and_is_made_once() {
         let text = writes[0]["description"].as_str().unwrap();
         assert!(text.contains("https://linear.app/c/issue/COM-12"), "{text}");
         assert!(text.contains("urgent"), "{text}");
-        assert!(!text.contains(KEY) && !text.contains('@'), "{text}");
+        let unescaped = text.replace('\\', "");
+        assert!(!unescaped.contains(KEY) && !text.contains('@'), "{text}");
     }
     let (status, _) = decide(&r, &c, &first, "ticket").await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -519,6 +535,68 @@ async fn what_is_left_when_the_work_is_over_goes_to_the_list() {
         (&json!(2), &json!(1)),
         "only an urgent one counts on the badge, and the one nobody lists any more is gone"
     );
+}
+
+#[tokio::test]
+async fn an_urgent_one_is_in_the_list_at_once_and_on_the_badge_until_it_is_decided() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    session_lists(&r, &[A, B]).await;
+    assert_eq!(
+        listed(&r, &c).await,
+        vec!["the API key is in the debug log"],
+        "the work still goes on"
+    );
+    let state = get(&r, &c, "/state").await;
+    assert_eq!(
+        (&state["follow_ups"], &state["proposals"]),
+        (&json!(1), &json!(1))
+    );
+    decide(&r, &c, &ids(&r)[1..], "later").await;
+    let state = get(&r, &c, "/state").await;
+    assert_eq!(
+        (&state["follow_ups"], &state["proposals"]),
+        (&json!(1), &json!(0)),
+        "one kept for later does not wait for an answer"
+    );
+}
+
+#[tokio::test]
+async fn the_work_of_a_session_is_over_when_its_pull_request_is_merged() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    session_lists(&r, &[A]).await;
+    with_merge_request(&r, "abc");
+    assert!(listed(&r, &c).await.is_empty(), "it is open");
+    let merged = crate::pulls::PullView {
+        state: "merged".into(),
+        ..merge_request("abc")
+    };
+    let key = ("hp", "/r/slots/slot2", "eng-1301-inbox");
+    let key = (key.0.into(), key.1.into(), key.2.into());
+    r.app.state.set_pulls([(key, merged)].into());
+    assert_eq!(listed(&r, &c).await, vec![A]);
+}
+
+#[tokio::test]
+async fn only_a_session_that_a_conversation_starts_is_asked_for_follow_ups() {
+    let r = rig();
+    mcp_on(&r);
+    set_rules(&r, "allow", json!([]));
+    r.fake.stub("tmux new", Output::ok_with("hp-eng-1301\n"));
+    let start = json!({ "machine": "hp", "folder": "slot2", "prompt": "fix the inbox" });
+    for result in [
+        tool_call(&r, "start_session", start.clone()).await,
+        dispatch_tool(&r, None, "start_session", start.clone()).await,
+    ] {
+        assert_eq!(result["isError"], false, "{result}");
+    }
+    assert!(ran(&r, "fix the inbox"));
+    assert!(!ran(&r, "Follow-ups:"), "nobody would see them");
+    let id = dispatch_conversation(&r).await;
+    let result = dispatch_tool(&r, Some(&id), "start_session", start).await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(ran(&r, "Follow-ups:"));
 }
 
 #[tokio::test]

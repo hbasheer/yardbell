@@ -1737,6 +1737,14 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
         dispatch.report(&change, NOTICED);
         assert!(dispatch.follow_ups().all().is_empty(), "read off a screen");
 
+        let dir = tempfile::tempdir().unwrap();
+        let (asking, _) = following(dir.path(), None).await;
+        let blocked = view(Some(Activity::Blocked), "hp-app");
+        let change = asking.observe(&blocked).pop().unwrap();
+        assert_eq!(change.state, "blocked");
+        asking.report(&change, said(NOTICED, &[], "1. Yes"));
+        assert!(asking.follow_ups().all().is_empty(), "its turn goes on");
+
         let of: ReviewOf =
             serde_json::from_value(json!({ "machine": "hp", "name": "hp-x", "path": "/r/app" }))
                 .unwrap();

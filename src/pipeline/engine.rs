@@ -561,13 +561,7 @@ fn answer(mut run: Run, text: String, now: &DateTime<Local>) -> (Run, Vec<Effect
     }
 }
 
-// Where a run that waits for approval takes follow-ups to: the first step that wrote code, so
-// every check after it runs again on the new code.
-pub fn takes_more(run: &Run) -> Option<String> {
-    let w = run.waiting.as_ref()?;
-    if run.state != RunState::Waiting || w.kind != WaitKind::WaitStep {
-        return None;
-    }
+pub fn wrote(run: &Run) -> Option<&Step> {
     let writes = |s: &&Step| {
         let ran = run.steps.get(&s.id).is_some_and(|st| st.runs > 0);
         let agent = matches!(
@@ -579,8 +573,17 @@ pub fn takes_more(run: &Run) -> Option<String> {
         );
         ran && agent
     };
-    let first = run.def().steps.iter().find(writes)?;
-    Some(first.id.clone())
+    run.definition.as_ref()?.steps.iter().find(writes)
+}
+
+// Where a run that waits for approval takes follow-ups to: the first step that wrote code, so
+// every check after it runs again on the new code.
+pub fn takes_more(run: &Run) -> Option<String> {
+    let w = run.waiting.as_ref()?;
+    if run.state != RunState::Waiting || w.kind != WaitKind::WaitStep {
+        return None;
+    }
+    Some(wrote(run)?.id.clone())
 }
 
 fn also(mut run: Run, wanted: Vec<String>, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
@@ -2908,7 +2911,6 @@ pub(crate) mod tests {
         );
     }
 
-    // Implemented, reviewed and tested, and waiting for the person before the push.
     fn at_approval() -> Run {
         let mut run = run_of("Implement my tickets");
         let def = run.definition.as_mut().unwrap();

@@ -15,7 +15,6 @@ const TITLE_MAX: usize = 100;
 // What formats a text in Linear, and what ends a link in one.
 const MARKS: [char; 11] = ['\\', '`', '*', '_', '[', ']', '<', '>', '#', '|', '~'];
 const LINK_ENDS: [char; 12] = ['\\', '`', '*', '[', ']', '<', '>', '(', ')', '|', '"', '\''];
-// How a result block asks for them, after "follow-up: ".
 pub const LINE: &str = "work you noticed but did not do, one line for each, with urgent at its \
 start when it cannot wait";
 const HEADS: [&str; 4] = ["follow-up", "follow-ups", "follow up", "follow ups"];
@@ -90,7 +89,6 @@ pub struct FollowUp {
     pub was: Option<Choice>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub decided: String,
-    // The choice is being carried out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub busy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,7 +116,6 @@ impl FollowUp {
     }
 }
 
-// One item of an agent's list, and when the agent said it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listed {
     pub text: String,
@@ -136,7 +133,6 @@ fn key(text: &str) -> String {
     words.join(" ").trim_end_matches(['.', '!']).to_lowercase()
 }
 
-// Whether the agent marked it urgent, and its text without that word.
 fn marked(text: &str) -> (bool, String) {
     let text = text.trim();
     let start = text.find(char::is_alphanumeric).unwrap_or(0);
@@ -177,8 +173,7 @@ struct List {
     gap: bool,
 }
 
-// What an agent lists under "Follow-ups:" in its last message, and the message without that list.
-// None when it has no such line, which says nothing about what it listed before.
+// None without such a list, which says nothing about what the agent listed before.
 pub fn taken(text: &str) -> Option<(Vec<String>, String)> {
     let mut items: Vec<String> = Vec::new();
     let mut kept: Vec<&str> = Vec::new();
@@ -256,8 +251,7 @@ pub fn without(text: &str) -> String {
     taken(text).map_or_else(|| text.to_string(), |(_, rest)| rest)
 }
 
-// What a step that Dispatch starts runs with: a working session's task asks for follow-ups at its
-// end. A reviewer changes nothing, so it has none to leave.
+// A reviewer changes nothing, so it has no work to leave.
 pub fn task(tool: &str, reviews: bool, mut input: Value) -> Value {
     let prompt = input["prompt"].as_str().unwrap_or_default();
     if tool == "start_session" && !reviews && !prompt.trim().is_empty() {
@@ -280,7 +274,6 @@ none\".\n\n{}",
     )
 }
 
-// For the step of a run that gets them, in front of the block it ends with.
 pub fn again(texts: &[String]) -> String {
     format!(
         "You did this step before. The person read the result and wants these follow-ups in this \
@@ -321,8 +314,7 @@ fn plain_link(link: &str) -> String {
     }
 }
 
-// An agent's words on one line, with nothing in them that mentions a person. The characters in
-// `escape` get a backslash, outside links, so that they do not format the text.
+// A backslash inside a link would break it, so only the words around it are escaped.
 fn plain(text: &str, escape: &[char]) -> String {
     let words = |part: &str| {
         let mut out = String::new();
@@ -354,8 +346,7 @@ fn plain(text: &str, escape: &[char]) -> String {
     parts.join(" ")
 }
 
-// The title and the description of a ticket made from a follow-up. The text is an agent's, so the
-// caller takes secrets out of it first.
+// The text is an agent's, so the caller takes secrets out of it first.
 pub fn ticket_text(f: &FollowUp, text: &str) -> (String, String) {
     let work = &f.work;
     let on = match plain(&clip(&work.label), &MARKS) {
@@ -639,8 +630,8 @@ mod tests {
             format!("Done.\nfollow ups: things I saw:\n* {A}"),
             format!("Done.\n## Follow-ups\n\nNone of these block the merge:\n* {A}"),
             format!("Done.\n- Follow-up: {A}"),
-            format!("Done.\n\nFollow-ups:\n- The login page\n  has no rate limit"),
-            format!("Done.\n\nFollow-ups:\n- The login page\n  - has no rate limit"),
+            "Done.\n\nFollow-ups:\n- The login page\n  has no rate limit".to_string(),
+            "Done.\n\nFollow-ups:\n- The login page\n  - has no rate limit".to_string(),
             format!("YARDBELL RESULT\nstatus: done\nfollow-up: {A}\nEND RESULT"),
             format!("YARDBELL RESULT\nfollow-up: {A}\nstatus: done\nEND RESULT"),
         ] {

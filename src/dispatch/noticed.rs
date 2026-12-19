@@ -27,8 +27,7 @@ impl Dispatch {
         &self.followups
     }
 
-    // Keeps what the agent lists as follow-ups and returns its words without them. A run reads
-    // its own sessions, and an agent that asks something has not ended its turn.
+    // A run reads its own sessions, and an agent that asks something has not ended its turn.
     pub(super) fn take_follow_ups(&self, change: &Change, mut heard: Heard) -> Heard {
         if change.review.is_some() || change.state == "blocked" {
             return heard;
@@ -69,6 +68,20 @@ impl Dispatch {
             machine: t.machine.clone(),
             name: t.name.clone(),
             since: t.since.clone(),
+        })
+    }
+
+    // A reviewer's session is no work on the ticket, and a run counts its own.
+    pub fn started(&self, machine: &str, name: &str) -> bool {
+        let chats = self.shared.lock();
+        let mut events = chats.values().flat_map(|c| &c.stored.events);
+        events.any(|e| {
+            let session = &e["result"]["session"];
+            e["tool"] == "start_session"
+                && e["by"] != "pipeline"
+                && e["review"].is_null()
+                && session["machine"] == machine
+                && session["name"] == name
         })
     }
 

@@ -1,12 +1,13 @@
 import { AlertCircle } from 'lucide-react'
 import { PullBadge, RiskChip } from '@/dashboard/PullMarks'
 import { FollowUps } from '@/followups/FollowUps'
+import { cn } from '@/lib/class-names'
 import { Inline } from '@/lib/markdown'
 import type { Card, CardItem } from './model'
 
-function Part({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
+function Part({ id, title, children, className }: { id: string; title: string; children: React.ReactNode; className?: string }) {
   return (
-    <section data-part={id} className="grid gap-1">
+    <section data-part={id} className={cn('grid gap-1', className)}>
       <h5 className="text-[11px] font-semibold text-muted-foreground">{title}</h5>
       {children}
     </section>
@@ -70,7 +71,7 @@ export function RunCard({ card, reload }: { card: Card; reload?: () => Promise<u
         ) : null
       })}
       {card.followups && reload && (
-        <Part id="followups" title="Follow-ups">
+        <Part id="followups" title="Follow-ups" className={card.open ? 'border-b border-border pb-3' : undefined}>
           <FollowUps group={card.followups} reload={reload} />
         </Part>
       )}
