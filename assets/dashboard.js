@@ -222,8 +222,9 @@ function statusBadge(s) {
     const next = !resets ? "" : resets > Date.now() ? ` Its limit resets at ${when}, and Dispatch then offers to resume it.` : ` Its limit reset at ${when}.`;
     return html`<span class="badge failed" title="Its last turn ended on: ${s.stopped}.${next}">${resets && resets > Date.now() ? `Limit until ${when}` : "Error"}</span>`;
   }
-  return s.activity === "active"
-    ? html`<span class="badge busy">Working</span>`
+  if (s.activity === "active") return html`<span class="badge busy">Working</span>`;
+  return s.finished
+    ? html`<span class="badge" title="Its agent ended its turn without a question">Finished</span>`
     : html`<span class="badge">Idle</span>`;
 }
 

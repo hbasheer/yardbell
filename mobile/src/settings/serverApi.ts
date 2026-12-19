@@ -18,6 +18,7 @@ export type PhoneSettings = {
   wait_minutes: number
   agent_waiting: boolean
   session_ended: boolean
+  session_stuck: boolean
   machines: boolean
   memory: boolean
   pipeline_waiting: boolean

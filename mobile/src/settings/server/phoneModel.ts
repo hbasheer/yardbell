@@ -4,6 +4,7 @@ export type PhoneKey = keyof PhoneSettingsChange
 
 export const PHONE_MAIN: [PhoneKey, string][] = [
   ['session_ended', 'Session ended'],
+  ['session_stuck', 'Session stuck, or no result'],
   ['limit_reset', 'Usage limit reset'],
   ['machines', 'Machine down or back'],
   ['memory', 'Memory at 95%'],

@@ -86,6 +86,7 @@ export function SessionCard({ event, onAnswer, onOpen, onInsights, onReview, onS
         </View>
       ) : null}
       {already ? <NoteLine text="Already answered" icon /> : null}
+      {event.lost ? <NoteLine text="It ended without a result." tone="error" /> : null}
       {error ? <NoteLine text={error} tone="error" /> : null}
       {asked ? <NoteLine text={asked} /> : null}
       <Buttons>

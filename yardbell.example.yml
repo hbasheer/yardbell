@@ -28,6 +28,7 @@ default_agent: claude            # preselected in New session; built in: claude,
 #   wait_minutes: 2              # agent waiting: minutes before you are told; 0 = right away
 #   agent_waiting: true          # notify when an agent is waiting for you
 #   session_ended: true          # notify when a session ends
+#   session_stuck: true          # notify when a session is stuck or ended without a result
 #   machines: true               # notify when a machine goes down or comes back
 #   memory: true                 # notify when a machine's memory reaches 95%
 #   pull_ci_failed: true         # a session's pull request failed CI

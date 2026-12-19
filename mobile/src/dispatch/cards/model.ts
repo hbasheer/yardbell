@@ -112,12 +112,13 @@ export function pullKind(e: PullEvent): Badge {
   if (e.kind === 'ci') return { label: 'CI failed', tone: 'error' }
   if (e.kind === 'conflict') return { label: 'Merge conflicts', tone: 'warn' }
   if (e.kind === 'limit') return { label: 'Limit reset', tone: 'warn' }
+  if (e.kind === 'stuck') return { label: 'Stuck', tone: 'error' }
   if (e.kind === 'merged') return e.merged ? { label: 'Merged by itself', tone: 'ok' } : { label: 'Not merged', tone: 'error' }
   return { label: (e.notes ?? []).some((n) => n.kind === 'changes_requested') ? 'Changes requested' : 'New comments', tone: 'warn' }
 }
 
 export function pullTitle(e: PullEvent): { ref: string; text: string } {
-  if (e.kind === 'limit') return { ref: '', text: e.folder || e.name }
+  if (e.kind === 'limit' || e.kind === 'stuck') return { ref: '', text: e.folder || e.name }
   return { ref: pullRef(e.pull), text: e.pull?.title ?? '' }
 }
 
@@ -148,6 +149,12 @@ export function limitLine(e: PullEvent): string {
   return `It stopped at its usage limit${e.error ? `: ${e.error}` : ''}. The limit reset${at ? ` at ${at}` : ''}, so it can go on.`
 }
 
+export function stuckLine(e: PullEvent): string {
+  const nudge = e.nudged ? ', also after Yardbell asked it to go on' : ''
+  const why = e.why ? ` Yardbell did not ask it to go on, because ${e.why}.` : ''
+  return `Nothing has moved on its screen for ${e.minutes} minutes${nudge}.${why}`
+}
+
 export function mergedLine(e: PullEvent): string {
   if (!e.merged) return `It was ready to merge by itself, but did not merge: ${e.error}`
   const base = e.pull?.base ? e.pull.base : 'its base branch'
@@ -156,8 +163,10 @@ export function mergedLine(e: PullEvent): string {
 
 export type SentNote = { text: string; again: boolean; tone: Tone }
 
+export const goesOn = (e: PullEvent) => e.repair?.state !== 'over'
+
 export function sendable(e: PullEvent, sent: SentNote | null): boolean {
-  return e.kind !== 'merged' && e.repair?.state !== 'over' && (!sent || sent.again)
+  return e.kind !== 'merged' && goesOn(e) && (!sent || sent.again)
 }
 
 // What Yardbell does about it by itself, in the server's words.

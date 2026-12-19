@@ -56,6 +56,22 @@ struct Repairs {
 struct Talk {
     #[serde(default)]
     at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quiet: Option<Quiet>,
+}
+
+// A session that stopped moving in its turn: first it is nudged, and then a person is told.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Quiet {
+    // When the session was started, so a later one of the same name is another one.
+    started: String,
+    #[serde(default)]
+    nudged: bool,
+    // The card that says it is stuck, and the screen it stands on.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    card: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    screen: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -67,6 +83,13 @@ struct Kept {
     pulls: BTreeMap<String, Repairs>,
     #[serde(default)]
     sessions: BTreeMap<String, Talk>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Nudged {
+    NotYet,
+    Once,
+    InVain,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -363,7 +386,8 @@ impl Automatic {
     pub fn typing(&self, session: &str, now: DateTime<Local>) -> Result<(), String> {
         let oldest = now - chrono::Duration::days(KEEP_DAYS);
         let claimed = self.edit(|kept| {
-            kept.sessions.retain(|_, t| at(&t.at) > Some(oldest));
+            kept.sessions
+                .retain(|_, t| at(&t.at) > Some(oldest) || t.quiet.is_some());
             let talk = kept.sessions.entry(session.into()).or_default();
             let rested = apart(&talk.at, now);
             if rested {
@@ -375,6 +399,83 @@ impl Automatic {
             true => Ok(()),
             false => Err("a message went there less than a minute ago".into()),
         }
+    }
+
+    // How far it went with a session that does not move, since its last turn ended.
+    pub fn nudged(&self, session: &str, started: &str) -> Nudged {
+        let kept = self.kept.lock().expect("automatic lock");
+        let talk = kept.sessions.get(session);
+        let quiet = talk.and_then(|t| t.quiet.as_ref());
+        match quiet.filter(|q| q.started == started) {
+            Some(q) if !q.card.is_empty() => Nudged::InVain,
+            Some(q) if q.nudged => Nudged::Once,
+            _ => Nudged::NotYet,
+        }
+    }
+
+    pub fn nudge(&self, session: &str, started: &str) -> Result<(), String> {
+        self.edit(|kept| {
+            let talk = kept.sessions.entry(session.into()).or_default();
+            talk.quiet = Some(Quiet {
+                started: started.into(),
+                nudged: true,
+                ..Quiet::default()
+            });
+        })
+    }
+
+    // The nudge was not typed after all.
+    pub fn not_nudged(&self, session: &str) {
+        self.note(|kept| {
+            if let Some(talk) = kept.sessions.get_mut(session) {
+                talk.quiet = None;
+            }
+        });
+    }
+
+    // Noted before the card is posted, so a restart posts no second one.
+    pub fn stuck(
+        &self,
+        session: &str,
+        started: &str,
+        card: &str,
+        screen: &str,
+    ) -> Result<(), String> {
+        self.edit(|kept| {
+            let talk = kept.sessions.entry(session.into()).or_default();
+            let quiet = talk.quiet.take().filter(|q| q.started == started);
+            talk.quiet = Some(Quiet {
+                started: started.into(),
+                nudged: quiet.is_some_and(|q| q.nudged),
+                card: card.into(),
+                screen: screen.into(),
+            });
+        })
+    }
+
+    // The card of a session that was stuck on another screen than this one. A nudge still
+    // counts, so if it stops again a person is told at once.
+    pub fn moves(&self, session: &str, screen: &str) -> Option<String> {
+        self.note(|kept| {
+            let quiet = kept.sessions.get_mut(session)?.quiet.as_mut()?;
+            let moved = !quiet.card.is_empty() && quiet.screen != screen;
+            moved.then(|| std::mem::take(&mut quiet.card))
+        })
+    }
+
+    // Its turn is over or it is gone, so what comes next starts anew. Returns its stuck card.
+    pub fn settles(&self, session: &str) -> Option<String> {
+        self.note(|kept| {
+            let quiet = kept.sessions.get_mut(session)?.quiet.take()?;
+            (!quiet.card.is_empty()).then_some(quiet.card)
+        })
+    }
+
+    // The sessions that were nudged or are stuck.
+    pub fn quiet(&self) -> Vec<String> {
+        let kept = self.kept.lock().expect("automatic lock");
+        let quiet = kept.sessions.iter().filter(|(_, t)| t.quiet.is_some());
+        quiet.map(|(id, _)| id.clone()).collect()
     }
 }
 
@@ -652,6 +753,44 @@ mod tests {
         assert!(r.auto.rested("hp:hp-app", second(60)));
         assert!(r.auto.typing("hp:hp-other", second(1)).is_ok());
         assert!(r.auto.typing("hp:hp-app", second(60)).is_ok());
+    }
+
+    #[test]
+    fn a_session_is_nudged_once_in_a_turn_and_then_a_person_is_told_once() {
+        let mut r = Rig::new();
+        let of = |r: &Rig, started: &str| r.auto.nudged("hp:a", started);
+        assert_eq!(of(&r, "s1"), Nudged::NotYet);
+        r.auto.nudge("hp:a", "s1").unwrap();
+        r.restart();
+        assert_eq!(of(&r, "s1"), Nudged::Once);
+        assert_eq!(of(&r, "s2"), Nudged::NotYet, "another session of that name");
+        assert_eq!(r.auto.moves("hp:a", "x"), None, "it is not stuck yet");
+
+        r.auto.stuck("hp:a", "s1", "card", "x").unwrap();
+        r.restart();
+        assert_eq!(of(&r, "s1"), Nudged::InVain);
+        assert_eq!(r.auto.moves("hp:a", "x"), None, "nothing moved");
+        assert_eq!(r.auto.moves("hp:a", "y").as_deref(), Some("card"));
+        assert_eq!(r.auto.moves("hp:a", "z"), None, "told once");
+        assert_eq!(of(&r, "s1"), Nudged::Once, "it can get stuck again");
+
+        r.auto.stuck("hp:a", "s1", "card 2", "z").unwrap();
+        assert_eq!(r.auto.quiet(), ["hp:a"]);
+        assert_eq!(r.auto.settles("hp:a").as_deref(), Some("card 2"));
+        assert_eq!(of(&r, "s1"), Nudged::NotYet, "a new turn starts anew");
+        assert!(r.auto.quiet().is_empty());
+
+        r.auto.stuck("hp:b", "s1", "card", "x").unwrap();
+        r.auto.moves("hp:b", "y").unwrap();
+        assert_eq!(r.auto.nudged("hp:b", "s1"), Nudged::NotYet, "it never was");
+    }
+
+    #[test]
+    fn a_stuck_session_is_not_forgotten_when_another_one_gets_a_message() {
+        let r = Rig::new();
+        r.auto.stuck("hp:a", "s1", "card", "x").unwrap();
+        r.auto.typing("hp:b", noon(0)).unwrap();
+        assert_eq!(r.auto.nudged("hp:a", "s1"), Nudged::InVain);
     }
 
     #[test]

@@ -66,6 +66,7 @@ function SaveFoot({ note, busy, onSave, label = 'Save' }: { note?: React.ReactNo
 
 const PHONE_MAIN: [string, string][] = [
   ['session_ended', 'Session ended'],
+  ['session_stuck', 'Session stuck, or no result'],
   ['limit_reset', 'Usage limit reset'],
   ['machines', 'Machine down or back'],
   ['memory', 'Memory at 95%'],
@@ -464,7 +465,7 @@ export function HealthSection({ data, reload }: Props) {
     setBusy(true)
     try {
       const body: Record<string, unknown> = {}
-      for (const [k] of HEALTH) {
+      for (const k of ['nudge', ...HEALTH.map(([k]) => k)]) {
         body[k] = Boolean(h[k])
         body[`${k}_minutes`] = Number(h[`${k}_minutes`])
       }
@@ -480,7 +481,7 @@ export function HealthSection({ data, reload }: Props) {
   return (
     <Section
       title="Health checks"
-      description="Plain checks on what Yardbell already reads, to tell you when automation is quietly stuck. They use no tokens, start nothing and change nothing. A problem shows on the dashboard and notifies your phone once, and again only after it clears and comes back."
+      description="Plain checks on what Yardbell already reads, to tell you when automation is quietly stuck. The checks use no tokens, start nothing and change nothing. A problem shows on the dashboard and notifies your phone once, and again only after it clears and comes back."
     >
       <Group>
         {HEALTH.map(([k, label]) => (
@@ -496,7 +497,19 @@ export function HealthSection({ data, reload }: Props) {
           />
         ))}
       </Group>
-      <SaveFoot busy={busy} onSave={save} note="Each time can be from 5 to 10080 minutes." />
+      <Group title="Sessions that stopped moving">
+        <Row
+          label="Nudge a session that stopped moving"
+          description="When the screen of a session that Dispatch started says nothing new for this long while it works, Yardbell types one short message to go on. If that does not help, or with this off, you get a card in its conversation and a notification."
+          control={
+            <span className="flex items-center gap-3">
+              <Minutes word="after" value={h.nudge_minutes} min={5} max={240} onChange={(n) => setH({ ...h, nudge_minutes: n })} />
+              <Switch checked={Boolean(h.nudge)} onCheckedChange={(on) => setH({ ...h, nudge: on })} aria-label="Nudge a session that stopped moving" />
+            </span>
+          }
+        />
+      </Group>
+      <SaveFoot busy={busy} onSave={save} note="The nudge can wait from 5 to 240 minutes, each check from 5 to 10080." />
     </Section>
   )
 }

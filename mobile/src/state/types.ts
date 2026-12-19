@@ -50,6 +50,7 @@ export type SessionView = {
   tmux: string | null
   stale: boolean
   stopped?: string | null
+  finished?: boolean
   pull?: PullView | null
   path?: string
   cwd?: string

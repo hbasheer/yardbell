@@ -383,6 +383,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       toast: (m: string, kind = 'error') => (kind === 'ok' ? toast(m) : toast.error(m)),
       draw,
       termUrl,
+      confirm: (title: string, body: string, options: { confirm?: string; danger?: boolean }) => confirmAction({ title, body, ...options }),
       short,
       folderOf,
       conversation: () => currentRef.current,
@@ -697,6 +698,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
         </header>
         <div className="mt-3 mr-4 ml-[58px] grid gap-2.5 max-sm:ml-4">
           {line && <ProgressBar line={line} labels />}
+          {e.lost && <p className="text-sm text-destructive">It ended without a result.</p>}
           {said && (
             <div className="text-sm leading-relaxed">
               <div className={cn(wordy && !opened && 'max-h-44 overflow-hidden [mask-image:linear-gradient(black_70%,transparent)]')}>

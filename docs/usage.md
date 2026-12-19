@@ -30,6 +30,8 @@ and a session you stop leaves the list at once.
   to session** types `continue`, and the phone says so (**Usage limit reset** under Phone
   notifications). A Dispatch rule that allows typing into that session sends it on its own; any
   other rule leaves the card for you. A reset more than six hours old gets no card.
+- **Finished:** an idle session that Dispatch started shows this instead of Idle when its agent ended
+  its turn without a question and there is no pull request. Your own sessions stay **Idle**.
 - **Machine header:** fold the section away, **+** starts a new session on that machine, the terminal
   button opens a plain shell there (no agent, in its own tmux session), and the **⋯** menu has
   Machine settings, Copy ssh command and Remove machine.
@@ -846,6 +848,30 @@ treats the failure as the session's own.
 
 Yardbell waits for at least a minute between two messages that it types into one session by itself.
 
+#### Sessions that get stuck
+
+Yardbell watches the screens of the sessions that Dispatch started, alone or in a group. Spinners,
+timers and token counts do not count as movement. Your own sessions are left alone, and a pipeline
+run looks after its own.
+
+- **Nothing moves for 20 minutes** while the agent works: Yardbell types one short message that says
+  so, and asks it to go on or to say what it waits for. A command that the agent runs gets 60 minutes.
+- **Still nothing** for as long again: the conversation gets a **Stuck** card with the last lines of
+  the screen and **Send a message**, **Open** and **Stop**, and your phone rings once. There is no
+  second card until something has moved, and the card then says **It moves again**.
+- **It ends without a result:** the agent is gone before it answered its last task. Its card says so,
+  with the last screen that Yardbell saw, and your phone rings once. A session that you closed, or
+  that had finished its turn, is not one of these.
+
+A session is not stuck while it asks you something, after a usage limit, while its machine is
+offline, or while the [emergency stop](#emergency-stop) is on. Yardbell never types the message over
+text that you typed and did not send, and a Dispatch rule that refuses typing into that session, or
+asks you first, wins. Then the card comes without it, and says why.
+
+**Nudge a session that stopped moving**, under **Health checks** in Settings, turns the message off
+or changes its minutes, from 5 to 240. With it off, the card comes after the first wait. **Session
+stuck, or no result**, under **Phone notifications**, is the switch for your phone.
+
 #### Reviewing your sessions' pull requests
 
 A review of a session that has an open pull or merge request is a review of that request. The
@@ -1125,8 +1151,8 @@ When something Yardbell started goes wrong, the stop button at the bottom of the
 - stops any reply Dispatch is writing.
 - holds every pipeline run whose agent it ended, as **The emergency stop ended this step.**, and
   tells a running command step to stop.
-- pauses triggers, pipelines, pull request reviews and repairs, the resume after a usage limit and
-  Dispatch's follow-ups, and refuses Dispatch steps and proposals that start, type into or move work. Steps
+- pauses triggers, pipelines, pull request reviews and repairs, the nudges of stuck sessions, the
+  resume after a usage limit and Dispatch's follow-ups, and refuses Dispatch steps and proposals that start, type into or move work. Steps
   that only stop a session, change settings or save something still go through.
 
 A red banner on every page says since when, and what the stop ended or could not reach. It stays

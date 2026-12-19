@@ -494,8 +494,20 @@ impl Sessions {
     }
 
     pub async fn turn(&self, m: &Machine, name: &str) -> Option<Turn> {
-        let out = self.output(m, &turns::read_command(name)).await.ok()?;
-        turns::parse(&out)
+        self.last_turn(m, name).await.ok().flatten()
+    }
+
+    // An error when the machine did not answer, so that is not taken for a turn without a report.
+    pub async fn last_turn(&self, m: &Machine, name: &str) -> Result<Option<Turn>, String> {
+        let out = self.output(m, &turns::read_command(name)).await?;
+        Ok(turns::parse(&out))
+    }
+
+    pub async fn is_gone(&self, m: &Machine, name: &str) -> bool {
+        let there = format!("tmux has-session -t {}", quote(&exact(name)));
+        self.output(m, &format!("{there} 2>/dev/null || echo gone"))
+            .await
+            .is_ok_and(|out| out.trim() == "gone")
     }
 
     pub async fn transcript_lines(&self, m: &Machine, path: &str, needle: &str) -> Option<String> {

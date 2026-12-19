@@ -1016,7 +1016,21 @@ async fn state_json(
         projects,
         stop: app.stop.now(),
     };
+    let mut reply = serde_json::to_value(reply)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    name_finished(&app, &mut reply);
     Ok(([(BUILD_HEADER, page_build())], Json(reply)).into_response())
+}
+
+// A session without a pull request only looks idle, so one that did its task is marked.
+fn name_finished(app: &AppState, reply: &mut Value) {
+    let finished = app.dispatch.finished();
+    for s in reply["sessions"].as_array_mut().into_iter().flatten() {
+        let quiet = s["activity"] == "idle" && s["stopped"].is_null() && s["pull"].is_null();
+        if quiet && s["id"].as_str().is_some_and(|id| finished.contains(id)) {
+            s["finished"] = json!(true);
+        }
+    }
 }
 
 fn with_reviews(app: &AppState, view: &mut crate::state::StateView) {
@@ -1417,6 +1431,7 @@ async fn session_keys(
     plain_keys(&req.keys)?;
     let cfg = app.config()?;
     let m = find_machine(&cfg, &machine)?;
+    app.state.hand_on(&m.name, &name);
     app.sessions
         .send_keys(&m, &name, &req.keys)
         .await
@@ -1463,6 +1478,7 @@ async fn session_text(
             ),
         ));
     }
+    app.state.hand_on(&m.name, &name);
     app.sessions
         .paste(&m, &name, &req.text, req.enter)
         .await
@@ -2564,6 +2580,7 @@ async fn stop_session(
 ) -> Result<Response, ApiError> {
     let cfg = app.config()?;
     let m = find_machine(&cfg, &machine)?;
+    app.state.hand_on(&m.name, &name);
     app.sessions
         .stop(&m, &name)
         .await
@@ -2841,7 +2858,10 @@ fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term
                     term::Job::View(on) => {
                         plan = Some(app.viewers.set(&m.name, &name, &viewer, on))
                     }
-                    term::Job::Typed => plan = Some(app.viewers.claim(&m.name, &name, &viewer)),
+                    term::Job::Typed => {
+                        app.state.hand_on(&m.name, &name);
+                        plan = Some(app.viewers.claim(&m.name, &name, &viewer))
+                    }
                 }
             }
             if let Some(plan) = plan.filter(|plan| applied.as_ref() != Some(plan)) {
@@ -2996,6 +3016,7 @@ pub mod review_pulls;
 mod scan_api;
 mod settings_api;
 mod stop_api;
+pub mod stuck;
 mod term_api;
 mod transcript_api;
 mod triggers_api;

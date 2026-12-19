@@ -30,6 +30,7 @@ export type Sess = {
   tmux: string | null
   stale: boolean
   stopped?: string
+  finished?: boolean
   resets?: string
   ports: Port[]
   pull?: PullInfo | null

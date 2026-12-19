@@ -16,6 +16,7 @@ import {
   pendingSteps,
   pickedOf,
   pullKind,
+  pullTitle,
   readable,
   repairNote,
   resultBadge,
@@ -27,6 +28,7 @@ import {
   serverTime,
   sessionBadge,
   settleAction,
+  stuckLine,
   triggerLine,
   triggerStanding
 } from './model'
@@ -82,6 +84,18 @@ describe('pull cards', () => {
     expect(sendable(pull({ kind: 'merged', merged: false }), null)).toBe(false)
     expect(sendable(pull(), { text: 'Sent.', again: false, tone: 'ok' })).toBe(false)
     expect(sendable(pull(), { text: '', again: true, tone: 'muted' })).toBe(true)
+  })
+
+  it('names a session that stopped moving and what was tried', () => {
+    const stuck = { role: 'pull' as const, kind: 'stuck' as const, machine: 'hp', name: 'app-fix', folder: 'app', minutes: 20, nudged: true }
+    expect(pullKind(stuck)).toEqual({ label: 'Stuck', tone: 'error' })
+    expect(pullTitle(stuck)).toEqual({ ref: '', text: 'app' })
+    expect(stuckLine(stuck)).toBe('Nothing has moved on its screen for 20 minutes, also after Yardbell asked it to go on.')
+    expect(stuckLine({ ...stuck, nudged: false, why: null })).toBe('Nothing has moved on its screen for 20 minutes.')
+    const kept = { ...stuck, nudged: false, minutes: 40, why: 'its input box holds text that was not sent' }
+    expect(stuckLine(kept)).toBe('Nothing has moved on its screen for 40 minutes. Yardbell did not ask it to go on, because its input box holds text that was not sent.')
+    expect(sendable(stuck, null)).toBe(true)
+    expect(sendable({ ...stuck, repair: { state: 'over', text: 'It moves again' } }, null)).toBe(false)
   })
 
   it('says what Yardbell did by itself, and offers the button again once that was in vain', () => {

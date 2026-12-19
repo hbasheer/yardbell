@@ -122,6 +122,7 @@ export type SessionEvent = {
   options?: SessionOption[]
   answer?: { key: string; label: string; at?: string }
   review?: unknown
+  lost?: boolean
 }
 
 export type PullRef = { number: number; url?: string; title?: string; base?: string; forge?: string; head?: string }
@@ -168,7 +169,7 @@ export type PullNote = { kind?: string; author?: string; body?: string; url?: st
 
 export type PullEvent = {
   role: 'pull'
-  kind: 'ci' | 'conflict' | 'comments' | 'limit' | 'merged'
+  kind: 'ci' | 'conflict' | 'comments' | 'limit' | 'merged' | 'stuck'
   merged?: boolean
   key?: string
   machine: string
@@ -182,6 +183,10 @@ export type PullEvent = {
   more?: number
   error?: string
   resets?: string
+  minutes?: number
+  nudged?: boolean
+  why?: string | null
+  screen?: string
   instruction?: string
   sent?: { at?: string; step?: string }
   repair?: { state: string; text: string; tries?: number; at?: string }

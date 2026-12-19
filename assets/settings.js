@@ -79,7 +79,7 @@ function clock(stamp) {
 }
 
 const PHONE_SWITCHES = [
-  "agent_waiting", "session_ended", "machines", "memory", "pipeline_waiting", "pipeline_finished", "proposals",
+  "agent_waiting", "session_ended", "session_stuck", "machines", "memory", "pipeline_waiting", "pipeline_finished", "proposals",
   "pull_ci_failed", "pull_conflicts", "pull_ready", "pull_merged", "pull_closed", "limit_reset",
 ];
 
@@ -94,7 +94,7 @@ function renderPhone(p) {
   status.classList.toggle("ok", p.app_connected);
 }
 
-const HEALTH_CHECKS = ["run_queued", "run_waiting", "step_quiet", "ci_pending", "trigger_failing", "memory_short"];
+const HEALTH_CHECKS = ["nudge", "run_queued", "run_waiting", "step_quiet", "ci_pending", "trigger_failing", "memory_short"];
 
 function renderHealthChecks(h) {
   const f = $("health-form");

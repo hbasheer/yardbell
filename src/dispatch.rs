@@ -4,6 +4,7 @@ mod backend;
 pub(crate) mod diff;
 mod follow;
 mod group;
+mod lost;
 mod mcp_config;
 mod memory;
 pub mod progress;
@@ -22,6 +23,7 @@ mod usage;
 pub use actions::{changes_something, result as step_result, valid_id as valid_action_id, By};
 pub use attachments::{Attachment, Kind as AttachmentKind};
 pub use diff::{Op as DiffOp, Part as DiffPart};
+pub(crate) use follow::tail;
 pub use follow::{Change, Heard};
 pub use group::{
     clash as group_clash, clash_message as group_clash_message, parse as parse_result,
@@ -517,6 +519,16 @@ impl Dispatch {
                 .map(|c| (c.stored.id.as_str(), c.stored.events.as_slice())),
             alive,
         )
+    }
+
+    // The sessions that are done with what they were asked, by their ids.
+    pub fn finished(&self) -> std::collections::HashSet<String> {
+        let chats = self.shared.lock();
+        let all = chats.values().map(|c| &c.stored);
+        all.flat_map(|c| c.sessions.iter().map(move |t| (&c.events, t)))
+            .filter(|(events, t)| progress::is_finished(events, t))
+            .map(|(_, t)| format!("{}:{}", t.machine, t.name))
+            .collect()
     }
 
     pub fn is_reviewer(&self, machine: &str, name: &str) -> bool {

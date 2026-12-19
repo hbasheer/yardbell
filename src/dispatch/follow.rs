@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const SCREEN_LINES: usize = 14;
-const SAID_CHARS: usize = 4000;
+pub(super) const SAID_CHARS: usize = 4000;
 const LOOK_SECONDS: i64 = 30;
 const PAUSE_SECONDS: i64 = 600;
 const START_SECONDS: i64 = 120;
@@ -149,7 +149,8 @@ pub struct Change {
     pub path: String,
     pub state: &'static str,
     pub review: Option<ReviewOf>,
-    // Nothing on its screen changed, so only a report from the agent itself is news.
+    // Nothing on its screen changed, so only a report from the agent itself is news. An ended
+    // session with it was never seen, so it has to be looked for first.
     pub look: bool,
 }
 
@@ -202,6 +203,7 @@ pub fn changes(
         if now == "ended" && t.starting(at) {
             continue;
         }
+        let never_seen = now == "ended" && t.last.is_empty() && !t.since.is_empty();
         let report = match now {
             "blocked" => t.last != "blocked",
             "idle" => t.last == "working" || t.last == "blocked",
@@ -211,16 +213,17 @@ pub fn changes(
         if now != "idle" {
             t.paused = None;
         }
-        let look = now == "idle"
-            && !report
-            && match &mut t.paused {
-                Some(p) if p.told || !older(&p.looked, at, LOOK_SECONDS) => false,
-                Some(p) => {
-                    p.looked = at.to_rfc3339();
-                    true
-                }
-                None => t.last.is_empty(),
-            };
+        let look = never_seen
+            || now == "idle"
+                && !report
+                && match &mut t.paused {
+                    Some(p) if p.told || !older(&p.looked, at, LOOK_SECONDS) => false,
+                    Some(p) => {
+                        p.looked = at.to_rfc3339();
+                        true
+                    }
+                    None => t.last.is_empty(),
+                };
         if report || look {
             out.push(Change {
                 conversation: conversation.to_string(),
@@ -556,8 +559,12 @@ mod tests {
         );
 
         let mut never = [begun()];
-        assert!(changes_at("c", &mut never, &none, after(120)).is_empty());
+        let missing = changes_at("c", &mut never, &none, after(120));
+        assert_eq!(states(&missing), ["ended"]);
+        assert!(missing[0].look, "it may run where nobody sees it");
         assert_eq!(never[0].last, "ended");
+        let mut unknown = [followed("")];
+        assert!(changes_at("c", &mut unknown, &none, after(120)).is_empty());
     }
 
     #[test]

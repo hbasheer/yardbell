@@ -504,6 +504,11 @@ pub fn untold(events: &mut [Value]) -> Vec<String> {
             "pull" => lines.extend(super::pull::untold(e)),
             "results" => lines.extend(super::group::untold(e)),
             "session" => {
+                if e["lost"] == true && e["told"] != true {
+                    let (name, machine) = (text(e, "name"), text(e, "machine"));
+                    lines.push(format!("{name} on {machine} ended without a result."));
+                    e["told"] = json!(true);
+                }
                 if let Some(line) = answer_outcome(e) {
                     e["answer"]["told"] = json!(true);
                     lines.push(line);

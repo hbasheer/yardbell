@@ -802,7 +802,7 @@ export function step3Fixtures(dispatch, serverName) {
         { action: 'remember', machine: 'any', folder: '', approval: 'prompt' }
       ]
     },
-    phone: { app_connected: true, wait_minutes: 5, agent_waiting: true, session_ended: false, machines: true, memory: true, pipeline_waiting: true, pipeline_finished: true, proposals: true, dispatch: true, pull_ci_failed: true, pull_conflicts: true, pull_ready: false, pull_merged: false, pull_closed: false, limit_reset: true },
+    phone: { app_connected: true, wait_minutes: 5, agent_waiting: true, session_ended: false, session_stuck: true, machines: true, memory: true, pipeline_waiting: true, pipeline_finished: true, proposals: true, dispatch: true, pull_ci_failed: true, pull_conflicts: true, pull_ready: false, pull_merged: false, pull_closed: false, limit_reset: true },
     dispatch_runs_on: ['claude', 'codex'],
     codex_models: ['gpt-5', 'gpt-5-codex'],
     agents: [{ name: 'claude', label: 'Claude Code' }, { name: 'codex', label: 'Codex' }],

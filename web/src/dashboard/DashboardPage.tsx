@@ -134,7 +134,12 @@ function StatusBadge({ s }: { s: Sess }) {
       </span>
     )
   }
-  return s.activity === 'active' ? <span className={cn(pill, TONE.pending)}>Working</span> : <span className={cn(pill, TONE[''])}>Idle</span>
+  if (s.activity === 'active') return <span className={cn(pill, TONE.pending)}>Working</span>
+  return (
+    <span title={s.finished ? 'Its agent ended its turn without a question' : undefined} className={cn(pill, TONE[''])}>
+      {s.finished ? 'Finished' : 'Idle'}
+    </span>
+  )
 }
 
 function Marks({ s, onSetup }: { s: Sess; onSetup: (r: Setup) => void }) {

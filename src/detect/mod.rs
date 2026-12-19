@@ -4,6 +4,7 @@
 
 mod input;
 mod prompt;
+mod steady;
 mod stopped;
 
 use regex::Regex;
@@ -12,6 +13,7 @@ use std::sync::OnceLock;
 
 pub use input::{input, knows_input, plain, Input};
 pub use prompt::{prompt, Prompt, PromptKind, Role};
+pub use steady::steady;
 pub use stopped::{resets, stopped};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

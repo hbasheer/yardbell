@@ -12,6 +12,7 @@ pub mod diagrams;
 pub mod discover;
 pub mod dispatch;
 pub mod doctor;
+pub mod ended;
 pub mod events;
 pub mod files;
 pub mod folders;

@@ -5,8 +5,8 @@ use crate::snapshot::Activity;
 use crate::web::repairs::{round, Later};
 use chrono::{DateTime, Local};
 
-const LOOK: &str = "pane_tty";
-const TYPE: &str = "load-buffer";
+pub(super) const LOOK: &str = "pane_tty";
+pub(super) const TYPE: &str = "load-buffer";
 const PULL: &str = "gh pr view 'eng-1301-inbox'";
 const BASE: &str = "refs/heads/main";
 const LOG: &str = "gh run view --job 222";
@@ -21,7 +21,7 @@ struct Repair {
     tick: std::time::Instant,
 }
 
-fn starts(r: &Rig, id: &str, name: &str) {
+pub(super) fn starts(r: &Rig, id: &str, name: &str) {
     r.app.dispatch.record(
         id,
         "start_session",
@@ -30,6 +30,24 @@ fn starts(r: &Rig, id: &str, name: &str) {
         None,
         &Ok(json!({ "machine": "hp", "name": name, "path": "/r/slots/slot2" })),
     );
+}
+
+// What was typed into sessions, in order.
+pub(super) fn typed(r: &Rig) -> Vec<String> {
+    let calls = r.fake.calls().into_iter().zip(r.fake.inputs());
+    calls
+        .filter(|(call, _)| call.join(" ").contains(TYPE))
+        .map(|(_, input)| input.unwrap_or_default())
+        .collect()
+}
+
+pub(super) fn rang(r: &Rig) -> Vec<(String, String)> {
+    let now = std::time::Instant::now();
+    let page = r.app.phone.inbox.page(Some("other"), 0, now);
+    page.notes
+        .into_iter()
+        .map(|n| (n.title, n.message))
+        .collect()
 }
 
 fn base(checks: &[(&str, &str)]) -> Output {
@@ -125,11 +143,7 @@ impl Repair {
 
     // Every text given to the session's machine to type.
     fn typed(&self) -> Vec<String> {
-        let calls = self.fake().calls().into_iter().zip(self.fake().inputs());
-        calls
-            .filter(|(call, _)| call.join(" ").contains(TYPE))
-            .map(|(_, input)| input.unwrap_or_default())
-            .collect()
+        typed(&self.r)
     }
 
     // The card about a failure, such as ci:a for the checks of commit a.
@@ -155,16 +169,7 @@ impl Repair {
     }
 
     fn rang(&self) -> Vec<(String, String)> {
-        let page = self
-            .r
-            .app
-            .phone
-            .inbox
-            .page(Some("other"), 0, std::time::Instant::now());
-        page.notes
-            .into_iter()
-            .map(|n| (n.title, n.message))
-            .collect()
+        rang(&self.r)
     }
 
     fn sessions(&self, change: impl Fn(&mut Snapshot)) {

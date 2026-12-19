@@ -266,6 +266,7 @@ function sessionCard(e, index) {
       </div>
       <span class="badge ${state.badge}" title=${state.hint}>${state.word}</span>
     </header>
+    ${e.lost ? html`<p class="session-lost">It ended without a result.</p>` : nothing}
     ${e.screen ? html`<div class="session-screen-wrap">${screen(e, index)}</div>` : nothing}
     <div class="session-card-actions">
       ${options}
@@ -858,6 +859,7 @@ pulls.setup({
   toast,
   draw,
   termUrl,
+  confirm: Nav.confirm,
   conversation: () => current,
   events: () => events,
   reload: () => catchUp(false),

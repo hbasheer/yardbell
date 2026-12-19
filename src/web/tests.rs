@@ -15,6 +15,7 @@ mod auto_merge;
 mod changes;
 mod connectors;
 mod diagrams;
+mod ended;
 mod files;
 mod health;
 mod insights;
@@ -29,6 +30,7 @@ mod projects;
 mod proposals;
 mod repairs;
 mod stop;
+mod stuck;
 mod term;
 mod transcript;
 mod worktrees;
@@ -1606,6 +1608,7 @@ async fn phone_settings_are_saved_and_validated() {
             "pull_merged": true,
             "pull_closed": true,
             "limit_reset": true,
+            "session_stuck": true,
         })
     );
     let (status, body) = save_phone(
@@ -1620,6 +1623,7 @@ async fn phone_settings_are_saved_and_validated() {
             "pull_ready": false,
             "pull_closed": false,
             "limit_reset": false,
+            "session_stuck": false,
         }),
     )
     .await;
@@ -1644,6 +1648,7 @@ async fn phone_settings_are_saved_and_validated() {
             "pull_merged": true,
             "pull_closed": false,
             "limit_reset": false,
+            "session_stuck": false,
         })
     );
 
@@ -5613,6 +5618,50 @@ async fn a_session_s_pull_request_is_reviewed_once_per_new_head_when_the_session
         2,
         "a rule that refuses reviews wins"
     );
+}
+
+#[tokio::test]
+async fn ready_to_merge_waits_for_a_review_that_starts_by_itself() {
+    use crate::phone::Review;
+    use crate::pulls::{Ci, Mergeable};
+    let r = rig();
+    let id = dispatch_conversation(&r).await;
+    review_sessions(&r, "auto");
+    let mut w = Watch::new(&r, PIN_A);
+    stub_pin(&r, PIN_B, "");
+    w.push(&r, PIN_A).await;
+    let review = |r: &Rig, w: &Watch| {
+        let cfg = r.app.config().unwrap();
+        let mut all = super::review_pulls::reviews(&r.app, &cfg, &w.pulls);
+        all.remove(&("https://github.com/o/app/pull/7".into(), PIN_A.into()))
+    };
+    assert_eq!(review(&r, &w), Some(Review::Coming), "it is about to start");
+
+    r.app.phone.inbox.page(None, 0, std::time::Instant::now());
+    let rings = |r: &Rig, ready: bool, seconds: u64| {
+        let cfg = r.app.config().unwrap();
+        let mut view = r.app.state.view(&cfg, r.app.ports.as_ref(), "localhost");
+        for p in view.sessions.iter_mut().filter_map(|s| s.pull.as_mut()) {
+            p.ci = if ready { Ci::Passing } else { Ci::Pending };
+            p.mergeable = Mergeable::Clean;
+            p.review = "approved".into();
+        }
+        let at = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+        let on = &cfg.phone_notifications;
+        let ended = std::collections::HashSet::new();
+        r.app.phone.observe(on, &view, None, at, &ended).len()
+    };
+    w.round(&r).await;
+    assert_eq!(rings(&r, false, 0), 0);
+    assert_eq!(rings(&r, true, 1), 0);
+    assert_eq!(rings(&r, true, 600), 0, "the review is still to come");
+    review_sessions(&r, "ask");
+    w.round(&r).await;
+    assert_eq!(rings(&r, true, 601), 1, "no review starts by itself now");
+
+    finished_review(&r, &id, json!({ "head": PIN_A, "top": "/r/slots/slot2" }));
+    let nothing = "Yardbell's review found nothing".to_string();
+    assert_eq!(review(&r, &w), Some(Review::Done(nothing)));
 }
 
 #[tokio::test]

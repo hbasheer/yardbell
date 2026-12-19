@@ -120,6 +120,23 @@ struct Ready<'a> {
     look: Look,
 }
 
+pub(super) const ASKS_FIRST: &str = "your Dispatch rules ask you first";
+pub(super) const REFUSES: &str = "your Dispatch rules refuse it";
+
+// A rule the person wrote about sending there wins, and so does a Dispatch that refuses every
+// step. Dispatch asking first by default is about its own ideas, not about what Yardbell sends by
+// itself. None when the session cannot be typed into at all.
+pub(super) fn rule(app: &AppState, cfg: &Config, machine: &str, name: &str) -> Option<Approval> {
+    let input = json!({ "machine": machine, "name": name, "text": "-" });
+    crate::mcp::check(app, cfg, "send_to_session", &input).ok()?;
+    let default = match cfg.dispatch.approval {
+        Approval::Deny => Approval::Deny,
+        _ => Approval::Allow,
+    };
+    let step = crate::mcp::step_of(app, "send_to_session", &input);
+    Some(decide_step(default, &cfg.dispatch.rules, &step).approval)
+}
+
 enum Wait {
     // It ends by itself in a moment, so nobody has to hear of it.
     Short,
@@ -275,22 +292,12 @@ impl Case<'_> {
         format!("{}:{name}", self.t.machine)
     }
 
-    // A rule the person wrote about sending there wins, and so does a Dispatch that refuses every
-    // step. Dispatch asking first by default is about its own ideas, not about this setting.
     fn allowed(&self, name: &str) -> Result<(), Wait> {
-        let input = json!({ "machine": self.t.machine, "name": name, "text": "-" });
-        if crate::mcp::check(self.app, self.cfg, "send_to_session", &input).is_err() {
-            return Err(Wait::Short);
-        }
-        let default = match self.cfg.dispatch.approval {
-            Approval::Deny => Approval::Deny,
-            _ => Approval::Allow,
-        };
-        let step = crate::mcp::step_of(self.app, "send_to_session", &input);
-        match decide_step(default, &self.cfg.dispatch.rules, &step).approval {
-            Approval::Allow => Ok(()),
-            Approval::Prompt => Err(Wait::Rules("your Dispatch rules ask you first")),
-            Approval::Deny => Err(Wait::Rules("your Dispatch rules refuse it")),
+        match rule(self.app, self.cfg, &self.t.machine, name) {
+            Some(Approval::Allow) => Ok(()),
+            Some(Approval::Prompt) => Err(Wait::Rules(ASKS_FIRST)),
+            Some(Approval::Deny) => Err(Wait::Rules(REFUSES)),
+            None => Err(Wait::Short),
         }
     }
 

@@ -8,6 +8,7 @@ import type { AgentChoice } from '../steps/StepEditor'
 import { colors, feedback, radii, spacing, themedStyleSheet, useColorScheme } from '../ui/theme'
 import { blocks, stepsOf, type Block } from './blocks'
 import { ErrorCard, GroupCard, PullCard, ResultsCard, ReviewCard, SessionCard, ToolRun, TriggerHeader, type LiveLookup, type TriggerStanding } from './cards'
+import { StuckCard } from './cards/StuckCard'
 import { promptSave } from './chatModel'
 import { PendingRow, UserBubble, WorkingLine } from './chatParts'
 import type { CardActions } from './useConversation'
@@ -170,7 +171,7 @@ const BlockView = memo(function BlockView({ block, running, streaming, events, s
   const review = useCallback(() => actions.review(index), [actions, index])
   const reviewChild = useCallback((child: number) => actions.review(index, child), [actions, index])
   const scan = useCallback((kind: 'dead_code' | 'test_gaps' | 'security') => actions.scan(index, kind), [actions, index])
-  const sendPull = useCallback(() => actions.sendPull(index), [actions, index])
+  const sendPull = useCallback((text?: string) => actions.sendPull(index, text), [actions, index])
   const settle = useCallback((body: Parameters<CardActions['settleReview']>[1]) => actions.settleReview(index, body), [actions, index])
   const loadTargets = useCallback(() => actions.loadTargets(index), [actions, index])
   const decideStep = useCallback((step: ActionEvent, decision: Decision, again?: boolean) => actions.decide(step, decision, undefined, again), [actions])
@@ -226,7 +227,12 @@ const BlockView = memo(function BlockView({ block, running, streaming, events, s
       body = <ReviewCard key={`${reviewing?.server.id ?? ''}:${reviewing?.conversation ?? ''}:${index}`} event={event} view={reviewing?.conversation ? { server: reviewing.server, conversation: reviewing.conversation, card: index } : undefined} onSettle={settle} loadTargets={loadTargets} />
       break
     case 'pull':
-      body = <PullCard event={event} step={event.sent?.step ? steps.get(event.sent.step) : null} onSend={sendPull} onOpen={onOpenSession} />
+      body =
+        event.kind === 'stuck' ? (
+          <StuckCard event={event} step={event.sent?.step ? steps.get(event.sent.step) : null} onSend={sendPull} onStop={() => actions.stopSession(event.machine, event.name)} onOpen={onOpenSession} />
+        ) : (
+          <PullCard event={event} step={event.sent?.step ? steps.get(event.sent.step) : null} onSend={sendPull} onOpen={onOpenSession} />
+        )
       break
     case 'error':
       body = <ErrorCard text={event.text} />

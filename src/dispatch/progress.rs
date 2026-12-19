@@ -1,5 +1,6 @@
 use super::follow::Tracked;
 use super::group;
+use super::lost::NO_RESULT;
 use crate::automatic::MOST_REPAIRS;
 use crate::pipeline::definition::Outcome;
 use crate::pipeline::record::{Run, RunState};
@@ -168,6 +169,9 @@ struct Told<'a> {
     pull: Option<PullView>,
     repair: Option<&'a Value>,
     title: String,
+    lost: bool,
+    nudged: bool,
+    stuck: Option<&'a Value>,
 }
 
 impl Told<'_> {
@@ -186,14 +190,26 @@ impl Told<'_> {
             .map(|e| text(e, "said"))
             .find(|said| !said.trim().is_empty())
             .map(headline)
-            .or_else(|| child.as_ref().map(|c| headline(&c.said)));
+            .or_else(|| child.as_ref().map(|c| headline(&c.said)))
+            .unwrap_or_default();
+        let is_stuck = |e: &&&Value| e["kind"] == "stuck";
+        let heard = events.iter().rev().find(|e| {
+            let nudge =
+                e["nudge"] == true && t.is(text(&e["input"], "machine"), text(&e["input"], "name"));
+            nudge || (e["role"] == "session" && t.is(text(e, "machine"), text(e, "name")))
+        });
         Told {
+            lost: about("session").next().is_some_and(|e| e["lost"] == true) || said == NO_RESULT,
+            nudged: heard.is_some_and(|e| e["nudge"] == true),
+            stuck: about("pull")
+                .find(|e| is_stuck(&e))
+                .filter(|e| e["repair"]["state"] != "over"),
             seen: about("session").next().is_some() || child.as_ref().is_some_and(|c| c.seen),
             finished: state == Some("idle") || child.is_some_and(|c| c.finished),
-            said: said.unwrap_or_default(),
+            said,
             review: about("review").next(),
             pull: about("pull").find_map(|e| serde_json::from_value(e["pull"].clone()).ok()),
-            repair: about("pull").find(|e| e["repair"].is_object()),
+            repair: about("pull").find(|e| e["repair"].is_object() && !is_stuck(&e)),
             title: task_of(events, t),
         }
     }
@@ -213,6 +229,19 @@ fn task_of(events: &[Value], t: &Tracked) -> String {
         .find(|l| !l.is_empty());
     let label = start["label"].as_str().filter(|l| !l.is_empty());
     clip(label.or(task).unwrap_or_default(), TITLE_CHARS)
+}
+
+// Whether an idle session is done with what it was asked. One that ended its turn with a question
+// or waits for a command is not.
+pub(super) fn is_finished(events: &[Value], t: &Tracked) -> bool {
+    if t.last != "idle" || t.paused.is_some() || t.review.is_some() {
+        return false;
+    }
+    let cards = events.iter().rev().filter(|e| e["role"] == "session");
+    let said = cards
+        .filter(|e| t.is(text(e, "machine"), text(e, "name")))
+        .find_map(|e| e["said"].as_str());
+    !said.is_some_and(crate::moment::asks) && Told::of(events, t).finished
 }
 
 // The first words of an agent's last message, without its marks for bold text, code and lists.
@@ -247,10 +276,20 @@ fn session_line(events: &[Value], t: &Tracked, view: &StateView, at: DateTime<Lo
         (None, Some(pull)) => with_pull(&doing, pull, told.repair),
         (None, None) => plain(&doing, &told, t),
     };
+    match &told.stuck {
+        _ if !matches!(doing, Doing::Working) => {}
+        Some(card) => {
+            state = Standing::Failed;
+            now = format!("Nothing has moved for {} minutes", card["minutes"]);
+        }
+        None if told.nudged => now = "Yardbell asked it to go on".into(),
+        None => {}
+    }
     if !up && !over(state) {
         state = Standing::Offline;
         now = format!("{} is offline", t.machine);
     }
+    let gone = told.lost && matches!(doing, Doing::Closed);
     let title = match (&t.review, &pull) {
         (Some(of), _) => {
             let what = if of.scan.is_empty() { "Review" } else { "Scan" };
@@ -271,7 +310,7 @@ fn session_line(events: &[Value], t: &Tracked, view: &StateView, at: DateTime<Lo
         state,
         now,
         stages,
-        open: !over(state),
+        open: !over(state) && !gone,
         since: t.since.clone(),
         run: String::new(),
         pipeline: String::new(),
@@ -330,6 +369,7 @@ fn plain(doing: &Doing, told: &Told, t: &Tracked) -> Line {
     }
     let closed = matches!(doing, Doing::Closed);
     let (state, now, marks) = match () {
+        _ if closed && told.lost => (Standing::Failed, NO_RESULT, [Done, Failed, Next]),
         _ if told.finished && told.said.is_empty() => (Standing::Done, "Finished", [Done; 3]),
         _ if told.finished => (Standing::Done, told.said.as_str(), [Done; 3]),
         _ if !closed => (Standing::Waiting, "Idle", [Done, Now, Next]),
@@ -1246,6 +1286,72 @@ mod tests {
             "In the guard"
         );
         assert_eq!(title(start(&"x".repeat(200), None)).chars().count(), 81);
+    }
+
+    #[test]
+    fn a_session_that_stopped_moving_needs_a_look_until_it_moves() {
+        let t = followed("hp", "hp-app", "working");
+        let at_work = with(Activity::Active, |_| {});
+        let nudge = json!({ "role": "action", "tool": "send_to_session", "nudge": true,
+            "input": { "machine": "hp", "name": "hp-app" } });
+        let stuck = |repair: Value| {
+            json!({ "role": "pull", "kind": "stuck", "machine": "hp",
+            "name": "hp-app", "minutes": 20, "repair": repair })
+        };
+        let over = json!({ "state": "over", "text": "It moves again" });
+        let says = |events: &[Value]| {
+            let p = alone(t.clone(), events, &at_work, at(0));
+            (p.state, p.now)
+        };
+        assert_eq!(
+            says(&[nudge.clone()]),
+            (Standing::Working, "Yardbell asked it to go on".into())
+        );
+        let news = card("idle", "Done.");
+        assert_eq!(says(&[nudge.clone(), news]).1, "Working", "a task since");
+        assert_eq!(
+            says(&[nudge.clone(), stuck(Value::Null)]),
+            (Standing::Failed, "Nothing has moved for 20 minutes".into())
+        );
+        assert_eq!(says(&[nudge, stuck(over)]).0, Standing::Working);
+    }
+
+    #[test]
+    fn a_session_that_ended_without_a_result_is_not_called_finished() {
+        let t = followed("hp", "hp-app", "ended");
+        let gone = view(vec![], true);
+        let mut end = card("ended", "");
+        end["lost"] = json!(true);
+        let p = alone(
+            t,
+            &[card("idle", "The first part is done."), end],
+            &gone,
+            at(0),
+        );
+        assert_eq!((p.state, p.open), (Standing::Failed, false));
+        assert_eq!(p.now, "It ended without a result");
+    }
+
+    #[test]
+    fn a_session_is_finished_when_its_turn_ended_without_a_question() {
+        let t = followed("hp", "hp-app", "idle");
+        let is = |events: &[Value]| is_finished(events, &t);
+        assert!(!is(&[]), "nobody heard that it ended a turn");
+        assert!(is(&[card("idle", "Done. The tests pass.")]));
+        assert!(!is(&[card("idle", "Which database should it use?")]));
+        assert!(!is(&[card("blocked", "")]));
+        let waits = Tracked {
+            paused: Some(Pause {
+                since: String::new(),
+                looked: String::new(),
+                on: vec!["cargo test".into()],
+                told: true,
+            }),
+            ..t.clone()
+        };
+        assert!(!is_finished(&[card("idle", "The tests run.")], &waits));
+        let works = followed("hp", "hp-app", "working");
+        assert!(!is_finished(&[card("idle", "Done.")], &works));
     }
 
     #[test]

@@ -11,6 +11,7 @@ import {
   projectOf,
   sessionsTab,
   siblingTabs,
+  stateWord,
   type ServerState
 } from './views'
 
@@ -56,6 +57,15 @@ describe('projectOf', () => {
     const a = projectOf(session({ machine: 'a', path: '/r/app' }))
     const b = projectOf(session({ machine: 'b', path: '/r/app' }))
     expect(a.key).not.toBe(b.key)
+  })
+})
+
+describe('stateWord', () => {
+  test('a session that did its task is finished, but only while it is idle', () => {
+    expect(stateWord(session({}))).toBe('Idle')
+    expect(stateWord(session({ finished: true }))).toBe('Finished')
+    expect(stateWord(session({ finished: true, activity: 'active' }))).toBe('Working')
+    expect(stateWord(session({ finished: true, stopped: 'API Error: 529' }))).toBe('Stopped')
   })
 })
 

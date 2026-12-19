@@ -56,9 +56,23 @@ docker_ps() {
 }
 
 panes=""
+clients=""
 if has tmux; then
   panes=$(tmux list-panes -a -F '#{session_name} #{pane_tty} #{pane_id}' 2>/dev/null || true)
+  clients=$(tmux list-clients -F '#{client_activity} #{client_session}' 2>/dev/null || true)
 fi
+
+# How many seconds ago a person last pressed a key in a terminal that shows the session.
+key_age() {
+  printf '%s\n' "$clients" | awk -v name="$1" -v now="$(date +%s)" '
+    $2 == name && $1 > last { last = $1 }
+    END { if (last) print now - last }'
+}
+
+# An agent runs each command in a shell of its own.
+runs_command() {
+  pgrep -P "$1" -x '(ba|z|da|fi|k)?sh|bwrap|codex-linux-san.*' >/dev/null 2>&1
+}
 
 # On a machine shared with other people, their agents are not ours to show, and lsof reports
 # their unreadable cwd as an error string that would pass for a folder.
@@ -124,6 +138,9 @@ EOF_PANE
     printf ',"title":"%s","screen":"%s"' \
       "$(tmux display -p -t "$pane" '#{pane_title}' 2>/dev/null | json_text)" \
       "$(tmux capture-pane -p -t "$pane" 2>/dev/null | json_text)"
+    runs_command "$pid" && printf ',"runs":true'
+    key=$(key_age "$session")
+    [ -n "$key" ] && printf ',"key_age":%s' "$key"
   fi
   printf '}'
 done <<EOF_AGENTS

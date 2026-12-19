@@ -135,8 +135,21 @@ pub struct Snapshot {
     pub runs: BTreeMap<String, Vec<crate::insights::runs::Run>>,
     // A fingerprint of each session's screen, by session id.
     pub screens: BTreeMap<String, String>,
+    // What tells whether a session still moves, by session id.
+    pub seen: BTreeMap<String, Seen>,
     // The choices each waiting session's screen offers, by session id.
     pub prompts: BTreeMap<String, crate::detect::Prompt>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Seen {
+    pub screen: String,
+    // A fingerprint of the screen without the parts that move while nothing happens.
+    pub still: String,
+    // A command that the agent started runs.
+    pub runs: bool,
+    // How many seconds before the check a person last pressed a key in a terminal that shows it.
+    pub key_age: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -150,6 +163,10 @@ struct RawAgent {
     screen: Option<String>,
     #[serde(default)]
     title: Option<String>,
+    #[serde(default)]
+    runs: bool,
+    #[serde(default)]
+    key_age: Option<i64>,
 }
 
 // The screen is the agent's own word on what it is doing, so it wins. CPU use stays the estimate
@@ -228,6 +245,11 @@ pub fn script_args(
 fn fingerprint(screen: &str) -> String {
     let digest = Sha256::digest(screen.as_bytes());
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// Equal for two screens of an agent on which nothing happened between them.
+pub fn still(screen: &str) -> String {
+    fingerprint(&crate::detect::steady(screen))
 }
 
 pub fn ticket(branch: &str, re: Option<&Regex>) -> String {
@@ -332,6 +354,12 @@ pub fn parse(
             _ => None,
         };
         let screen = c.screen.as_deref().map(fingerprint);
+        let seen = c.screen.map(|screen| Seen {
+            still: still(&screen),
+            screen,
+            runs: c.runs,
+            key_age: c.key_age.map(|age| age.max(0) as u64),
+        });
         let session = Session {
             machine: machine.name.clone(),
             agent: c.agent,
@@ -350,6 +378,9 @@ pub fn parse(
         }
         if let Some(screen) = screen {
             snap.screens.insert(session.id(), screen);
+        }
+        if let Some(seen) = seen {
+            snap.seen.insert(session.id(), seen);
         }
         if let Some(prompt) = prompt {
             snap.prompts.insert(session.id(), prompt);
@@ -641,6 +672,97 @@ mod tests {
         assert_eq!(first.len(), 1);
         assert_eq!(first, screens("thinking"));
         assert_ne!(first["hp:s"], screens("done")["hp:s"]);
+    }
+
+    #[test]
+    fn what_tells_if_a_session_moves_is_kept_beside_its_screen() {
+        let agent = |tmux: &str, seconds: u32| {
+            serde_json::json!({
+                "agent": "claude", "pid": seconds, "cwd": "/w", "cpu": 0.0, "tmux": tmux,
+                "screen": format!("✻ Baking… ({seconds}s)"),
+            })
+        };
+        let mut busy = agent("busy", 12);
+        busy["runs"] = true.into();
+        busy["key_age"] = (-1).into();
+        let json = serde_json::json!({
+            "agents": [busy, agent("quiet", 59)], "tmux": [], "folders": [], "ports": [],
+        });
+        let hp = machine("hp", "/w");
+        let seen = parse(&json.to_string(), &hp, Path::new("/w"), None)
+            .unwrap()
+            .seen;
+        let (busy, quiet) = (&seen["hp:busy"], &seen["hp:quiet"]);
+        assert_eq!((busy.runs, busy.key_age), (true, Some(0)));
+        assert_eq!((quiet.runs, quiet.key_age), (false, None));
+        assert_eq!(busy.screen, "✻ Baking… (12s)");
+        assert_eq!(busy.still, quiet.still, "only the timer is another");
+    }
+
+    #[test]
+    fn script_tells_if_an_agent_runs_a_command_and_when_a_key_was_pressed() {
+        let there = std::process::Command::new("sh")
+            .args(["-c", "command -v tmux"])
+            .output()
+            .unwrap();
+        let tmux = String::from_utf8(there.stdout).unwrap().trim().to_string();
+        if tmux.is_empty() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).display().to_string();
+        let program = |name: &str, line: &str| {
+            std::fs::write(at(name), format!("#!/bin/sh\n{line}\n")).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(at(name), mode).unwrap();
+        };
+        program("tmux", &format!("exec {tmux} -S {} \"$@\"", at("inner")));
+        program("busyagent", "sh -c 'sleep 30; true'");
+        program("quietagent", "sleep 30");
+        let on = |socket: &str, args: &[&str]| {
+            std::process::Command::new(&tmux)
+                .args(["-S", &at(socket), "-f", "/dev/null"])
+                .args(args)
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .output()
+                .unwrap()
+        };
+        on("inner", &["new", "-d", "-s", "busy", &at("busyagent")]);
+        on("inner", &["new", "-d", "-s", "quiet", &at("quietagent")]);
+        let attach = format!("env -u TMUX {} attach -t quiet", at("tmux"));
+        on("outer", &["new", "-d", "-s", "person", &attach]);
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        on("outer", &["send-keys", "-t", "person", "x"]);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let path = std::env::var("PATH").unwrap_or_default();
+        let mut script = std::process::Command::new("bash")
+            .args(["-s", "--", "/tmp", "--", "--"])
+            .args(["busy=busyagent", "quiet=quietagent"])
+            .env("PATH", format!("{}:{path}", dir.path().display()))
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        let mut input = script.stdin.take().unwrap();
+        input.write_all(SCRIPT.as_bytes()).unwrap();
+        drop(input);
+        let out = script.wait_with_output().unwrap();
+        on("outer", &["kill-server"]);
+        on("inner", &["kill-server"]);
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let find = |name: &str| {
+            let agents = json["agents"].as_array().unwrap();
+            agents.iter().find(|a| a["agent"] == name).unwrap().clone()
+        };
+        let (busy, quiet) = (find("busy"), find("quiet"));
+        assert_eq!(busy["runs"], true, "{busy}");
+        assert!(busy["key_age"].is_null(), "nobody looks at it: {busy}");
+        assert!(quiet["runs"].is_null(), "{quiet}");
+        assert!(quiet["key_age"].as_i64().unwrap() < 10, "{quiet}");
     }
 
     #[test]

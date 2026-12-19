@@ -84,6 +84,8 @@ pub struct PhoneEdit {
     pub wait_minutes: u64,
     pub agent_waiting: bool,
     pub session_ended: bool,
+    #[serde(default = "on")]
+    pub session_stuck: bool,
     pub machines: bool,
     pub memory: bool,
     #[serde(default = "on")]
@@ -592,6 +594,7 @@ impl Settings {
         phone.wait_minutes = edit.wait_minutes;
         phone.agent_waiting = edit.agent_waiting;
         phone.session_ended = edit.session_ended;
+        phone.session_stuck = edit.session_stuck;
         phone.machines = edit.machines;
         phone.memory = edit.memory;
         phone.pipeline_waiting = edit.pipeline_waiting;

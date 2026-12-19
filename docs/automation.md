@@ -997,7 +997,7 @@ memory at 95%, a pipeline run that starts waiting or finishes, and a proposal al
 |---|---|---|
 | A run stays queued | A run has waited that long for a free slot on a machine that is up | 120 minutes |
 | A run stays waiting for you | A run has waited that long at the same step for the same reason. It was told once when it started waiting, and this is the one reminder | 240 minutes |
-| A step near its limit has an unchanged screen | An agent step's session has shown exactly the same screen that long, and the step is past three quarters of its minutes | 30 minutes |
+| A step near its limit has an unchanged screen | An agent step's session has shown the same screen that long, apart from timers and spinners, and the step is past three quarters of its minutes | 30 minutes |
 | CI stays pending | The same commit of an open pull or merge request has been pending that long. Yardbell reads only branches with a live session | 120 minutes |
 | A trigger keeps failing | A trigger or a pipeline's trigger cannot read what it watches for that long, or a trigger's last start failed. A failure that stands until the next scheduled try, meaning a failed start or a failed read by a pipeline's schedule, stops counting 24 hours after it happened, or sooner if a later try works. The trigger's own row in Settings or on the Pipelines page still shows it | 60 minutes |
 | A machine stays short of memory | A machine has stayed at 90% memory or more that long | 60 minutes |
@@ -1014,7 +1014,9 @@ another failure is a new problem. A schedule that fails at every try, such as ev
 at each try, so it stays one open problem. With this check's time set to 24 hours or more, one such failure
 never shows here.
 
-**Settings, Health checks** has an on or off and a time for each. `yardbell doctor` lists problems you have
+**Settings, Health checks** has an on or off and a time for each. It also has the nudge for
+[sessions that get stuck](usage.md#sessions-that-get-stuck), which is no check: it types one message into
+the session. `yardbell doctor` lists problems you have
 been told about that are still open.
 
 ## Connectors

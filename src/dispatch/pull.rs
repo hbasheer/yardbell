@@ -212,12 +212,32 @@ fn offered(card: &Value) -> String {
     }
 }
 
+fn stuck(card: &Value) -> String {
+    let nudged = match card["nudged"] == true {
+        true => ", also after Yardbell asked it to go on",
+        false => "",
+    };
+    let since = match text(&card["repair"], "state") {
+        "over" => format!(" {} now.", text(&card["repair"], "text")),
+        _ => String::new(),
+    };
+    format!(
+        "{} on {} was stuck: nothing moved on its screen for {} minutes{nudged}.{since}",
+        text(card, "name"),
+        text(card, "machine"),
+        card["minutes"],
+    )
+}
+
 // Dispatch hears about a card once, in the next message, so it can talk about the failure.
 pub fn untold(card: &mut Value) -> Option<String> {
     if card["told"] == true {
         return None;
     }
     card["told"] = json!(true);
+    if text(card, "kind") == "stuck" {
+        return Some(stuck(card));
+    }
     if text(card, "kind") == "limit" {
         return Some(format!(
             "{} on {} stopped at its usage limit ({}), and the limit has reset. Yardbell offers to send: {}",

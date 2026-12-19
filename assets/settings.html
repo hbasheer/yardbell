@@ -155,6 +155,7 @@
           </div>
         </div>
         <label class="set-row"><span class="set-text"><span class="set-label">Session ended</span></span><input type="checkbox" class="switch" name="session_ended"></label>
+        <label class="set-row"><span class="set-text"><span class="set-label">Session stuck, or no result</span></span><input type="checkbox" class="switch" name="session_stuck"></label>
         <label class="set-row"><span class="set-text"><span class="set-label">Usage limit reset</span></span><input type="checkbox" class="switch" name="limit_reset"></label>
         <label class="set-row"><span class="set-text"><span class="set-label">Machine down or back</span></span><input type="checkbox" class="switch" name="machines"></label>
         <label class="set-row"><span class="set-text"><span class="set-label">Memory at 95%</span></span><input type="checkbox" class="switch" name="memory"></label>
@@ -185,7 +186,7 @@
 
   <section id="health">
     <div class="section-head"><h2>Health checks</h2></div>
-    <p class="help phone-app">Plain checks on what Yardbell already reads, to tell you when automation is quietly stuck. They use no tokens, start nothing and change nothing. A problem shows on the dashboard and notifies your phone once, and again only after it clears and comes back.</p>
+    <p class="help phone-app">Plain checks on what Yardbell already reads, to tell you when automation is quietly stuck. The checks use no tokens, start nothing and change nothing. A problem shows on the dashboard and notifies your phone once, and again only after it clears and comes back.</p>
     <form class="set-form" id="health-form">
       <div class="panel set-card">
         <div class="set-row">
@@ -213,8 +214,15 @@
           <div class="set-control"><label class="set-inline">for <input type="number" name="memory_short_minutes" min="5" max="10080" step="1" inputmode="numeric" required> minutes</label><input type="checkbox" class="switch" name="memory_short" id="health-memory-short"></div>
         </div>
       </div>
+      <h3 class="set-group-title">Sessions that stopped moving</h3>
+      <div class="panel set-card">
+        <div class="set-row">
+          <label class="set-text" for="health-nudge"><span class="set-label">Nudge a session that stopped moving</span><span class="set-desc">When the screen of a session that Dispatch started says nothing new for this long while it works, Yardbell types one short message to go on. If that does not help, or with this off, you get a card in its conversation and a notification.</span></label>
+          <div class="set-control"><label class="set-inline">after <input type="number" name="nudge_minutes" min="5" max="240" step="1" inputmode="numeric" required> minutes</label><input type="checkbox" class="switch" name="nudge" id="health-nudge"></div>
+        </div>
+      </div>
       <div class="form-foot">
-        <p class="help">Each time can be from 5 to 10080 minutes.</p>
+        <p class="help">The nudge can wait from 5 to 240 minutes, each check from 5 to 10080.</p>
         <button class="btn primary" type="submit">Save</button>
       </div>
     </form>

@@ -3,6 +3,8 @@ import { html, nothing } from "/vendor/lit-html/lit-html.js";
 let ctx = null;
 const sending = new Set();
 const opened = new Set();
+const messages = new Map();
+const stopped = new Set();
 
 const CHEVRON = html`<svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>`;
 
@@ -16,6 +18,7 @@ const KINDS = {
   review: { word: "New comments", badge: "blocked" },
   conflict: { word: "Merge conflicts", badge: "blocked" },
   limit: { word: "Limit reset", badge: "blocked" },
+  stuck: { word: "Stuck", badge: "failed" },
   merged: { word: "Merged by itself", badge: "done" },
   unmerged: { word: "Not merged", badge: "failed" },
 };
@@ -24,6 +27,7 @@ function kindOf(e) {
   if (e.kind === "ci") return KINDS.ci;
   if (e.kind === "conflict") return KINDS.conflict;
   if (e.kind === "limit") return KINDS.limit;
+  if (e.kind === "stuck") return KINDS.stuck;
   if (e.kind === "merged") return e.merged ? KINDS.merged : KINDS.unmerged;
   return (e.notes || []).some((n) => n.kind === "changes_requested") ? KINDS.changes_requested : KINDS.review;
 }
@@ -103,11 +107,12 @@ function repair(e) {
   return html`<p class="pull-repair ${state === "needs_you" || state === "failed" ? "needs-you" : ""}">${text}.</p>`;
 }
 
-async function sendToSession(e, index) {
+async function sendToSession(e, index, text) {
   sending.add(e.key);
   ctx.draw();
   try {
-    const out = await ctx.api("POST", `/dispatch/conversations/${encodeURIComponent(ctx.conversation())}/pulls`, { card: index });
+    const out = await ctx.api("POST", `/dispatch/conversations/${encodeURIComponent(ctx.conversation())}/pulls`, { card: index, text });
+    messages.delete(e.key);
     ctx.replaceAt(index, out.card);
     ctx.addStep(out.step);
     ctx.toast(out.step.status === "pending" ? "Waiting for your approval below" : `Sent to ${e.name}`, "ok");
@@ -117,6 +122,48 @@ async function sendToSession(e, index) {
   }
   sending.delete(e.key);
   ctx.draw();
+}
+
+async function stopSession(e) {
+  const sure = await ctx.confirm(`Stop ${e.name} on ${e.machine}?`, "The agent in that session closes.", { confirm: "Stop", danger: true });
+  if (!sure) return;
+  stopped.add(e.key);
+  ctx.draw();
+  try {
+    await ctx.api("POST", `/sessions/${encodeURIComponent(e.machine)}/${encodeURIComponent(e.name)}/stop`, {});
+    ctx.toast(`Stopped ${e.name}`, "ok");
+  } catch (err) {
+    stopped.delete(e.key);
+    ctx.toast(err.message);
+  }
+  ctx.draw();
+}
+
+function writeTo(e) {
+  messages.has(e.key) ? messages.delete(e.key) : messages.set(e.key, e.instruction || "");
+  ctx.draw();
+}
+
+function messageForm(e, index) {
+  const send = (ev) => {
+    ev.preventDefault();
+    const text = messages.get(e.key).trim();
+    if (text) sendToSession(e, index, text);
+  };
+  return html`<form class="step-card-form" @submit=${send}>
+    <label>Message to ${e.name}<textarea rows="2" .value=${messages.get(e.key)} @input=${(ev) => messages.set(e.key, ev.target.value)}></textarea></label>
+    <div class="session-card-actions">
+      <button class="btn primary" type="submit" ?disabled=${sending.has(e.key)}>Send</button>
+      <button class="btn quiet" type="button" @click=${() => writeTo(e)}>Cancel</button>
+    </div>
+  </form>`;
+}
+
+function stuck(e) {
+  const nudge = e.nudged ? ", also after Yardbell asked it to go on" : "";
+  const why = e.why ? ` Yardbell did not ask it to go on, because ${e.why}.` : "";
+  return html`<p class="pull-conflict">Nothing has moved on its screen for ${e.minutes} minutes${nudge}.${why}</p>
+    ${e.screen ? html`<pre class="session-screen">${e.screen}</pre>` : nothing}`;
 }
 
 function conflict(e) {
@@ -139,7 +186,7 @@ function merged(e) {
 
 function title(e) {
   const pull = e.pull || {};
-  if (e.kind === "limit") return html`${e.folder || e.name}`;
+  if (e.kind === "limit" || e.kind === "stuck") return html`${e.folder || e.name}`;
   return html`${pull.url ? html`<a href=${pull.url} target="_blank" rel="noopener">${window.YardbellPull.ref(pull)}</a>` : window.YardbellPull.ref(pull)} ${pull.title}`;
 }
 
@@ -147,15 +194,29 @@ function body(e, index) {
   if (e.kind === "ci") return checks(e, index);
   if (e.kind === "conflict") return conflict(e);
   if (e.kind === "limit") return limit(e);
+  if (e.kind === "stuck") return stuck(e);
   if (e.kind === "merged") return merged(e);
   return notes(e, index);
+}
+
+function sendButton(e, index, sent) {
+  if (e.kind === "stuck") return html`<button class="btn primary" type="button" ?disabled=${!e.name} @click=${() => writeTo(e)}><span class="btn-label">Send a message</span></button>`;
+  return html`<button class="btn primary" type="button" ?disabled=${!e.name} title="Type this into ${e.name}, as your Dispatch rules allow" @click=${() => sendToSession(e, index)}><span class="btn-label">${sent?.again ? "Send again" : "Send to session"}</span></button>`;
+}
+
+function tone(e, goesOn) {
+  if (e.kind === "merged") return e.merged ? "done" : "failed";
+  if (!goesOn) return "ended";
+  return e.kind === "ci" || e.kind === "stuck" ? "failed" : "blocked";
 }
 
 export function pullCard(e, index) {
   const kind = kindOf(e);
   const sent = sentNote(e);
-  const canSend = e.kind !== "merged" && e.repair?.state !== "over" && (!sent || sent.again);
-  return html`<div class="session-card pull-card ${e.kind === "ci" || (e.kind === "merged" && !e.merged) ? "failed" : e.kind === "merged" ? "done" : "blocked"}">
+  const goesOn = e.repair?.state !== "over" && !stopped.has(e.key);
+  const canSend = e.kind !== "merged" && goesOn && (!sent || sent.again);
+  const writes = canSend && messages.has(e.key);
+  return html`<div class="session-card pull-card ${tone(e, goesOn)}">
     <header class="session-card-head">
       <div class="session-card-id">
         <strong>${title(e)}</strong>
@@ -165,11 +226,13 @@ export function pullCard(e, index) {
     </header>
     ${body(e, index)}
     ${repair(e)}
+    ${writes ? messageForm(e, index) : nothing}
     <div class="session-card-actions">
-      ${canSend ? html`<button class="btn primary" type="button" ?disabled=${!e.name} title="Type this into ${e.name}, as your Dispatch rules allow" @click=${() => sendToSession(e, index)}><span class="btn-label">${sent?.again ? "Send again" : "Send to session"}</span></button>` : nothing}
+      ${canSend && !writes ? sendButton(e, index, sent) : nothing}
       <a class="btn quiet" href=${ctx.termUrl(e.machine, e.name)} target="_blank" rel="noopener">Open</a>
+      ${e.kind === "stuck" && goesOn ? html`<button class="btn quiet danger" type="button" @click=${() => stopSession(e)}>Stop</button>` : nothing}
       ${sent?.text ? html`<span class="session-card-answer">${sent.text}</span>` : nothing}
-      ${e.instruction ? html`<details class="pull-sends"><summary>What it sends</summary><p class="step-card-text">${e.instruction}</p></details>` : nothing}
+      ${e.instruction && e.kind !== "stuck" ? html`<details class="pull-sends"><summary>What it sends</summary><p class="step-card-text">${e.instruction}</p></details>` : nothing}
     </div>
   </div>`;
 }

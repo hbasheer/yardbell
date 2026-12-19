@@ -30,6 +30,7 @@ const phone: PhoneSettings = {
   wait_minutes: 5,
   agent_waiting: true,
   session_ended: false,
+  session_stuck: true,
   machines: true,
   memory: true,
   pipeline_waiting: true,

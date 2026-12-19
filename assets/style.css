@@ -1059,6 +1059,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .session-card-where { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .session-card-where code { font: 12px var(--mono); }
 .session-card-head .badge { flex: none; }
+.session-lost { margin: 0; color: var(--bad-text); font-size: 13.5px; }
 .session-card .session-screen { margin: 0; max-height: 360px; overflow: auto; padding: 12px 14px; border-radius: 8px; background: var(--side); color: var(--ink-2); font: 12.5px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .session-card-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .session-card-actions .btn, .started .btn { max-width: 100%; min-width: 0; }
@@ -1384,7 +1385,7 @@ dialog.shot-view { width: fit-content; min-width: min(320px, calc(100vw - 32px))
 .group-child .step-card-text { font-size: 13px; }
 .group-child .step-card-text.clamped { -webkit-line-clamp: 3; }
 .group-child .link-btn { justify-self: start; }
-.group-child .step-card-form { padding: 0; }
+.group-child .step-card-form, .pull-card .step-card-form { padding: 0; }
 .group-child-note { margin: 0; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .group-child-note strong { color: var(--ink-2); font-weight: 600; }
 .group-child-note.bad { color: var(--bad-text); }

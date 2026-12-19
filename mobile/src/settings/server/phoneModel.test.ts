@@ -23,8 +23,8 @@ describe('switches', () => {
   it('lists every phone switch the server has, including Dispatch, once', () => {
     const keys = [...PHONE_MAIN, ...PHONE_PULLS].map(([k]) => k)
     expect(new Set(keys).size).toBe(keys.length)
-    expect(keys).toEqual(expect.arrayContaining(['dispatch', 'session_ended', 'pull_closed', 'limit_reset']))
-    expect(keys).toHaveLength(13)
+    expect(keys).toEqual(expect.arrayContaining(['dispatch', 'session_ended', 'session_stuck', 'pull_closed', 'limit_reset']))
+    expect(keys).toHaveLength(14)
   })
 
   it('shows a value being saved over the server value', () => {

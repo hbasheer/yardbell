@@ -56,6 +56,7 @@ pub struct Look {
     front: bool,
     title: String,
     turn: Option<Turn>,
+    letters: String,
     seen: String,
 }
 
@@ -78,16 +79,26 @@ fn sum_of_screen(name: &str) -> String {
     )
 }
 
+// The screen of an agent at work changes every second, but its letters seldom do.
+fn letters_of_screen(name: &str) -> String {
+    format!(
+        "l=$(tmux capture-pane -p -t {} | LC_ALL=C tr -cd 'A-Za-z' | cksum)",
+        target(name)
+    )
+}
+
+// The letters are read before the screen, so what came between the two shows on the screen.
 pub fn look_command(name: &str, pid: u32) -> String {
     let at = target(name);
     let key = last_key(name);
     format!(
-        "{}; date +%s; printf '\\036'; {key}; printf '\\036'; \
+        "{}; {}; date +%s; printf '\\036'; {key}; printf '\\036'; \
          ps -o stat= -p {pid} 2>/dev/null; printf '\\036'; \
          ps -o tty= -p {pid} 2>/dev/null; printf '\\036'; \
          tmux display -p -t {at} '#{{pane_tty}}'; printf '\\036'; \
          tmux -u display -p -t {at} '#{{pane_title}}'; printf '\\036'; \
-         {}; printf '\\036%s\\036%s' \"$c\" \"$s\"",
+         {}; printf '\\036%s\\036%s\\036%s' \"$l\" \"$c\" \"$s\"",
+        letters_of_screen(name),
         sum_of_screen(name),
         turns::read_command(name),
     )
@@ -95,7 +106,7 @@ pub fn look_command(name: &str, pid: u32) -> String {
 
 pub fn parse(pid: u32, out: &str) -> Option<Look> {
     let parts: Vec<&str> = out.split(PART).collect();
-    let [now, key, stat, tty, pane, title, turn, seen, screen] = parts.as_slice() else {
+    let [now, key, stat, tty, pane, title, turn, letters, seen, screen] = parts.as_slice() else {
         return None;
     };
     let (stat, tty, pane) = (stat.trim(), tty.trim(), pane.trim());
@@ -108,11 +119,12 @@ pub fn parse(pid: u32, out: &str) -> Option<Look> {
         front: own_terminal && stat.contains('+') && !stat.starts_with(['T', 't', 'Z']),
         title: title.trim().to_string(),
         turn: turns::parse(turn),
+        letters: letters.trim().to_string(),
         seen: seen.trim().to_string(),
     })
 }
 
-fn asks(said: &str) -> bool {
+pub fn asks(said: &str) -> bool {
     let said = parse_result(said).map_or_else(|| said.to_string(), |result| result.summary);
     said.lines()
         .rev()
@@ -183,18 +195,15 @@ impl Look {
 pub fn send_script(name: &str, look: &Look, same_screen: bool) -> String {
     let at = target(name);
     let key = last_key(name);
-    let screen = match same_screen {
-        true => format!(
-            "{}; [ \"$c\" = {} ] || {{ echo {MOVED}; exit 0; }}; ",
-            sum_of_screen(name),
-            quote(&look.seen)
-        ),
-        false => String::new(),
+    let (read, sum, seen) = match same_screen {
+        true => (sum_of_screen(name), "$c", &look.seen),
+        false => (letters_of_screen(name), "$l", &look.letters),
     };
     format!(
-        "{screen}k=$({key}); [ \"$k\" = {} ] || {{ echo {MOVED}; exit 0; }}; \
+        "{read}; [ \"{sum}\" = {} ] || {{ echo {MOVED}; exit 0; }}; k=$({key}); [ \"$k\" = {} ] || {{ echo {MOVED}; exit 0; }}; \
          case \"$(ps -o stat= -p {} 2>/dev/null)\" in *+*) ;; *) echo {MOVED}; exit 0 ;; esac; \
          {}; sleep 1; tmux send-keys -t {at} Enter </dev/null",
+        quote(seen),
         quote(&look.key),
         look.pid,
         crate::sessions::paste_script(name, false),
@@ -266,6 +275,7 @@ pub(crate) mod tests {
                 self.pane,
                 self.title,
                 &self.turn,
+                "67 89",
                 "123 45",
                 &self.screen,
             ]
@@ -539,6 +549,13 @@ pub(crate) mod tests {
             String::from_utf8(out.stdout).unwrap()
         }
 
+        fn draw(&self, screen: &str) {
+            let tty = self.run(&["display", "-p", "-t", "=hp-app:", "#{pane_tty}"]);
+            let tty = String::from_utf8(tty.stdout).unwrap();
+            std::fs::write(tty.trim(), format!("\x1b[H\x1b[2J{screen}")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+
         fn look(&self, pid: u32) -> Look {
             let turns = self.dir.path().join(".cache/yardbell/turns");
             std::fs::create_dir_all(&turns).unwrap();
@@ -559,6 +576,38 @@ pub(crate) mod tests {
         let sends = send_script("hp-app", &look, true);
         assert!(was_sent(&t.sh(&sends, "fix the tests\nand push")));
         assert_eq!(t.got(), "xfix the tests\nand push\n", "and Enter sends it");
+    }
+
+    #[test]
+    fn the_regular_check_and_a_look_see_the_same_screen() {
+        let Some((t, pid)) = Tmux::with_agent() else {
+            return;
+        };
+        t.draw("\x1b[2m✻ Thinking… (12s)\x1b[0m\n\n\x1b[1m❯\x1b[0m \n  é 日本 → ok\n");
+        let regular = t.sh("LC_ALL=C tmux capture-pane -p -t hp-app", "");
+        assert!(regular.contains("日本"), "{regular}");
+        assert_eq!(
+            crate::snapshot::still(&regular),
+            crate::snapshot::still(&t.look(pid).plain())
+        );
+    }
+
+    #[test]
+    fn a_nudge_goes_past_a_timer_but_not_onto_other_words() {
+        let Some((t, pid)) = Tmux::with_agent() else {
+            return;
+        };
+        let working = working_screen("");
+        t.draw(&working);
+        let look = t.look(pid);
+        t.draw(&working.replace("✻ Thinking… (12s", "· Thinking… (13s"));
+        let sends = send_script("hp-app", &look, false);
+        assert!(was_sent(&t.sh(&sends, "go on")), "only its timer went on");
+        assert_eq!(t.got(), "go on\n");
+
+        t.draw("Do you want to run this?\n❯ 1. Yes\n  2. No\n");
+        assert!(!was_sent(&t.sh(&sends, "go on")), "it asks now");
+        assert_eq!(t.got(), "go on\n", "nothing more reached it");
     }
 
     #[test]

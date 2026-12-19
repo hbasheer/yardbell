@@ -24,7 +24,7 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 }
 
 // A pipeline run asks its sessions again and repairs their work by itself.
-fn of_a_run(events: &[Value], t: &Tracked) -> bool {
+pub(super) fn of_a_run(events: &[Value], t: &Tracked) -> bool {
     let start = events.iter().rev().find(|e| {
         let session = &e["result"]["session"];
         e["tool"] == "start_session" && t.is(text(session, "machine"), text(session, "name"))
@@ -143,11 +143,16 @@ impl Dispatch {
         why: &str,
         outcome: &Result<Value, String>,
     ) -> Option<String> {
-        let at = now();
-        let mut step = actions::event("send_to_session", input, By::Yardbell, None, "auto", &at);
-        step["why"] = json!(why);
-        step["result"] = actions::result(outcome, &at);
-        step["told"] = json!(true);
+        self.record_own(id, sent_step(input, why, outcome))
+    }
+
+    pub fn record_nudge(&self, id: &str, input: Value, why: &str, outcome: &Result<Value, String>) {
+        let mut step = sent_step(input, why, outcome);
+        step["nudge"] = json!(true);
+        self.record_own(id, step);
+    }
+
+    fn record_own(&self, id: &str, step: Value) -> Option<String> {
         let pushed = self.shared.edit(id, |s| {
             s.events.push(step.clone());
             Ok(())
@@ -156,6 +161,15 @@ impl Dispatch {
         self.shared.send_live(id, &step);
         step["id"].as_str().map(str::to_string)
     }
+}
+
+fn sent_step(input: Value, why: &str, outcome: &Result<Value, String>) -> Value {
+    let at = now();
+    let mut step = actions::event("send_to_session", input, By::Yardbell, None, "auto", &at);
+    step["why"] = json!(why);
+    step["result"] = actions::result(outcome, &at);
+    step["told"] = json!(true);
+    step
 }
 
 #[cfg(test)]

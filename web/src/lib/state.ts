@@ -14,6 +14,7 @@ export type Session = {
   attachable?: boolean
   stale?: boolean
   stopped?: boolean
+  finished?: boolean
   tmux?: string
   path?: string
   cwd?: string

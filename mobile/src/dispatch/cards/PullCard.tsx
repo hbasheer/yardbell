@@ -4,7 +4,7 @@ import { GitPullRequest, Send, SquareTerminal } from 'lucide-react-native'
 import { isAlreadyDecided } from '../api'
 import type { ActionEvent, PullEvent } from '../types'
 import { colors, spacing, themedStyleSheet, typography, useColorScheme } from '../../ui/theme'
-import { conflictLine, firstError, limitLine, mergedLine, noteSaid, pullKind, pullNoun, pullRef, pullTitle, repairNote, sendable, sentNote } from './model'
+import { conflictLine, firstError, goesOn, limitLine, mergedLine, noteSaid, pullKind, pullNoun, pullRef, pullTitle, repairNote, sendable, sentNote } from './model'
 import { Buttons, CardButton, CardFrame, CardHead, ClampedText, Fold, MonoBox, NoteLine } from './parts'
 
 export type PullCardProps = {
@@ -26,6 +26,7 @@ export function PullCard({ event, step, onSend, onOpen }: PullCardProps) {
   const sent = sentNote(event, step, sending)
   const repair = repairNote(event)
   const canSend = sendable(event, sent)
+  const tone = goesOn(event) ? badge.tone : undefined
 
   async function send() {
     setSending(true)
@@ -41,10 +42,10 @@ export function PullCard({ event, step, onSend, onOpen }: PullCardProps) {
   }
 
   return (
-    <CardFrame accent={badge.tone}>
+    <CardFrame accent={tone}>
       <CardHead
         icon={GitPullRequest}
-        tint={badge.tone}
+        tint={tone}
         title={`${title.ref} ${title.text}`.trim()}
         where={`${event.name} on ${event.machine}${event.branch ? ` · ${event.branch}` : ''}`}
         badge={badge}

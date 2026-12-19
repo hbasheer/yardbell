@@ -98,6 +98,37 @@ function repairsChat() {
   ]
 }
 
+function stuckChat() {
+  const goOn = 'Go on where you stopped. If you wait for something, say what it is.'
+  const card = (name, at, fields) => ({
+    role: 'pull',
+    kind: 'stuck',
+    key: `stuck:hp:${name}:${at}`,
+    machine: 'hp',
+    name,
+    folder: name.slice(0, -2),
+    path: `/home/dev/Projects/${name.slice(0, -2)}`,
+    branch: 'export-filter',
+    minutes: 20,
+    nudged: true,
+    why: null,
+    screen: '● Bash(cargo test --test export)\n  ⎿  Running… (21m 4s)\n\n✻ Baking… (21m 9s · ↓ 4.1k tokens)',
+    checks: [],
+    notes: [],
+    instruction: goOn,
+    at: minutes(at),
+    ...fields
+  })
+  return [
+    { role: 'user', text: 'Add the export filter to yardbell, feedgest and sama, one session each.' },
+    step('a6000001', 'send_to_session', { machine: 'hp', name: 'yardbell-3', text: `Nothing has moved here for 20 minutes. ${goOn}` }, { status: 'auto', by: 'yardbell', nudge: true, why: 'Sent by Yardbell because nothing moved for 20 minutes', at: minutes(64), result: { ok: true, text: '{}', at: minutes(64) } }),
+    card('yardbell-3', 44, { repair: { state: 'over', text: 'It moves again', at: minutes(40) } }),
+    { role: 'session', machine: 'hp', name: 'sama-5', path: '/home/dev/Projects/sama', state: 'ended', lost: true, screen: '● Let me look at the export first.\nKilled', options: [], at: minutes(21) },
+    card('yardbell-3', 8),
+    card('feedgest-4', 2, { nudged: false, minutes: 40, why: 'its input box holds text that was not sent' })
+  ]
+}
+
 function proposal(id, tool, input, fields = {}) {
   return { role: 'action', id, tool, input, status: 'pending', by: 'client', from: 'Claude Code', at: minutes(12), ...fields }
 }
@@ -114,6 +145,7 @@ export function dispatchFixtures(serverName) {
     add('trigger000000001', 'Look for stuck pull requests.', triggerChat(), { age: 90, trigger: { name: 'Morning check', task: 'Stuck pull requests', version: 1, what: 'Every weekday at 08:00', at: minutes(95), slot: minutes(100) }, backend: 'codex' })
     add('busy000000000001', 'Read the latest session on hp and summarise where it is stuck.', busyChat(), { age: 0, busy: true })
     add('repairs000000001', 'Fix the webhook dedup, the export filter and the old migrations.', repairsChat(), { age: 3 })
+    add('stuck00000000001', 'Add the export filter to yardbell, feedgest and sama, one session each.', stuckChat(), { age: 4 })
   } else {
     add('mini0000000001', 'Which sessions are blocked on this machine?', [{ role: 'user', text: 'Which sessions are blocked on this machine?' }, { role: 'assistant', text: 'One session is blocked: `feedgest-2` is asking about a share sheet.' }], { age: 30 })
   }

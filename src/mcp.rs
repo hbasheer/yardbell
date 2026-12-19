@@ -1508,6 +1508,7 @@ async fn run_tool(app: &AppState, name: &str, args: Value) -> Result<Value, ApiE
                     sent.map(|_| json!({ "sent": true }))
                 }
                 _ => {
+                    app.state.hand_on(&m.name, &r.name);
                     let stopped = app.sessions.stop(&m, &r.name).await;
                     app.check(&m.name).await;
                     stopped.map(|_| json!({ "stopped": true }))

@@ -107,6 +107,7 @@ pub struct PhoneNotifications {
     pub wait_minutes: u64,
     pub agent_waiting: bool,
     pub session_ended: bool,
+    pub session_stuck: bool,
     pub machines: bool,
     pub memory: bool,
     pub pipeline_waiting: bool,
@@ -127,6 +128,7 @@ impl Default for PhoneNotifications {
             wait_minutes: 2,
             agent_waiting: true,
             session_ended: true,
+            session_stuck: true,
             machines: true,
             memory: true,
             pipeline_waiting: true,
@@ -152,6 +154,8 @@ impl PhoneNotifications {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HealthChecks {
+    pub nudge: bool,
+    pub nudge_minutes: u64,
     pub run_queued: bool,
     pub run_queued_minutes: u64,
     pub run_waiting: bool,
@@ -169,6 +173,8 @@ pub struct HealthChecks {
 impl Default for HealthChecks {
     fn default() -> Self {
         HealthChecks {
+            nudge: true,
+            nudge_minutes: 20,
             run_queued: true,
             run_queued_minutes: 120,
             run_waiting: true,
@@ -187,6 +193,7 @@ impl Default for HealthChecks {
 
 pub const HEALTH_MINUTES_MIN: u64 = 5;
 pub const HEALTH_MINUTES_MAX: u64 = 10080;
+pub const NUDGE_MINUTES_MAX: u64 = 240;
 
 impl HealthChecks {
     pub fn is_default(&self) -> bool {
@@ -194,20 +201,26 @@ impl HealthChecks {
     }
 
     fn validate(&self) -> Result<(), String> {
+        let most = HEALTH_MINUTES_MAX;
         let all = [
-            ("run_queued_minutes", self.run_queued_minutes),
-            ("run_waiting_minutes", self.run_waiting_minutes),
-            ("step_quiet_minutes", self.step_quiet_minutes),
-            ("ci_pending_minutes", self.ci_pending_minutes),
-            ("trigger_failing_minutes", self.trigger_failing_minutes),
-            ("memory_short_minutes", self.memory_short_minutes),
+            ("nudge_minutes", self.nudge_minutes, NUDGE_MINUTES_MAX),
+            ("run_queued_minutes", self.run_queued_minutes, most),
+            ("run_waiting_minutes", self.run_waiting_minutes, most),
+            ("step_quiet_minutes", self.step_quiet_minutes, most),
+            ("ci_pending_minutes", self.ci_pending_minutes, most),
+            (
+                "trigger_failing_minutes",
+                self.trigger_failing_minutes,
+                most,
+            ),
+            ("memory_short_minutes", self.memory_short_minutes, most),
         ];
         match all
             .iter()
-            .find(|(_, m)| !(HEALTH_MINUTES_MIN..=HEALTH_MINUTES_MAX).contains(m))
+            .find(|(_, m, most)| !(HEALTH_MINUTES_MIN..=*most).contains(m))
         {
-            Some((name, _)) => Err(format!(
-                "health_checks.{name} must be from {HEALTH_MINUTES_MIN} to {HEALTH_MINUTES_MAX}"
+            Some((name, _, most)) => Err(format!(
+                "health_checks.{name} must be from {HEALTH_MINUTES_MIN} to {most}"
             )),
             None => Ok(()),
         }
@@ -1508,6 +1521,8 @@ mod tests {
         assert!(!some.run_queued);
         assert_eq!(some.run_queued_minutes, 120);
         assert_eq!(some.ci_pending_minutes, 30);
+        assert!(some.nudge, "a section from before it was there");
+        assert_eq!(some.nudge_minutes, 20);
     }
 
     #[test]
@@ -1529,6 +1544,17 @@ mod tests {
             ))
             .unwrap();
         }
+        let nudge = |minutes: u64| {
+            load_str(&format!(
+                "{BASE}health_checks:\n  nudge_minutes: {minutes}\n"
+            ))
+        };
+        for minutes in [4, 241] {
+            let got = nudge(minutes).err().map(|e| e.to_string());
+            let want = "health_checks.nudge_minutes must be from 5 to 240";
+            assert!(got.as_ref().is_some_and(|e| e.contains(want)), "{got:?}");
+        }
+        assert_eq!(nudge(240).unwrap().health_checks.nudge_minutes, 240);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("y.yml");
         let mut cfg = fixture();
