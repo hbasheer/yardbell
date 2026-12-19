@@ -1,3 +1,5 @@
+import type { PullView } from '../state/types'
+
 export type Outcome = 'pass' | 'fail' | 'needs_you'
 
 export const WORDS: Record<string, string> = { pass: 'passed', fail: 'failed', needs_you: 'needs you' }
@@ -33,6 +35,20 @@ export type ConnectorInfo = {
   calls?: { name: string; kind?: string }[]
 }
 
+export type Sections = { changes?: string; check?: string[]; tested?: string; left?: string[] }
+
+export type CardItem = { step: string; text: string }
+
+export type Card = {
+  open: boolean
+  says_check: boolean
+  check: CardItem[]
+  changes: CardItem[]
+  tested: CardItem[]
+  left: CardItem[]
+  pull?: PullView
+}
+
 export type StepState = {
   outcome?: Outcome
   started?: string
@@ -44,6 +60,7 @@ export type StepState = {
   made?: string
   report?: string
   details?: string[]
+  sections?: Sections
   answer?: string
   overridden?: boolean
   ran?: { command: string; passed: boolean }
@@ -78,6 +95,7 @@ export type BriefRun = {
 export type Run = BriefRun & {
   version?: number
   definition?: Definition
+  card?: Card
   started: string
   started_by?: string
   steps?: Record<string, StepState>

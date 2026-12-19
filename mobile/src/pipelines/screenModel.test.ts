@@ -1,16 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import type { ListedPipeline } from './api'
-import { clock, type Definition, type Run, type Step } from './model'
+import { clock, type Card, type Definition, type Run, type Step } from './model'
 import {
   addItem,
   briefLabel,
   canStart,
+  cardParts,
   clearEndedConfirm,
   deleteRunConfirm,
   diagramLabel,
   dropConfirm,
   heldText,
   historyRows,
+  logTail,
   markRun,
   mergeRun,
   needBox,
@@ -19,6 +21,7 @@ import {
   parseLimit,
   pipelineFeedRows,
   pipelineFeedSubtitle,
+  pullWords,
   reportParts,
   runChips,
   runHref,
@@ -27,7 +30,10 @@ import {
   runStartBody,
   runTone,
   sortPipelines,
+  stepCard,
   stepFacts,
+  stepLine,
+  stepWhere,
   stopSessionConfirm,
   tokenBar,
   transcriptParts,
@@ -153,7 +159,7 @@ describe('needBox', () => {
   it('offers raising the limit and no outcomes for a token wait', () => {
     const box = needBox(run({ state: 'waiting', tokens_used: 5000, waiting: { kind: 'token_limit', step: 'build' } }), def)
     expect(box.raise).toEqual({ placeholder: '10,000' })
-    expect(box.primary.label).toBe('Start this step anyway')
+    expect(box.primary?.label).toBe('Start this step anyway')
     expect(box.fail).toBe(false)
     expect(box.pass).toBe(false)
     expect(box.answerable).toBe(false)
@@ -163,7 +169,7 @@ describe('needBox', () => {
   it('accepts a changed tool and runs an unchanged step again', () => {
     expect(needBox(run({ state: 'waiting', waiting: { kind: 'tool_changed', step: 'build' } }), def).primary).toEqual({ action: 'accept-tool', label: 'Accept and run' })
     const unchanged = needBox(run({ state: 'waiting', waiting: { kind: 'unchanged', step: 'build' } }), def)
-    expect(unchanged.primary.label).toBe('Run it again')
+    expect(unchanged.primary?.label).toBe('Run it again')
     expect(unchanged.help).toMatch(/^Yardbell did not start this step/)
   })
 
@@ -178,6 +184,19 @@ describe('needBox', () => {
     const box = needBox(run({ state: 'waiting', waiting: { kind: 'failed', step: 'cmd' }, steps: { cmd: { ran: { command: 'make lint', passed: false } } } }), def)
     expect(box.pass).toBe(true)
     expect(box.commandNote).toMatch(/records that you overrode it/)
+  })
+
+  it('starts a ticket from outside only when the person says so', () => {
+    const box = needBox(run({ state: 'waiting', waiting: { kind: 'outside', step: 'plan', reason: 'COM-1: made by a bot' } }), def)
+    expect(box.primary).toEqual({ action: 'retry', label: 'Start it anyway' })
+    expect([box.pass, box.fail]).toEqual([false, false])
+    expect(box.help).toBe('No agent has read it yet. Once you start it, the run does not ask about this ticket again.')
+  })
+
+  it('asks to approve or reject at a step that waits for you', () => {
+    const box = needBox(run({ state: 'waiting', waiting: { kind: 'wait_step', step: 'wait', reason: 'Wait waits for you to continue' } }), def)
+    expect(box).toMatchObject({ approval: true, primary: null, pass: true, fail: true, answerable: false })
+    expect(needBox(run({ state: 'waiting', waiting: { kind: 'failed', step: 'build' } }), def).approval).toBe(false)
   })
 
   it('reads a token limit typed with separators', () => {
@@ -264,21 +283,119 @@ describe('run detail', () => {
   it('lists the facts a step has', () => {
     const r = run({ steps: { plan: { outcome: 'pass', started: '2026-11-28T10:00:00Z', ended: '2026-11-28T10:05:00Z', runs: 2, machine: 'hp', session: 'plan-1' } } })
     const facts = stepFacts(r, def.steps[1], { note: '', cls: 'done' })
-    expect(facts.map((f) => f.name)).toEqual(['Outcome', 'Last started', 'Last ended', 'Took', 'Ran', 'Machine', 'Session'])
+    expect(facts.map((f) => f.name)).toEqual(['Outcome', 'Last started', 'Last ended', 'Took', 'Ran', 'Machine'])
     expect(facts.find((f) => f.name === 'Took')?.value).toBe('5 min')
     expect(facts.find((f) => f.name === 'Ran')?.value).toBe('2 times')
     expect(stepFacts(r, def.steps[2], { note: '', cls: '' })).toEqual([])
   })
 
-  it('groups tool calls that follow each other', () => {
-    const parts = transcriptParts([
-      { kind: 'prompt', text: 'go' },
-      { kind: 'tool', name: 'a' },
-      { kind: 'tool', name: 'b' },
-      { kind: 'agent', text: 'done' },
-      { kind: 'tool', name: 'c' }
+  const shape = (items: Parameters<typeof transcriptParts>[0]) =>
+    transcriptParts(items).map((p) => (p.kind === 'tools' ? p.list.map((t) => t.name).join('+') : p.kind === 'tool' ? `alone ${p.name}` : p.kind))
+
+  it('folds calls that follow each other, but not one that failed', () => {
+    expect(
+      shape([
+        { kind: 'prompt', text: 'go' },
+        { kind: 'tool', name: 'a', result: 'x' },
+        { kind: 'tool', name: 'b', result: 'x' },
+        { kind: 'tool', name: 'bad', result: 'no', failed: true },
+        { kind: 'tool', name: 'c', result: 'x' },
+        { kind: 'agent', text: 'done' }
+      ])
+    ).toEqual(['prompt', 'a+b', 'alone bad', 'c', 'agent'])
+  })
+
+  it('shows a last call that never came back on its own', () => {
+    expect(shape([{ kind: 'tool', name: 'a', result: 'x' }, { kind: 'tool', name: 'b' }, { kind: 'tool', name: 'stuck' }])).toEqual(['a+b', 'alone stuck'])
+  })
+
+  it('shows the end of the log of a step that did not pass', () => {
+    const parts = transcriptParts(Array.from({ length: 30 }, (_, n) => ({ kind: 'agent' as const, text: `${n}` })))
+    const failed = logTail(parts, { outcome: 'fail' }, false)
+    expect(failed.earlier).toBe(18)
+    expect(failed.shown.at(-1)).toEqual(parts.at(-1))
+    expect(logTail(parts, { outcome: 'fail' }, true)).toEqual({ shown: parts, earlier: 0 })
+    expect(logTail(parts, { outcome: 'pass' }, false).earlier).toBe(0)
+    expect(logTail(parts.slice(0, 3), { outcome: 'fail' }, false).earlier).toBe(0)
+  })
+
+  it('keeps the folder, the session and the commit apart from the facts', () => {
+    const r = run({ steps: { plan: { outcome: 'pass', machine: 'hp', path: '/r/app', session: 'plan-1', pin: { head: 'abcdef1234567', changes: true } } } })
+    expect(stepFacts(r, def.steps[1], { note: '', cls: 'done' }).map((f) => f.name)).toEqual(['Outcome', 'Machine'])
+    expect(stepWhere(r, def.steps[1])).toEqual([
+      { name: 'Folder', value: '/r/app', mono: true },
+      { name: 'Session', value: 'plan-1', mono: true },
+      { name: 'Commit', value: 'abcdef1 with uncommitted changes', mono: true }
     ])
-    expect(parts.map((p) => (p.kind === 'tools' ? p.list.map((t) => t.name).join('+') : p.kind))).toEqual(['prompt', 'a+b', 'agent', 'c'])
+  })
+})
+
+describe('what a step shows in the list', () => {
+  const at = { started: '2026-11-28T10:00:00Z', ended: '2026-11-28T10:05:00Z' }
+  const line = (fields: Partial<Run>, id = 'build') => stepLine(run(fields), def.steps.find((s) => s.id === id)!)
+
+  it('is one line for a step that passed', () => {
+    expect(line({ steps: { build: { ...at, outcome: 'pass', runs: 2, report: 'Fixed it.\nMore words.' } } })).toEqual({ note: '5 min · 2 runs', text: 'Fixed it.', short: true })
+    expect(line({ steps: { build: { ...at, outcome: 'pass', report: '' } } }).note).toBe('5 min · no report')
+  })
+
+  it('is everything it said for a step that did not', () => {
+    expect(line({ steps: { build: { ...at, outcome: 'fail', report: 'Two specs fail.\nBoth in export.' } } })).toEqual({ note: 'failed', text: 'Two specs fail.\nBoth in export.', short: false })
+  })
+
+  it('leaves the words to the final report once there is one', () => {
+    expect(line({ state: 'done', report: 'All good.', steps: { build: { ...at, outcome: 'pass', report: 'Fixed it.' } } }).text).toBe('')
+  })
+})
+
+describe('the card', () => {
+  const said = (text: string, step = 'Build') => ({ step, text })
+  const card = (fields: Partial<Card>): Card => ({ open: true, says_check: true, check: [], changes: [], tested: [], left: [], ...fields })
+
+  it('keeps its order and leaves out what nobody said', () => {
+    const parts = cardParts(card({ left: [said('the app')], check: [said('the total')], tested: [said('by hand')], changes: [said('a button')] }))
+    expect(parts.map((p) => p.title)).toEqual(['Your part', 'What changes', 'Tested', 'Not done'])
+    expect(cardParts(card({ check: [said('the total')] })).map((p) => p.id)).toEqual(['check'])
+  })
+
+  it('tells nothing to check from nobody saying so', () => {
+    expect(cardParts(card({}))[0]).toMatchObject({ lines: [], note: 'Nothing to check.', warn: false })
+    expect(cardParts(card({ says_check: false }))[0]).toMatchObject({ lines: [], note: 'The report does not say what to check.', warn: true })
+  })
+
+  it('has no part for the person once nothing is left to decide', () => {
+    expect(cardParts(card({ open: false, says_check: true, changes: [said('a button')] })).map((p) => p.id)).toEqual(['changes'])
+    expect(cardParts(card({ open: false, check: [said('the total')] })).map((p) => p.id)).toEqual(['check'])
+  })
+
+  it('names the steps only when more than one spoke', () => {
+    expect(cardParts(card({ check: [said('the total')] }))[0].lines).toEqual([{ text: 'the total', step: '' }])
+    expect(cardParts(card({ check: [said('the total'), said('the label', 'QA')] }))[0].lines.map((l) => l.step)).toEqual(['Build', 'QA'])
+  })
+
+  it('reads what one step said the same way', () => {
+    const parts = cardParts(stepCard({ changes: 'a button', check: [], left: ['the app'] }))
+    expect(parts.map((p) => [p.id, p.note, p.lines.map((l) => l.text)])).toEqual([
+      ['check', 'Nothing to check.', []],
+      ['changes', '', ['a button']],
+      ['left', '', ['the app']]
+    ])
+    expect(cardParts(stepCard({ tested: 'by hand' })).map((p) => p.id)).toEqual(['tested'])
+  })
+
+  it('words the pull request the way the web does', () => {
+    const p = { forge: 'github', number: 7, url: 'u', title: 'T', state: 'open', draft: false, review: 'none', ci: 'passing' }
+    expect(pullWords({ ...p, risk: { level: 'low', reasons: [] } })).toEqual({ ref: '#7', word: 'CI passing', tone: 'ok', risk: 'low risk', riskTone: '', why: '' })
+    expect(pullWords({ ...p, forge: 'gitlab', ci: 'failing', risk: { level: 'high', reasons: ['Touches migrations', 'More than 600 lines'] } })).toEqual({
+      ref: '!7',
+      word: 'CI failing',
+      tone: 'bad',
+      risk: 'high risk',
+      riskTone: 'bad',
+      why: 'Touches migrations. More than 600 lines'
+    })
+    expect(pullWords({ ...p, state: 'merged', risk: { level: 'high', reasons: ['x'] } })).toMatchObject({ word: 'merged', risk: '', why: '' })
+    expect(pullWords({ ...p, risk_why: 'no access' })).toMatchObject({ risk: 'risk unknown' })
   })
 })
 

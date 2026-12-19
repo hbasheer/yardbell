@@ -299,6 +299,7 @@ async fn restore(
 fn with_terminals(app: &AppState, runs: Vec<Run>) -> Result<Vec<Value>, ApiError> {
     let cfg = app.config()?;
     let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
+    let pulls = app.state.pulls();
     Ok(runs
         .into_iter()
         .map(|run| {
@@ -338,6 +339,11 @@ fn with_terminals(app: &AppState, runs: Vec<Run>) -> Result<Vec<Value>, ApiError
             out["sessions_left"] = json!(left);
             out["tokens_used"] = json!(run.tokens.used());
             out["tokens_from_cache"] = json!(run.tokens.cache_read());
+            let url = run.pull_url();
+            let pull = pulls.iter().map(|(_, p)| p).find(|p| Some(&p.url) == url);
+            if let Some(card) = crate::pipeline::card::card(&run, pull) {
+                out["card"] = json!(card);
+            }
             out
         })
         .collect())

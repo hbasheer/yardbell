@@ -38,7 +38,7 @@ export type StepTranscript = {
   why?: string
   path?: string
   machine?: string
-  transcript?: { dropped?: number; skipped?: number; cut?: boolean; files: string[]; items: TranscriptItem[] }
+  transcript?: { summary?: string; dropped?: number; skipped?: number; cut?: boolean; files: string[]; items: TranscriptItem[] }
 }
 
 export type DiagramRef = { machine: string; folder: string; dir: string }

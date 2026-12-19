@@ -2485,8 +2485,29 @@ button.back-link { justify-self: start; border: 0; background: none; font-family
 .pl-st { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; align-items: start; }
 .pl-st-name { color: var(--ink); font-weight: 500; }
 .pl-st small, .pl-st time { color: var(--muted); font-size: 12px; }
-.pl-st-commit { display: block; }
-.pl-st-commit code { font: 11.5px var(--mono); }
+.pl-run-card { display: grid; gap: 12px; color: var(--ink); font-size: 13px; line-height: 1.5; }
+.pl-detail > .pl-run-card { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.pl-step-panel > .pl-run-card { padding: 0; border: 0; background: none; }
+.pl-run-card section { display: grid; gap: 3px; }
+.pl-run-card h4 { margin: 0; color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.pl-run-card ul { display: grid; gap: 4px; margin: 0; padding-left: 18px; }
+.pl-run-card p { margin: 0; }
+.pl-run-card small { color: var(--muted); font-size: 12px; }
+.pl-run-card code { padding: 1px 5px; border-radius: 4px; background: var(--hover); font: 12px var(--mono); }
+.pl-run-card a:not(.pr-badge) { color: var(--accent-text); }
+.pl-said { white-space: pre-line; overflow-wrap: anywhere; }
+.pl-run-card .pl-card-unsaid { color: var(--warn-text); }
+.pl-card-pull { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.pl-one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-step-report { color: var(--ink); font-size: 13px; }
+.pl-fold summary { width: fit-content; color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer; }
+.pl-fold summary span { color: var(--muted); font-weight: 400; }
+.pl-fold[open] summary { margin-bottom: 8px; }
+.pl-log-fold { color: var(--muted); font-size: 12.5px; }
+.pl-log-fold summary { width: fit-content; cursor: pointer; }
+.pl-log-fold[open] summary { margin-bottom: 6px; }
+.pl-log-fold > p { margin: 0; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pl-log-summary { min-width: 0; overflow: hidden; color: var(--muted); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .pl-report { margin: 3px 0 0; color: var(--ink-2); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 details.pl-report summary { cursor: pointer; }
 .pl-final { display: grid; gap: 6px; }
@@ -2511,7 +2532,6 @@ details.pl-report summary { cursor: pointer; }
 .pl-log-body > .help { margin: 0; }
 .pl-transcript { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: 13.5px; }
 .pl-transcript .help { margin: 0; }
-.pl-transcript .msg.user { max-width: min(85%, 720px); }
 .pl-tool-input { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 12px var(--mono); }
 
 .pl-steps-tab { display: grid; gap: 12px; }

@@ -1,3 +1,4 @@
+pub mod card;
 pub mod checks;
 pub mod definition;
 pub mod engine;

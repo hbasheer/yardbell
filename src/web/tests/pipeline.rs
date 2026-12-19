@@ -1363,3 +1363,59 @@ async fn brief_is_on_only_for_1_or_true() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_run_that_waits_for_approval_sends_its_card() {
+    use crate::pipeline::record::{PullRef, RunState, Sections, WaitKind, Waiting};
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let mut run = crate::pipeline::engine::tests::run_of("Implement my tickets");
+    run.state = RunState::Waiting;
+    run.waiting = Some(Waiting {
+        kind: WaitKind::WaitStep,
+        step: "look".into(),
+        reason: "Look waits for you to continue".into(),
+        screen: String::new(),
+        tool_hash: String::new(),
+    });
+    run.pull = Some(PullRef {
+        url: "https://github.com/acme/app/pull/7".into(),
+        number: 7,
+    });
+    let st = run.state_of("implement");
+    st.started = "2026-12-19T10:00:00+01:00".into();
+    st.ended = "2026-12-19T10:20:00+01:00".into();
+    st.sections = Sections {
+        check: Some(vec!["Open the orders page".into()]),
+        ..Sections::default()
+    };
+    let url = format!("/api/runs/{}", run.id);
+    r.app.pipelines.put(run.clone());
+
+    let (status, body) = call(&r, &c, "GET", &url, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["card"]["check"],
+        json!([{ "step": "Implement", "text": "Open the orders page" }])
+    );
+    assert!(
+        body["card"]["pull"].is_null(),
+        "nothing is known about it yet"
+    );
+
+    let pull: crate::pulls::PullView = serde_json::from_value(json!({
+        "forge": "github", "number": 7, "url": "https://github.com/acme/app/pull/7",
+        "title": "Fix the login", "state": "open", "draft": false, "review": "none", "ci": "passing",
+    }))
+    .unwrap();
+    let key = ("hp".to_string(), "/r/app".to_string(), "fix".to_string());
+    r.app.state.set_pulls([(key, pull)].into());
+    let (_, body) = call(&r, &c, "GET", &url, None).await;
+    assert_eq!(body["card"]["pull"]["ci"], "passing");
+
+    run.state = RunState::Running;
+    run.waiting = None;
+    r.app.pipelines.put(run);
+    let (_, body) = call(&r, &c, "GET", &url, None).await;
+    assert!(body.get("card").is_none(), "{body}");
+}

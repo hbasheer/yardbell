@@ -3,6 +3,7 @@ import { ScrollView, Text, TextInput, View } from 'react-native'
 import { colors, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import type { Definition, Run } from './model'
 import { Button } from './parts'
+import { RunCard } from './RunCard'
 import { needBox, parseLimit } from './screenModel'
 
 export type NeedAction = 'answer' | 'retry' | 'accept-tool' | 'pass' | 'fail' | 'token-limit'
@@ -20,6 +21,7 @@ export function NeedBox({ run, d, busy, act, onDrop }: Props) {
   const [text, setText] = useState('')
   const [raise, setRaise] = useState('')
   const box = needBox(run, d)
+  const primary = box.primary
   const inert = busy !== null
   const limit = parseLimit(raise)
 
@@ -36,6 +38,7 @@ export function NeedBox({ run, d, busy, act, onDrop }: Props) {
         <Text style={styles.strong}>{box.title}</Text>
         {box.reason ? ` · ${box.reason}` : ''}
       </Text>
+      {run.card ? <RunCard card={run.card} /> : null}
       {box.questions.length ? (
         <View style={styles.questions}>
           {box.questions.map((q, at) => (
@@ -86,15 +89,25 @@ export function NeedBox({ run, d, busy, act, onDrop }: Props) {
         {box.answerable ? (
           <Button label="Send answer" variant="primary" busy={busy === 'answer'} disabled={inert || !text.trim()} onPress={() => void send()} />
         ) : null}
-        <Button
-          label={box.primary.label}
-          variant={box.primary.action === 'accept-tool' ? 'primary' : 'outline'}
-          busy={busy === box.primary.action}
-          disabled={inert}
-          onPress={() => void act(box.primary.action)}
-        />
-        {box.pass ? <Button label="Continue on pass" busy={busy === 'pass'} disabled={inert} onPress={() => void act('pass')} /> : null}
-        {box.fail ? <Button label="Continue on fail" busy={busy === 'fail'} disabled={inert} onPress={() => void act('fail')} /> : null}
+        {primary ? (
+          <Button
+            label={primary.label}
+            variant={primary.action === 'accept-tool' ? 'primary' : 'outline'}
+            busy={busy === primary.action}
+            disabled={inert}
+            onPress={() => void act(primary.action)}
+          />
+        ) : null}
+        {box.pass ? (
+          <Button
+            label={box.approval ? 'Approve' : 'Continue on pass'}
+            variant={box.approval ? 'primary' : 'outline'}
+            busy={busy === 'pass'}
+            disabled={inert}
+            onPress={() => void act('pass')}
+          />
+        ) : null}
+        {box.fail ? <Button label={box.approval ? 'Reject' : 'Continue on fail'} busy={busy === 'fail'} disabled={inert} onPress={() => void act('fail')} /> : null}
         <Button label="Drop" variant="destructive" busy={busy === 'drop'} disabled={inert} onPress={onDrop} />
       </View>
     </View>

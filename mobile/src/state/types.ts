@@ -33,6 +33,8 @@ export type PullView = {
   mergeable?: string
   head?: string
   base?: string
+  risk?: { level: string; reasons?: string[] }
+  risk_why?: string
 }
 
 export type SessionView = {

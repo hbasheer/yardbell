@@ -5,6 +5,7 @@ import { useRef, useState } from 'react'
 import { Linking, Pressable, RefreshControl, ScrollView, Text, View, type HostInstance } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { NoticeBanner } from '../changes/NoticeBanner'
+import { Markdown } from '../markdown'
 import { dispatchHref } from '../dispatch/listModel'
 import { sessionHref } from '../home/presentation'
 import type { PairedServer } from '../servers/store'
@@ -19,9 +20,10 @@ import { LoadErrorState, StateView } from '../ui/StateView'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { useAppActive } from '../ui/useAppActive'
 import { acceptTool, answerRun, continueRun, deleteRun, dropRun, retryRun, setTokenLimit, stopRunSession } from './api'
-import { clock, nodeState, runLabel, silentPass, type Definition, type Run, type Step } from './model'
+import { WORDS, clock, nodeState, runLabel, silentPass, type Definition, type Run, type Step } from './model'
 import { NeedBox, type NeedAction } from './NeedBox'
-import { HistoryList, Section, StatusPill, StepMark, TokenBar, noteColor } from './parts'
+import { Folded, HistoryList, Section, StatusPill, StepMark, TokenBar, noteColor } from './parts'
+import { RunCard } from './RunCard'
 import { StepSheet } from './StepSheet'
 import { runKey, useGuardedTask, useRefetchOnChange, useRefetchWhenResumed, useRun } from './queries'
 import {
@@ -37,6 +39,7 @@ import {
   reportParts,
   runChips,
   startedLine,
+  stepLine,
   stopSessionConfirm,
   tokenBar,
   type Confirm,
@@ -175,7 +178,17 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
           </View>
         ) : null}
         {r.state === 'waiting' ? <NeedBox run={r} d={d} busy={busy} act={act} onDrop={() => setAsking({ kind: 'drop' })} /> : null}
+        {r.state !== 'waiting' && r.card ? (
+          <View style={styles.card}>
+            <RunCard card={r.card} />
+          </View>
+        ) : null}
         {r.state === 'queued' && r.held ? <Held run={r} /> : null}
+        {r.report ? (
+          <Section title="Report">
+            <Markdown text={r.report} />
+          </Section>
+        ) : null}
         <TokenView run={r} />
         {r.teardown_problem ? (
           <Text style={styles.error} accessibilityRole="alert" selectable>
@@ -239,19 +252,10 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
           </Section>
         ) : null}
         <Steps run={r} d={d} onPick={setStepId} />
-        {r.report ? (
-          <Section title="Report">
-            <View style={styles.report}>
-              <Text style={styles.reportText} selectable>
-                {r.report}
-              </Text>
-            </View>
-          </Section>
-        ) : null}
         {r.history?.length ? (
-          <Section title="History" note="every step it entered, in order">
+          <Folded title="History" count={r.history.length}>
             <HistoryList rows={historyRows(r, d)} clockOf={(at) => clock(at)} />
-          </Section>
+          </Folded>
         ) : null}
       </ScrollView>
     )
@@ -372,24 +376,23 @@ function StepRow({ run, step, onPress }: { run: Run; step: Step; onPress: () => 
   const state = run.steps![step.id]
   const n = nodeState(run, step)
   const [open, setOpen] = useState(false)
-  const report = state.report ? reportParts(state.report) : null
+  const line = stepLine(run, step)
+  const report = line.text && !line.short ? reportParts(line.text) : null
   return (
     <View style={styles.stepRow}>
       <StepMark state={n} />
       <View style={styles.main}>
-        <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${step.name}, ${n.note}`} accessibilityHint="Shows the step and its transcript" hitSlop={4}>
+        <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${step.name}, ${WORDS[state.outcome ?? ''] ?? n.note}, ${line.note}`} accessibilityHint="Shows the step and its transcript" hitSlop={4}>
           <Text style={styles.stepLine}>
             <Text style={styles.rowTitle}>{`${step.name}  `}</Text>
-            <Text style={[styles.meta, { color: noteColor(n.cls) }]}>{n.note}</Text>
+            <Text style={[styles.meta, { color: noteColor(n.cls) }]}>{line.note}</Text>
           </Text>
         </Pressable>
         {state.overridden ? <Text style={styles.warn}>Passed by a person after its command failed</Text> : null}
         {silentPass(step, state) ? <Text style={styles.warn}>Passed without a report. Check its transcript before trusting the next step.</Text> : null}
-        {state.pin?.head ? (
-          <Text style={styles.meta}>
-            {'Read '}
-            <Text style={styles.mono}>{state.pin.head.slice(0, 7)}</Text>
-            {state.pin.changes ? ' with uncommitted changes' : ''}
+        {line.short && line.text ? (
+          <Text style={styles.meta} numberOfLines={1}>
+            {line.text}
           </Text>
         ) : null}
         {report ? (
@@ -421,7 +424,6 @@ const styles = themedStyleSheet(() => ({
   warn: { fontSize: typography.metaSize, lineHeight: 17, color: colors.statusAmber },
   error: { fontSize: typography.metaSize, lineHeight: 17, color: colors.statusRed },
   stale: { fontSize: typography.metaSize, color: colors.statusAmber },
-  mono: { fontFamily: typography.monoFamily, fontSize: 11, color: colors.textSecondary },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: {
     flexDirection: 'row',
@@ -451,8 +453,7 @@ const styles = themedStyleSheet(() => ({
   stepRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md, paddingVertical: 6 },
   stepLine: { fontSize: 14, lineHeight: 22 },
   time: { fontSize: 11, lineHeight: 22, color: colors.textMuted, fontVariant: ['tabular-nums'] },
-  report: { padding: spacing.md, borderRadius: radii.control, backgroundColor: colors.bgPanel },
-  reportText: { fontFamily: typography.monoFamily, fontSize: typography.metaSize, lineHeight: 18, color: colors.textPrimary },
+  card: { padding: spacing.md, borderRadius: radii.control, borderWidth: 1, borderColor: colors.borderSubtle, backgroundColor: colors.bgPanel },
   disabled: { opacity: feedback.disabledOpacity },
   pressed: { opacity: feedback.pressedOpacity }
 }))

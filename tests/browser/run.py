@@ -614,6 +614,16 @@ def pipeline_runs(root):
             "waiting": waiting,
         }
 
+    told = run("run-c", 84, "Login redirect", "done", "",
+               [("understand", "pass", "Clear."), ("root-cause", "pass", "Yes.\nThe redirect list misses the orders."),
+                ("test", "pass", "Specs pass."), ("report", "pass", "Looks good.")])
+    told["steps"]["root-cause"]["sections"] = {
+        "changes": "People land on the page they came from.",
+        "check": ["Open https://app.test/login?next=/orders and log in"],
+        "tested": "bin/rspec, 48 passed. Nothing covers Safari.",
+        "left": ["The same fix for the phone app"],
+    }
+
     return {
         "run-a": run("run-a", 87, "Fix the webhook dedup", "waiting", "root-cause",
                      [("understand", "pass", "The duplicate check keys on the payload id only."),
@@ -624,9 +634,7 @@ def pipeline_runs(root):
                      [("understand", "pass", "Filters by label."), ("root-cause", "pass", "Fixes it."),
                       ("test", "fail", "The filter spec fails on an empty inbox.")],
                      {"kind": "stopped", "step": "test", "reason": "Test failed"}),
-        "run-c": run("run-c", 84, "Login redirect", "done", "",
-                     [("understand", "pass", "Clear."), ("root-cause", "pass", "Yes."),
-                      ("test", "pass", "Specs pass."), ("report", "pass", "Looks good.")]),
+        "run-c": told,
         "run-held": {**run("run-held", 80, "Slow export", "queued", "test",
                            [("understand", "pass", "Clear."), ("root-cause", "pass", "Yes.")]),
                      "slot": "nowhere",
@@ -6383,9 +6391,8 @@ class Suite:
         steps = b.js(f"[...document.querySelectorAll('{self.STRIP} ol li')].map((l) => l.textContent)")
         if steps[:2] != ["Understand: done", "Root cause: now"]:
             raise Failure(f"the run's steps are {steps}")
-        told = b.js("document.querySelector('[aria-label=\"Dispatch conversation\"]').innerText")
-        if "!87 COM-1287 Fix the webhook dedup" not in told:
-            raise Failure(f"the step that started the run does not show how it goes:\n{told}")
+        b.wait("document.querySelector('[aria-label=\"Dispatch conversation\"]').innerText.includes('!87 COM-1287 Fix the webhook dedup')",
+               "the step that started the run saying how it goes")
 
         lines = [self.progress_line("hp-a", "blocked", "It asks you something", "dn"),
                  self.progress_line("hp-b", "waiting", "CI running", "dddn--"),
@@ -9297,12 +9304,172 @@ class Suite:
         b.wait("document.querySelector('#pl-need')?.textContent.includes('Show the terminal')", "what to do next")
         self.check_errors("a run with no result")
 
+    RUN_PAGES = ("/pipeline", "/ui/pipeline")
+
+    def waiting_for_approval(self):
+        made = self.api("POST", "/api/pipelines", {"empty": True})
+        made.update(name="Look first", trigger={"kind": "manual"}, start="look", steps=[
+            {"id": "look", "name": "Look", "kind": "wait", "message": "", "max_runs": 2,
+             "next": {"pass": "end", "fail": "end", "needs_you": "wait"}, "x": 0, "y": 80}])
+        self.api("PUT", f"/api/pipelines/{made['id']}", made)
+        return made["id"], self.api("POST", f"/api/pipelines/{made['id']}/runs", {})["runs"][0]["id"]
+
+    # Changes what the page reads about one run. The server's own answer stays as it is.
+    def with_run(self, run, change):
+        self.b.js(f"""(() => {{
+          window.__change = {json.dumps(change)};
+          if (window.__changed) return;
+          window.__changed = true;
+          const real = window.fetch;
+          window.fetch = async (url, init) => {{
+            const res = await real(url, init);
+            if (String(url) !== '/api/runs') return res;
+            const body = await res.json();
+            const r = body.runs.find((x) => x.id === {json.dumps(run)});
+            if (r) {{
+              const {{ steps, ...rest }} = window.__change;
+              Object.assign(r, rest);
+              for (const [id, st] of Object.entries(steps || {{}})) Object.assign(r.steps[id], st);
+            }}
+            return new Response(JSON.stringify(body), {{ status: 200, headers: {{ 'Content-Type': 'application/json' }} }});
+          }};
+        }})()""")
+
+    def said(self, selector):
+        return self.b.js(f"document.querySelector({json.dumps(selector)})?.innerText.replace(/\\s+/g, ' ').trim() || ''")
+
+    def test_pipeline_approval_card(self):
+        b = self.b
+        b.goto(self.url("/pipeline"))
+        pipeline, run = self.waiting_for_approval()
+        item = lambda step, text: {"step": step, "text": text}
+        card = {
+            "open": True, "says_check": True,
+            "check": [item("Implement", "Open https://app.test/orders and compare the total"), item("QA", "The `refunds` column on a phone")],
+            "changes": [item("Implement", "The total counts refunds.")],
+            "tested": [item("QA", "bin/rspec, 48 passed. Nothing covers Safari.")],
+            "left": [item("Implement", "The phone app")],
+            "pull": {"forge": "github", "number": 7, "url": "https://github.com/acme/app/pull/7", "title": "Count refunds", "state": "open",
+                     "draft": False, "review": "none", "ci": "passing", "risk": {"level": "low", "reasons": []}},
+        }
+        check = "#pl-need #pl-card [data-part=check]"
+        try:
+            for page in self.RUN_PAGES:
+                b.goto(self.url(f"{page}?p={pipeline}&run={run}"))
+                b.wait(f"document.querySelector('{check}')", f"the card on {page}")
+                if "The report does not say what to check" not in self.said(check):
+                    raise Failure(f"{page} does not say that nobody said what to check: {self.said(check)}")
+                names = b.js("[...document.querySelectorAll('#pl-need button')].map((x) => x.textContent.trim())")
+                if names != ["Drop", "Reject", "Approve"]:
+                    raise Failure(f"{page} offers {names}")
+
+                self.with_run(run, {"card": {**card, "check": [], "changes": [], "tested": [], "left": [], "pull": None}})
+                b.wait(f"document.querySelector('{check}')?.textContent.includes('Nothing to check')", f"nothing to check on {page}")
+                parts = "[...document.querySelectorAll('#pl-card [data-part]')].map((x) => x.dataset.part)"
+                if b.js(parts) != ["check"]:
+                    raise Failure(f"{page} shows empty parts: {b.js(parts)}")
+
+                self.with_run(run, {"card": card})
+                b.wait(f"document.querySelectorAll('{check} li').length === 2", f"what to check on {page}")
+                if b.js(parts) != ["check", "changes", "tested", "left", "pull"]:
+                    raise Failure(f"{page} has the parts {b.js(parts)}")
+                if b.js(f"document.querySelector('{check} a')?.href") != "https://app.test/orders":
+                    raise Failure(f"the address to open is not a link on {page}")
+                if b.js(f"document.querySelector('{check} code')?.textContent") != "refunds":
+                    raise Failure(f"code in a line is not shown as code on {page}")
+                text = self.said("#pl-card")
+                for want in ("Your part", "Implement", "QA", "The total counts refunds.", "Nothing covers Safari.", "The phone app", "#7", "CI passing", "low risk"):
+                    if want not in text:
+                        raise Failure(f"the card on {page} does not say {want!r}: {text}")
+            b.js("[...document.querySelectorAll('#pl-need button')].find((x) => x.textContent.trim() === 'Approve').click()")
+            b.wait(f"(async () => (await (await fetch('/api/runs/{run}')).json()).state === 'done')()", "the run going on after Approve")
+            b.wait("!document.querySelector('#pl-need')", "the question gone")
+        finally:
+            if self.api("GET", f"/api/runs/{run}")["state"] == "waiting":
+                self.api("POST", f"/api/runs/{run}/drop", {})
+            self.api("DELETE", f"/api/runs/{run}")
+            b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone")
+        self.check_errors("the approval card")
+
+    def test_pipeline_finished_run_shows_its_card_once(self):
+        b = self.b
+        for page in self.RUN_PAGES:
+            b.goto(self.url(f"{page}?p=review&run=run-c"))
+            b.wait("document.querySelector('#pl-card [data-part=check] li')", f"what is left to check on {page}")
+            if b.js("document.querySelector('#pl-need') || document.querySelector('#pl-card button')"):
+                raise Failure(f"{page} asks for a decision on a run that is over")
+            text = self.said("#pl-card")
+            for want in ("log in", "People land on the page they came from.", "48 passed", "The same fix for the phone app"):
+                if want not in text:
+                    raise Failure(f"the card on {page} does not say {want!r}: {text}")
+            if "Root cause" in text:
+                raise Failure(f"{page} names the step although only one said something: {text}")
+            rows = b.js("[...document.querySelectorAll('#pl-steps li')].map((x) => x.innerText.replace(/\\s+/g, ' ').trim())")
+            if len(rows) != 4 or "10 min" not in rows[1] or "Yes." not in rows[1]:
+                raise Failure(f"a passed step does not say what came out of it and how long it took on {page}: {rows}")
+            if "redirect list misses" in " ".join(rows):
+                raise Failure(f"a passed step takes more than a line on {page}: {rows}")
+
+            b.goto(self.url(f"{page}?p=review&run=run-f"))
+            b.wait("document.querySelector('#pl-run-report')", f"the final report on {page}")
+            if b.js("document.querySelector('#pl-card')"):
+                raise Failure(f"a run from before the sections has an empty card on {page}")
+            text = self.said("#pl-detail")
+            if text.count("the batch fix is ready to merge") != 1:
+                raise Failure(f"the report is not shown once on {page}: {text}")
+            for noise in ("The query loads every row", "Specs pass after the batch fix", "failed"):
+                if noise in text:
+                    raise Failure(f"{page} still shows {noise!r} under the final report: {text}")
+            if "History" not in text or "7" not in self.said("#pl-history summary"):
+                raise Failure(f"the folded history does not say how long it is on {page}: {text}")
+            b.click("#pl-history summary")
+            b.wait("document.querySelector('#pl-history').innerText.includes('failed')", f"the history opening on {page}")
+        self.check_errors("a finished run")
+
+    def test_pipeline_passed_step_is_short_and_a_failed_one_opens(self):
+        b = self.b
+        self.write_transcript(extra=30)
+        for page in self.RUN_PAGES:
+            b.goto(self.url(f"{page}?p=review&run=run-f&step=understand"))
+            b.wait("document.querySelector('#pl-log-summary')?.textContent.includes('Ran 31 commands')", f"what the step did in one line on {page}")
+            if b.js("document.querySelector('#pl-transcript')"):
+                raise Failure(f"the log of a passed step is open on {page}")
+            panel = self.said("#pl-step")
+            for want in ("passed", "13 min", MACHINE, "The export times out after 30 seconds.", "Repro: export 50k rows", "Use the staging data"):
+                if want not in panel:
+                    raise Failure(f"the step on {page} does not say {want!r}: {panel}")
+            for noise in ("hp-com-1276-run-f", "demo-app", "Each time it ran"):
+                if noise in panel:
+                    raise Failure(f"the step on {page} shows {noise!r}: {panel}")
+            b.click("#pl-where summary")
+            b.wait("document.querySelector('#pl-where').innerText.includes('hp-com-1276-run-f')", f"the session's name on {page}")
+
+            b.click("#pl-terminal-toggle")
+            b.wait("document.querySelector('#pl-transcript')", f"the log opening on {page}")
+            log = self.said("#pl-transcript")
+            if "Read COM-1276" in log or "Prompt" not in log:
+                raise Failure(f"the prompt is not folded on {page}: {log}")
+            if "1 example, 1 failure" not in log:
+                raise Failure(f"a failed command hides its output on {page}: {log}")
+            if "echo 7" in log:
+                raise Failure(f"commands that worked are not folded on {page}: {log}")
+
+            self.with_run("run-f", {"state": "waiting", "step": "understand", "waiting": {"kind": "stopped", "step": "understand", "reason": "Understand failed"},
+                                    "steps": {"understand": {"outcome": "fail", "ended": "2026-01-05T10:12:31+00:00"}}})
+            b.wait("document.querySelector('#pl-step')?.innerText.includes('failed')", f"the step failing on {page}")
+            b.js("window.__kept = window.__change; document.querySelector('#pl-step-back').click()")
+            b.wait("!document.querySelector('#pl-step')", f"back on the run on {page}")
+            b.js("document.querySelector('[data-step=understand].pl-st-open').click()")
+            at_end = "(() => { const log = document.querySelector('#pl-log-body'); return log && log.scrollHeight > log.clientHeight + 40 && log.scrollTop + log.clientHeight >= log.scrollHeight - 4; })()"
+            b.wait(at_end, f"the log of the failed step open at its end on {page}")
+        self.check_errors("a step's log")
+
     # The whole graph in view first, so a real click lands on the card and not beside the canvas.
     def pick_node(self, step):
         self.b.js("[...document.querySelectorAll('.pl-zoom button')].find((x) => x.textContent.trim() === 'Fit').click()")
         self.b.click(f'.pl-node[data-step="{step}"]')
 
-    def write_transcript(self):
+    def write_transcript(self, extra=0):
         path = os.path.join(self.y.root, "demo-app")
         folder = os.path.join(self.y.env["HOME"], ".claude", "projects", re.sub(r"[^a-zA-Z0-9]", "-", path))
         os.makedirs(folder, exist_ok=True)
@@ -9315,9 +9482,17 @@ class Suite:
                 {"type": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "bin/rspec spec/export_spec.rb"}}]}},
             {"type": "user", "timestamp": "2026-01-05T10:02:00Z", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": "tu1", "is_error": True, "content": "1 example, 1 failure"}]}},
-            {"type": "assistant", "timestamp": "2026-01-05T10:12:00Z", "message": {"content": [
-                {"type": "text", "text": "The export times out after 30 seconds."}]}},
         ]
+        for n in range(extra):
+            lines.append({"type": "assistant", "timestamp": "2026-01-05T10:05:00Z", "message": {"content": [
+                {"type": "tool_use", "id": f"more{n}", "name": "Bash", "input": {"command": f"echo {n}"}}]}})
+            lines.append({"type": "user", "timestamp": "2026-01-05T10:05:01Z", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": f"more{n}", "content": str(n)}]}})
+            if n % 10 == 9:
+                lines.append({"type": "assistant", "timestamp": "2026-01-05T10:06:00Z", "message": {"content": [
+                    {"type": "text", "text": "\n\n".join(f"Finding {n}, line {k}." for k in range(8))}]}})
+        lines.append({"type": "assistant", "timestamp": "2026-01-05T10:12:00Z", "message": {"content": [
+            {"type": "text", "text": "The export times out after 30 seconds."}]}})
         with open(os.path.join(folder, "t1.jsonl"), "w") as f:
             f.write("".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines))
 
@@ -9337,13 +9512,17 @@ class Suite:
         if not b.js("document.querySelector('.pl-node[data-step=\"understand\"]').classList.contains('selected')"):
             raise Failure("the picked step is not marked on the graph")
         panel = b.js("document.getElementById('pl-step').innerText.replace(/\\s+/g, ' ')")
-        for want in ("Outcome passed", "Took 13 min", "Ran Once", f"Machine {MACHINE}", "demo-app", "hp-com-1276-run-f",
+        for want in ("Outcome passed", "Took 13 min", "Ran Once", f"Machine {MACHINE}",
                      "The export times out after 30 seconds.", "Repro: export 50k rows", "Use the staging data"):
             if want not in panel:
                 raise Failure(f"the step's result does not say {want!r}: {panel}")
+        folded = b.js("document.getElementById('pl-where').textContent")
+        if "demo-app" not in folded or "hp-com-1276-run-f" not in folded:
+            raise Failure(f"the step does not keep its folder and session: {folded}")
+        b.click("#pl-terminal-toggle")
         b.wait("document.querySelector('#pl-transcript')?.textContent.includes('1 example, 1 failure')", "the transcript")
         said = b.js("document.getElementById('pl-transcript').textContent")
-        for want in ("Sent by Yardbell", "Read COM-1276", "bin/rspec spec/export_spec.rb", "Read only, from t1.jsonl"):
+        for want in ("Prompt from Yardbell", "Read COM-1276", "bin/rspec spec/export_spec.rb", "Read only, from t1.jsonl"):
             if want not in said:
                 raise Failure(f"the transcript does not show {want!r}: {said}")
         if "not shown" in said:
@@ -9368,7 +9547,8 @@ class Suite:
         b.click('.pl-st-open[data-step="understand"]')
         b.wait("document.getElementById('pl-step')?.textContent.includes('Repro')", "the step opened from the list")
         b.goto(self.url("/pipeline?p=review&run=run-f&step=understand"))
-        b.wait("document.querySelector('#pl-transcript')", "the step kept after a reload")
+        b.wait("document.querySelector('#pl-step') && document.querySelector('#pl-terminal-toggle')?.getAttribute('aria-expanded') === 'false'",
+               "the step kept after a reload, with its log closed")
         try:
             b.viewport(390, 844, 3)
             b.wait("document.getElementById('pl-step')", "the step on a phone")

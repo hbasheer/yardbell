@@ -11,9 +11,10 @@ import { SheetHeader } from '../ui/SheetHeader'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { stepTranscript, type StepTranscript, type TranscriptItem } from './api'
 import { STEP_KINDS, clock, nodeState, type Definition, type Run, type Step } from './model'
-import { HistoryList, Section } from './parts'
+import { Folded, HistoryList, Section } from './parts'
 import { pipelinesKey } from './queries'
-import { PROMPT_FOLD, historyRows, stepFacts, transcriptParts, type TranscriptPart } from './screenModel'
+import { RunCard } from './RunCard'
+import { historyRows, logTail, passed, stepCard, stepFacts, stepWhere, transcriptParts, type StepFact, type TranscriptPart } from './screenModel'
 
 type Props = {
   server: PairedServer
@@ -37,7 +38,10 @@ function StepBody({ server, run, d, step, onClose, onOpenConversation }: Props &
   useColorScheme()
   const st = run.steps?.[step.id]
   const n = nodeState(run, step)
-  const facts = stepFacts(run, step, n)
+  const where = stepWhere(run, step)
+  const times = historyRows(run, d, step.id)
+  const [logOpen, setLogOpen] = useState(!passed(st))
+  const [whole, setWhole] = useState(false)
   const transcript = useQuery({
     queryKey: [...pipelinesKey(server.id), 'transcript', run.id, step.id, st?.runs ?? 0, st?.ended ?? ''],
     queryFn: () => stepTranscript(server, run.id, step.id),
@@ -49,22 +53,11 @@ function StepBody({ server, run, d, step, onClose, onOpenConversation }: Props &
   const canReread = Boolean(transcript.data?.available || transcript.isError)
   const t = transcript.data?.available ? transcript.data.transcript : undefined
   const parts = useMemo(() => (t ? transcriptParts(t.items) : []), [t])
+  const log = logTail(parts, st, whole)
 
   const header = (
     <View style={styles.body}>
       {!st ? <Text style={styles.help}>The run has not reached this step.</Text> : null}
-      {facts.length ? (
-        <View style={styles.facts}>
-          {facts.map((f) => (
-            <View key={f.name} style={styles.fact}>
-              <Text style={styles.factName}>{f.name}</Text>
-              <Text style={[styles.factValue, f.mono && styles.mono]} selectable>
-                {f.value}
-              </Text>
-            </View>
-          ))}
-        </View>
-      ) : null}
       {st?.overridden ? <Text style={styles.warn}>Passed by a person after its command failed.</Text> : null}
       {st?.report ? (
         <Section title="Report">
@@ -73,6 +66,7 @@ function StepBody({ server, run, d, step, onClose, onOpenConversation }: Props &
           </Text>
         </Section>
       ) : null}
+      {st?.sections ? <RunCard card={stepCard(st.sections)} /> : null}
       {st?.details?.length ? (
         <Section title="Details">
           {st.details.map((x) => (
@@ -93,14 +87,21 @@ function StepBody({ server, run, d, step, onClose, onOpenConversation }: Props &
           <Text style={styles.mono}>{st.ran.command}</Text>
         </Text>
       ) : null}
-      {st ? (
-        <Section title="Each time it ran">
-          <HistoryList rows={historyRows(run, d, step.id)} clockOf={(at) => clock(at)} />
-        </Section>
+      <Facts facts={stepFacts(run, step, n)} />
+      {where.length ? (
+        <Folded title="Where it ran">
+          <Facts facts={where} />
+        </Folded>
+      ) : null}
+      {times.length > 1 ? (
+        <Folded title="Each time it ran" count={times.length}>
+          <HistoryList rows={times} clockOf={(at) => clock(at)} />
+        </Folded>
       ) : null}
       {st ? (
         <Section
           title="Transcript"
+          note={t?.summary}
           trailing={
             canReread ? (
               <NavBarButton icon={RotateCw} accessibilityLabel="Read again" disabled={transcript.isFetching} onPress={() => void transcript.refetch()} />
@@ -125,6 +126,10 @@ function StepBody({ server, run, d, step, onClose, onOpenConversation }: Props &
                 </Pressable>
               ) : null}
             </View>
+          ) : !logOpen ? (
+            <More label="Show transcript" onPress={() => setLogOpen(true)} />
+          ) : log.earlier ? (
+            <More label={`Show the ${log.earlier} entries before this`} onPress={() => setWhole(true)} />
           ) : t?.dropped ? (
             <Text style={styles.help}>{`The ${t.dropped} oldest entries are left out.`}</Text>
           ) : null}
@@ -142,12 +147,12 @@ function StepBody({ server, run, d, step, onClose, onOpenConversation }: Props &
       />
       <FlatList
         style={styles.fill}
-        data={parts}
+        data={logOpen ? log.shown : []}
         keyExtractor={(_, at) => String(at)}
         renderItem={({ item }) => <PartRow part={item} />}
         ItemSeparatorComponent={Separator}
         ListHeaderComponent={header}
-        ListFooterComponent={transcript.data?.available && t ? <TranscriptEnd data={transcript.data} /> : undefined}
+        ListFooterComponent={logOpen && transcript.data?.available && t ? <TranscriptEnd data={transcript.data} /> : undefined}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         initialNumToRender={12}
@@ -158,21 +163,55 @@ function StepBody({ server, run, d, step, onClose, onOpenConversation }: Props &
   )
 }
 
+function Facts({ facts }: { facts: StepFact[] }) {
+  useColorScheme()
+  if (!facts.length) return null
+  return (
+    <View style={styles.facts}>
+      {facts.map((f) => (
+        <View key={f.name} style={styles.fact}>
+          <Text style={styles.factName}>{f.name}</Text>
+          <Text style={[styles.factValue, f.mono && styles.mono]} selectable>
+            {f.value}
+          </Text>
+        </View>
+      ))}
+    </View>
+  )
+}
+
+function More({ label, onPress }: { label: string; onPress: () => void }) {
+  useColorScheme()
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" hitSlop={8}>
+      <Text style={styles.link}>{label}</Text>
+    </Pressable>
+  )
+}
+
 function Separator() {
   return <View style={styles.separator} />
 }
 
 const PartRow = memo(function PartRow({ part }: { part: TranscriptPart }) {
   useColorScheme()
+  const [open, setOpen] = useState(false)
+  if (part.kind === 'tools' && part.list.length === 1) return <ToolCall call={part.list[0]} />
   if (part.kind === 'tools') {
     return (
-      <View style={styles.tools}>
-        {part.list.map((call, j) => (
-          <ToolCall key={j} call={call} />
-        ))}
+      <View style={styles.tool}>
+        <FoldHead open={open} onPress={() => setOpen((o) => !o)} label={`${part.list.length} actions`} />
+        {open ? (
+          <View style={styles.tools}>
+            {part.list.map((call, j) => (
+              <ToolCall key={j} call={call} />
+            ))}
+          </View>
+        ) : null}
       </View>
     )
   }
+  if (part.kind === 'tool') return <ToolCall call={part} shown />
   if (part.kind === 'prompt') return <Prompt item={part} />
   return <Markdown text={part.text || ''} />
 })
@@ -196,28 +235,40 @@ function TranscriptEnd({ data }: { data: StepTranscript }) {
 
 function Prompt({ item }: { item: TranscriptItem }) {
   useColorScheme()
-  const text = item.text || ''
-  const long = text.length > PROMPT_FOLD
   const [open, setOpen] = useState(false)
   return (
-    <View style={styles.prompt}>
-      <Text style={styles.meta}>{`Sent by Yardbell${item.at ? ` · ${clock(item.at)}` : ''}`}</Text>
-      {long && !open ? (
-        <Pressable onPress={() => setOpen(true)} accessibilityRole="button" accessibilityHint="Shows the whole prompt">
-          <Text style={styles.text}>{`${text.slice(0, 120).trim()}…`}</Text>
-        </Pressable>
-      ) : (
-        <Text style={styles.text} selectable>
-          {text}
+    <View style={styles.tool}>
+      <FoldHead open={open} onPress={() => setOpen((o) => !o)} label={`Prompt from Yardbell${item.at ? ` · ${clock(item.at)}` : ''}`} />
+      {open ? (
+        <Text style={[styles.text, styles.prompt]} selectable>
+          {item.text}
         </Text>
-      )}
+      ) : null}
     </View>
   )
 }
 
-function ToolCall({ call }: { call: TranscriptItem }) {
+function FoldHead({ open, onPress, label }: { open: boolean; onPress: () => void; label: string }) {
   useColorScheme()
-  const [open, setOpen] = useState(false)
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ expanded: open }}
+      style={({ pressed }) => [styles.toolHead, pressed && styles.pressed]}
+    >
+      <DisclosureChevron expanded={open} collapsedDeg={0} expandedDeg={90}>
+        <ChevronRight size={13} color={colors.textMuted} strokeWidth={2.2} />
+      </DisclosureChevron>
+      <Text style={styles.help}>{label}</Text>
+    </Pressable>
+  )
+}
+
+function ToolCall({ call, shown = false }: { call: TranscriptItem; shown?: boolean }) {
+  useColorScheme()
+  const [open, setOpen] = useState(shown)
   const dot = call.failed ? colors.statusRed : call.result ? colors.statusGreen : colors.textMuted
   return (
     <View style={styles.tool}>
@@ -271,14 +322,13 @@ const styles = themedStyleSheet(() => ({
   factValue: { flex: 1, fontSize: typography.metaSize, lineHeight: 17, color: colors.textPrimary },
   text: { fontSize: 13, lineHeight: 19, color: colors.textPrimary },
   help: { fontSize: typography.metaSize, lineHeight: 17, color: colors.textSecondary },
-  meta: { fontSize: 11, color: colors.textMuted },
   warn: { fontSize: typography.metaSize, color: colors.statusAmber },
   error: { fontSize: typography.metaSize, lineHeight: 17, color: colors.statusRed },
   link: { fontSize: typography.metaSize, color: colors.accentBlue, textDecorationLine: 'underline' },
   mono: { fontFamily: typography.monoFamily, fontSize: 11, color: colors.textPrimary },
   reading: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  prompt: { gap: 2, marginLeft: spacing.xl, padding: spacing.md, borderRadius: radii.control, backgroundColor: colors.sheetGroup },
-  tools: { gap: spacing.xs },
+  prompt: { padding: spacing.sm, borderTopWidth: 1, borderTopColor: colors.borderSubtle },
+  tools: { gap: spacing.xs, padding: spacing.sm, borderTopWidth: 1, borderTopColor: colors.borderSubtle },
   tool: { borderRadius: radii.tile, borderWidth: 1, borderColor: colors.borderSubtle, overflow: 'hidden' },
   toolHead: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 34, paddingHorizontal: spacing.sm },
   toolDot: { width: 6, height: 6, borderRadius: 3 },

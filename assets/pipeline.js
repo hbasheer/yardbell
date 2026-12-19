@@ -1,5 +1,5 @@
 import { html, render, nothing } from "/vendor/lit-html/lit-html.js";
-import { markdown } from "/markdown.js";
+import { markdown, inline } from "/markdown.js";
 import { canvas, settle, nodeState, triggerWords, setConnectors, icon, toWorld, centreOf, NODE_W, KINDS, WORDS } from "/pipeline-canvas.js";
 
 const $ = (id) => document.getElementById(id);
@@ -423,10 +423,46 @@ function tokenLimitForm(d, redraw) {
   </fieldset>`;
 }
 
+const SAID = [["changes", "What changes"], ["tested", "Tested"], ["left", "Not done"]];
+
+function pullLine(p) {
+  const Pull = window.YardbellPull;
+  const { word, tone } = Pull.status(p);
+  const risk = Pull.riskMark(p);
+  const why = p.state === "open" && p.risk?.level !== "low" ? (p.risk?.reasons || []).join(". ") : "";
+  return html`<p class="pl-card-pull">
+    <a class="pr-badge ${tone}" href=${p.url} target="_blank" rel="noopener" title=${Pull.describe(p)}><span class="pr-num">${Pull.ref(p)}</span>${word}</a>
+    ${risk ? html`<span class="pr-badge risk-mark ${risk.tone}" title=${risk.title}>${risk.word}</span>` : nothing}
+  </p>${why ? html`<p class="help">${why}</p>` : nothing}`;
+}
+
+function runCard(c) {
+  const named = new Set([c.check, c.changes, c.tested, c.left].flat().map((i) => i.step)).size > 1;
+  const line = (i) => html`<span class="pl-said">${inline(i.text)}</span>${named && i.step ? html` <small>· ${i.step}</small>` : nothing}`;
+  const list = (items) => html`<ul>${items.map((i) => html`<li>${line(i)}</li>`)}</ul>`;
+  const part = (id, title, body) => html`<section data-part=${id}><h4>${title}</h4>${body}</section>`;
+  const yours = c.check.length ? list(c.check)
+    : c.says_check ? html`<p class="help">Nothing to check.</p>`
+    : html`<p class="pl-card-unsaid">The report does not say what to check.</p>`;
+  return html`<div class="pl-run-card" id="pl-card">
+    ${c.open || c.check.length ? part("check", "Your part", yours) : nothing}
+    ${SAID.filter(([id]) => c[id].length).map(([id, title]) => part(id, title, c[id].length === 1 ? html`<p>${line(c[id][0])}</p>` : list(c[id])))}
+    ${c.pull ? part("pull", window.YardbellPull.noun(c.pull), pullLine(c.pull)) : nothing}
+  </div>`;
+}
+
+// What one step said, in the shape a whole run's card has.
+function stepCard(s) {
+  const items = (said) => [said || []].flat().map((text) => ({ text }));
+  const asked = s.check !== undefined;
+  return { open: asked, says_check: asked, check: items(s.check), changes: items(s.changes), tested: items(s.tested), left: items(s.left) };
+}
+
 function needBox(run, d) {
   const w = run.waiting || {};
   const tokenWait = w.kind === "token_limit" || w.kind === "token_unknown";
   const outside = w.kind === "outside";
+  const approval = w.kind === "wait_step";
   const answerable = ANSWERABLE.includes(w.kind);
   const open = (run.questions || []).filter((q) => !q.answer);
   const text = answers.get(run.id) || "";
@@ -436,6 +472,7 @@ function needBox(run, d) {
   const didRun = !!ran && ran.command === step?.command && step?.approved === step?.command;
   return html`<div class="pl-need" id="pl-need">
     <p>${(w.reason || "").startsWith(nameOf(d, w.step)) ? html`<b>${w.reason}</b>` : html`<b>${nameOf(d, w.step)}</b> · ${w.reason}`}</p>
+    ${run.card ? runCard(run.card) : nothing}
     ${w.kind === "questions" && open.length ? html`<ol class="pl-questions">${open.map((q) => html`<li>${q.asked}</li>`)}</ol>` : nothing}
     ${w.kind === "no_result" ? html`<p class="help">The agent went quiet and Yardbell could not read a result from it. Show the terminal to see what it did, then retry the step, continue on pass or fail, or answer it.</p>` : nothing}
     ${w.kind === "unchanged" ? html`<p class="help">Yardbell did not start this step and did not reuse its last verdict. Run it again to read the same code, or continue on pass or fail to take that line yourself.</p>` : nothing}
@@ -449,9 +486,9 @@ function needBox(run, d) {
       <textarea id="pl-answer" rows="3" placeholder="Your answer" .value=${text} @input=${(e) => { answers.set(run.id, e.target.value); draw(); }}></textarea>` : nothing}
     <div class="pl-need-actions">
       <button class="btn quiet danger" type="button" ?disabled=${busy} @click=${() => act(run, "drop")}>Drop</button>
-      ${w.kind === "tool_changed" ? html`<button class="btn primary" type="button" ?disabled=${busy} @click=${() => act(run, "accept-tool")}>Accept and run</button>` : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "retry")}>${outside ? "Start it anyway" : tokenWait ? "Start this step anyway" : w.kind === "unchanged" ? "Run it again" : "Retry step"}</button>`}
-      ${tokenWait || outside ? nothing : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "continue", { outcome: "fail" })}>Continue on fail</button>
-      ${command && !didRun ? nothing : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "continue", { outcome: "pass" })}>Continue on pass</button>`}`}
+      ${w.kind === "tool_changed" ? html`<button class="btn primary" type="button" ?disabled=${busy} @click=${() => act(run, "accept-tool")}>Accept and run</button>` : approval ? nothing : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "retry")}>${outside ? "Start it anyway" : tokenWait ? "Start this step anyway" : w.kind === "unchanged" ? "Run it again" : "Retry step"}</button>`}
+      ${tokenWait || outside ? nothing : html`<button class="btn" type="button" ?disabled=${busy} @click=${() => act(run, "continue", { outcome: "fail" })}>${approval ? "Reject" : "Continue on fail"}</button>
+      ${command && !didRun ? nothing : html`<button class=${approval ? "btn primary" : "btn"} type="button" ?disabled=${busy} @click=${() => act(run, "continue", { outcome: "pass" })}>${approval ? "Approve" : "Continue on pass"}</button>`}`}
       ${answerable ? html`<button class="btn primary" type="button" ?disabled=${busy || !text.trim()} @click=${() => act(run, "answer", { text })}>Send answer</button>` : nothing}
     </div>
   </div>`;
@@ -470,6 +507,20 @@ function report(text) {
   const lines = (text || "").trim().split("\n");
   if (lines.length <= 3) return html`<p class="pl-report">${text}</p>`;
   return html`<details class="pl-report"><summary>${lines.slice(0, 2).join("\n")}</summary>${lines.slice(2).join("\n")}</details>`;
+}
+
+function folded(id, title, count, body) {
+  return html`<details class="pl-fold" id=${id}><summary>${title}${count ? html` <span>${count}</span>` : nothing}</summary>${body}</details>`;
+}
+
+const passed = (st) => st?.outcome === "pass";
+
+function silentPass(step, st) {
+  return passed(st) && ["agent", "plan"].includes(step.kind) && !st.report?.trim();
+}
+
+function passedNote(step, st) {
+  return [took(st.started, st.ended) || WORDS.pass, st.runs > 1 && `${st.runs} runs`, silentPass(step, st) && "no report"].filter(Boolean).join(" · ");
 }
 
 function took(from, to) {
@@ -501,7 +552,7 @@ function detail(run, d) {
   const s = run.subject || {};
   const pr = s.pr;
   const ended = ENDED.includes(run.state);
-  return html`<aside class="pl-detail">
+  return html`<aside class="pl-detail" id="pl-detail">
     <div>
       <h3>${label(run)}</h3>
       <p class="pl-detail-meta">Started ${clock(run.started)} by ${run.started_by === "you" ? "you" : "a trigger"} · ${stateWord(run, d)}</p>
@@ -514,24 +565,29 @@ function detail(run, d) {
       </div>
     </div>
     ${run.state === "waiting" ? needBox(run, d) : nothing}
+    ${run.state !== "waiting" && run.card ? runCard(run.card) : nothing}
     ${run.state === "queued" && run.held ? heldBox(run) : nothing}
+    ${run.report ? html`<div class="pl-final" id="pl-run-report"><p class="pl-field-head">Report</p><div class="msg md">${markdown(run.report)}</div></div>` : nothing}
     ${tokenUse(run)}
     ${run.teardown_problem ? html`<p class="pl-teardown-problem" role="alert">${run.teardown_problem}</p>` : nothing}
     <div class="pl-need-actions">
       ${["queued", "running"].includes(run.state) ? html`<button class="btn quiet danger" type="button" ?disabled=${busy} @click=${() => act(run, "drop")}>Stop this run</button>` : nothing}
       ${ended ? html`<button class="btn quiet danger" type="button" id="pl-delete-run" ?disabled=${busy} @click=${() => removeRun(run)}>Delete this run</button>` : nothing}
     </div>
-    <ol class="pl-steps">${d.steps.filter((st) => run.steps?.[st.id]).map((st) => {
+    <ol class="pl-steps" id="pl-steps">${d.steps.filter((st) => run.steps?.[st.id]).map((st) => {
       const state = run.steps[st.id];
       const n = nodeState(run, st);
+      const short = n.mark === "✓" && passed(state);
+      const said = run.report || !state.report ? nothing
+        : short ? html`<p class="pl-report pl-one-line" title=${state.report}>${state.report.trim().split("\n")[0]}</p>`
+        : report(state.report);
       return html`<li class=${`pl-st ${n.cls}`}>
         <span class="pl-mark" aria-hidden="true">${n.mark}</span>
-        <div><button class="pl-st-name pl-st-open" type="button" data-step=${st.id} @click=${() => pickStep(st.id)}>${st.name}</button> <small>${n.note}</small>${state.overridden ? html` <small class="pl-overridden">Passed by a person after its command failed</small>` : nothing}${state.pin?.head ? html`<small class="pl-st-commit">Read <code title=${state.pin.head}>${state.pin.head.slice(0, 7)}</code>${state.pin.changes ? " with uncommitted changes" : ""}</small>` : nothing}${state.report ? report(state.report) : nothing}</div>
+        <div><button class="pl-st-name pl-st-open" type="button" data-step=${st.id} @click=${() => pickStep(st.id)}>${st.name}</button> <small>${short ? passedNote(st, state) : n.note}</small>${state.overridden ? html` <small class="pl-overridden">Passed by a person after its command failed</small>` : nothing}${said}</div>
         <time>${clock(state.ended || state.started)}</time>
       </li>`;
     })}</ol>
-    ${run.report ? html`<div class="pl-final"><p class="pl-field-head">Report</p><pre class="session-screen">${run.report}</pre></div>` : nothing}
-    ${run.history?.length ? html`<div class="pl-final"><p class="pl-field-head">History <span>Every step it entered, in order</span></p>${runHistory(run, d)}</div>` : nothing}
+    ${run.history?.length ? folded("pl-history", "History", run.history.length, runHistory(run, d)) : nothing}
   </aside>`;
 }
 
@@ -543,6 +599,7 @@ function stepPanel(run, d, step) {
   const st = run.steps?.[step.id];
   const n = nodeState(run, step);
   const last = st?.runs > 1;
+  const times = (run.history || []).filter((e) => e.step === step.id).length;
   return html`<aside class="pl-detail pl-step-panel" id="pl-step" aria-label=${`${step.name} in this run`}>
     <div>
       <button class="btn quiet small-link pl-step-back" type="button" id="pl-step-back" @click=${() => pickStep(null)}>${chevron("left")}<span>This run</span></button>
@@ -550,6 +607,12 @@ function stepPanel(run, d, step) {
       <p class="pl-detail-meta">${KINDS[step.kind] || step.kind} · ${st ? n.note : "not reached in this run"}</p>
     </div>
     ${st ? html`
+      ${st.overridden ? html`<p class="pl-overridden">Passed by a person after its command failed.</p>` : nothing}
+      ${st.report ? html`<p class="pl-report pl-step-report">${st.report}</p>` : nothing}
+      ${st.sections ? runCard(stepCard(st.sections)) : nothing}
+      ${st.details?.length ? html`<div class="pl-final"><p class="pl-field-head">Details</p><ul class="pl-step-details">${st.details.map((x) => html`<li>${x}</li>`)}</ul></div>` : nothing}
+      ${st.answer ? html`<div class="pl-final"><p class="pl-field-head">Your answer</p><p class="pl-report">${st.answer}</p></div>` : nothing}
+      ${st.ran ? html`<p class="help">Its command ${st.ran.passed ? "passed" : "failed"}: <code>${st.ran.command}</code></p>` : nothing}
       <dl class="pl-facts">
         ${fact("Outcome", st.outcome ? WORDS[st.outcome] : n.cls === "now" || n.cls === "waiting" ? n.note : "No result")}
         ${fact(last ? "Last started" : "Started", clock(st.started))}
@@ -557,15 +620,13 @@ function stepPanel(run, d, step) {
         ${fact("Took", took(st.started, st.ended))}
         ${fact("Ran", st.runs === 1 ? "Once" : st.runs ? `${st.runs} times` : "")}
         ${fact("Machine", st.machine)}
+      </dl>
+      ${st.path || st.session || st.pin?.head ? folded("pl-where", "Where it ran", 0, html`<dl class="pl-facts">
         ${fact("Folder", st.path ? html`<code>${st.path}</code>` : "")}
         ${fact("Session", st.session ? html`<code>${st.session}</code>` : "")}
-      </dl>
-      ${st.overridden ? html`<p class="pl-overridden">Passed by a person after its command failed.</p>` : nothing}
-      ${st.report ? html`<div class="pl-final"><p class="pl-field-head">Report</p><p class="pl-report">${st.report}</p></div>` : nothing}
-      ${st.details?.length ? html`<div class="pl-final"><p class="pl-field-head">Details</p><ul class="pl-step-details">${st.details.map((x) => html`<li>${x}</li>`)}</ul></div>` : nothing}
-      ${st.answer ? html`<div class="pl-final"><p class="pl-field-head">Your answer</p><p class="pl-report">${st.answer}</p></div>` : nothing}
-      ${st.ran ? html`<p class="help">Its command ${st.ran.passed ? "passed" : "failed"}: <code>${st.ran.command}</code></p>` : nothing}
-      <div class="pl-final"><p class="pl-field-head">Each time it ran</p>${runHistory(run, d, step.id)}</div>
+        ${fact("Commit", st.pin?.head ? html`<code title=${st.pin.head}>${st.pin.head.slice(0, 7)}</code>${st.pin.changes ? " with uncommitted changes" : ""}` : "")}
+      </dl>`) : nothing}
+      ${times > 1 ? folded("pl-times", "Each time it ran", times, runHistory(run, d, step.id)) : nothing}
     ` : html`<p class="help">The run has not reached this step.</p>`}
   </aside>`;
 }
@@ -574,7 +635,30 @@ function stepPanel(run, d, step) {
 const shownTerminal = new Map();
 // What each step's transcript held when it was read, by run, step and attempt.
 const transcripts = new Map();
-let logHidden = false;
+// The step whose transcript the person opened or closed. Any other one is open unless it passed.
+let logChoice = null;
+// The transcript last scrolled to its end, so a redraw leaves the place the person scrolled to.
+let logEnded = "";
+
+const logKey = (run, step) => `${run.id}:${step.id}:${run.steps?.[step.id]?.runs}:${run.steps?.[step.id]?.outcome}`;
+const logOpen = (run, step) => (logChoice?.key === logKey(run, step) ? logChoice.open : !passed(run.steps?.[step.id]));
+
+const noTranscript = (got) => Boolean(got && !got.available && !got.loading && !got.error);
+
+function toggleLog(run, step) {
+  logChoice = { key: logKey(run, step), open: !logOpen(run, step) };
+  logEnded = "";
+  draw();
+}
+
+// What went wrong is at the end.
+function showLogEnd() {
+  const body = $("pl-log-body");
+  if (!body || !$("pl-transcript")) return void (logEnded = "");
+  if (body.dataset.end === logEnded) return;
+  logEnded = body.dataset.end;
+  if (logEnded) body.scrollTop = body.scrollHeight;
+}
 
 function pickedStep(d) {
   const id = params().get("step");
@@ -586,7 +670,7 @@ function pickStep(id) {
   if (id && q.get("step") !== id) q.set("step", id);
   else q.delete("step");
   history.replaceState(null, "", `${location.pathname}?${q}`);
-  logHidden = false;
+  logChoice = null;
   draw();
 }
 
@@ -612,28 +696,37 @@ function readTranscript(run, step, key) {
     .finally(draw);
 }
 
-function toolGroups(items) {
+// Calls in a row fold into one line. One that failed stands alone, and so does a last one that
+// never came back, since that is where the step stopped.
+function logEntries(items) {
   const out = [];
-  for (const item of items) {
-    if (item.kind === "tool" && out.at(-1)?.kind === "tools") out.at(-1).list.push(item);
-    else out.push(item.kind === "tool" ? { kind: "tools", list: [item] } : item);
-  }
+  items.forEach((item, i) => {
+    const alone = item.failed || (i === items.length - 1 && !item.result);
+    if (item.kind !== "tool") out.push(item);
+    else if (alone) out.push({ kind: "call", call: item });
+    else if (out.at(-1)?.kind === "calls") out.at(-1).list.push(item);
+    else out.push({ kind: "calls", list: [item] });
+  });
   return out;
 }
 
-function said(item) {
-  const by = html`<span class="msg-by">Sent by Yardbell${item.at ? ` · ${clock(item.at)}` : ""}</span>`;
-  if (item.text.length <= 280) return html`<div class="msg user by-yardbell">${by}${item.text}</div>`;
-  return html`<div class="msg user by-yardbell">${by}<details class="msg-more"><summary>${item.text.slice(0, 120).trim()}…</summary>${item.text}</details></div>`;
+function toolCall(c, open) {
+  return html`<details class=${`tool ${c.failed ? "bad" : c.result ? "ok" : ""}`} ?open=${open}><summary><span class="mark"></span>${c.name}${c.input ? html` <code class="pl-tool-input">${c.input}</code>` : nothing}</summary>${c.result ? html`<pre>${c.result}</pre>` : html`<p class="help">No result was saved.</p>`}</details>`;
+}
+
+function logEntry(x) {
+  if (x.kind === "agent") return html`<div class="msg md">${markdown(x.text)}</div>`;
+  if (x.kind === "prompt") return html`<details class="pl-log-fold"><summary>Prompt from Yardbell${x.at ? ` · ${clock(x.at)}` : ""}</summary><p>${x.text}</p></details>`;
+  if (x.kind === "call") return toolCall(x.call, true);
+  if (x.list.length === 1) return toolCall(x.list[0], false);
+  return html`<details class="pl-log-fold"><summary>${x.list.length} actions</summary><div class="tool-group">${x.list.map((c) => toolCall(c, false))}</div></details>`;
 }
 
 function conversation(out) {
   const t = out.transcript;
   return html`<div class="pl-transcript" id="pl-transcript">
     ${t.dropped ? html`<p class="help">The ${t.dropped} oldest entries are left out.</p>` : nothing}
-    ${toolGroups(t.items).map((x) => x.kind === "prompt" ? said(x)
-      : x.kind === "agent" ? html`<div class="msg md">${markdown(x.text)}</div>`
-      : html`<div class="tool-group">${x.list.map((c) => html`<details class=${`tool ${c.failed ? "bad" : c.result ? "ok" : ""}`}><summary><span class="mark"></span>${c.name}${c.input ? html` <code class="pl-tool-input">${c.input}</code>` : nothing}</summary>${c.result ? html`<pre>${c.result}</pre>` : html`<p class="help">No result was saved.</p>`}</details>`)}</div>`)}
+    ${logEntries(t.items).map(logEntry)}
     ${t.skipped ? html`<p class="help">${t.skipped} ${t.skipped === 1 ? "line was" : "lines were"} too long to read, such as large tool output.</p>` : nothing}
     ${t.cut ? html`<p class="help">The transcript is over 16 MB, so its end is missing here.</p>` : nothing}
     <p class="help">Read only, from ${t.files.join(", ")} in <code>${out.path}</code> on ${out.machine}.</p>
@@ -645,18 +738,20 @@ function stepLog(run, step) {
   const key = `${run.id}:${step.id}:${st?.runs}:${st?.ended}`;
   const got = st ? transcripts.get(key) : { available: false, why: "The run has not reached this step." };
   if (!got) readTranscript(run, step, key);
+  if (noTranscript(got)) return html`<section class="pl-terminal empty"><p class="help" id="pl-no-transcript">${got.why}${run.conversation && ["plan", "report"].includes(step.kind) ? html` <a href=${`/dispatch?c=${encodeURIComponent(run.conversation)}`}>Open the conversation</a>` : nothing}</p></section>`;
+  const open = logOpen(run, step);
   const head = html`<header class="pl-terminal-head">
-    <button class="btn quiet small-link" type="button" id="pl-terminal-toggle" aria-expanded=${logHidden ? "false" : "true"} @click=${() => { logHidden = !logHidden; draw(); }}>${logHidden ? "Show transcript" : "Hide transcript"}</button>
+    <button class="btn quiet small-link" type="button" id="pl-terminal-toggle" aria-expanded=${open ? "true" : "false"} @click=${() => toggleLog(run, step)}>${open ? "Hide transcript" : "Show transcript"}</button>
     <strong>${step.name}</strong>
+    ${got?.transcript?.summary ? html`<span class="pl-log-summary" id="pl-log-summary">${got.transcript.summary}</span>` : nothing}
     <span class="pl-bar-space"></span>
     ${got?.available || got?.error ? html`<button class="btn quiet small-link" type="button" id="pl-log-reload" @click=${() => readTranscript(run, step, key)}>Read again</button>` : nothing}
   </header>`;
   let body;
   if (!got || got.loading) body = html`<p class="help" role="status">Reading the transcript${st?.machine ? ` from ${st.machine}` : ""}…</p>`;
   else if (got.error) body = html`<p class="help" role="alert">${got.error}</p>`;
-  else if (!got.available) body = html`<p class="help" id="pl-no-transcript">${got.why}${run.conversation && ["plan", "report"].includes(step.kind) ? html` <a href=${`/dispatch?c=${encodeURIComponent(run.conversation)}`}>Open the conversation</a>` : nothing}</p>`;
   else body = conversation(got);
-  return html`<section class="pl-terminal pl-log">${head}${logHidden ? nothing : html`<div class="pl-log-body">${body}</div>`}</section>`;
+  return html`<section class="pl-terminal pl-log">${head}${open ? html`<div class="pl-log-body" id="pl-log-body" data-end=${passed(st) ? "" : key}>${body}</div>` : nothing}</section>`;
 }
 
 function terminal(run, step) {
@@ -665,8 +760,8 @@ function terminal(run, step) {
   if (step && !live) return stepLog(run, step);
   if (!list.length) return html`<section class="pl-terminal empty"><p class="help">This run has no live session. Pick a step to see what it did.</p></section>`;
   const shown = live || list.find((t) => t.name === shownTerminal.get(run.id)) || list.find((t) => t.current) || list[0];
-  const open = step ? !logHidden : terminalOpen;
-  const toggle = step ? () => { logHidden = !logHidden; draw(); } : toggleTerminal;
+  const open = step ? logOpen(run, step) : terminalOpen;
+  const toggle = step ? () => toggleLog(run, step) : toggleTerminal;
   const src = `/term/${encodeURIComponent(shown.machine)}/${encodeURIComponent(shown.name)}`;
   return html`<section class="pl-terminal">
     <header class="pl-terminal-head">
@@ -698,7 +793,10 @@ function runsTab(d) {
   const shape = chosen.definition || d;
   const step = pickedStep(shape);
   const ended = runs.filter((r) => ENDED.includes(r.state)).length;
-  const open = step ? !logHidden : terminalOpen && chosen.terminals?.length;
+  const st = step && chosen.steps?.[step.id];
+  const live = st && chosen.terminals?.some((t) => t.name === st.session);
+  const read = st && transcripts.get(`${chosen.id}:${step.id}:${st.runs}:${st.ended}`);
+  const open = step ? logOpen(chosen, step) && (live || (st && !noTranscript(read))) : terminalOpen && chosen.terminals?.length;
   return html`<div class="pl-run-view">
     <nav class="pl-run-list" aria-label="Runs">
       ${ended ? html`<div class="pl-run-list-head"><button class="btn quiet danger small-link" type="button" id="pl-clear-runs" ?disabled=${busy} @click=${() => clearRuns(d)}>Delete finished runs</button></div>` : nothing}
@@ -1970,6 +2068,7 @@ function draw() {
   makeRoomForCanvas(view === "proposal" || tab === "build");
   here = location.href;
   settle();
+  showLogEnd();
   inView(document.getElementById("pl-add-menu"));
 }
 

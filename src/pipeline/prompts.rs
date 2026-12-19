@@ -307,6 +307,28 @@ fn block<'a>(lines: &'a [&'a str], start: &str, end: &str) -> Option<&'a [&'a st
     Some(&lines[from + 1..to])
 }
 
+// An agent's words without its result block, which the pages show in places of its own.
+pub fn without_result(text: &str) -> String {
+    let mut kept: Vec<&str> = text.lines().collect();
+    loop {
+        let lines: Vec<&str> = kept.iter().map(|l| unframed(l)).collect();
+        let Some(from) = lines.iter().rposition(|l| is_marker(l, RESULT)) else {
+            break;
+        };
+        let Some(len) = lines[from..].iter().position(|l| is_marker(l, RESULT_END)) else {
+            break;
+        };
+        let fence = |at: Option<usize>| {
+            at.and_then(|i| lines.get(i))
+                .is_some_and(|l| l.starts_with("```"))
+        };
+        let (before, after) = (from.checked_sub(1), from + len + 1);
+        let fenced = usize::from(fence(before) && fence(Some(after)));
+        kept.drain(from - fenced..after + fenced);
+    }
+    kept.join("\n").trim().to_string()
+}
+
 fn word(text: &str) -> String {
     text.trim()
         .trim_end_matches(['.', '!'])
@@ -845,6 +867,27 @@ mod tests {
         assert_eq!(r.sections.left, vec!["the phone app"]);
         assert_eq!(r.sections.tested, "by hand");
         assert!(r.details.is_empty());
+    }
+
+    #[test]
+    fn an_agents_words_are_kept_without_its_result_block() {
+        let block = "YARDBELL RESULT\nstep: s-1\nstatus: pass\nEND RESULT";
+        for (text, kept) in [
+            (format!("Done.\n\n{block}"), "Done."),
+            (format!("Done.\n\n```\n{block}\n```\nBye."), "Done.\n\nBye."),
+            (format!("{block}\n{block}"), ""),
+            (
+                "**YARDBELL RESULT**\nstatus: pass\nEND RESULT".to_string(),
+                "",
+            ),
+            (
+                "YARDBELL RESULT\nstill going".to_string(),
+                "YARDBELL RESULT\nstill going",
+            ),
+            ("```\ncode\n```".to_string(), "```\ncode\n```"),
+        ] {
+            assert_eq!(without_result(&text), kept, "{text}");
+        }
     }
 
     #[test]

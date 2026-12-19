@@ -122,7 +122,7 @@ fn relative(path: &str, cwd: &str) -> String {
         .map_or_else(|| path.to_string(), |(_, rest)| format!("~/{rest}"))
 }
 
-fn edits_file(tool: &str) -> bool {
+pub(crate) fn edits_file(tool: &str) -> bool {
     matches!(tool, "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
 }
 
@@ -297,7 +297,7 @@ fn counted(n: usize, one: &str, many: &str) -> Option<String> {
     (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
 }
 
-fn summary_of(steps: &[Action], files: &[String]) -> String {
+pub(crate) fn summary_of(steps: &[Action], files: &[String]) -> String {
     let count = |tools: &[&str]| {
         steps
             .iter()

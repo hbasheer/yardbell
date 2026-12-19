@@ -1,3 +1,5 @@
+import type { PullInfo } from '@/dashboard/model'
+
 export type Outcome = 'pass' | 'fail' | 'needs_you'
 export const OUTCOMES: Outcome[] = ['pass', 'fail', 'needs_you']
 export const WORDS: Record<string, string> = { pass: 'passed', fail: 'failed', needs_you: 'needs you' }
@@ -48,6 +50,19 @@ export type PipelinesData = {
   [key: string]: unknown
 }
 
+export type Sections = { changes?: string; check?: string[]; tested?: string; left?: string[] }
+
+export type CardItem = { step?: string; text: string }
+export type Card = {
+  open: boolean
+  says_check: boolean
+  check: CardItem[]
+  changes: CardItem[]
+  tested: CardItem[]
+  left: CardItem[]
+  pull?: PullInfo
+}
+
 export type StepState = {
   outcome?: Outcome
   started?: string
@@ -59,6 +74,7 @@ export type StepState = {
   made?: string
   report?: string
   details?: string[]
+  sections?: Sections
   answer?: string
   overridden?: boolean
   ran?: { command: string; passed: boolean }
@@ -78,6 +94,7 @@ export type Run = {
   started_by?: string
   subject?: { ticket?: { id: string; title?: string; url?: string }; pr?: { number: number; url: string; forge?: string } }
   waiting?: { kind: string; step: string; reason?: string; screen?: string }
+  card?: Card
   held?: { kind: string; machine?: string; reason?: string; since?: string; told?: boolean }
   steps?: Record<string, StepState>
   history?: { at: string; step?: string; outcome?: Outcome; note?: string }[]
@@ -221,6 +238,44 @@ export function stateWord(run: Run, d: Definition) {
 
 // An agent that passed without saying what it did leaves the next step and the person guessing.
 export const silentPass = (step: Step, st?: StepState) => Boolean(st && st.outcome === 'pass' && ['agent', 'plan'].includes(step.kind) && !st.report?.trim())
+
+// What one step said, in the shape a whole run's card has.
+export function stepCard(s: Sections): Card {
+  const items = (said?: string | string[]) => [said || []].flat().map((text) => ({ text }))
+  return {
+    open: s.check !== undefined,
+    says_check: s.check !== undefined,
+    check: items(s.check),
+    changes: items(s.changes),
+    tested: items(s.tested),
+    left: items(s.left)
+  }
+}
+
+export const passed = (st?: StepState) => st?.outcome === 'pass'
+
+export function passedNote(step: Step, st: StepState) {
+  const runs = (st.runs || 0) > 1 ? `${st.runs} runs` : ''
+  return [took(st.started, st.ended) || WORDS.pass, runs, silentPass(step, st) && 'no report'].filter(Boolean).join(' · ')
+}
+
+export type LogItem = { kind: 'prompt' | 'agent' | 'tool'; text?: string; at?: string; name?: string; input?: string; result?: string; failed?: boolean }
+type Words = { text?: string; at?: string }
+export type LogEntry = { kind: 'calls'; list: LogItem[] } | { kind: 'call'; call: LogItem } | ({ kind: 'prompt' } & Words) | ({ kind: 'agent' } & Words)
+
+// Calls in a row fold into one line. One that failed stands alone, and so does a last one that
+// never came back, since that is where the step stopped.
+export function logEntries(items: LogItem[]): LogEntry[] {
+  const out: LogEntry[] = []
+  items.forEach((item, i) => {
+    if (item.kind !== 'tool') return void out.push({ kind: item.kind, text: item.text, at: item.at })
+    const prev = out.at(-1)
+    if (item.failed || (i === items.length - 1 && !item.result)) out.push({ kind: 'call', call: item })
+    else if (prev?.kind === 'calls') prev.list.push(item)
+    else out.push({ kind: 'calls', list: [item] })
+  })
+  return out
+}
 
 export type NodeState = { cls: '' | 'waiting' | 'now' | 'done' | 'failed' | 'later'; mark: string; note: string }
 

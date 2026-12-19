@@ -363,6 +363,12 @@ impl Run {
         &self.id[self.id.len().saturating_sub(6)..]
     }
 
+    // The pull or merge request it opened, or else the one it was started for.
+    pub fn pull_url(&self) -> Option<&String> {
+        let own = self.pull.as_ref().map(|p| &p.url);
+        own.or(self.subject.pr.as_ref().map(|p| &p.url))
+    }
+
     pub fn state_of(&mut self, step: &str) -> &mut StepState {
         self.steps.entry(step.to_string()).or_default()
     }

@@ -10,8 +10,6 @@ import {
   Filter,
   GitMerge,
   GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft,
   LayoutList,
   MessageCircleQuestion,
   MemoryStick,
@@ -47,12 +45,12 @@ import { cn } from '@/lib/class-names'
 import { openInsights } from '@/insights/Insights'
 import { pageOfLegacy, pathOf } from '@/shell/pages'
 import { MoveDialog, RemoveWorktreeDialog, SetupDialog, setupNote } from './Dialogs'
+import { PullBadge, RiskChip, TONE, pill } from './PullMarks'
 import {
   LANES,
   api,
   canMerge,
   connection,
-  describe,
   enc,
   gb,
   lane,
@@ -64,10 +62,8 @@ import {
   order,
   plural,
   portTone,
-  pullStatus,
   ref,
   reviewMark,
-  riskMark,
   reviewable,
   short,
   tone,
@@ -113,16 +109,7 @@ export function follow(href: string) {
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
 
-const TONE: Record<string, string> = {
-  ok: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
-  bad: 'border-destructive/30 bg-destructive/10 text-destructive',
-  warn: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300',
-  pending: 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300',
-  done: 'border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300',
-  '': 'border-border bg-muted/60 text-muted-foreground'
-}
 const DOT: Record<string, string> = { ok: 'bg-emerald-500', warn: 'bg-amber-500', bad: 'bg-destructive' }
-const pill = 'inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full border px-1.5 text-[10.5px] leading-none whitespace-nowrap'
 
 function Dot({ t, title }: { t: string; title?: string }) {
   return <span title={title} className={cn('inline-block size-2 shrink-0 rounded-full', DOT[t] || 'bg-muted-foreground/50')} />
@@ -150,32 +137,12 @@ function StatusBadge({ s }: { s: Sess }) {
   return s.activity === 'active' ? <span className={cn(pill, TONE.pending)}>Working</span> : <span className={cn(pill, TONE[''])}>Idle</span>
 }
 
-const PR_ICON: Record<string, typeof GitPullRequest> = { open: GitPullRequest, draft: GitPullRequestDraft, merged: GitMerge, closed: GitPullRequestClosed }
-
-function PullBadge({ p }: { p?: PullInfo | null }) {
-  if (!p) return null
-  const { word, tone: t } = pullStatus(p)
-  const Icon = PR_ICON[p.draft && p.state === 'open' ? 'draft' : p.state] || GitPullRequest
-  return (
-    <a href={p.url} target="_blank" rel="noopener" title={describe(p)} onClick={(e) => e.stopPropagation()} className={cn(pill, TONE[t], 'hover:underline')}>
-      <Icon className="size-2.5" />
-      <span className="tabular-nums">{ref(p)}</span>
-      {word}
-    </a>
-  )
-}
-
 function Marks({ s, onSetup }: { s: Sess; onSetup: (r: Setup) => void }) {
   const m = reviewMark(s)
-  const risk = riskMark(s.pull)
   return (
     <>
       <PullBadge p={s.pull} />
-      {risk && (
-        <span title={risk.title} className={cn(pill, TONE[risk.tone])}>
-          {risk.word}
-        </span>
-      )}
+      <RiskChip p={s.pull} />
       {m && (
         <button
           type="button"

@@ -2,6 +2,7 @@ import {
   ArrowRightToLine,
   ArrowUp,
   Check,
+  ChevronRight,
   CircleAlert,
   CircleCheck,
   Clock,
@@ -22,8 +23,9 @@ import {
   X,
   type LucideIcon
 } from 'lucide-react-native'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ActivityIndicator, Pressable, Text, View } from 'react-native'
+import { DisclosureChevron } from '../ui/DisclosureChevron'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import type { BriefRun, NodeState } from './model'
 import { RUN_WORD, runTone, type HistoryRow, type RunTone, type TokenBar as TokenBarValues } from './screenModel'
@@ -145,6 +147,31 @@ export function Section({ title, note, trailing, children }: { title: string; no
         {trailing}
       </View>
       {children}
+    </View>
+  )
+}
+
+export function Folded({ title, count, children }: { title: string; count?: number; children: ReactNode }) {
+  useColorScheme()
+  const [open, setOpen] = useState(false)
+  return (
+    <View style={styles.section}>
+      <Pressable
+        onPress={() => setOpen((o) => !o)}
+        accessibilityRole="button"
+        accessibilityLabel={count === undefined ? title : `${title}, ${count}`}
+        accessibilityState={{ expanded: open }}
+        style={({ pressed }) => [styles.sectionHead, pressed && styles.pressed]}
+      >
+        <DisclosureChevron expanded={open} collapsedDeg={0} expandedDeg={90}>
+          <ChevronRight size={14} color={colors.textMuted} strokeWidth={2.2} />
+        </DisclosureChevron>
+        <Text style={styles.sectionTitle}>
+          {title}
+          {count === undefined ? null : <Text style={styles.sectionNote}>{`  ${count}`}</Text>}
+        </Text>
+      </Pressable>
+      {open ? children : null}
     </View>
   )
 }
