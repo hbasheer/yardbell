@@ -163,6 +163,7 @@ function stateFor(server) {
     host_terminal: { enabled: false },
     mesh: null,
     server: { machine: server.name, address: `http://${HOST}:${server.port}`, version: server.version },
+    stop: server.stop ?? null,
     proposals,
     waiting,
     runs_waiting: runsWaiting(server.step3)
@@ -246,6 +247,15 @@ function startSession(req, res, server) {
   })
 }
 
+function pressStop(res, server) {
+  server.stop ??= { since: new Date().toISOString() }
+  const agents = server.sessions.filter((s) => s.activity === 'active' && s.tmux).map(({ machine, tmux }) => ({ machine, name: tmux }))
+  server.sessions = server.sessions.filter((s) => !(s.activity === 'active' && s.tmux))
+  const failed = ['backup-1', 'photos-2'].map((name) => ({ machine: 'nas', name, error: 'nas did not answer in time' }))
+  const reply = { ...server.stop, why: '', agents, failed: server.name === 'hp' ? failed : [], runs: 1, dispatch: 0 }
+  setTimeout(() => json(res, 200, reply), 1500)
+}
+
 function handler(server) {
   return async (req, res) => {
     const path = new URL(req.url, 'http://x').pathname
@@ -257,6 +267,11 @@ function handler(server) {
     if (!webImage && !(req.headers.authorization ?? '').startsWith('Bearer ')) return json(res, 401, { error: 'sign in again' })
     if (path === '/app/about') return json(res, 200, { machine: server.name, api: 1, version: server.version })
     if (path === '/state') return json(res, 200, stateFor(server))
+    if (path === '/api/stop' && req.method === 'POST') return pressStop(res, server)
+    if (path === '/api/stop' && req.method === 'DELETE') {
+      server.stop = null
+      return json(res, 200, { ok: true })
+    }
     const machinePart = path.match(/^\/machines\/([^/]+)\/(browse|branches|agents)$/)
     if (machinePart) return machineApi(req, res, machinePart[2])
     if (/^\/sessions\/[^/]+\/[^/]+\/agent$/.test(path)) {

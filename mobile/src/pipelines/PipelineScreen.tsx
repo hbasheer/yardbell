@@ -9,6 +9,7 @@ import { newChatHref } from '../dispatch/listModel'
 import { Segmented } from '../inbox/Segmented'
 import type { PairedServer } from '../servers/store'
 import { useServerState } from '../state/useServerState'
+import { StopBanner } from '../stop/StopBanner'
 import { ConfirmModal } from '../ui/ConfirmModal'
 import { ListGroup } from '../ui/ListGroup'
 import { NavBar } from '../ui/NavBar'
@@ -163,6 +164,7 @@ export function PipelineScreen({ server, id, multipleServers }: { server: Paired
           ) : undefined
         }
       />
+      <StopBanner server={server} stop={state?.stop} />
       {d ? (
         <View style={styles.header}>
           <Text style={styles.trigger} numberOfLines={2}>

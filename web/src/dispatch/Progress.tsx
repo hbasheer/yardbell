@@ -49,7 +49,14 @@ export function ProgressBar({ line, labels }: { line: Progress; labels?: boolean
 
 type Open = (line: Progress) => void
 
-export function ProgressLine({ line, labels, onOpen }: { line: Progress; labels?: boolean; onOpen?: Open }) {
+// A narrow page has no room for the session and machine of every line, only for what tells two apart.
+function apartFrom(lines: Progress[], line: Progress) {
+  const twins = lines.filter((l) => l !== line && (l.title || l.name) === (line.title || line.name))
+  if (!twins.length) return ''
+  return line.machine && twins.some((l) => l.name === line.name) ? `on ${line.machine}` : line.name
+}
+
+export function ProgressLine({ line, labels, apart, onOpen }: { line: Progress; labels?: boolean; apart?: string; onOpen?: Open }) {
   const standing = STANDINGS[line.state]
   const where = [line.title ? line.name : '', line.machine && `on ${line.machine}`].filter(Boolean).join(' ')
   return (
@@ -72,6 +79,7 @@ export function ProgressLine({ line, labels, onOpen }: { line: Progress; labels?
           <span className="min-w-0 shrink truncate font-medium text-foreground">{line.title || line.name}</span>
         )}
         <span className="min-w-0 shrink-[3] truncate text-muted-foreground max-sm:hidden">{where}</span>
+        {apart && <span className="max-w-[40%] shrink-0 truncate text-muted-foreground sm:hidden">{apart}</span>}
         <span className={cn('ml-auto max-w-[55%] shrink-0 truncate', standing.text)}>{line.now}</span>
         {onOpen && <ChevronRight className="size-3 shrink-0 text-muted-foreground/60 group-hover/line:text-foreground" />}
       </div>
@@ -90,7 +98,7 @@ export function ProgressStrip({ lines, opener }: { lines: Progress[]; opener: (l
     <section aria-label="In progress" className="shrink-0 border-t border-border/60 pt-1.5">
       <div className="mx-auto grid max-h-72 w-full max-w-3xl gap-0.5 overflow-y-auto px-2">
         {shown.map((l) => (
-          <ProgressLine key={lineKey(l)} line={l} onOpen={opener(l)} />
+          <ProgressLine key={lineKey(l)} line={l} apart={apartFrom(open, l)} onOpen={opener(l)} />
         ))}
         {open.length > SHOWN && (
           <button
@@ -99,7 +107,7 @@ export function ProgressStrip({ lines, opener }: { lines: Progress[]; opener: (l
             onClick={() => setAll(!all)}
             className="justify-self-start rounded px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
           >
-            {all ? 'Show fewer' : `${open.length - SHOWN} more`}
+            {all ? 'Show fewer' : `and ${open.length - SHOWN} more`}
           </button>
         )}
       </div>

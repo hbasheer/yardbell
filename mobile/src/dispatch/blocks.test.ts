@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { blocks, chipState, runState, runTitle, stepsOf, toolLabel } from './blocks'
-import type { ActionEvent, DispatchEvent } from './types'
+import type { ActionEvent, DispatchEvent, SessionEvent } from './types'
 
 const tool = (name: string, input: unknown = {}): DispatchEvent => ({ role: 'tool', name, input })
 const result = (name: string, text = 'ok', is_error = false): DispatchEvent => ({ role: 'tool_result', name, text, is_error })
@@ -45,6 +45,36 @@ describe('blocks', () => {
   it('leaves out steps that belong to a group but keeps the stored index of what follows', () => {
     const out = blocks([{ role: 'user', text: 'go' }, action('a', 'g1'), { role: 'group', id: 'g1', title: 'T', children: [], status: 'waiting' }, action('b')])
     expect(out.map((b) => b.key)).toEqual([0, 2, 3])
+  })
+
+  const update = (name: string, state: SessionEvent['state'], machine = 'hp'): SessionEvent => ({ role: 'session', machine, name, state })
+
+  it('folds the older updates of a session into its newest card, which keeps its stored index', () => {
+    const out = blocks([update('a', 'idle'), update('b', 'idle'), update('a', 'blocked'), { role: 'assistant', text: 'hi' }, update('a', 'ended')])
+    expect(out.map((b) => [b.key, b.kind === 'event' ? b.earlier?.map((e) => e.state) : null])).toEqual([
+      [1, undefined],
+      [3, undefined],
+      [4, ['idle', 'blocked']]
+    ])
+  })
+
+  it('folds only updates of the same session on the same machine', () => {
+    const out = blocks([update('a', 'idle', 'mini'), update('a', 'idle')])
+    expect(out.map((b) => b.key)).toEqual([0, 1])
+  })
+
+  it('folds the updates of a reviewer into its report, and leaves the report where it is', () => {
+    const report: DispatchEvent = { role: 'review', machine: 'hp', name: 'r', verdict: 'ready' }
+    const out = blocks([update('r', 'idle'), report, update('r', 'blocked')])
+    expect(out.map((b) => [b.key, b.kind === 'event' ? b.earlier?.length : null])).toEqual([
+      [1, 1],
+      [2, undefined]
+    ])
+  })
+
+  it('does not split a run of tool calls at an update that is folded away', () => {
+    const out = blocks([tool('list_machines'), update('a', 'idle'), tool('list_sessions'), update('a', 'ended')])
+    expect(out.map((b) => b.kind)).toEqual(['tools', 'event'])
   })
 
   it('keeps unknown tool names as they are', () => {

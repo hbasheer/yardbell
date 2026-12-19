@@ -45,6 +45,71 @@ function groupChat() {
   ]
 }
 
+const migrationsQuestion = `────────────────────────────────────────────
+ ☐ Old migrations
+
+There are 14 migration files that every database already ran. What should happen with them?
+
+❯ 1. Delete them all
+     The folder gets shorter, and git keeps the old files if somebody needs them.
+  2. Join them into one file and check it against a copy of the real data
+     A new database then runs one file. This takes about twenty minutes.
+  3. Leave them
+     Nothing changes. The folder keeps growing with each release.
+  4. Type something.
+
+Enter to select · ↑/↓ to navigate · Esc to cancel`
+
+function progressChat() {
+  const started = (id, name, prompt) =>
+    step(id, 'start_session', { machine: 'hp', folder: 'shop-api', agent: 'claude', prompt }, { status: 'approved', decided: minutes(62), result: { ok: true, text: `Started ${name} on hp`, session: { machine: 'hp', name } } })
+  const update = (name, state, at, fields) => ({ role: 'session', machine: 'hp', name, path: `/home/dev/Projects/worktrees/${name}`, state, at: minutes(at), ...fields })
+  const screen = '> cargo test\nrunning 48 tests\ntest webhooks::ignores_a_repeat ... ok\ntest webhooks::trims_the_id ... ok\ntest result: ok. 48 passed; 0 failed'
+  return [
+    { role: 'user', text: 'Fix the webhook dedup, add the export filter and clean up the old migrations. One session each. Then implement YB-214.' },
+    { role: 'assistant', text: 'Three sessions on hp, each in its own worktree, and a pipeline run for the ticket.' },
+    started('a4000001', 'yardbell-3', 'Fix the webhook dedup'),
+    started('a4000002', 'feedgest-4', 'Add the export filter'),
+    started('a4000003', 'yardbell-1', 'Clean up the old migrations'),
+    step('a4000004', 'run_pipeline', { id: 'implement-my-tickets', name: 'Implement my tickets', tickets: ['YB-214'] }, { status: 'approved', decided: minutes(61), result: { ok: true, text: '{"runs":[{"id":"run-running","subject":"YB-214"}]}' } }),
+    update('yardbell-3', 'idle', 50, { said: 'I found why a delivery is handled twice.', screen }),
+    update('yardbell-3', 'blocked', 44, { screen: 'Do you want to run cargo test?\n 1. Yes\n 2. No', options: [{ key: '1', label: 'Yes' }, { key: '2', label: 'No' }], answer: { key: '1', label: 'Yes', at: minutes(43) } }),
+    update('feedgest-4', 'idle', 40, { said: 'The filter works for dates. I am adding the status filter.', screen }),
+    update('yardbell-3', 'idle', 22, { said: '**A repeated delivery is ignored.** The id was compared before it was trimmed, so a repeat looked new.\n\n- Fixed in `src/webhooks.rs`\n- Two new tests, 48 of 48 pass\n- Pull request #41 is open', screen }),
+    update('feedgest-4', 'idle', 15, { said: 'The export now filters by date and by status. Pull request #42 is open.', screen }),
+    update('yardbell-1', 'blocked', 4, {
+      screen: migrationsQuestion,
+      options: [
+        { key: '1', label: 'Delete them all' },
+        { key: '2', label: 'Join them into one file and check it against a copy of the real data' },
+        { key: '3', label: 'Leave them' },
+        { key: '4', label: 'Type something.' }
+      ]
+    })
+  ]
+}
+
+function progressLines() {
+  const line = (name, title, state, now, stages, fields = {}) => ({
+    kind: 'session',
+    machine: 'hp',
+    name,
+    title,
+    state,
+    now,
+    stages: stages.map(([stage, mark]) => ({ name: stage, state: mark })),
+    open: state !== 'done' && state !== 'ended',
+    since: minutes(63),
+    ...fields
+  })
+  return [
+    line('yardbell-1', 'Clean up the old migrations', 'blocked', 'It asks you something', [['Started', 'done'], ['Working', 'now'], ['Finished', 'next']]),
+    line('feedgest-4', '#42 Filter the export by date and status', 'failed', 'CI failed: lint', [['Started', 'done'], ['Working', 'done'], ['Pull request', 'done'], ['CI', 'failed'], ['Review', 'next'], ['Merged', 'next']]),
+    line('yardbell-3', '#41 Ignore a repeated delivery', 'waiting', 'Waiting for a review', [['Started', 'done'], ['Working', 'done'], ['Pull request', 'done'], ['CI', 'done'], ['Review', 'now'], ['Merged', 'next']]),
+    line('Implement my tickets', 'YB-214 Phone app step 3', 'working', 'Implement', [['Plan', 'done'], ['Implement', 'now'], ['Test', 'next'], ['Review', 'next'], ['Report', 'next']], { kind: 'run', machine: '', run: 'run-running', pipeline: 'implement-my-tickets' })
+  ]
+}
+
 function pendingChat() {
   return [
     { role: 'user', text: 'Start a session on yardbell for the dedup fix and tell the other one to stop waiting on CI.' },
@@ -76,7 +141,8 @@ export function dispatchFixtures(serverName) {
     chats.set(id, { id, title, updated: minutes(extra.age ?? 5), events, sessions: [], busy: false, trigger: null, backend: 'claude', ...extra })
   if (hp) {
     add('roles00000000001', 'Check the machines, then start a session on the yardbell repository to fix the webhook dedup bug.', rolesTour(), { age: 2, sessions: [{ machine: 'hp', name: 'yardbell-3' }, { machine: 'hp', name: 'yardbell-2' }] })
-    add('pending000000001', 'Start a session on yardbell for the dedup fix and tell the other one to stop waiting on CI.', pendingChat(), { age: 1 })
+    add('progress00000001', 'Fix the webhook dedup, add the export filter and clean up the old migrations.', progressChat(), { age: 4, progress: progressLines() })
+    add('pending000000001', 'Start a session on yardbell for the dedup fix and tell the other one to stop waiting on CI.', pendingChat(), { age: 1, progress: progressLines() })
     add('group00000000001', 'Run the dead code scan on the three apps and gather the results.', groupChat(), { age: 8 })
     add('trigger000000001', 'Look for stuck pull requests.', triggerChat(), { age: 90, trigger: { name: 'Morning check', task: 'Stuck pull requests', version: 1, what: 'Every weekday at 08:00', at: minutes(95), slot: minutes(100) }, backend: 'codex' })
     add('busy000000000001', 'Read the latest session on hp and summarise where it is stuck.', busyChat(), { age: 0, busy: true })

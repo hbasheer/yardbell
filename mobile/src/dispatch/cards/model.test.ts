@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ActionEvent, GroupEvent, PullEvent, ResultsEvent, ReviewEvent, SessionEvent } from '../types'
+import type { ActionEvent, GroupEvent, Progress, PullEvent, ResultsEvent, ReviewEvent, SessionEvent } from '../types'
 import {
   childNote,
   childState,
@@ -8,6 +8,7 @@ import {
   findingGroups,
   firstError,
   groupBadge,
+  groupBar,
   groupGather,
   isLate,
   lastWords,
@@ -52,11 +53,27 @@ describe('session text', () => {
     expect(screenView('a\nb', false).long).toBe(false)
   })
 
+  it('never cuts a question that waits', () => {
+    const question = ['Delete the old builds?', 'build', 'dist', 'tmp', '1. Yes', '2. No'].join('\n')
+    expect(screenView(question, false, true)).toEqual({ text: question, total: 6, long: false })
+  })
+
   it('badges a blocked, answered and ended session', () => {
     const base: SessionEvent = { role: 'session', machine: 'hp', name: 'a', state: 'blocked' }
     expect(sessionBadge(base).label).toBe('Waiting for you')
     expect(sessionBadge({ ...base, answer: { key: '1', label: 'Yes' } }).label).toBe('Answered')
     expect(sessionBadge({ ...base, state: 'ended' }).label).toBe('Ended')
+  })
+
+  it('badges a session by how it goes now, when the server says so', () => {
+    const base: SessionEvent = { role: 'session', machine: 'hp', name: 'a', state: 'idle' }
+    const line = (state: Progress['state'], now: string, open = true) => ({ kind: 'session', machine: 'hp', name: 'a', title: '', state, now, stages: [], open, since: '' }) as Progress
+    expect(sessionBadge(base, line('waiting', 'CI running'))).toEqual({ label: 'CI running', tone: 'muted' })
+    expect(sessionBadge(base, line('failed', 'CI failed: lint'))).toEqual({ label: 'CI failed: lint', tone: 'error' })
+    expect(sessionBadge(base, line('done', 'Merged', false))).toEqual({ label: 'Finished', tone: 'ok' })
+    const blocked = line('blocked', 'It asks you something')
+    expect(sessionBadge({ ...base, state: 'blocked' }, blocked)).toEqual({ label: 'Waiting for you', tone: 'warn' })
+    expect(sessionBadge({ ...base, state: 'blocked', answer: { key: '1', label: 'Yes' } }, blocked).label).toBe('Answered')
   })
 })
 
@@ -137,6 +154,52 @@ describe('group cards', () => {
     expect(childNote(child, childState(child, started, false, live('active')))?.text).toBe('Running as a-1 on hp')
   })
 
+  it('says how a child that gave its result did, once it stopped', () => {
+    const started = step({ status: 'approved', result: { ok: true, text: 'ok', session: { machine: 'hp', name: 'a-1' } } })
+    const child = (status: 'done' | 'partial' | 'failed', fields = {}) => ({ label: 'x', worked: true, state: 'idle', result: { status, summary: 'So far.' }, ...fields })
+    const word = (of: GroupEvent['children'][number], activity: 'active' | 'idle' | null = null) => childState(of, started, false, live(activity)).badge.label
+    expect(word(child('done'))).toBe('Done')
+    expect(word(child('partial'))).toBe('Partly done')
+    expect(word(child('failed', { state: 'ended' }))).toBe('Failed')
+    expect(word(child('partial'), 'active')).toBe('Working')
+    expect(word(child('partial', { waits: ['cargo test'] }), 'idle')).toBe('Working')
+    const states = [child('partial'), child('failed', { state: 'ended' }), { label: 'x', worked: true, state: 'working' }].map((c) => childState(c, started, false))
+    expect(groupBadge(group, states).label).toBe('2 of 3 done')
+  })
+
+  it('gives the bar one part for each child, in the words of its row', () => {
+    const at = (label: string, fields = {}) => ({ label, step: label, worked: true, ...fields })
+    const children = [
+      at('Guard', { state: 'working' }),
+      at('Router', { state: 'blocked' }),
+      at('Cookie', { state: 'idle', waits: ['cargo test'] }),
+      at('Cache', { state: 'idle', result: { status: 'partial' } }),
+      at('Proxy', { state: 'ended', result: { status: 'failed' } }),
+      at('Docs', { state: 'ended' }),
+      at('Old'),
+      { label: 'Pro', refused: 'no rule' },
+      { label: 'Lost', step: 'gone' }
+    ]
+    const started = step({ status: 'approved', result: { ok: true, text: 'ok', session: { machine: 'hp', name: 'a-1' } } })
+    const states = children.map((c) => childState(c, c.label === 'Lost' ? undefined : c.label === 'Old' ? step({ status: 'rejected' }) : started, false))
+    expect(groupBar(children, states)).toEqual([
+      { text: 'Guard: Working', tone: 'muted' },
+      { text: 'Router: Needs you', tone: 'warn' },
+      { text: 'Cookie: Working', tone: 'muted' },
+      { text: 'Cache: Partly done', tone: 'warn' },
+      { text: 'Proxy: Failed', tone: 'error' },
+      { text: 'Docs: Ended', tone: 'ok' },
+      { text: 'Pro: Refused', tone: 'error' }
+    ])
+  })
+
+  it('has no bar before the first child starts', () => {
+    const children = [...group.children, { label: 'Pro', refused: 'no rule' }]
+    const waiting = children.map((c) => childState(c, step(), false))
+    expect(groupBar(children, waiting)).toEqual([])
+    expect(groupBar(children, [childState({ label: 'a' }, step(), true), ...waiting.slice(1)]).map((part) => part.text)).toEqual(['a: Starting', 'b: Waiting for you', 'Pro: Refused'])
+  })
+
   it('explains a refused or failed child', () => {
     const refused = { label: 'x', refused: 'your rule refuses it' }
     expect(childNote(refused, childState(refused, undefined, false))?.text).toBe('Not started: your rule refuses it.')
@@ -148,6 +211,7 @@ describe('group cards', () => {
     const waiting = group.children.map(() => childState({ label: 'x' }, step(), false))
     expect(groupBadge(group, waiting).label).toBe('Waiting for you')
     expect(groupBadge(group, [waiting[0], childState({ label: 'x' }, undefined, false)]).label).toBe('1 wait for you')
+    expect(groupBadge({ ...group, status: 'gathering' }, []).label).toBe('Running')
     expect(groupBadge({ ...group, status: 'gathered' }, []).label).toBe('Results below')
     expect(groupBadge({ ...group, status: 'dropped' }, []).label).toBe('Nothing started')
     expect(groupBadge(group, []).label).toBe('Starting')

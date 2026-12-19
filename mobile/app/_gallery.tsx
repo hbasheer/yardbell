@@ -49,7 +49,7 @@ import {
   useColorScheme
 } from '@/ui/theme'
 
-const SECTIONS = ['navigation', 'glyphs', 'lists', 'states', 'bars', 'steps-pending', 'steps-tools', 'steps-receipts', 'steps-edit', 'steps-already', 'steps-error', 'steps-busy', 'chat-markdown', 'chat-tools', 'chat-session', 'chat-pull', 'chat-group', 'chat-results', 'chat-review', 'chat-misc', 'composer-empty', 'composer-typing', 'composer-busy', 'composer-mention', 'composer-task', 'composer-files', 'composer-unreadable', 'code-small', 'code-big', 'code-binary', 'code-cut', 'code-long', 'code-markdown', 'code-jump'] as const
+const SECTIONS = ['navigation', 'glyphs', 'lists', 'states', 'bars', 'steps-pending', 'steps-tools', 'steps-receipts', 'steps-edit', 'steps-already', 'steps-error', 'steps-busy', 'chat-markdown', 'chat-tools', 'chat-session', 'chat-progress', 'chat-pull', 'chat-group', 'chat-results', 'chat-review', 'chat-misc', 'composer-empty', 'composer-typing', 'composer-busy', 'composer-mention', 'composer-task', 'composer-files', 'composer-unreadable', 'code-small', 'code-big', 'code-binary', 'code-cut', 'code-long', 'code-markdown', 'code-jump'] as const
 type Section = (typeof SECTIONS)[number]
 type Overlay = 'action' | 'pulldown' | 'confirm' | 'drawer'
 

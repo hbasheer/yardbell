@@ -29,6 +29,16 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **A run held for a ticket from outside your team can be started from the phone.** It offered
   **Retry step** there, which could not work.
 - **Addresses in reports and Dispatch answers are links** on the web and classic pages too.
+- **Dispatch shows how far everything is.** Each session and pipeline run in progress has a line above
+  the message box, with a bar of its steps and what it does now, such as **It asks you something** or
+  **CI failed: lint**. Click a line to open the session or the run. It shows only what Yardbell
+  knows, so there is no percentage. The web app, the classic page and the phone show the same.
+- **One card for each session in Dispatch.** The newest update is the card, with the agent's own last
+  words, and the earlier ones are folded inside it. A question that waits for you shows whole, with
+  every choice, however long it is.
+- **Groups show their progress.** A group's card has a bar with one part for each session, and a
+  session that gave its result says **Done**, **Partly done** or **Failed**. The card says **Running**
+  instead of Gathering.
 - **Risk levels on pull requests.** An open pull or merge request shows low, medium or high risk
   from the files it changes, with the reason on hover. A low-risk one merges with one tap, without
   an approval on GitHub or GitLab. **Merge low-risk pull requests by themselves**, off by default,
@@ -38,7 +48,9 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **An emergency stop.** The stop button in the sidebar ends every agent working in a Yardbell
   session on every machine, stops Dispatch's reply, holds the pipeline runs it interrupted, and
   pauses triggers, pipelines, pull request reviews and Dispatch's steps until you press
-  **Resume**. A banner on every page says it is on, and it survives a restart.
+  **Resume**. A banner on every page says it is on, and it survives a restart. On the phone, the stop
+  button is at the top of the home screen and in the menu of a machine or a chat. It asks first, then
+  says what it ended and what it could not reach.
 - **Tickets from outside your team wait before an agent reads them.** A Linear ticket made by a
   bot, an integration, a guest or someone outside your team, or whose text one of them changed,
   holds its pipeline run with the reason, and **Start it anyway** or **Drop** decides. Comments

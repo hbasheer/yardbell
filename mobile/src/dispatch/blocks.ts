@@ -1,10 +1,10 @@
-import type { DispatchEvent, ToolResultEvent } from './types'
+import type { DispatchEvent, SessionEvent, ToolResultEvent } from './types'
 
 export type Chip = { name: string; input: unknown; result: ToolResultEvent | null }
 
 export type Block =
   | { kind: 'tools'; key: number; chips: Chip[] }
-  | { kind: 'event'; key: number; event: DispatchEvent }
+  | { kind: 'event'; key: number; event: DispatchEvent; earlier?: SessionEvent[] }
 
 export const TOOL_LABELS: Record<string, string> = {
   list_machines: 'Checked machines',
@@ -18,12 +18,19 @@ export const TOOL_LABELS: Record<string, string> = {
 
 export const toolLabel = (name: string): string => TOOL_LABELS[name] ?? name
 
+export const sessionKey = (s: { machine: string; name: string }) => `${s.machine}/${s.name}`
+
+const updateKey = (event: DispatchEvent) => (event.role === 'session' || event.role === 'review' ? sessionKey(event) : null)
+
 // Tool calls in a row share one run, and each result lands on the first chip of its name still
-// waiting for one. `key` is the index in the stored event list, which is what answers, reviews
-// and pulls post, so the list must never be filtered before this.
+// waiting for one. A session has one card, at its newest update, with the earlier ones inside it.
+// `key` is the index in the stored event list, which is what answers, reviews and pulls post, so
+// the list must never be filtered before this.
 export function blocks(list: DispatchEvent[]): Block[] {
   const out: Block[] = []
   const waiting: Chip[] = []
+  const newest = new Map(list.map((event, key) => [updateKey(event), key]))
+  const earlier = new Map<string, SessionEvent[]>()
   let run: Extract<Block, { kind: 'tools' }> | null = null
   list.forEach((event, key) => {
     if (event.role === 'tool' || event.role === 'tool_result') {
@@ -40,9 +47,19 @@ export function blocks(list: DispatchEvent[]): Block[] {
       if (event.role === 'tool_result') chip.result = event
       return
     }
+    const of = updateKey(event)
+    if (event.role === 'session' && of && newest.get(of) !== key) {
+      earlier.set(of, [...(earlier.get(of) ?? []), event])
+      return
+    }
     run = null
     if (event.role === 'action' && event.group) return
-    out.push({ kind: 'event', key, event })
+    if (!of) {
+      out.push({ kind: 'event', key, event })
+      return
+    }
+    out.push({ kind: 'event', key, event, earlier: earlier.get(of) })
+    earlier.delete(of)
   })
   return out
 }

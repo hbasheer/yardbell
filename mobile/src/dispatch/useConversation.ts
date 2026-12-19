@@ -23,6 +23,7 @@ import {
   type ReviewDecision
 } from './api'
 import {
+  catchesUp,
   hasNews,
   isOlder,
   mergeStreamed,
@@ -33,20 +34,20 @@ import {
   STREAM_CHECK_MS,
   streamStalled,
   withdrawnCount,
-  withdrawnText
+  withdrawnText,
+  type Phase
 } from './chatModel'
 import { BUSY_TEXT, type SendPayload } from './composer'
-import type { ActionEvent, Backend, Conversation, Decision, DispatchEvent, ReviewTarget, SavedPrompt, TrackedSession, Trigger } from './types'
+import { keptProgress } from './progress'
+import type { ActionEvent, Backend, Conversation, Decision, DispatchEvent, Progress, ReviewTarget, SavedPrompt, Trigger } from './types'
 
 const CATCH_UP_MS = 5000
-
-type Phase = 'idle' | 'sending' | 'streaming' | 'following'
 
 export type Notice = { tone: 'error' | 'info'; text: string }
 
 export type ChatMeta = {
   title: string
-  sessions: TrackedSession[]
+  progress: Progress[]
   trigger: Trigger | null
   backend?: Backend
 }
@@ -65,7 +66,7 @@ export type CardActions = {
 
 const messageOf = (error: unknown) => (error instanceof Error && error.message ? error.message : String(error))
 
-const EMPTY_META: ChatMeta = { title: '', sessions: [], trigger: null }
+const EMPTY_META: ChatMeta = { title: '', progress: [], trigger: null }
 
 export function useConversation(server: PairedServer, routeId: string, onCreated: (id: string) => void, onMoved: (id: string) => void) {
   const fresh = routeId === 'new' ? null : routeId
@@ -124,12 +125,12 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
 
   const adopt = useCallback(
     (conversation: Conversation) => {
-      setMeta({
+      setMeta((was) => ({
         title: conversation.title,
-        sessions: conversation.sessions ?? [],
+        progress: keptProgress(was.progress, conversation.progress),
         trigger: conversation.trigger ?? null,
         backend: conversation.backend
-      })
+      }))
       if (hasNews(shown.current, conversation) || conversation.events.length !== eventsRef.current.length) {
         update(() => conversation.events.slice())
       } else {
@@ -196,6 +197,7 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
       setLoadError(null)
       if (!isFresh(conversation, asked)) return
       if (phase.current === 'sending' || phase.current === 'streaming') {
+        setMeta((was) => ({ ...was, progress: keptProgress(was.progress, conversation.progress) }))
         update((list) => replaceSteps(list, conversation.events))
         return
       }
@@ -372,7 +374,7 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
     useCallback(() => {
       if (!foreground) return
       const timer = setInterval(() => {
-        if (phase.current === 'idle' && !busyRef.current) void load()
+        if (catchesUp(phase.current, busyRef.current)) void load()
       }, CATCH_UP_MS)
       return () => clearInterval(timer)
     }, [load, foreground])

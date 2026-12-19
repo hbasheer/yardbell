@@ -1,5 +1,6 @@
 export { ErrorCard } from './ErrorCard'
 export { GroupCard, type GroupCardProps } from './GroupCard'
+export { EarlierUpdates, ProgressStrip, StartedLines } from './ProgressStrip'
 export { PullCard, type PullCardProps } from './PullCard'
 export { ResultsCard, type ResultsCardProps } from './ResultsCard'
 export { ReviewCard, type ReviewCardProps } from './ReviewCard'

@@ -7,6 +7,7 @@ import { NoticeBanner } from '../changes/NoticeBanner'
 import { Segmented } from '../inbox/Segmented'
 import type { PairedServer } from '../servers/store'
 import { useServerState } from '../state/useServerState'
+import { StopBanner } from '../stop/StopBanner'
 import { ListGroup } from '../ui/ListGroup'
 import { NavBar } from '../ui/NavBar'
 import { NavBarButton } from '../ui/NavBarButton'
@@ -131,6 +132,7 @@ export function PipelinesScreen({ server, multipleServers }: { server: PairedSer
         subtitle={multipleServers ? server.machine : undefined}
         refreshing={(list.isFetching || brief.isFetching) && !list.isPending}
       />
+      <StopBanner server={server} stop={state?.stop} />
       <Segmented<Tab>
         segments={[
           {

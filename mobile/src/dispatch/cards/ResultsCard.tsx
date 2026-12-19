@@ -3,8 +3,8 @@ import { StyleSheet, Text, View } from 'react-native'
 import { ClipboardList, Search, SquareTerminal } from 'lucide-react-native'
 import type { ResultChild, ResultsEvent } from '../types'
 import { colors, spacing, themedStyleSheet, useColorScheme } from '../../ui/theme'
-import { lastWords, resultBadge, resultsHead, resultsTrail, resultWhere, type LiveLookup } from './model'
-import { Buttons, CardButton, CardFrame, CardHead, ClampedText, Fold, MonoBox, NoteLine, Pill } from './parts'
+import { lastWords, readable, resultBadge, resultsHead, resultsTrail, resultWhere, type LiveLookup } from './model'
+import { Buttons, CardButton, CardFrame, CardHead, ClampedText, Fold, MonoBox, NoteLine, Pill, ScreenBox } from './parts'
 
 export type ResultsCardProps = {
   event: ResultsEvent
@@ -36,6 +36,7 @@ function Row({ child, index, live, onReview, onOpen }: { child: ResultChild; ind
   const badge = resultBadge(child)
   const result = child.result
   const last = lastWords(child)
+  const asks = child.state === 'needs input'
   const running = Boolean(child.started && child.name && child.machine && child.state !== 'ended' && (live ? live(child.machine, child.name) !== null : true))
 
   async function review() {
@@ -76,7 +77,9 @@ function Row({ child, index, live, onReview, onOpen }: { child: ResultChild; ind
         </View>
       ) : null}
       {child.started && !result ? (
-        <Fold summary={last.summary}>{last.text ? <MonoBox text={last.text} /> : null}</Fold>
+        <Fold summary={last.summary} startsOpen={asks}>
+          {!last.text ? null : asks ? <ScreenBox text={readable(last.text)} /> : <MonoBox text={last.text} />}
+        </Fold>
       ) : null}
       {said ? <NoteLine text={said} tone="ok" /> : null}
       {error ? <NoteLine text={error} tone="error" /> : null}

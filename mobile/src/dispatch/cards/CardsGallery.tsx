@@ -4,9 +4,10 @@ import { ServerError } from '../../api/client'
 import { Markdown } from '../../markdown'
 import { colors, spacing, themedStyleSheet, useColorScheme } from '../../ui/theme'
 import { blocks } from '../blocks'
-import type { ActionEvent, DispatchEvent, GroupEvent, PullEvent, ResultsEvent, ReviewEvent, SessionEvent, Trigger } from '../types'
+import type { ActionEvent, DispatchEvent, GroupEvent, Progress, PullEvent, ResultsEvent, ReviewEvent, SessionEvent, Trigger } from '../types'
 import { ErrorCard } from './ErrorCard'
 import { GroupCard } from './GroupCard'
+import { ProgressStrip, StartedLines } from './ProgressStrip'
 import { PullCard } from './PullCard'
 import { ResultsCard } from './ResultsCard'
 import { ReviewCard } from './ReviewCard'
@@ -14,9 +15,9 @@ import { SessionCard } from './SessionCard'
 import { ToolRun } from './ToolRun'
 import { TriggerHeader } from './TriggerHeader'
 
-export type CardGroup = 'markdown' | 'tools' | 'session' | 'pull' | 'group' | 'results' | 'review' | 'misc'
+export type CardGroup = 'markdown' | 'tools' | 'session' | 'progress' | 'pull' | 'group' | 'results' | 'review' | 'misc'
 
-export const CARD_GROUPS: CardGroup[] = ['markdown', 'tools', 'session', 'pull', 'group', 'results', 'review', 'misc']
+export const CARD_GROUPS: CardGroup[] = ['markdown', 'tools', 'session', 'progress', 'pull', 'group', 'results', 'review', 'misc']
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 const later = (ms: number) => () => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -80,6 +81,35 @@ const sessionBlocked: SessionEvent = {
 const sessionIdle: SessionEvent = { role: 'session', machine: 'hp', name: 'yardbell-4', path: '/home/dev/Projects/yardbell', state: 'idle', screen: 'All tests pass.\nPushed fix-webhook-dedup.' }
 const sessionAnswered: SessionEvent = { ...sessionBlocked, name: 'yardbell-5', state: 'idle', answer: { key: '1', label: '1. Yes', at: ago(3) } }
 const sessionEnded: SessionEvent = { role: 'session', machine: 'mac-pro', name: 'a-session-with-a-name-that-is-much-too-long-to-fit-on-one-line', path: '/Users/dev/RailsProjects/a-folder-with-a-long-name', state: 'ended' }
+const sessionSaid: SessionEvent = { ...sessionIdle, at: ago(2), said: 'The handler ignores a repeated delivery id now. ' + 'It compared the id before it was trimmed, so a repeat looked new. '.repeat(14) }
+const sessionBefore: SessionEvent[] = [
+  { ...sessionIdle, at: ago(40), said: 'I found where the id is compared.' },
+  { ...sessionBlocked, name: 'yardbell-4', at: ago(31), answer: { key: '1', label: '1. Yes', at: ago(30) } },
+  { ...sessionIdle, at: ago(20), screen: 'running 48 tests\n48 passed' }
+]
+
+const stages = (marks: string) =>
+  ['Started', 'Working', 'Pull request', 'CI', 'Review', 'Merged'].slice(0, marks.length).map((name, at) => ({ name, state: ({ d: 'done', n: 'now', x: 'failed' } as const)[marks[at] as 'd' | 'n' | 'x'] ?? ('next' as const) }))
+const line = (name: string, state: Progress['state'], now: string, marks: string, fields: Partial<Progress> = {}): Progress => ({
+  kind: 'session',
+  machine: 'hp',
+  name,
+  title: 'Ignore a repeated delivery',
+  state,
+  now,
+  stages: stages(marks),
+  open: state !== 'done' && state !== 'ended',
+  since: ago(45),
+  ...fields
+})
+const lines: Progress[] = [
+  line('yardbell-3', 'blocked', 'It asks you something', 'dn-', { title: 'Clean up the old migrations that every database already ran' }),
+  line('yardbell-4', 'failed', 'CI failed: rust / test (ubuntu)', 'dddx--', { title: '#412 Ignore repeated webhook deliveries' }),
+  line('yardbell-5', 'working', 'Working', 'dn-'),
+  line('yardbell-5', 'waiting', 'Waiting for cargo test', 'dn-', { machine: 'mac-pro' }),
+  line('yardbell-6', 'offline', 'No answer from its machine', 'dn-', { title: '' }),
+  line('Implement my tickets', 'working', 'Implement', 'dn-', { kind: 'run', machine: '', title: 'YB-214 Phone app step 3', run: 'r1', pipeline: 'p1' })
+]
 
 const step = (id: string, fields: Partial<ActionEvent> = {}): ActionEvent => ({
   role: 'action',
@@ -145,6 +175,18 @@ const groupRunningSteps = new Map<string, ActionEvent>([
   ['d2', step('d2', { group: 'g2', status: 'approved', result: started('yardbell-4', 'mac-pro') })],
   ['d3', step('d3', { group: 'g2', status: 'approved', result: { ok: false, text: 'mac-mini is not reachable. Check that its Yardbell is running.' } })]
 ])
+const groupNearlyDone: GroupEvent = {
+  ...groupRunning,
+  id: 'g3',
+  status: 'gathering',
+  children: [
+    { label: 'Webhook dedup', step: 'd1', state: 'idle', worked: true, result: { status: 'done' } },
+    { label: 'Proposal count', step: 'd2', state: 'ended', worked: true, result: { status: 'partial' } },
+    { label: 'Billing cleanup', step: 'd1', state: 'ended', worked: true, result: { status: 'failed' } },
+    { label: 'Release notes', step: 'd2', state: 'idle', worked: true, waits: ['cargo test'] },
+    { label: 'Docs', step: 'd3' }
+  ]
+}
 const liveAll = (_machine: string, name: string) => (name === 'yardbell-3' ? ('active' as const) : ('blocked' as const))
 
 const results: ResultsEvent = {
@@ -258,7 +300,7 @@ export function CardsGallery({ group: which }: { group: CardGroup }) {
   }
   if (which === 'session') {
     return (
-      <Group title="Session cards: blocked with choices (tap one), idle with Review and Scan, answered, ended and long names">
+      <Group title="Session cards: blocked with choices (tap one), idle with Review and Scan, its own words with a bar and older updates, answered, ended and long names">
         <Slot>
           <SessionCard event={sessionBlocked} onAnswer={later(700)} onOpen={open} />
         </Slot>
@@ -269,10 +311,26 @@ export function CardsGallery({ group: which }: { group: CardGroup }) {
           <SessionCard event={sessionIdle} onAnswer={later(1)} onOpen={open} onReview={later(700)} onScan={later(700)} />
         </Slot>
         <Slot>
+          <SessionCard event={sessionSaid} line={lines[1]} earlier={sessionBefore} onAnswer={later(1)} onOpen={open} onReview={later(700)} onScan={later(700)} />
+        </Slot>
+        <Slot>
           <SessionCard event={sessionAnswered} onAnswer={later(1)} onOpen={open} />
         </Slot>
         <Slot>
           <SessionCard event={sessionEnded} onAnswer={later(1)} onOpen={open} onReview={refuse(new ServerError('hp is not reachable. Check that its Yardbell is running.', 502))} onScan={later(1)} />
+        </Slot>
+      </Group>
+    )
+  }
+  if (which === 'progress') {
+    return (
+      <Group title="Progress: the strip above the message box (tap and 3 more), what a step started, over or still going">
+        <ProgressStrip lines={lines} opener={() => open} />
+        <Slot>
+          <StartedLines lines={[lines[5]]} opener={() => open} />
+        </Slot>
+        <Slot>
+          <StartedLines lines={[line('yardbell-7', 'done', 'Merged', 'dddddd'), line('yardbell-8', 'ended', 'Closed', 'ddd---')]} opener={() => undefined} />
         </Slot>
       </Group>
     )
@@ -309,12 +367,15 @@ export function CardsGallery({ group: which }: { group: CardGroup }) {
   }
   if (which === 'group') {
     return (
-      <Group title="Group cards: two waiting and one refused (Approve all), running with a failed child, one child in flight, already decided">
+      <Group title="Group cards: two waiting and one refused (Approve all), running with a failed child, nearly done, one child in flight, already decided">
         <Slot>
           <GroupCard group={group} steps={groupSteps} onDecideAll={() => later(700)().then(() => [])} onDecideStep={later(700)} onOpenSession={open} />
         </Slot>
         <Slot>
           <GroupCard group={groupRunning} steps={groupRunningSteps} live={liveAll} onDecideAll={() => Promise.resolve([])} onDecideStep={later(1)} onOpenSession={open} />
+        </Slot>
+        <Slot>
+          <GroupCard group={groupNearlyDone} steps={groupRunningSteps} onDecideAll={() => Promise.resolve([])} onDecideStep={later(1)} onOpenSession={open} />
         </Slot>
         <Slot>
           <GroupCard group={{ ...group, id: 'g4' }} steps={groupSteps} onDecideAll={() => never()} onDecideStep={never} onOpenSession={open} />

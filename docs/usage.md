@@ -718,14 +718,17 @@ on different branches.
 
 Each child's task ends with a request for a short result block (`YARDBELL RESULT`, then `status:`
 done, partial or failed, `summary:`, `branch:` and a line per detail, then `END RESULT`). The card
-shows each child's state as it runs: working, needs you, done or ended. A child that asks a
-question also gets a session card, so you can answer it from Dispatch. When every child that
-started is done (it went quiet after working, or it ended), or when the group's time is up (60
+shows each child's state as it runs: working, needs you, done or ended, and once a child gave its
+result and stopped, what it reported: done, partly done or failed. From the first child that starts,
+a bar at the top of the card has one part for each of them, in the colour of its state, so you see at
+a glance how far the group is. Children you rejected are left out of it, and refused ones are red. A
+child that asks a question also gets a session card, so you can answer it from Dispatch. When every
+child that started is done (it went quiet after working, or it ended), or when the group's time is up (60
 minutes by default, counted from when the last child was decided), Yardbell reads what each child
 reported and posts one **Results** card: per child the status, summary, details and branch, its last
 words or the end of its screen when it gave no result block, and **Open** and **Review branch**. A
-child still waiting for an answer shows as **Needs you** and does not hold the results past the time
-limit.
+child still waiting for an answer shows as **Needs you**, with its whole question, and does not hold
+the results past the time limit.
 
 A Claude Code child that only waits for a command it left running, such as its tests, is not done. Its
 row says **Waiting for** and the command, and the group waits with it, up to 10 minutes for the same
@@ -942,9 +945,23 @@ run says **Skipped** with the reason, it is never started for that event, and wi
 phone notifications on, your phone is told once. [Triggers](automation.md#triggers) has
 examples for Linear tickets, review requests and schedules, and what triggers do not cover.
 
-Dispatch follows the sessions it starts. When one finishes, stops to wait for an answer, or ends,
-the conversation gets a card with the last four lines of its screen (**Show all** opens the rest). A waiting agent's choices, such as
-Yes and No on a permission prompt, become buttons that answer it, and the card keeps the answer you
+Dispatch follows the sessions and pipeline runs it starts. Each one in progress has a line above the
+message box, which stays there however far the conversation has moved on: its name, a bar with its
+steps, and what it does now, such as **It asks you something**, **Waiting for cargo test** or **CI
+failed: lint**. Three lines show, the ones that need you first, and **and 4 more** opens the rest.
+Click a line to open its session or its run. The bar shows only what Yardbell knows, so it has no
+percentage: a session goes through Started, Working and Finished, and once it has a pull request
+through Started, Working, Pull request, CI, Review and Merged. A reviewer or a scanner goes through
+Started, Reading and Report, and a run through the steps of its pipeline. Point at a part of the bar
+to read its step and state, which a screen reader reads out. A line goes away when its work is over,
+and what came of it stays in the conversation: on the session's card, or under the step that started
+the run. On the phone the lines are hidden while a step waits for your approval and while you type.
+
+When a session finishes, stops to wait for an answer, or ends, the conversation gets a card with the
+same bar and the agent's own last words, and **Where its screen ended** opens the end of its screen. A
+session has one card, at its newest update, with the older ones folded inside it as **3 earlier
+updates**. A question that waits for your answer is always shown whole. A waiting agent's choices, such
+as Yes and No on a permission prompt, become buttons that answer it, and the card keeps the answer you
 picked. A finished or ended one has **Review branch**, which prepares a reviewer: a new session in
 the same folder that reviews the branch against the one it was made from (or its pull request's
 base, see [Reviewing your sessions' pull requests](#reviewing-your-sessions-pull-requests)), runs the
@@ -953,8 +970,7 @@ finishes, its findings come back as a review card with a verdict (ready, or chan
 summary, and its findings under **High**, **Medium** and **Low**, each with its file and line.
 High and medium findings start ticked; low ones start folded and unticked. Tick the ones that matter
 and **Send** them to the session that did the work, which gets them as one request to fix them and run the tests, or
-**Dismiss** the review. Asking Dispatch to review a session proposes the same reviewer. A list at
-the top of the conversation shows every session it started and what each is doing now.
+**Dismiss** the review. Asking Dispatch to review a session proposes the same reviewer.
 
 Each review is tied to the code it read. When it starts, Yardbell reads the branch's commit and a hash
 of its uncommitted changes and new files with `git` on the session's machine, which changes nothing
@@ -1127,3 +1143,9 @@ A red banner on every page says since when, and what the stop ended or could not
 on after a restart until you press **Resume**. Resuming restarts nothing it ended: queued
 pipeline runs go on as before, and each held run waits for you to **Retry** or **Drop** it. You can still
 start sessions yourself while it is on.
+
+In the phone app the red stop button is at the top of every tab of the home screen, and **Stop all
+agents** is in the menu of a machine and of a chat. It asks first too, and names the server and its
+machines. When the phone is paired with more than one server, the button on the home screen asks which
+one to stop, and the menus stop the one you are looking at. The others go on. The banner names the
+server and is on the home screen, a machine, a chat, the inbox and the pipelines.

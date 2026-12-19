@@ -687,6 +687,11 @@ fn results(events: &[Value], group: &Value, due: &Due, heard: &[Heard]) -> Value
             .into_iter()
             .find(|b| !b.is_empty())
             .unwrap_or_default();
+            let state = state_word(c);
+            let screen = match state {
+                "needs input" => follow::question(&heard.screen).0,
+                _ => follow::tail(&heard.screen, SCREEN_LINES),
+            };
             let mut child = json!({
                 "label": label,
                 "started": true,
@@ -694,8 +699,8 @@ fn results(events: &[Value], group: &Value, due: &Due, heard: &[Heard]) -> Value
                 "name": g.name,
                 "path": c["session"]["path"],
                 "branch": branch,
-                "state": state_word(c),
-                "screen": follow::tail(&heard.screen, SCREEN_LINES),
+                "state": state,
+                "screen": screen,
             });
             match (outcome, heard.said()) {
                 (Some(outcome), _) => child["result"] = outcome,
@@ -1372,6 +1377,28 @@ mod tests {
             "{news}"
         );
         assert!(news.contains("2) Router (hp-b on hp, branch hp-b-branch, needs input): no result block; its screen ends with: Run the migration? / ❯ 1. Yes / 2. No"), "{news}");
+    }
+
+    #[tokio::test]
+    async fn the_results_hold_the_whole_question_of_a_child_that_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let t0 = Local::now();
+        let stuck = view(&[("hp-a", Activity::Idle), ("hp-b", Activity::Blocked)]);
+        dispatch.due_at(&stuck, t0);
+        let due = dispatch.due_at(&stuck, t0 + chrono::Duration::minutes(30));
+        let asks = format!(
+            "older output\n{}\nRun these?\n{}  1. Yes\n  2. No",
+            "─".repeat(60),
+            "cargo test\n".repeat(20)
+        );
+        let stopped = "a line\n".repeat(20);
+        assert!(dispatch.gathered(&due[0], &[stopped.as_str().into(), asks.as_str().into()]));
+        let results = last(&dispatch, &id);
+        let screen = |at: usize| results["children"][at]["screen"].as_str().unwrap();
+        assert!(screen(1).starts_with("Run these?"), "{}", screen(1));
+        assert!(screen(1).ends_with("2. No"));
+        assert_eq!(screen(0).lines().count(), SCREEN_LINES);
     }
 
     #[tokio::test]

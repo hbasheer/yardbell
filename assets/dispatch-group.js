@@ -59,13 +59,14 @@ function childState(child) {
   // goes by what the server last saw.
   const state = s ? (s.activity === "active" ? "working" : s.activity) : child.state || "started";
   const waits = state === "idle" ? child.waits : undefined;
-  const word = {
-    working: ["Working", "busy"],
-    blocked: ["Needs you", "blocked"],
-    idle: waits ? ["Working", "busy"] : child.worked ? ["Done", "done"] : ["Idle", ""],
-    ended: ["Ended", ""],
-  }[state] || ["Started", "busy"];
-  return { key: state || "started", word: word[0], tone: word[1], step, session, waits };
+  const stopped = state === "ended" || (state === "idle" && !waits);
+  const { word, tone } = (stopped && RESULT[child.result?.status]) || {
+    working: { word: "Working", tone: "busy" },
+    blocked: { word: "Needs you", tone: "blocked" },
+    idle: waits ? { word: "Working", tone: "busy" } : child.worked ? { word: "Done", tone: "done" } : { word: "Idle", tone: "" },
+    ended: { word: "Ended", tone: "" },
+  }[state] || { word: "Started", tone: "busy" };
+  return { key: state || "started", word, tone, step, session, waits, over: state === "ended" || (stopped && child.worked) };
 }
 
 function where(input) {
@@ -159,11 +160,24 @@ function groupBadge(group, states) {
   if (waiting) return { word: waiting === states.length ? "Waiting for you" : `${waiting} wait for you`, tone: "blocked", edge: "pending" };
   if (group.status === "gathered") return { word: "Results below", tone: "done", edge: "done" };
   if (group.status === "dropped") return { word: "Nothing started", tone: "", edge: "" };
-  if (group.status === "gathering") return { word: "Gathering", tone: "busy", edge: "running" };
+  if (group.status === "gathering") return { word: "Running", tone: "busy", edge: "running" };
   const started = states.filter((s) => s.session);
-  const done = started.filter((s) => s.key === "ended" || s.tone === "done").length;
+  const done = started.filter((s) => s.over).length;
   if (!started.length) return { word: "Starting", tone: "busy", edge: "running" };
   return { word: `${done} of ${started.length} done`, tone: "busy", edge: "running" };
+}
+
+const NOT_IN_BAR = ["lost", "rejected", "withdrawn"];
+const PART = { done: "done", failed: "failed", blocked: "now blocked", busy: "now working" };
+
+function groupBar(children, states) {
+  if (!states.some((s) => s.session || s.key === "starting" || s.key === "failed")) return nothing;
+  return html`<ol class="stages group-bar" aria-label="Sessions">${children.map((child, i) => {
+    const { key, word, tone } = states[i];
+    if (NOT_IN_BAR.includes(key)) return nothing;
+    const text = `${child.label}: ${word}`;
+    return html`<li class=${PART[tone] || (key === "ended" ? "done" : "now")} title=${text}><span class="visually-hidden">${text}</span></li>`;
+  })}</ol>`;
 }
 
 export function groupCard(group) {
@@ -189,6 +203,7 @@ export function groupCard(group) {
       </div>
       <span class="badge ${badge.tone}">${badge.word}</span>
     </header>
+    ${groupBar(children, states)}
     <ol class="group-children">${children.map((c, i) => childRow(group, c, i))}</ol>
     <p class="group-gather">${gather}.</p>
     <footer class="step-card-foot">
@@ -256,7 +271,7 @@ function resultRow(e, index, c, i) {
     ${r?.details?.length ? html`<ul class="group-details">${r.details.map((d) => html`<li>${d}</li>`)}</ul>` : nothing}
     ${c.started && !r ? html`<details class="step-card-more" ?open=${Boolean(last.text) && c.state === "needs input"}>
       <summary>${last.summary}</summary>
-      ${last.text ? html`<pre class="session-screen">${last.text}</pre>` : nothing}
+      ${last.text ? html`<pre class="session-screen ${c.state === "needs input" ? "whole" : ""}">${last.text}</pre>` : nothing}
     </details>` : nothing}
     ${c.started ? html`<div class="group-child-actions">
       ${running ? html`<a class="btn quiet" href=${ctx.termUrl(c.machine, c.name)} target="_blank" rel="noopener" title="Open ${c.name}">Open</a>` : nothing}

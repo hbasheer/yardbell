@@ -1,14 +1,17 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'expo-router'
-import { AlarmClock, ChevronLeft, Ellipsis, MessagesSquare, Plus, Trash2, X } from 'lucide-react-native'
+import { AlarmClock, ChevronLeft, Ellipsis, MessagesSquare, OctagonX, Plus, Trash2, X } from 'lucide-react-native'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, Text, View, type HostInstance } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ServerError } from '../api/client'
 import { routeIfSignedOut } from '../api/signedOut'
 import { sessionHref } from '../home/presentation'
+import { runHref } from '../pipelines/screenModel'
 import type { PairedServer } from '../servers/store'
 import { useServerState } from '../state/useServerState'
+import { StopBanner } from '../stop/StopBanner'
+import { useStop } from '../stop/StopProvider'
 import { ConfirmModal } from '../ui/ConfirmModal'
 import { NavBar, NavBarSubtitleText } from '../ui/NavBar'
 import { NavBarButton } from '../ui/NavBarButton'
@@ -18,16 +21,18 @@ import { colors, spacing, themedStyleSheet, useColorScheme } from '../ui/theme'
 import { useKeyboardHeight } from '../ui/useKeyboardHeight'
 import { attachmentSource, deleteConversation, getRunsOn, listPrompts } from './api'
 import { getTriggers, setTriggerEnabled, type TriggerList } from '../settings/serverApi'
-import { triggerStanding } from './cards'
-import { backendNote, dockOf, liveLookup, shownPending, starters, trackedRows } from './chatModel'
-import { Intro, SessionsStrip } from './chatParts'
+import { ProgressStrip, triggerStanding } from './cards'
+import { backendNote, dockOf, liveLookup, shownPending, starters } from './chatModel'
+import { Intro } from './chatParts'
 import { InsightsSheet, type InsightsTarget } from './insights/InsightsSheet'
 import { parseSuggestion, type Suggestion } from './insights/model'
 import { Composer } from './composer'
 import { BUSY_DELETE, dispatchHref, newChatHref, promptsHref } from './listModel'
 import { promptToRun } from './prompts/model'
 import { PendingDock } from './PendingDock'
+import { overTheBox } from './progress'
 import { Transcript } from './Transcript'
+import type { Progress } from './types'
 import { MicButton } from './voice/MicButton'
 import { stopSpeaking, useSpokenReplies } from './voice/useSpokenReplies'
 import { useConversation } from './useConversation'
@@ -44,6 +49,7 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
   const keyboardUp = useKeyboardHeight().height > 0
   const queryClient = useQueryClient()
   const { state } = useServerState(server)
+  const stop = useStop()
   const [menuOpen, setMenuOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -110,7 +116,14 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
   const live = useMemo(() => liveLookup(state), [state])
   const machines = useMemo(() => state?.machines.map((machine) => machine.name), [state])
   const agents = useMemo(() => state?.agents?.map(({ name, label }) => ({ name, label })), [state])
-  const tracked = useMemo(() => trackedRows(chat.meta.sessions, state), [chat.meta.sessions, state])
+  const lines = useMemo(() => overTheBox(chat.meta.progress, { waiting: shown !== null, typing: keyboardUp }), [chat.meta.progress, shown, keyboardUp])
+  const lineOpener = useCallback(
+    ({ run: runId, pipeline, machine, name }: Progress) => {
+      if (runId) return () => router.push(runHref(server.id, runId, pipeline) as never)
+      return live?.(machine, name) ? () => openSession(machine, name) : undefined
+    },
+    [router, server.id, live, openSession]
+  )
   const note = chat.id ? backendNote(runsOn.data, chat.meta.backend) : null
 
   useSpokenReplies(chat.events, !chat.loading && !chat.loadError, routeId === 'new')
@@ -196,6 +209,7 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
       { label: 'New chat', icon: Plus, onPress: () => router.push(newChatHref(server.id) as never) },
       { label: 'Saved prompts', icon: MessagesSquare, onPress: () => router.push(promptsHref(server.id) as never) }
     ],
+    [{ label: 'Stop all agents', icon: OctagonX, destructive: true, closeBeforePress: true, onPress: () => stop.ask(server) }],
     ...(chat.id ? [[{ label: 'Delete', icon: Trash2, destructive: true, onPress: () => setDeleting(true) }]] : [])
   ]
 
@@ -211,6 +225,7 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
     body = (
       <Transcript
         events={chat.events}
+        progress={chat.meta.progress}
         busy={chat.busy}
         streaming={chat.streaming}
         since={chat.since}
@@ -226,6 +241,7 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
         shownStep={shown?.id ?? null}
         onShowStep={setChosen}
         onOpenSession={openSession}
+        lineOpener={lineOpener}
         onInsights={(machine, name) => setInsights({ machine, name })}
         source={source}
         review={reviewing}
@@ -247,7 +263,7 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
           </View>
         }
       />
-      <SessionsStrip rows={tracked} onOpen={openSession} />
+      <StopBanner server={server} stop={state?.stop} />
       {body}
       {notice ? (
         <View style={styles.notice} accessibilityRole="alert">
@@ -281,6 +297,7 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
           agents={agents}
         />
       ) : null}
+      <ProgressStrip key={chat.id} lines={lines} opener={lineOpener} />
       <Composer
         server={server}
         conversationId={chat.id}

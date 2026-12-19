@@ -7,6 +7,7 @@ import { routeIfSignedOut } from '@/api/signedOut'
 import type { Decision } from '@/dispatch/types'
 import type { PairedServer } from '@/servers/store'
 import { useServerState } from '@/state/useServerState'
+import { StopBanner } from '@/stop/StopBanner'
 import { StepCard } from '@/steps/StepCard'
 import { sessionHref } from '@/home/presentation'
 import { ConfirmModal } from '@/ui/ConfirmModal'
@@ -132,6 +133,7 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
           />
         }
       />
+      <StopBanner server={server} stop={state?.stop} />
       {proposals === null ? (
         loadError ? (
           <LoadErrorState message={loadError} onRetry={() => void load(true)} bottomInset={insets.bottom} />

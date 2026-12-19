@@ -7,11 +7,25 @@ import { StepCard } from '../steps/StepCard'
 import type { AgentChoice } from '../steps/StepEditor'
 import { colors, feedback, radii, spacing, themedStyleSheet, useColorScheme } from '../ui/theme'
 import { blocks, stepsOf, type Block } from './blocks'
-import { ErrorCard, GroupCard, PullCard, ResultsCard, ReviewCard, SessionCard, ToolRun, TriggerHeader, type LiveLookup, type TriggerStanding } from './cards'
+import {
+  EarlierUpdates,
+  ErrorCard,
+  GroupCard,
+  PullCard,
+  ResultsCard,
+  ReviewCard,
+  SessionCard,
+  StartedLines,
+  ToolRun,
+  TriggerHeader,
+  type LiveLookup,
+  type TriggerStanding
+} from './cards'
 import { promptSave } from './chatModel'
 import { PendingRow, UserBubble, WorkingLine } from './chatParts'
+import { sessionLine, startedBy } from './progress'
 import type { CardActions } from './useConversation'
-import type { ActionEvent, Decision, DispatchEvent, SavedPrompt, Trigger } from './types'
+import type { ActionEvent, Decision, DispatchEvent, Progress, SavedPrompt, Trigger } from './types'
 
 const FAB_AFTER = 240
 
@@ -25,6 +39,7 @@ type Item =
 
 export type TranscriptProps = {
   events: DispatchEvent[]
+  progress: Progress[]
   busy: boolean
   streaming: boolean
   since: number | null
@@ -40,6 +55,7 @@ export type TranscriptProps = {
   shownStep: string | null
   onShowStep: (id: string) => void
   onOpenSession: (machine: string, name: string) => void
+  lineOpener: (line: Progress) => (() => void) | undefined
   onInsights?: (machine: string, name: string) => void
   source: (file: string) => Source | null
   review?: { server: PairedServer; conversation: string | null }
@@ -96,6 +112,7 @@ export function Transcript(props: TranscriptProps) {
             running={item.last && props.busy}
             streaming={item.last && props.streaming}
             events={events}
+            progress={props.progress}
             steps={steps}
             actions={props.actions}
             live={props.live}
@@ -105,6 +122,7 @@ export function Transcript(props: TranscriptProps) {
             shownStep={props.shownStep}
             onShowStep={props.onShowStep}
             onOpenSession={props.onOpenSession}
+            lineOpener={props.lineOpener}
             onInsights={props.onInsights}
             source={props.source}
             review={props.review}
@@ -150,6 +168,7 @@ type BlockProps = {
   running: boolean
   streaming: boolean
   events: DispatchEvent[]
+  progress: Progress[]
   steps: ReadonlyMap<string, ActionEvent>
   actions: CardActions
   live?: LiveLookup
@@ -159,12 +178,13 @@ type BlockProps = {
   shownStep: string | null
   onShowStep: (id: string) => void
   onOpenSession: (machine: string, name: string) => void
+  lineOpener: (line: Progress) => (() => void) | undefined
   onInsights?: (machine: string, name: string) => void
   source: (file: string) => Source | null
   review?: { server: PairedServer; conversation: string | null }
 }
 
-const BlockView = memo(function BlockView({ block, running, streaming, events, steps, actions, live, machines, agents, prompts, shownStep, onShowStep, onOpenSession, onInsights, source, review: reviewing }: BlockProps) {
+const BlockView = memo(function BlockView({ block, running, streaming, events, progress, steps, actions, live, machines, agents, prompts, shownStep, onShowStep, onOpenSession, lineOpener, onInsights, source, review: reviewing }: BlockProps) {
   const index = block.key
   const answer = useCallback((key: string) => actions.answer(index, key), [actions, index])
   const review = useCallback(() => actions.review(index), [actions, index])
@@ -201,7 +221,10 @@ const BlockView = memo(function BlockView({ block, running, streaming, events, s
         event.status === 'pending' ? (
           <PendingRow step={event} shown={shownStep === event.id} onShow={() => onShowStep(event.id)} />
         ) : (
-          <StepCard step={event} onDecide={(decision, input, again) => actions.decide(event, decision, input, again)} onOpenSession={onOpenSession} machines={machines} agents={agents} />
+          <>
+            <StepCard step={event} onDecide={(decision, input, again) => actions.decide(event, decision, input, again)} onOpenSession={onOpenSession} machines={machines} agents={agents} />
+            <StartedLines lines={startedBy(event, progress, events)} opener={lineOpener} />
+          </>
         )
       break
     case 'group':
@@ -220,10 +243,26 @@ const BlockView = memo(function BlockView({ block, running, streaming, events, s
       body = <ResultsCard event={event} live={live} onReview={reviewChild} onOpen={onOpenSession} />
       break
     case 'session':
-      body = <SessionCard event={event} onAnswer={answer} onOpen={onOpenSession} onInsights={onInsights} onReview={review} onScan={scan} />
+      body = (
+        <SessionCard
+          event={event}
+          line={sessionLine(progress, event)}
+          earlier={block.earlier}
+          onAnswer={answer}
+          onOpen={onOpenSession}
+          onInsights={onInsights}
+          onReview={review}
+          onScan={scan}
+        />
+      )
       break
     case 'review':
-      body = <ReviewCard key={`${reviewing?.server.id ?? ''}:${reviewing?.conversation ?? ''}:${index}`} event={event} view={reviewing?.conversation ? { server: reviewing.server, conversation: reviewing.conversation, card: index } : undefined} onSettle={settle} loadTargets={loadTargets} />
+      body = (
+        <>
+          <ReviewCard key={`${reviewing?.server.id ?? ''}:${reviewing?.conversation ?? ''}:${index}`} event={event} view={reviewing?.conversation ? { server: reviewing.server, conversation: reviewing.conversation, card: index } : undefined} onSettle={settle} loadTargets={loadTargets} />
+          <EarlierUpdates updates={block.earlier} />
+        </>
+      )
       break
     case 'pull':
       body = <PullCard event={event} step={event.sent?.step ? steps.get(event.sent.step) : null} onSend={sendPull} onOpen={onOpenSession} />

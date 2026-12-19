@@ -636,11 +636,12 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
   const sessionCard = (e: Event, index: number, earlier: Event[] = []) => {
     const line = progress.find((l) => !l.run && lineKey(l) === sessionKey(e as any))
     const asks = e.state === 'blocked' && !e.answer && (!line || ['blocked', 'offline'].includes(line.state))
-    const st = line
+    const standing = e.answer && line?.state === 'blocked' ? undefined : line
+    const st = standing
       ? {
-          tone: line.state === 'blocked' ? 'warn' : line.state === 'failed' ? 'bad' : '',
-          word: line.open && line.state !== 'blocked' ? line.now : STANDINGS[line.state].word,
-          hint: line.now
+          tone: standing.state === 'blocked' ? 'warn' : standing.state === 'failed' ? 'bad' : '',
+          word: standing.open && standing.state !== 'blocked' ? standing.now : STANDINGS[standing.state].word,
+          hint: standing.now
         }
       : e.answer
         ? { tone: '', word: 'Answered', hint: 'You answered its question here.' }
@@ -659,7 +660,12 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       draw()
     }
     const screen = (tail: boolean) => (
-      <pre className="max-h-80 overflow-auto rounded-lg bg-muted/50 px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap">
+      <pre
+        className={cn(
+          'rounded-lg bg-muted/50 px-3 py-2 font-mono text-[11.5px] leading-relaxed wrap-anywhere whitespace-pre-wrap',
+          !asks && 'max-h-80 overflow-auto'
+        )}
+      >
         {(tail ? lines.slice(-SCREEN_TAIL) : lines).join('\n')}
       </pre>
     )
@@ -735,12 +741,11 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
                 key={o.key}
                 size="sm"
                 variant={o.key === '1' ? 'default' : 'outline'}
-                title={label}
                 disabled={Boolean(answer)}
                 onClick={() => pick(index, o.key, label)}
-                className={cn('max-w-64', answer?.key === o.key && 'ring-2 ring-ring/50')}
+                className={cn('h-auto min-h-8 max-w-full shrink py-1.5 text-left wrap-anywhere whitespace-normal', answer?.key === o.key && 'ring-2 ring-ring/50')}
               >
-                <span className="truncate">{label}</span>
+                {label}
               </Button>
             )
           })}
