@@ -1,5 +1,6 @@
 import { AlertCircle } from 'lucide-react'
 import { PullBadge, RiskChip } from '@/dashboard/PullMarks'
+import { FollowUps } from '@/followups/FollowUps'
 import { Inline } from '@/lib/markdown'
 import type { Card, CardItem } from './model'
 
@@ -44,10 +45,11 @@ function YourPart({ card, named }: { card: Card; named: boolean }) {
 const SAID = [
   ['changes', 'What changes'],
   ['tested', 'Tested'],
-  ['left', 'Not done']
+  ['left', 'Not done'],
+  ['noticed', 'Follow-ups']
 ] as const
 
-export function RunCard({ card }: { card: Card }) {
+export function RunCard({ card, reload }: { card: Card; reload?: () => Promise<unknown> }) {
   const steps = new Set([...card.check, ...card.changes, ...card.tested, ...card.left].map((i) => i.step))
   const named = steps.size > 1
   const p = card.pull
@@ -59,11 +61,19 @@ export function RunCard({ card }: { card: Card }) {
           <YourPart card={card} named={named} />
         </Part>
       )}
-      {SAID.filter(([id]) => card[id].length > 0).map(([id, title]) => (
-        <Part key={id} id={id} title={title}>
-          <Lines items={card[id]} named={named} />
+      {SAID.map(([id, title]) => {
+        const items = card[id] || []
+        return items.length ? (
+          <Part key={id} id={id} title={title}>
+            <Lines items={items} named={named} />
+          </Part>
+        ) : null
+      })}
+      {card.followups && reload && (
+        <Part id="followups" title="Follow-ups">
+          <FollowUps group={card.followups} reload={reload} />
         </Part>
-      ))}
+      )}
       {p && (
         <Part id="pull" title={p.forge === 'gitlab' ? 'Merge request' : 'Pull request'}>
           <div className="flex flex-wrap items-center gap-1.5">

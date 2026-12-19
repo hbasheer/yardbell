@@ -1,9 +1,11 @@
 import { html, nothing, render } from "/vendor/lit-html/lit-html.js";
 import * as steps from "/dispatch-review.js";
+import * as noticed from "/followups.js";
 
 const $ = (id) => document.getElementById(id);
 const Shell = window.YardbellShell;
 let proposals = null;
+let followUps = { open: [], decided: [] };
 let showing = "all";
 
 Shell.column.innerHTML = '<nav class="col-list" aria-label="Proposals"></nav>';
@@ -60,25 +62,26 @@ function item(p) {
   return html`<div class="pr-item">${steps.stepCard(p)}<button class="btn quiet danger pr-delete" type="button" aria-label=${`Delete the proposal: ${p.tool}`} @click=${() => remove(p)}>Delete</button></div>`;
 }
 
-function section(id, title, list, action = nothing) {
+function section(id, title, list, action = nothing, draws = item) {
   if (!list.length) return nothing;
-  return html`<section class="pr-section" id=${id}><div class="pr-section-head"><h2 class="pr-head">${title}</h2>${action}</div><div class="pr-list">${list.map(item)}</div></section>`;
+  return html`<section class="pr-section" id=${id}><div class="pr-section-head"><h2 class="pr-head">${title}</h2>${action}</div><div class="pr-list">${list.map(draws)}</div></section>`;
 }
 
-function columnRow(name, list, id) {
-  return list.length
-    ? html`<a class="col-row" href=${`#${id}`} @click=${() => { if (showing !== "all") { showing = "all"; draw(); } }}><span class="col-row-name">${name}</span><span class="col-row-meta">${list.length}</span></a>`
+function columnRow(name, count, id) {
+  return count
+    ? html`<a class="col-row" href=${`#${id}`} @click=${() => { if (showing !== "all") { showing = "all"; draw(); } }}><span class="col-row-name">${name}</span><span class="col-row-meta">${count}</span></a>`
     : html`<span class="col-row" aria-disabled="true"><span class="col-row-name">${name}</span><span class="col-row-meta">0</span></span>`;
 }
 
-function tabs(waiting, decided) {
+function tabs(waiting, followed, decided) {
   const tab = (key, label, count) => html`<button type="button" data-show=${key} aria-pressed=${String(showing === key)} @click=${() => { showing = key; draw(); }}>${label}${count ? html`<span class="seg-count">${count}</span>` : nothing}</button>`;
-  return html`<div class="segmented pill-tabs" role="group" aria-label="Show proposals">${tab("all", "All")}${tab("waiting", "Waiting", waiting.length)}${tab("decided", "Decided", decided.length)}</div>`;
+  return html`<div class="segmented pill-tabs" role="group" aria-label="Show proposals">${tab("all", "All")}${tab("waiting", "Waiting", waiting)}${tab("followups", "Follow-ups", followed)}${tab("decided", "Decided", decided)}</div>`;
 }
 
 const EMPTY = {
-  all: "Nothing waits for you. Changes that MCP clients ask for land here.",
+  all: "Nothing waits for you. Changes that MCP clients ask for land here, and work that agents noticed but did not do.",
   waiting: "Nothing waits for you.",
+  followups: "No follow-ups. Work that agents noticed but did not do lands here when their own work is over.",
   decided: "Nothing decided yet.",
 };
 
@@ -86,12 +89,16 @@ function draw() {
   if (!proposals) return;
   const waiting = proposals.filter((p) => p.status === "pending");
   const decided = proposals.filter((p) => p.status !== "pending");
-  render(html`${columnRow("Waiting", waiting, "pr-waiting")}${columnRow("Decided", decided, "pr-decided")}`, Shell.column.firstElementChild);
-  render(tabs(waiting, decided), $("pr-tabs"));
-  const shown = (key) => showing === "all" || showing === key;
-  const any = (shown("waiting") && waiting.length) || (shown("decided") && decided.length);
-  render(any
-    ? html`${shown("waiting") ? section("pr-waiting", "Waiting for you", waiting) : nothing}${shown("decided") ? section("pr-decided", "Decided", decided, html`<button class="btn quiet small-link" type="button" id="pr-clear" @click=${clearDecided}>Clear decided</button>`) : nothing}`
+  const { open, decided: settled } = followUps;
+  const items = (groups) => groups.reduce((n, g) => n + g.items.length, 0);
+  const counts = { waiting: waiting.length, followups: items(open), decided: decided.length + items(settled) };
+  render(html`${columnRow("Waiting", counts.waiting, "pr-waiting")}${columnRow("Follow-ups", counts.followups, "pr-followups")}${columnRow("Decided", counts.decided, decided.length ? "pr-decided" : "pr-settled")}`, Shell.column.firstElementChild);
+  render(tabs(counts.waiting, counts.followups, counts.decided), $("pr-tabs"));
+  const shown = (key) => counts[key] && (showing === "all" || showing === key);
+  render(Object.keys(counts).some(shown)
+    ? html`${shown("waiting") ? section("pr-waiting", "Waiting for you", waiting) : nothing}
+      ${shown("followups") ? section("pr-followups", "Follow-ups", open, nothing, noticed.card) : nothing}
+      ${shown("decided") ? html`${section("pr-decided", "Decided", decided, html`<button class="btn quiet small-link" type="button" id="pr-clear" @click=${clearDecided}>Clear decided</button>`)}${section("pr-settled", "Decided follow-ups", settled, nothing, noticed.card)}` : nothing}`
     : html`<p class="pr-empty">${EMPTY[showing]}</p>`, $("pr-root"));
   steps.afterDraw();
   mark();
@@ -99,9 +106,18 @@ function draw() {
 
 // Opening the page, or coming back to it, tells the server the person has seen what waits.
 async function load(opened = false) {
-  proposals = (await api("GET", `/api/proposals${opened ? "?opened=1" : ""}`)).proposals;
+  const [asked, found] = await Promise.all([api("GET", `/api/proposals${opened ? "?opened=1" : ""}`), api("GET", "/api/follow-ups")]);
+  proposals = asked.proposals;
+  followUps = found;
   draw();
 }
+
+noticed.setup({
+  api,
+  toast,
+  draw,
+  reload: () => load().then(loadState, (err) => toast(err.message)),
+});
 
 steps.setup({
   api,

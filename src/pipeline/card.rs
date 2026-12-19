@@ -147,6 +147,7 @@ mod tests {
                 check: Some(vec!["The redirect list".into()]),
                 tested: "48 specs passed".into(),
                 left: vec!["The phone app".into()],
+                followups: vec![],
             },
         );
         let card = card(&run, None).unwrap();

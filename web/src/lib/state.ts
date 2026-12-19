@@ -29,6 +29,7 @@ export type YardbellState = {
   projects: Project[]
   agents: Agent[]
   proposals?: number
+  follow_ups?: number
   runs_waiting?: number
 }
 

@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { NoticeBanner } from '../changes/NoticeBanner'
 import { Markdown } from '../markdown'
 import { dispatchHref } from '../dispatch/listModel'
+import { FollowUps } from '../followups/FollowUps'
 import { sessionHref } from '../home/presentation'
 import type { PairedServer } from '../servers/store'
 import { useServerState } from '../state/useServerState'
@@ -139,6 +140,9 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
       ]
     : []
 
+  const noticed = r?.card?.followups
+  const followUps = noticed ? <FollowUps server={server} group={noticed} reload={() => query.refetch()} /> : null
+
   let confirm: Confirm | null = null
   if (asking && r) confirm = asking.kind === 'drop' ? dropConfirm(r) : asking.kind === 'delete' ? deleteRunConfirm(r) : stopSessionConfirm(asking.terminal)
 
@@ -177,10 +181,10 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
             <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} />
           </View>
         ) : null}
-        {r.state === 'waiting' ? <NeedBox run={r} d={d} busy={busy} act={act} onDrop={() => setAsking({ kind: 'drop' })} /> : null}
+        {r.state === 'waiting' ? <NeedBox run={r} d={d} busy={busy} act={act} onDrop={() => setAsking({ kind: 'drop' })} followUps={followUps} /> : null}
         {r.state !== 'waiting' && r.card ? (
           <View style={styles.card}>
-            <RunCard card={r.card} />
+            <RunCard card={r.card} followUps={followUps} />
           </View>
         ) : null}
         {r.state === 'queued' && r.held ? <Held run={r} /> : null}

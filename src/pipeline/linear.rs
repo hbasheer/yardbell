@@ -1,5 +1,7 @@
 use super::prompts::TicketText;
 use super::trust;
+use crate::config::LinearTeam;
+use crate::followups::Made;
 use crate::triggers::{parse_linear, LinearFilter, LINEAR_API, LINEAR_SECRET};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -28,6 +30,10 @@ const STATES: &str =
     "query($id: String!) { issue(id: $id) { identifier team { states { nodes { id name } } } } }";
 const MOVE: &str = "mutation($id: String!, $state: String!) { issueUpdate(id: $id, \
 input: { stateId: $state }) { success } }";
+const TEAMS: &str = "query { teams(first: 100) { nodes { id name } } }";
+const PLACE: &str = "query($id: String!) { issue(id: $id) { url team { id name } } }";
+const CREATE: &str = "mutation($input: IssueCreateInput!) { issueCreate(input: $input) \
+{ success issue { identifier url } } }";
 
 pub struct Linear {
     url: String,
@@ -40,13 +46,17 @@ impl Default for Linear {
     }
 }
 
+// YARDBELL_LINEAR_URL points Yardbell at a stand-in for Linear, for the browser tests.
+pub fn address() -> String {
+    match std::env::var("YARDBELL_LINEAR_URL") {
+        Ok(url) if !url.trim().is_empty() => url.trim().to_string(),
+        _ => LINEAR_API.to_string(),
+    }
+}
+
 impl Linear {
-    // YARDBELL_LINEAR_URL points Yardbell at a stand-in for Linear, for the browser tests.
     pub fn new() -> Linear {
-        match std::env::var("YARDBELL_LINEAR_URL") {
-            Ok(url) if !url.trim().is_empty() => Linear::with_url(url.trim()),
-            _ => Linear::with_url(LINEAR_API),
-        }
+        Linear::with_url(&address())
     }
 
     pub fn with_url(url: &str) -> Linear {
@@ -94,6 +104,53 @@ impl Linear {
             ));
         }
         Ok(v["data"].clone())
+    }
+
+    // None for a ticket that Linear does not know: a branch can be named like one.
+    async fn issue(&self, key: &str, query: &str, id: &str) -> Result<Option<Value>, String> {
+        match self.data(key, query, json!({ "id": id })).await {
+            Ok(mut data) => Ok(Some(data["issue"].take()).filter(|i| !i.is_null())),
+            Err(e) if e.to_lowercase().contains("not found") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub async fn teams(&self, key: &str) -> Result<Vec<LinearTeam>, String> {
+        let mut data = self.data(key, TEAMS, json!({})).await?;
+        serde_json::from_value(data["teams"]["nodes"].take())
+            .map_err(|_| "Linear's list of teams could not be read".to_string())
+    }
+
+    // A ticket's team, and its link.
+    pub async fn place(&self, key: &str, id: &str) -> Result<Option<(LinearTeam, String)>, String> {
+        let Some(mut issue) = self.issue(key, PLACE, id).await? else {
+            return Ok(None);
+        };
+        let url = issue["url"].as_str().unwrap_or_default().to_string();
+        let team = serde_json::from_value(issue["team"].take())
+            .map_err(|_| format!("Linear did not say which team {id} is in"))?;
+        Ok(Some((team, url)))
+    }
+
+    // The new ticket has no assignee and no priority: only a person decides on those.
+    pub async fn create(
+        &self,
+        key: &str,
+        team: &str,
+        title: &str,
+        description: &str,
+    ) -> Result<Made, String> {
+        let input = json!({ "teamId": team, "title": title, "description": description });
+        let done = self.data(key, CREATE, json!({ "input": input })).await?;
+        let issue = &done["issueCreate"]["issue"];
+        let made = issue["identifier"].as_str().zip(issue["url"].as_str());
+        match made.filter(|_| done["issueCreate"]["success"] == true) {
+            Some((id, url)) => Ok(Made {
+                id: id.to_string(),
+                url: url.to_string(),
+            }),
+            None => Err(format!("Linear did not make the ticket \"{title}\"")),
+        }
     }
 
     pub async fn open(&self, key: &str) -> Result<Vec<Ticket>, String> {
@@ -209,6 +266,16 @@ mod tests {
                     } else if query.contains("issueUpdate") {
                         moves.lock().unwrap().push(body["variables"].clone());
                         json!({"data":{"issueUpdate":{"success":true}}})
+                    } else if query.contains("issueCreate") {
+                        moves.lock().unwrap().push(body["variables"].clone());
+                        let made = body["variables"]["input"]["title"] != "refused";
+                        json!({"data":{"issueCreate":{"success":made,"issue":{"identifier":"COM-41","url":"https://linear.app/c/issue/COM-41"}}}})
+                    } else if query.contains("teams(") {
+                        json!({"data":{"teams":{"nodes":[{"id":"t-1","name":"Commslayer"},{"id":"t-2","name":"Design"}]}}})
+                    } else if id == "FIX-2" {
+                        json!({"errors":[{"message":"Entity not found: Issue"}],"data":null})
+                    } else if query.contains("url team") {
+                        json!({"data":{"issue":{"url":"https://linear.app/c/issue/COM-1","team":{"id":"t-1","name":"Commslayer"}}}})
                     } else if query.contains("states") {
                         json!({"data":{"issue":{"identifier":"COM-1","team":{"states":{"nodes":[
                             {"id":"s-todo","name":"Todo"},{"id":"s-review","name":"In Review"}
@@ -315,6 +382,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_ticket_goes_to_a_team_with_no_one_on_it() {
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let linear = Linear::with_url(&fake(made.clone()).await);
+        let names: Vec<String> = linear
+            .teams(KEY)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(names, ["Commslayer", "Design"]);
+        let ticket = linear.create(KEY, "t-1", "Limit", "None").await.unwrap();
+        assert_eq!(ticket.id, "COM-41");
+        assert_eq!(ticket.url, "https://linear.app/c/issue/COM-41");
+        assert_eq!(
+            *made.lock().unwrap(),
+            vec![json!({"input":{"teamId":"t-1","title":"Limit","description":"None"}})]
+        );
+        let err = linear.create(KEY, "t-1", "refused", "").await.unwrap_err();
+        assert_eq!(err, "Linear did not make the ticket \"refused\"");
+    }
+
+    #[tokio::test]
+    async fn a_tickets_team_is_known_and_a_name_that_is_no_ticket_has_none() {
+        let linear = Linear::with_url(&fake(Arc::default()).await);
+        let (team, url) = linear.place(KEY, "COM-1").await.unwrap().unwrap();
+        assert_eq!(
+            (team.id.as_str(), team.name.as_str()),
+            ("t-1", "Commslayer")
+        );
+        assert_eq!(url, "https://linear.app/c/issue/COM-1");
+        assert_eq!(linear.place(KEY, "FIX-2").await.unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn an_unknown_state_is_named() {
         let linear = Linear::with_url(&fake(Arc::default()).await);
         let err = linear.move_to(KEY, "u-1", "Shipped").await.unwrap_err();
@@ -329,6 +431,9 @@ mod tests {
             linear.open(wrong).await.unwrap_err(),
             linear.ticket(wrong, "u-1", &[]).await.unwrap_err(),
             linear.move_to(wrong, "u-1", "Todo").await.unwrap_err(),
+            linear.teams(wrong).await.unwrap_err(),
+            linear.place(wrong, "COM-1").await.unwrap_err(),
+            linear.create(wrong, "t-1", "a", "b").await.unwrap_err(),
         ] {
             assert!(err.starts_with("Linear"), "{err}");
             assert!(!err.contains(wrong), "{err}");

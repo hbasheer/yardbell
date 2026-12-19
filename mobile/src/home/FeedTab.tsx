@@ -71,9 +71,11 @@ export function FeedTab(props: Props) {
                   subtitleLines={1}
                   leading={<Inbox size={18} color={colors.textSecondary} strokeWidth={2} />}
                   accessory={
-                    <View style={styles.count}>
-                      <Text style={styles.countText}>{row.waiting > 99 ? '99+' : row.waiting}</Text>
-                    </View>
+                    row.waiting > 0 ? (
+                      <View style={styles.count}>
+                        <Text style={styles.countText}>{row.waiting > 99 ? '99+' : row.waiting}</Text>
+                      </View>
+                    ) : undefined
                   }
                   navigates
                   accessibilityLabel={`Inbox, ${inboxRowSubtitle(row, props.servers.length)}`}

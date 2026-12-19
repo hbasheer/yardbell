@@ -1,3 +1,5 @@
+import { followUpRun } from './preview-followups.mjs'
+
 const minutes = (n) => new Date(Date.now() - n * 60_000).toISOString()
 
 const YARDBELL = '/home/dev/Projects/yardbell'
@@ -394,6 +396,7 @@ function runs(defs) {
       place: { machine: 'hp', branch: 'yb-190-revoke-sockets' },
       terminals: [{ name: 'review-yb-190', machine: 'hp', label: 'Review and fix', current: true }]
     }),
+    base('run-follow-ups', implement, followUpRun()),
     base('run-done', implement, {
       state: 'done',
       step: 'report',
@@ -515,6 +518,7 @@ function pipelineApi(fx, path, url, method, body, json, res) {
     const found = p.runs.find((r) => r.id === decodeURIComponent(run[1]))
     if (!found) return json(res, 404, { error: `${run[1]} is not a run` }), true
     const action = run[2]
+    if (!action && method === 'GET') return json(res, 200, found), true
     if (!action && method === 'DELETE') {
       p.runs = p.runs.filter((r) => r !== found)
       return json(res, 200, { deleted: found.id }), true

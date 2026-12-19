@@ -667,6 +667,12 @@ builder, where **Approve and save** saves it; a new pipeline starts switched off
 
 The menu only shows **Proposals** while something waits there. **Settings, Let agents use Yardbell** links to the page at any time.
 
+The page has two lists. One is the proposals of other MCP clients, described below. The other is
+**Follow-ups**: work that your agents noticed but did not do, left over from runs and sessions that are
+done, kept for later, or urgent. Choose one or several, then make a **Linear ticket** from them or
+**Drop** them. [Follow-ups](automation.md#follow-ups) says where they come from and what else you can do.
+The badge counts the proposals and the urgent follow-ups. In the phone app this page is the **Inbox**.
+
 Other MCP clients, such as Claude Code with Yardbell added, can ask for the same changes. They wait
 on the **Proposals** page, linked from the sidebar with a count while any wait, and your phone says
 "A proposal from claude-code waits for you" (once, however many arrive together). Each proposal is

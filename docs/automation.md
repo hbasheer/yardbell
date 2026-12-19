@@ -818,6 +818,39 @@ branch). **Stop session** stops one session and makes its step wait. Once a run 
 When a run ends or is dropped, every session stops and [teardown](#teardown) runs. A pipeline can be
 deleted only once none of its runs is still going, so drop those first.
 
+### Follow-ups
+
+An agent often notices work that is not part of its task, such as a test that depends on another one
+or the same bug on a second page. It does not do that work. It lists it, and you decide about each
+one, so nothing gets lost and nothing creeps into the change.
+
+Every agent step is asked for them in its result block, as a `follow-up:` line for each. A session
+that Dispatch starts, also one in a group, is asked to end its last message with a **Follow-ups:**
+list when it has any. The word `urgent` at the start marks one that cannot wait.
+
+They are on the run's card, and on the session's newest card in Dispatch. Choose one or several, then:
+
+| Choice | What happens |
+|---|---|
+| **Do it now** | The agent does it as part of this change, and tests, commits and pushes as before. A run goes back to its step that writes the code, so the steps after it run again and you approve the new result. It is offered while a run waits for your approval, or while the session is still there and asks nothing. |
+| **Linear ticket** | Makes a ticket in the team of the ticket that the work is for, with links to that ticket and to the pull request. It has no assignee and no priority. |
+| **Later** | Keeps it in the list of things to decide. |
+| **Drop** | Takes it away. **Undo** brings it back. |
+
+The list is on the **Proposals** page, and in the **Inbox** on the phone. It also gets what you did not
+decide before the run or the session was over. An urgent one is there at once, and it is the only kind
+that counts on the badge.
+
+- What an agent lists last replaces what it listed before. The same follow-up stays one entry, and one
+  that it does not list any more goes, unless you decided about it.
+- Your team sees a new ticket, so only your click makes one. No agent, rule or Dispatch can.
+- A ticket needs your Linear API key, the secret `linear`. When the work has no Linear ticket, Yardbell
+  asks once which team gets it and remembers the team. **Linear tickets** under Settings, Integrations
+  shows the team and forgets it.
+- While the [emergency stop](usage.md#emergency-stop) is on, **Do it now** is refused for a session. A
+  run takes it, and starts after **Resume**.
+- Decided ones are kept for 90 days.
+
 ### Set one up
 
 1. Save your Linear API key as the secret `linear` (Settings, Connections, Secrets), for Linear

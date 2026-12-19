@@ -2498,6 +2498,25 @@ button.back-link { justify-self: start; border: 0; background: none; font-family
 .pl-said { white-space: pre-line; overflow-wrap: anywhere; }
 .pl-run-card .pl-card-unsaid { color: var(--warn-text); }
 .pl-card-pull { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.fu { display: grid; gap: 10px; min-width: 0; color: var(--ink); font-size: 13px; line-height: 1.5; }
+.fu .fu-items { list-style: none; display: grid; gap: 6px; margin: 0; padding: 0; }
+.fu-item label.check { align-items: flex-start; margin: 0; cursor: pointer; }
+.fu-item input { flex: none; width: 14px; height: 14px; margin-top: 3px; }
+.fu-text { min-width: 0; overflow-wrap: anywhere; }
+.fu-text code { padding: 1px 5px; border-radius: 4px; background: var(--hover); font: 12px var(--mono); }
+.fu-text small { display: block; color: var(--muted); font-size: 12px; }
+.fu-text .badge { margin-left: 4px; vertical-align: 1px; }
+.fu-item.decided { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--muted); }
+.fu-state { flex: none; font-size: 12px; }
+.fu-state :is(a, button) { color: var(--ink); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
+.fu-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.fu-all { margin-left: 4px; color: var(--muted); }
+.fu-team { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--side); }
+.fu-team label, .fu-team .help { margin: 0; }
+.fu-team select { width: 100%; max-width: 260px; height: 32px; font-weight: 400; }
+.fu-on-card { display: grid; gap: 6px; min-width: 0; }
+.fu-card { padding: 12px 14px; gap: 10px; }
+.fu-card > .step-card-head { padding: 0; }
 .pl-one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-step-report { color: var(--ink); font-size: 13px; }
 .pl-fold summary { width: fit-content; color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer; }
@@ -2620,8 +2639,9 @@ details.pl-report summary { cursor: pointer; }
 #conn-flow label.choice, #conn-flow label.check { font-weight: 400; }
 .pr-host { padding-top: 12px; }
 .conn-settings { margin-top: 10px; border: 1px solid var(--line); border-radius: var(--radius); }
-label.conn-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0; padding: 12px 14px; font-weight: 400; cursor: pointer; }
-label.conn-setting + label.conn-setting { border-top: 1px solid var(--line); }
+:is(label, div).conn-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0; padding: 12px 14px; font-weight: 400; cursor: pointer; }
+div.conn-setting { cursor: default; }
+:is(label, div).conn-setting + :is(label, div).conn-setting { border-top: 1px solid var(--line); }
 .conn-setting > span:first-child { display: grid; gap: 2px; min-width: 0; }
 .conn-setting strong { font-size: 13px; font-weight: 550; color: var(--ink); }
 .conn-setting small { color: var(--muted); font-size: 12.5px; }
@@ -2649,7 +2669,7 @@ label.conn-setting.risk-rules { display: grid; grid-template-columns: 1fr; align
   .rows .secret-row { grid-template-columns: minmax(0, 1fr) auto; }
   .secret-row .conn-type { display: block; grid-column: 1; }
   .secret-row .conn-actions { grid-column: 2; grid-row: 1 / span 3; }
-  label.conn-setting { align-items: flex-start; }
+  :is(label, div).conn-setting { align-items: flex-start; }
 }
 
 .pl-step-form textarea.mono { font: 12.5px/1.5 var(--mono); }
@@ -3336,8 +3356,8 @@ html.embedded :is(.dispatch-log, .dispatch-thinking, .dispatch-sessions, .dispat
 .settings-main .rows > .row { min-height: 48px; padding: 10px 16px 10px 20px; }
 .settings-main .rows > .row.rule-empty { color: var(--muted); font-size: 13px; }
 .settings-main .conn-settings { margin: 0; padding: 0 20px; }
-.settings-main label.conn-setting { padding: 12px 0; }
-.settings-main label.conn-setting + label.conn-setting { border-color: var(--set-rule); }
+.settings-main :is(label, div).conn-setting { padding: 12px 0; }
+.settings-main :is(label, div).conn-setting + :is(label, div).conn-setting { border-color: var(--set-rule); }
 .settings-main .conn-setting strong { font-size: 14px; font-weight: 500; }
 .settings-main .conn-settings-foot { padding: 12px 0; border-color: var(--set-rule); }
 .settings-main .about-head { padding: 14px 0; border-bottom: 1px solid var(--set-rule); }

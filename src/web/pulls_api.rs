@@ -27,7 +27,7 @@ struct SendInput {
     text: Option<String>,
 }
 
-fn refusal(rule: Option<&Rule>) -> String {
+pub(super) fn refusal(rule: Option<&Rule>) -> String {
     match rule {
         Some(rule) => format!(
             "Not sent: your Dispatch rule \"{}\" refuses it. You can change it in Settings, under Dispatch.",

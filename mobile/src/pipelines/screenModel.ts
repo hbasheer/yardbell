@@ -155,7 +155,7 @@ export function needBox(run: Run, d: Definition): NeedBox {
   }
 }
 
-export type CardPart = { id: 'check' | 'changes' | 'tested' | 'left'; title: string; lines: { text: string; step: string }[]; note: string; warn: boolean }
+export type CardPart = { id: 'check' | 'changes' | 'tested' | 'left' | 'noticed'; title: string; lines: { text: string; step: string }[]; note: string; warn: boolean }
 
 export function cardParts(card: Card): CardPart[] {
   const all = [...card.check, ...card.changes, ...card.tested, ...card.left]
@@ -163,7 +163,7 @@ export function cardParts(card: Card): CardPart[] {
   const part = (id: CardPart['id'], title: string): CardPart => ({
     id,
     title,
-    lines: card[id].map((i) => ({ text: i.text, step: named ? i.step : '' })),
+    lines: (card[id] ?? []).map((i) => ({ text: i.text, step: named ? i.step : '' })),
     note: '',
     warn: false
   })
@@ -172,7 +172,7 @@ export function cardParts(card: Card): CardPart[] {
     yours.note = card.says_check ? 'Nothing to check.' : 'The report does not say what to check.'
     yours.warn = !card.says_check
   }
-  const said = [part('changes', 'What changes'), part('tested', 'Tested'), part('left', 'Not done')].filter((p) => p.lines.length)
+  const said = [part('changes', 'What changes'), part('tested', 'Tested'), part('left', 'Not done'), part('noticed', 'Follow-ups')].filter((p) => p.lines.length)
   return card.open || yours.lines.length ? [yours, ...said] : said
 }
 
@@ -184,7 +184,8 @@ export function stepCard(s: Sections): Card {
     check: items(s.check),
     changes: items(s.changes),
     tested: items(s.tested),
-    left: items(s.left)
+    left: items(s.left),
+    noticed: items(s.followups)
   }
 }
 

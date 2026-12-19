@@ -91,6 +91,7 @@ export type StateView = {
   ended?: EndedView[]
   folders?: FolderView[]
   proposals?: number
+  follow_ups?: number
   waiting?: number
   runs_waiting?: number
   server?: ServerView | null

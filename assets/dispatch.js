@@ -3,6 +3,7 @@ import * as steps from "/dispatch-review.js";
 import * as pulls from "/dispatch-pull.js";
 import * as scans from "/dispatch-scan.js";
 import * as groups from "/dispatch-group.js";
+import * as noticed from "/followups.js";
 import { openHistory, proposedPrompt } from "/dispatch-tasks.js";
 import { repeat } from "/vendor/lit-html/directives/repeat.js";
 import { composer } from "/composer.js";
@@ -23,6 +24,7 @@ let events = [];
 let shownEvents = 0;
 let shownUpdated = "";
 let tracked = [];
+let followUps = [];
 let lastState = null;
 let savedTasks = [];
 let answers = new Map();
@@ -267,6 +269,7 @@ function sessionCard(e, index) {
       <span class="badge ${state.badge}" title=${state.hint}>${state.word}</span>
     </header>
     ${e.screen ? html`<div class="session-screen-wrap">${screen(e, index)}</div>` : nothing}
+    ${noticed.onCard(index, e)}
     <div class="session-card-actions">
       ${options}
       ${reviewable ? html`<button class="btn" type="button" title="Start a reviewer in the same folder that runs the tests and changes nothing" @click=${() => requestReview(index)}>Review branch</button>` : nothing}
@@ -682,6 +685,7 @@ async function open(id) {
   renderList();
   showTab("chat");
   tracked = [];
+  followUps = [];
   shownEvents = 0;
   shownUpdated = "";
   renderTracked();
@@ -701,6 +705,7 @@ async function open(id) {
     if (trigger) loadTriggerInfo();
     tracked = convo.sessions || [];
     renderTracked();
+    showFollowUps(convo);
     setBusy(convo.busy);
     scrollDown();
     if (convo.busy) watch(id);
@@ -723,6 +728,7 @@ async function watch(id) {
       open(id);
       return;
     }
+    showFollowUps(convo);
     if (convo.updated !== shownUpdated) {
       const grew = convo.events.length > shownEvents;
       if (grew) convo.events.slice(shownEvents).forEach(voiceOut);
@@ -807,8 +813,23 @@ async function catchUp(showNew = true) {
   }
   shownEvents = convo.events.length;
   shownUpdated = convo.updated;
+  showFollowUps(convo);
   tracked = convo.sessions || [];
   renderTracked();
+}
+
+function showFollowUps(convo) {
+  const now = convo.followups || [];
+  if (JSON.stringify(now) === JSON.stringify(followUps)) return;
+  followUps = now;
+  draw();
+}
+
+// Dispatch may be answering when one is decided, and catchUp waits for that.
+async function loadFollowUps() {
+  const id = current;
+  const convo = await api("GET", `/dispatch/conversations/${encodeURIComponent(id)}`).catch(() => null);
+  if (convo && current === id) showFollowUps(convo);
 }
 
 function sessionWord(t, state) {
@@ -852,6 +873,15 @@ async function renderTracked() {
   if (events.some((e) => e.role === "group")) draw();
   render(html`<span class="dispatch-sessions-label">Sessions</span>${repeat(tracked, (t) => `${t.machine}/${t.name}`, (t) => trackedItem(t, state))}`, box);
 }
+
+noticed.setup({
+  api,
+  toast,
+  draw,
+  events: () => events,
+  followUps: () => followUps,
+  reload: loadFollowUps,
+});
 
 pulls.setup({
   api,

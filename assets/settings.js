@@ -854,6 +854,7 @@ async function load() {
   renderVoice();
   renderKeepAwake(data.keep_awake);
   renderPullRequests();
+  renderLinearTickets();
   pullFoldersWanted();
   await loadConnections().catch((err) => toast(err.message));
   await loadTriggers().catch((err) => toast(err.message));
@@ -1032,6 +1033,25 @@ function renderPullRequests() {
     return `<li class="${line.cls}"><strong>${esc(m.name)}</strong> ${esc(line.text)}</li>`;
   }).join("");
   renderFolders();
+}
+
+function renderLinearTickets() {
+  const { team } = data.linear;
+  $("linear-tickets").hidden = !(data.secrets?.list || []).some((x) => x.name === "linear");
+  $("linear-team").textContent = team
+    ? `A follow-up goes to the team of the ticket its work is for. Without one it goes to ${team.name}.`
+    : "A follow-up goes to the team of the ticket its work is for. Without one, Yardbell asks you once and remembers the team.";
+  $("linear-team-forget").hidden = !team;
+}
+
+async function saveLinearTickets(change, words) {
+  try {
+    await api("POST", "/api/settings/linear", change);
+    saved(words);
+  } catch (err) {
+    toast(err.message);
+  }
+  await load();
 }
 
 function renderHosts() {
@@ -1274,6 +1294,8 @@ $("pr-hosts").addEventListener("click", (e) => {
   gitlabHosts.splice(Number(button.dataset.removeHost), 1);
   renderHosts();
 });
+
+$("linear-team-forget").addEventListener("click", () => saveLinearTickets({ forget_team: true }, "Yardbell asks for the team again."));
 
 $("pr-form").addEventListener("submit", async (e) => {
   e.preventDefault();

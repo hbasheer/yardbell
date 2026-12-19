@@ -26,6 +26,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/settings/health", post(health_save))
         .route("/api/settings/pull-requests", post(pull_requests_save))
         .route("/api/settings/pull-requests/folders", get(pull_folders))
+        .route("/api/settings/linear", post(linear_save))
         .route("/api/settings/agents", post(add_agent))
         .route("/api/settings/devices", get(devices))
         .route("/api/settings/devices/{id}/revoke", post(device_revoke))
@@ -141,6 +142,7 @@ async fn show(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
             "status": app.state.pull_health(),
             "risk_defaults": crate::pulls::risk::RiskRules::default(),
         },
+        "linear": { "team": cfg.linear.team },
         "can_undo": app.settings.can_undo(),
         "undo_note": app.settings.undo_note(),
         "service_installed": crate::service::installed(),
@@ -316,6 +318,27 @@ async fn pull_requests_save(
 ) -> Result<Response, ApiError> {
     let saved = crate::mcp_read::saved_values(&app);
     crate::mcp_change::apply(&app.settings, "pull_requests", value, &saved).map_err(bad)?;
+    app.state.touch();
+    Ok(Json(json!({ "saved": true })).into_response())
+}
+
+#[derive(Deserialize)]
+struct LinearEdit {
+    #[serde(default)]
+    forget_team: bool,
+}
+
+async fn linear_save(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(edit): Json<LinearEdit>,
+) -> Result<Response, ApiError> {
+    let save = |cfg: &mut crate::config::Config| {
+        if edit.forget_team {
+            cfg.linear.team = None;
+        }
+        Ok(())
+    };
+    app.settings.change(save).map_err(bad)?;
     app.state.touch();
     Ok(Json(json!({ "saved": true })).into_response())
 }
@@ -701,7 +724,7 @@ async fn linear_check(
         sent
     };
     let res = reqwest::Client::new()
-        .post(crate::triggers::LINEAR_API)
+        .post(crate::pipeline::linear::address())
         .header("Authorization", &key)
         .timeout(std::time::Duration::from_secs(15))
         .json(&json!({ "query": "{ viewer { name email organization { name urlKey } } }" }))

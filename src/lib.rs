@@ -14,6 +14,7 @@ pub mod doctor;
 pub mod events;
 pub mod files;
 pub mod folders;
+pub mod followups;
 pub mod health;
 pub mod history;
 pub mod insights;

@@ -383,6 +383,14 @@ describe('the card', () => {
     expect(cardParts(stepCard({ tested: 'by hand' })).map((p) => p.id)).toEqual(['tested'])
   })
 
+  it('lists the follow-ups that one step noticed', () => {
+    const parts = cardParts(stepCard({ left: ['the app'], followups: ['rename the helper', 'urgent: the key is in the log'] }))
+    expect(parts.map((p) => [p.title, p.lines.map((l) => l.text)])).toEqual([
+      ['Not done', ['the app']],
+      ['Follow-ups', ['rename the helper', 'urgent: the key is in the log']]
+    ])
+  })
+
   it('words the pull request the way the web does', () => {
     const p = { forge: 'github', number: 7, url: 'u', title: 'T', state: 'open', draft: false, review: 'none', ci: 'passing' }
     expect(pullWords({ ...p, risk: { level: 'low', reasons: [] } })).toEqual({ ref: '#7', word: 'CI passing', tone: 'ok', risk: 'low risk', riskTone: '', why: '' })

@@ -2,6 +2,7 @@ import { useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import { routeIfSignedOut } from '../api/signedOut'
+import type { FollowUpGroup } from '../followups/model'
 import { useAppActive } from '../ui/useAppActive'
 import type { PairedServer } from '../servers/store'
 import {
@@ -49,6 +50,7 @@ export type ChatMeta = {
   sessions: TrackedSession[]
   trigger: Trigger | null
   backend?: Backend
+  followUps: FollowUpGroup[]
 }
 
 export type CardActions = {
@@ -65,7 +67,7 @@ export type CardActions = {
 
 const messageOf = (error: unknown) => (error instanceof Error && error.message ? error.message : String(error))
 
-const EMPTY_META: ChatMeta = { title: '', sessions: [], trigger: null }
+const EMPTY_META: ChatMeta = { title: '', sessions: [], trigger: null, followUps: [] }
 
 export function useConversation(server: PairedServer, routeId: string, onCreated: (id: string) => void, onMoved: (id: string) => void) {
   const fresh = routeId === 'new' ? null : routeId
@@ -128,7 +130,8 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
         title: conversation.title,
         sessions: conversation.sessions ?? [],
         trigger: conversation.trigger ?? null,
-        backend: conversation.backend
+        backend: conversation.backend,
+        followUps: conversation.followups ?? []
       })
       if (hasNews(shown.current, conversation) || conversation.events.length !== eventsRef.current.length) {
         update(() => conversation.events.slice())
@@ -197,6 +200,7 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
       if (!isFresh(conversation, asked)) return
       if (phase.current === 'sending' || phase.current === 'streaming') {
         update((list) => replaceSteps(list, conversation.events))
+        setMeta((now) => ({ ...now, followUps: conversation.followups ?? [] }))
         return
       }
       adopt(conversation)

@@ -16,6 +16,7 @@ mod changes;
 mod connectors;
 mod diagrams;
 mod files;
+mod followups;
 mod health;
 mod insights;
 mod mcp_auth;
@@ -152,6 +153,10 @@ fn rig() -> Rig {
     let refreshes = Arc::new(std::sync::Mutex::new(Vec::new()));
     let stop = Arc::new(crate::stop::Stop::load(dir.path().join("stop.json")));
     let releases_asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dispatch = Arc::new(crate::dispatch::Dispatch::new(
+        fake.clone(),
+        dir.path().join("dispatch"),
+    ));
     let services = Services {
         state,
         ports: Arc::new(FakePorts),
@@ -169,10 +174,7 @@ fn rig() -> Rig {
             Arc::new(chrono::Local::now),
         )),
         phone: Arc::new(Phone::default()),
-        dispatch: Arc::new(crate::dispatch::Dispatch::new(
-            fake.clone(),
-            dir.path().join("dispatch"),
-        )),
+        dispatch: dispatch.clone(),
         usage: Arc::new(crate::usage::Usage::new(crate::usage::tests::config(
             &dir.path().join("agents"),
         ))),
@@ -188,7 +190,8 @@ fn rig() -> Rig {
         )),
         pipelines: Arc::new(
             crate::pipeline::Pipelines::new(dir.path().join("pipelines-state"))
-                .with_stop(stop.clone()),
+                .with_stop(stop.clone())
+                .with_follow_ups(dispatch.follow_ups().clone()),
         ),
         proposals: Arc::new(crate::proposals::Proposals::load(
             dir.path().join("proposals.json"),

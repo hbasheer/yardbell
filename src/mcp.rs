@@ -604,7 +604,12 @@ pipelines or runs. Report what you found instead."
             Ok(proposal_note(event["id"].as_str().unwrap_or_default()))
         }
         (Approval::Allow, conversation) => {
-            let outcome = perform(app, &tool, input.clone()).await;
+            // Only a session that a conversation follows has someone to list them for.
+            let asked = match conversation {
+                Some(_) => crate::followups::task(&tool, review.is_some(), input.clone()),
+                None => input.clone(),
+            };
+            let outcome = perform(app, &tool, asked).await;
             if let Some(conversation) = conversation {
                 let recorded = outcome.as_ref().map(Value::clone).map_err(|e| e.1.clone());
                 app.dispatch

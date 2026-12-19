@@ -382,6 +382,27 @@ impl Pipelines {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinearTeam {
+    pub id: String,
+    pub name: String,
+}
+
+// What Yardbell writes in Linear, beside a pipeline's own steps.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LinearTickets {
+    // Where a new ticket goes when the work it comes from has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<LinearTeam>,
+}
+
+impl LinearTickets {
+    pub fn is_default(&self) -> bool {
+        *self == LinearTickets::default()
+    }
+}
+
 fn plain_url(url: &str) -> bool {
     let Some(rest) = url
         .strip_prefix("https://")
@@ -760,6 +781,8 @@ pub struct Config {
     pub pull_requests: PullRequests,
     #[serde(default, skip_serializing_if = "Pipelines::is_default")]
     pub pipelines: Pipelines,
+    #[serde(default, skip_serializing_if = "LinearTickets::is_default")]
+    pub linear: LinearTickets,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<crate::triggers::Trigger>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1719,6 +1742,19 @@ mod tests {
         assert!(text.contains("cards: false"), "{text}");
         assert!(!text.contains("gitlab"), "{text}");
         assert!(!text.contains("review_sessions"), "{text}");
+    }
+
+    #[test]
+    fn the_team_for_new_tickets_is_kept_and_an_old_file_has_none() {
+        let mut cfg = load_str(BASE).unwrap();
+        assert_eq!(cfg.linear.team, None);
+        assert!(!serde_yaml::to_string(&cfg).unwrap().contains("linear"));
+        cfg.linear.team = Some(LinearTeam {
+            id: "t-1".into(),
+            name: "Commslayer".into(),
+        });
+        let saved = serde_yaml::to_string(&cfg).unwrap();
+        assert_eq!(load_str(&saved).unwrap().linear, cfg.linear, "{saved}");
     }
 
     #[test]

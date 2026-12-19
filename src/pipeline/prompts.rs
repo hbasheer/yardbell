@@ -151,8 +151,9 @@ on what you did and what you found\n- one line for each detail worth knowing, su
 or a risk\nchanges: what is different now for the people who use it, in plain words\ncheck: one thing \
 the person should look at before approving, one line for each, or the word nothing\ntested: what you \
 ran and what it showed, and what nothing covers\nleft: what is not done, one line for each, or the \
-word nothing\n{RESULT_END}\n\nLeave out a line that does not fit this step. Say needs you, with \
-your question in the summary, when you need an answer from the person to go on."
+word nothing\nfollow-up: {}\n{RESULT_END}\n\nLeave out a line that does not fit this step. Say needs you, with \
+your question in the summary, when you need an answer from the person to go on.",
+        crate::followups::LINE
     )
 }
 
@@ -242,6 +243,9 @@ pub fn agent(run: &Run, step: &Step, t: &TicketText, answer: Option<&str>, notes
     }
     if let Some(answer) = answer.filter(|a| !a.trim().is_empty()) {
         text.push_str(&format!("\n\nThe person answered:\n\n{}", answer.trim()));
+    }
+    if let Some(st) = run.steps.get(&step.id).filter(|st| !st.also.is_empty()) {
+        text.push_str(&format!("\n\n{}", crate::followups::again(&st.also)));
     }
     text.push_str("\n\n");
     text.push_str(&result_block(&marker(run, &step.id)));
@@ -483,6 +487,7 @@ pub fn outcome(screen: &str, marker: &str) -> Option<StepResult> {
                 .then(|| real(Part::Check)),
             tested: items(Part::Tested).join("\n"),
             left: real(Part::Left),
+            followups: real(Part::FollowUp),
         },
     })
 }
@@ -495,6 +500,7 @@ enum Part {
     Check,
     Tested,
     Left,
+    FollowUp,
     Detail,
 }
 
@@ -502,7 +508,7 @@ impl Part {
     fn is_section(self) -> bool {
         matches!(
             self,
-            Part::Changes | Part::Check | Part::Tested | Part::Left
+            Part::Changes | Part::Check | Part::Tested | Part::Left | Part::FollowUp
         )
     }
 }
@@ -516,6 +522,8 @@ fn part_of(line: &str) -> Option<(Part, &str)> {
         ("check", Part::Check),
         ("tested", Part::Tested),
         ("left", Part::Left),
+        ("follow-up", Part::FollowUp),
+        ("follow-ups", Part::FollowUp),
     ]
     .into_iter()
     .find(|(key, _)| value_of(line, key).is_some())?;
@@ -525,7 +533,7 @@ fn part_of(line: &str) -> Option<(Part, &str)> {
 }
 
 // "Nothing. The specs cover it." says nothing, "Nothing, but look at the total." does not.
-fn says_nothing(text: &str) -> bool {
+pub(crate) fn says_nothing(text: &str) -> bool {
     let text = text.to_lowercase();
     let whole = text.trim_matches(|c: char| matches!(c, '.' | '!') || c.is_whitespace());
     let ends = ['.', ',', ';', ':', '(', '!', '\u{2013}', '\u{2014}'];
@@ -822,8 +830,67 @@ mod tests {
                 ]),
                 tested: "bin/rspec, 48 passed. Nothing covers Safari.".into(),
                 left: vec!["the same fix for the phone app".into()],
+                followups: vec![],
             }
         );
+    }
+
+    #[test]
+    fn a_result_carries_the_follow_ups_it_lists() {
+        let r = result(
+            "summary: Fixed the login.\nleft: nothing\nfollow-up: Urgent: the key is in the\n  debug log\n**Follow-up:** the README names the old port\n- rspec: 48 passed",
+        );
+        assert_eq!(
+            r.sections.followups,
+            vec![
+                "Urgent: the key is in the debug log",
+                "the README names the old port"
+            ]
+        );
+        assert_eq!(r.details, vec!["rspec: 48 passed"]);
+        assert!(r.sections.left.is_empty());
+        let listed = result(
+            "summary: Done.\nfollow-ups:\n- the old port\n- the rate limit\ntested: by hand",
+        );
+        assert_eq!(
+            listed.sections.followups,
+            vec!["the old port", "the rate limit"]
+        );
+        assert_eq!(listed.sections.tested, "by hand");
+        for none in ["nothing", "None.", "n/a"] {
+            let r = result(&format!("summary: Done.\nfollow-up: {none}"));
+            assert!(r.sections.followups.is_empty(), "{none}");
+        }
+    }
+
+    #[test]
+    fn a_step_taken_again_for_follow_ups_names_them() {
+        let (mut run, step) = with("Do it.");
+        assert!(!agent(&run, &step, &ticket(), None, "").contains("in this change too"));
+        run.state_of(&step.id).also = vec!["the old port".into(), "the rate limit".into()];
+        let text = agent(&run, &step, &ticket(), None, "");
+        assert!(
+            text.contains("in this change too")
+                && text.contains("\n- the old port\n- the rate limit\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn follow_ups_are_not_passed_on_to_later_agents() {
+        let (mut run, step) = with("Fix what this found:\n\n{report}");
+        run.history = vec![Entry {
+            step: "review".into(),
+            outcome: Some(Outcome::Fail),
+            ..Entry::default()
+        }];
+        let st = run.state_of("review");
+        st.report = "One problem.".into();
+        st.sections.followups = vec!["the README names the old port".into()];
+        for text in [agent(&run, &step, &ticket(), None, ""), report(&run)] {
+            assert!(text.contains("One problem."), "{text}");
+            assert!(!text.contains("old port"), "{text}");
+        }
     }
 
     #[test]
@@ -902,7 +969,13 @@ mod tests {
     fn an_agent_is_asked_for_every_section() {
         let (run, step) = with("Do it.");
         let text = agent(&run, &step, &ticket(), None, "");
-        for line in ["\nchanges: ", "\ncheck: ", "\ntested: ", "\nleft: "] {
+        for line in [
+            "\nchanges: ",
+            "\ncheck: ",
+            "\ntested: ",
+            "\nleft: ",
+            "\nfollow-up: ",
+        ] {
             assert!(text.contains(line), "{line:?} is not asked for: {text}");
         }
         assert!(text.contains("Leave out a line that does not fit this step."));
@@ -968,6 +1041,7 @@ mod tests {
             check: Some(vec!["the button".into(), "its label".into()]),
             tested: "by hand".into(),
             left: vec!["the phone app".into()],
+            followups: vec![],
         };
         let text = report(&run);
         for fact in [

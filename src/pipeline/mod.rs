@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use store::Store;
 use tokio::task::JoinHandle;
 
+use crate::followups::{FollowUps, Listed, Source, Work};
 use crate::turns::Turn;
 
 const HOOKS_PER_MINUTE: u32 = 30;
@@ -87,6 +88,7 @@ pub struct Pipelines {
     due_limit: Mutex<std::time::Duration>,
     hook_window: Mutex<std::collections::HashMap<String, (chrono::DateTime<chrono::Local>, u32)>>,
     stop: Arc<crate::stop::Stop>,
+    followups: Arc<FollowUps>,
 }
 
 fn first_step(effects: Vec<Effect>) -> (Option<Effect>, Vec<String>) {
@@ -111,6 +113,39 @@ fn pull_of_run(run: &Run, url: &str, machine: &str, path: &str) -> bool {
             .any(|st| st.machine == machine && st.path == path)
 }
 
+fn source_of(run: &Run) -> Source {
+    Source::Run {
+        run: run.id.clone(),
+        pipeline: run.pipeline.clone(),
+        name: run.pipeline_name.clone(),
+    }
+}
+
+fn work_of(run: &Run) -> Work {
+    let ticket = run.subject.ticket.clone().unwrap_or_default();
+    let in_linear = ticket.is_linear();
+    Work {
+        label: run.subject.label(),
+        ticket: if in_linear { ticket.id } else { String::new() },
+        ticket_url: ticket.url,
+        branch: run.place.branch.clone(),
+        pull: run.pull_url().cloned().unwrap_or_default(),
+    }
+}
+
+fn noticed(run: &Run) -> Vec<Listed> {
+    let steps = run.definition.iter().flat_map(|d| &d.steps);
+    steps
+        .filter_map(|s| run.steps.get(&s.id))
+        .flat_map(|st| {
+            st.sections.followups.iter().map(|text| Listed {
+                text: text.clone(),
+                at: st.ended.clone(),
+            })
+        })
+        .collect()
+}
+
 impl Pipelines {
     pub fn new(dir: PathBuf) -> Pipelines {
         Pipelines {
@@ -128,7 +163,13 @@ impl Pipelines {
             due_limit: Mutex::new(DUE_LIMIT),
             hook_window: Mutex::new(Default::default()),
             stop: Arc::new(crate::stop::Stop::load(dir.join("stop.json"))),
+            followups: Arc::new(FollowUps::load(dir.join("followups.json"))),
         }
+    }
+
+    pub fn with_follow_ups(mut self, followups: Arc<FollowUps>) -> Pipelines {
+        self.followups = followups;
+        self
     }
 
     pub fn with_stop(mut self, stop: Arc<crate::stop::Stop>) -> Pipelines {
@@ -398,6 +439,8 @@ impl Pipelines {
         let Some(run) = self.store.get(id) else {
             return;
         };
+        self.followups
+            .note(&source_of(&run), Some(&work_of(&run)), &noticed(&run), now);
         for note in notes.unwrap_or_default() {
             world.notify(run::Note::Waiting, &note, &run);
         }
@@ -439,6 +482,18 @@ impl Pipelines {
             Some(w) if r.state == RunState::Waiting && w.kind.answerable() => Ok(()),
             _ => Err(format!(
                 "{} is not waiting for an answer",
+                r.subject.label()
+            )),
+        })
+    }
+
+    // Follow-ups the person wants in this change too: the run goes back to the step that writes
+    // it, and from there through the steps after it again.
+    pub fn take_more(&self, id: &str, texts: Vec<String>) -> Result<Run, String> {
+        self.person(id, Seen::Also(texts), |r| match engine::takes_more(r) {
+            Some(_) => Ok(()),
+            None => Err(format!(
+                "{} does not wait for your approval",
                 r.subject.label()
             )),
         })

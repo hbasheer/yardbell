@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import type { FollowUpList } from '../followups/api'
+import type { FollowUpGroup } from '../followups/model'
 import type { Proposal } from './api'
 import type { ServerState } from '../state/views'
 import { countsOf, deleteCopy, emptyCopy, inboxHref, inboxRows, inboxRowSubtitle, sectionsFor } from './model'
@@ -8,31 +10,57 @@ const proposal = (id: string, status: string): Proposal =>
 
 const list = [proposal('a', 'pending'), proposal('b', 'approved'), proposal('c', 'pending'), proposal('d', 'rejected'), proposal('e', 'edited')]
 
+const none: FollowUpList = { open: [], decided: [] }
+const group = (...ids: string[]) =>
+  ({
+    from: { kind: 'session', conversation: 'c', machine: 'hp', name: 'fix', since: 's' },
+    work: {},
+    now: false,
+    there: true,
+    items: ids.map((id) => ({ id, text: id, urgent: false, choice: null, busy: false }))
+  }) as FollowUpGroup
+const followUps: FollowUpList = { open: [group('f1', 'f2'), group('f3')], decided: [group('f4')] }
+
 describe('inbox sections', () => {
-  it('counts waiting and decided', () => {
-    expect(countsOf(list)).toEqual({ waiting: 2, decided: 3 })
+  it('counts waiting, follow-ups and decided', () => {
+    expect(countsOf(list, none)).toEqual({ waiting: 2, followups: 0, decided: 3 })
+    expect(countsOf(list, followUps)).toEqual({ waiting: 2, followups: 3, decided: 4 })
   })
 
-  it('groups All into Waiting then Decided, keeping order', () => {
-    const sections = sectionsFor(list, 'all')
-    expect(sections.map((s) => [s.key, s.title, s.proposals.map((p) => p.id)])).toEqual([
-      ['waiting', 'Waiting for you', ['a', 'c']],
-      ['decided', 'Decided', ['b', 'd', 'e']]
+  it('groups All into Waiting, Follow-ups, then Decided, keeping order', () => {
+    const sections = sectionsFor(list, followUps, 'all')
+    expect(sections.map((s) => [s.key, s.title, s.count])).toEqual([
+      ['waiting', 'Waiting for you', 2],
+      ['followups', 'Follow-ups', 3],
+      ['decided', 'Decided', 3],
+      ['settled', 'Decided follow-ups', 1]
     ])
+    expect(sections[0]).toMatchObject({ proposals: [{ id: 'a' }, { id: 'c' }] })
+    expect(sections[1]).toMatchObject({ groups: followUps.open })
+    expect(sections[2]).toMatchObject({ proposals: [{ id: 'b' }, { id: 'd' }, { id: 'e' }] })
   })
 
   it('filters by tab and skips empty sections', () => {
-    expect(sectionsFor(list, 'waiting').map((s) => s.key)).toEqual(['waiting'])
-    expect(sectionsFor(list, 'decided').map((s) => s.key)).toEqual(['decided'])
-    expect(sectionsFor([proposal('a', 'approved')], 'all').map((s) => s.key)).toEqual(['decided'])
-    expect(sectionsFor([], 'all')).toEqual([])
+    const keys = (proposals: Proposal[], found: FollowUpList, tab: Parameters<typeof sectionsFor>[2]) => sectionsFor(proposals, found, tab).map((s) => s.key)
+    expect(keys(list, followUps, 'waiting')).toEqual(['waiting'])
+    expect(keys(list, followUps, 'followups')).toEqual(['followups'])
+    expect(keys(list, followUps, 'decided')).toEqual(['decided', 'settled'])
+    expect(keys([proposal('a', 'approved')], none, 'all')).toEqual(['decided'])
+    expect(keys([], none, 'all')).toEqual([])
   })
 })
 
 describe('inbox copy', () => {
   it('uses the web empty texts', () => {
-    expect(emptyCopy('all')).toEqual({ title: 'Nothing waits for you.', message: 'Changes that MCP clients ask for land here.' })
+    expect(emptyCopy('all')).toEqual({
+      title: 'Nothing waits for you.',
+      message: 'Changes that MCP clients ask for land here, and work that agents noticed but did not do.'
+    })
     expect(emptyCopy('waiting')).toEqual({ title: 'Nothing waits for you.' })
+    expect(emptyCopy('followups')).toEqual({
+      title: 'No follow-ups.',
+      message: 'Work that agents noticed but did not do lands here when their own work is over.'
+    })
     expect(emptyCopy('decided')).toEqual({ title: 'Nothing decided yet.' })
   })
 
@@ -43,21 +71,29 @@ describe('inbox copy', () => {
 })
 
 describe('inbox rows', () => {
-  const server = (id: string, machine: string, proposals?: number): ServerState =>
-    ({ server: { id, machine }, state: proposals === undefined ? undefined : { proposals }, connection: 'connected' }) as unknown as ServerState
+  const server = (id: string, machine: string, proposals?: number, follow_ups?: number): ServerState =>
+    ({ server: { id, machine }, state: proposals === undefined ? undefined : { proposals, follow_ups }, connection: 'connected' }) as unknown as ServerState
 
-  it('has one row per server with proposals', () => {
-    const rows = inboxRows([server('s1', 'hp', 2), server('s2', 'mini', 0), server('s3', 'pro'), server('s4', 'box', 1)])
+  it('has one row per server with proposals or follow-ups', () => {
+    const rows = inboxRows([server('s1', 'hp', 2), server('s2', 'mini', 0), server('s3', 'pro'), server('s4', 'box', 1), server('s5', 'air', 0, 3)])
     expect(rows).toEqual([
-      { serverId: 's1', machine: 'hp', waiting: 2 },
-      { serverId: 's4', machine: 'box', waiting: 1 }
+      { serverId: 's1', machine: 'hp', waiting: 2, followUps: 0 },
+      { serverId: 's4', machine: 'box', waiting: 1, followUps: 0 },
+      { serverId: 's5', machine: 'air', waiting: 0, followUps: 3 }
     ])
   })
 
   it('names the server only when there are several', () => {
-    const row = { serverId: 's1', machine: 'hp', waiting: 2 }
+    const row = { serverId: 's1', machine: 'hp', waiting: 2, followUps: 0 }
     expect(inboxRowSubtitle(row, 1)).toBe('2 proposals wait for you')
     expect(inboxRowSubtitle({ ...row, waiting: 1 }, 2)).toBe('1 proposal waits for you · hp')
+  })
+
+  it('says how many follow-ups there are to decide', () => {
+    const row = { serverId: 's1', machine: 'hp', waiting: 0, followUps: 1 }
+    expect(inboxRowSubtitle(row, 1)).toBe('1 follow-up to decide')
+    expect(inboxRowSubtitle({ ...row, followUps: 3 }, 2)).toBe('3 follow-ups to decide · hp')
+    expect(inboxRowSubtitle({ ...row, waiting: 2, followUps: 3 }, 1)).toBe('2 wait for you, 3 follow-ups')
   })
 
   it('encodes the server id in the route', () => {

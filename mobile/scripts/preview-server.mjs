@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { counts, dispatchApi, dispatchFixtures } from './preview-dispatch.mjs'
+import { followUpCounts, followUpsApi } from './preview-followups.mjs'
 import { addReviewChat, reviewApi } from './preview-review.mjs'
 import { runsWaiting, step3Api, step3Fixtures } from './preview-step3.mjs'
 
@@ -144,6 +145,7 @@ const servers = [
 
 function stateFor(server) {
   const { proposals, waiting } = counts(server.dispatch)
+  const { follow_ups, urgent } = server.name === 'hp' ? followUpCounts() : { follow_ups: 0, urgent: 0 }
   return {
     agents: [
       { name: 'claude', label: 'Claude Code' },
@@ -163,7 +165,8 @@ function stateFor(server) {
     host_terminal: { enabled: false },
     mesh: null,
     server: { machine: server.name, address: `http://${HOST}:${server.port}`, version: server.version },
-    proposals,
+    proposals: proposals + urgent,
+    follow_ups,
     waiting,
     runs_waiting: runsWaiting(server.step3)
   }
@@ -292,6 +295,7 @@ function handler(server) {
     }
     if (path === '/sessions' && req.method === 'POST') return startSession(req, res, server)
     if (path === '/dispatch/usage' || path === '/dispatch/usage/refresh') return json(res, 200, usage)
+    if (path.startsWith('/api/follow-ups') && server.name === 'hp') return followUpsApi(req, res, path, { json })
     if (await step3Api(req, res, server.step3, { json })) return
     if (await reviewApi(req, res, { json, cors })) return
     if (await dispatchApi(req, res, server.dispatch, { json, cors })) return

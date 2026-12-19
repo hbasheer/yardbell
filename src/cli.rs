@@ -186,6 +186,7 @@ pub async fn serve(
             Instant::now(),
         );
         after_phone.inbox.add(&pushes);
+        after_dispatch.place_follow_ups(&view);
         for change in after_dispatch.observe(&view) {
             let Some(m) = cfg.machine(&change.machine).cloned() else {
                 continue;
@@ -257,7 +258,11 @@ pub async fn serve(
             });
         }
     });
-    let pipelines = Arc::new(crate::pipeline::Pipelines::new(dir.clone()).with_stop(stop.clone()));
+    let pipelines = Arc::new(
+        crate::pipeline::Pipelines::new(dir.clone())
+            .with_stop(stop.clone())
+            .with_follow_ups(dispatch.follow_ups().clone()),
+    );
     let owners = pipelines.clone();
     let pulls = Arc::new(
         crate::pulls::Pulls::new(

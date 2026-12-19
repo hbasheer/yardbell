@@ -664,6 +664,7 @@ export function PipelinesPage({ onDispatch }: { onDispatch: (prompt: string) => 
 
   const actions: RunActions = {
     busy,
+    reload: load,
     act: (run, what, body) => doing(() => api('POST', `/api/runs/${encodeURIComponent(run.id)}/${what}`, body || {})),
     removeRun: async (run) => {
       if (!(await confirmAction({ title: 'Delete this run?', body: `Its record goes: the step results, reports and history shown here.\n${staying([run])}`, confirm: 'Delete', danger: true }))) return

@@ -1,3 +1,5 @@
+import { followUpChat } from './preview-followups.mjs'
+
 const minutes = (n) => new Date(Date.now() - n * 60_000).toISOString()
 
 const longTask =
@@ -77,6 +79,8 @@ export function dispatchFixtures(serverName) {
   if (hp) {
     add('roles00000000001', 'Check the machines, then start a session on the yardbell repository to fix the webhook dedup bug.', rolesTour(), { age: 2, sessions: [{ machine: 'hp', name: 'yardbell-3' }, { machine: 'hp', name: 'yardbell-2' }] })
     add('pending000000001', 'Start a session on yardbell for the dedup fix and tell the other one to stop waiting on CI.', pendingChat(), { age: 1 })
+    const followed = followUpChat()
+    add(followed.id, followed.title, followed.events, { age: 3, followups: followed.followups, sessions: [{ machine: 'hp', name: 'yardbell-2' }] })
     add('group00000000001', 'Run the dead code scan on the three apps and gather the results.', groupChat(), { age: 8 })
     add('trigger000000001', 'Look for stuck pull requests.', triggerChat(), { age: 90, trigger: { name: 'Morning check', task: 'Stuck pull requests', version: 1, what: 'Every weekday at 08:00', at: minutes(95), slot: minutes(100) }, backend: 'codex' })
     add('busy000000000001', 'Read the latest session on hp and summarise where it is stuck.', busyChat(), { age: 0, busy: true })

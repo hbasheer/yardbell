@@ -1,3 +1,4 @@
+import type { FollowUpGroup } from '../followups/model'
 import type { PullView } from '../state/types'
 
 export type Outcome = 'pass' | 'fail' | 'needs_you'
@@ -35,7 +36,7 @@ export type ConnectorInfo = {
   calls?: { name: string; kind?: string }[]
 }
 
-export type Sections = { changes?: string; check?: string[]; tested?: string; left?: string[] }
+export type Sections = { changes?: string; check?: string[]; tested?: string; left?: string[]; followups?: string[] }
 
 export type CardItem = { step: string; text: string }
 
@@ -46,6 +47,9 @@ export type Card = {
   changes: CardItem[]
   tested: CardItem[]
   left: CardItem[]
+  // What a run's person decides about, or what one step of it listed.
+  followups?: FollowUpGroup
+  noticed?: CardItem[]
   pull?: PullView
 }
 

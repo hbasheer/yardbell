@@ -6,6 +6,7 @@ mod follow;
 mod group;
 mod mcp_config;
 mod memory;
+mod noticed;
 pub mod progress;
 mod prompt;
 mod pull;
@@ -30,7 +31,7 @@ pub use group::{
 };
 pub use mcp_config::CONVERSATION_HEADER;
 pub use memory::{Memory, MemoryChange};
-pub(crate) use review::{bullet, clip, is_marker, unframed, value_of};
+pub(crate) use review::{bare, bullet, clip, is_marker, unframed, value_of};
 pub use review::{
     changed_file as review_file, changed_files as review_files, evidence_folder, file_view,
     fix_request, found_by, mark_for as review_mark_for, picked as review_picked, pin_standing,
@@ -54,6 +55,7 @@ pub use turn::{Message, Opening};
 pub use usage::ClaudeAccount;
 
 use crate::config::RunsOn;
+use crate::followups::FollowUps;
 use crate::shell::Runner;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -95,6 +97,7 @@ pub struct Dispatch {
     on_waiting: Mutex<Option<WaitingHook>>,
     on_withdrawn: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     told: Mutex<HashSet<String>>,
+    followups: Arc<FollowUps>,
 }
 
 pub type WaitingHook = Arc<dyn Fn(&str, bool) + Send + Sync>;
@@ -121,6 +124,7 @@ impl Dispatch {
             on_waiting: Mutex::new(None),
             on_withdrawn: Mutex::new(None),
             told: Mutex::new(HashSet::new()),
+            followups: Arc::new(FollowUps::load(dir.with_file_name("followups.json"))),
             shared: Arc::new(Shared {
                 dir,
                 chats,
@@ -665,8 +669,12 @@ impl Dispatch {
     }
 
     pub fn report(&self, change: &Change, heard: impl Into<Heard>) {
-        let heard = &heard.into();
-        if !self.is_news(change, heard) || self.group_report(change, heard) {
+        let heard = heard.into();
+        if !self.is_news(change, &heard) {
+            return;
+        }
+        let heard = &self.take_follow_ups(change, heard);
+        if self.group_report(change, heard) {
             return;
         }
         let event = self
@@ -685,8 +693,12 @@ impl Dispatch {
         folders: &crate::folders::Folders,
         m: &crate::config::Machine,
     ) {
-        let heard = &heard.into();
-        if !self.is_news(change, heard) || self.group_report(change, heard) {
+        let heard = heard.into();
+        if !self.is_news(change, &heard) {
+            return;
+        }
+        let heard = &self.take_follow_ups(change, heard);
+        if self.group_report(change, heard) {
             return;
         }
         let event = match self.review_result(change, heard) {
@@ -1647,6 +1659,116 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             (&card["state"], &card["said"]),
             (&json!("idle"), &json!("All green."))
         );
+    }
+
+    const NOTICED: &str = "Done.\n\nFollow-ups:\n- Urgent: the key is in the log";
+
+    #[tokio::test]
+    async fn a_sessions_task_asks_for_follow_ups_and_its_step_keeps_the_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = conversation(&dispatch, "fix it").await;
+        let run = |tool: &str, input: Value, review: Option<ReviewOf>| {
+            let step = dispatch
+                .propose(&id, tool, input.clone(), By::Dispatch, review, None)
+                .unwrap();
+            dispatch.run_input(&id, step["id"].as_str().unwrap(), input)
+        };
+        let prompt = run("start_session", start_input(), None)["prompt"].clone();
+        let prompt = prompt.as_str().unwrap();
+        assert!(
+            prompt.starts_with("fix it\n\n") && prompt.contains("\"Follow-ups:\""),
+            "{prompt}"
+        );
+        let of: ReviewOf =
+            serde_json::from_value(json!({ "machine": "hp", "name": "hp-x", "path": "/r/app" }))
+                .unwrap();
+        assert_eq!(run("start_session", start_input(), Some(of)), start_input());
+        let typed = json!({ "machine": "hp", "name": "hp-x", "text": "go on" });
+        assert_eq!(run("send_to_session", typed.clone(), None), typed);
+    }
+
+    #[tokio::test]
+    async fn what_a_session_noticed_is_kept_and_leaves_its_card() {
+        use crate::snapshot::Activity;
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id) = following(dir.path(), None).await;
+        let idle = view(Some(Activity::Idle), "hp-app");
+        let change = dispatch.observe(&idle).pop().unwrap();
+        dispatch.report(
+            &change,
+            said("Testing. Follow-ups: none", &["cargo test"], "❯"),
+        );
+        assert!(dispatch.follow_ups().all().is_empty());
+        dispatch.report(&change, said(NOTICED, &[], "❯"));
+        let kept = dispatch.follow_ups().all();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            (kept[0].text.as_str(), kept[0].urgent),
+            ("the key is in the log", true)
+        );
+        let since = dispatch.get(&id).unwrap()["sessions"][0]["since"].clone();
+        assert_eq!(
+            kept[0].from,
+            crate::followups::Source::Session {
+                conversation: id.clone(),
+                machine: "hp".into(),
+                name: "hp-app".into(),
+                since: since.as_str().unwrap().into(),
+            }
+        );
+        let card = events(&dispatch, &id).pop().unwrap();
+        assert_eq!(card["said"], "Done.", "they have a place of their own");
+        dispatch.report(&change, said("Pushed.", &[], "❯"));
+        assert_eq!(
+            dispatch.follow_ups().all().len(),
+            1,
+            "a short answer is no list"
+        );
+    }
+
+    #[tokio::test]
+    async fn follow_ups_come_only_from_the_words_of_a_session_that_dispatch_started() {
+        use crate::snapshot::Activity;
+        let dir = tempfile::tempdir().unwrap();
+        let (working, idle) = (Activity::Active, Activity::Idle);
+        let (dispatch, _) = following(dir.path(), None).await;
+        let change = dispatch.observe(&view(Some(idle), "hp-app")).pop().unwrap();
+        dispatch.report(&change, NOTICED);
+        assert!(dispatch.follow_ups().all().is_empty(), "read off a screen");
+
+        let of: ReviewOf =
+            serde_json::from_value(json!({ "machine": "hp", "name": "hp-x", "path": "/r/app" }))
+                .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (reviewing, _) = following(dir.path(), Some(of)).await;
+        let change = reviewing
+            .observe(&view(Some(idle), "hp-app"))
+            .pop()
+            .unwrap();
+        reviewing.report(&change, said(NOTICED, &[], "❯"));
+        assert!(reviewing.follow_ups().all().is_empty(), "a reviewer's");
+
+        let dir = tempfile::tempdir().unwrap();
+        let piped = fake_claude(dir.path(), "true");
+        let id = piped.open_conversation("COM-1: Fix the login");
+        let place = json!({ "machine": "hp", "name": "hp-com-1", "path": "/r/app" });
+        piped.record_as(
+            &id,
+            "start_session",
+            start_input(),
+            None,
+            None,
+            &Ok(place),
+            By::Pipeline,
+            Some("2026-10-29T09:40:00+03:00"),
+        );
+        assert!(piped.observe(&view(Some(working), "hp-com-1")).is_empty());
+        let change = piped.observe(&view(Some(idle), "hp-com-1")).pop().unwrap();
+        piped.report(&change, said(NOTICED, &[], "❯"));
+        assert!(piped.follow_ups().all().is_empty(), "its run has them");
+        let card = events(&piped, &id).pop().unwrap();
+        assert_eq!(card["said"], NOTICED);
     }
 
     #[tokio::test]
