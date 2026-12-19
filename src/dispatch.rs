@@ -911,7 +911,7 @@ mod tests {
     use std::path::Path;
     use tokio::sync::mpsc;
 
-    pub(super) fn fake_script(dir: &Path, name: &str, shell: &str, script: &str) -> String {
+    fn fake_script(dir: &Path, name: &str, shell: &str, script: &str) -> String {
         static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let path = dir.join(format!("{name}-{n}"));
@@ -921,9 +921,15 @@ mod tests {
         path.display().to_string()
     }
 
+    // Run by a shell rather than exec'd, since a script written a moment ago can still be open in
+    // a process another test is forking ("Text file busy").
+    pub(super) fn fake_argv(dir: &Path, name: &str, shell: &str, script: &str) -> Vec<String> {
+        vec![shell.into(), fake_script(dir, name, shell, script)]
+    }
+
     pub(super) fn fake_claude(dir: &Path, script: &str) -> Dispatch {
         Dispatch::new(Arc::new(FakeRunner::default()), dir.join("dispatch"))
-            .with_command(vec![fake_script(dir, "claude", "/bin/sh", script)])
+            .with_command(fake_argv(dir, "claude", "/bin/sh", script))
     }
 
     pub(super) async fn drain(mut rx: mpsc::Receiver<Value>) -> Vec<Value> {

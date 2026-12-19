@@ -556,7 +556,7 @@ async fn run_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dispatch::tests::{conversation, drain, fake_claude, fake_script, start_input};
+    use crate::dispatch::tests::{conversation, drain, fake_argv, fake_claude, start_input};
     use crate::dispatch::{By, Refusal};
     use crate::testing::FakeRunner;
     use std::path::Path;
@@ -573,13 +573,8 @@ exec 3<>"/dev/tcp/127.0.0.1/$port"
 printf 'POST /mcp HTTP/1.0\r\nx-yardbell-conversation: %s\r\n\r\n' "$id" >&3
 cat <&3 >/dev/null"#;
 
-    // Run by bash rather than exec'd, since a script written a moment ago can still be open in
-    // a process another test is forking ("Text file busy").
     fn codex_argv(dir: &Path, script: &str) -> Vec<String> {
-        vec![
-            "/bin/bash".into(),
-            fake_script(dir, "codex", "/bin/bash", script),
-        ]
+        fake_argv(dir, "codex", "/bin/bash", script)
     }
 
     fn fake_codex(dir: &Path, script: &str) -> Arc<Dispatch> {
@@ -1255,7 +1250,7 @@ touch ran"#,
     async fn a_conversation_keeps_the_agent_it_started_on() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("log");
-        let claude = fake_script(
+        let claude = fake_argv(
             dir.path(),
             "claude",
             "/bin/sh",
@@ -1278,7 +1273,7 @@ echo '{{"type":"turn.completed","usage":{{}}}}'"#,
         );
         let dispatch = Arc::new(
             Dispatch::new(Arc::new(FakeRunner::default()), dir.path().join("dispatch"))
-                .with_agent(RunsOn::Claude, vec![claude])
+                .with_agent(RunsOn::Claude, claude)
                 .with_agent(RunsOn::Codex, codex)
                 .with_codex_home(dir.path().join("codex-home")),
         );
