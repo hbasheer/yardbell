@@ -1307,7 +1307,7 @@ mod tests {
             (p.state, p.now)
         };
         assert_eq!(
-            says(&[nudge.clone()]),
+            says(std::slice::from_ref(&nudge)),
             (Standing::Working, "Yardbell asked it to go on".into())
         );
         let news = card("idle", "Done.");
