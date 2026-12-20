@@ -4,9 +4,11 @@ import type { Session } from '@/lib/state'
 import { useQuery } from '@/pipelines/PipelinesPage'
 import { LogTab } from './LogTab'
 import { NumbersTab } from './NumbersTab'
+import { OpenTab } from './OpenTab'
 import { ShippedTab } from './ShippedTab'
 
 const TABS: [string, string][] = [
+  ['open', 'Open'],
   ['shipped', 'Shipped'],
   ['log', 'Log'],
   ['numbers', 'Numbers']
@@ -23,7 +25,7 @@ export function ActivityPage({ sessions, collapsed, onOpenSession }: Props) {
     <div className="flex h-full min-h-0 flex-col bg-background">
       <header className="shrink-0 border-b border-border/60">
         <div className={cn('flex min-h-12 w-full items-center gap-3 px-3 md:px-5', collapsed && 'pl-8 md:pl-8')}>
-          <nav aria-label="Activity" className="flex min-w-0 flex-1 items-center gap-1">
+          <nav aria-label="Activity" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
             {TABS.map(([id, name]) => (
               <button
                 key={id}
@@ -31,7 +33,7 @@ export function ActivityPage({ sessions, collapsed, onOpenSession }: Props) {
                 aria-current={tab === id ? 'page' : undefined}
                 onClick={() => setQuery({ tab: id === TABS[0][0] ? null : id })}
                 className={cn(
-                  '-mb-px flex h-12 items-center gap-1.5 border-b-2 px-2 text-sm transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
+                  '-mb-px flex h-12 shrink-0 items-center gap-1.5 border-b-2 px-2 text-sm transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
                   tab === id ? 'border-foreground font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'
                 )}
               >
@@ -41,6 +43,7 @@ export function ActivityPage({ sessions, collapsed, onOpenSession }: Props) {
           </nav>
         </div>
       </header>
+      {tab === 'open' && <OpenTab onOpenSession={onOpenSession} />}
       {tab === 'shipped' && <ShippedTab />}
       {tab === 'log' && <LogTab query={query} setQuery={setQuery} live={live} onOpenSession={onOpenSession} />}
       {tab === 'numbers' && <NumbersTab days={query.get('days') === '7' ? '7' : '30'} onDays={(days) => setQuery({ days: days === '30' ? null : days })} />}

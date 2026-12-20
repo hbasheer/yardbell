@@ -5,6 +5,9 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Open pull requests in Activity.** **Activity** opens with the open pull and merge requests of your
+  sessions, what is ready to merge first. It also shows requests whose session ended, and branches
+  that have no request yet. **Shipped** is the tab beside it.
 - **The log is grouped by ticket.** **Activity, Log** has one row for each ticket with where it stands
   and the last thing that happened, and opens to its steps in order. **By day** is the list as it was.
   **Settings, Activity log** chooses which kinds of entries show.

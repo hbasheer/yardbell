@@ -322,3 +322,39 @@ async fn a_day_that_is_not_one_is_refused() {
     .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn open_requests_are_listed_also_after_their_session_ended() {
+    let mut w = watch();
+    let c = cookie(&w.r.app).await;
+    let open = || get_json(&w.r, "/api/activity/open".into(), c.clone());
+    let (status, body) = open().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pulls"], json!([]));
+    assert_eq!(body["without"][0]["branch"], "eng-1301-inbox", "{body}");
+    assert_eq!(body["without"][0]["ticket"], "ENG-1301");
+
+    w.shows("open");
+    w.after(0).await;
+    let open = || get_json(&w.r, "/api/activity/open".into(), c.clone());
+    let (_, body) = open().await;
+    assert_eq!(body["pulls"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["pulls"][0]["pull"]["number"], 12);
+    assert_eq!(body["pulls"][0]["session"], "hp-eng-1301");
+    assert_eq!((&body["left"], &body["without"]), (&json!([]), &json!([])));
+
+    w.shows_nothing();
+    let mut quiet = w.r.app.state.status("hp").unwrap();
+    quiet.snapshot.as_mut().unwrap().sessions.clear();
+    w.r.app.state.update(quiet);
+    let (_, body) = open().await;
+    assert_eq!(body["pulls"], json!([]));
+    assert_eq!(body["left"][0]["pull"]["number"], 12, "{body}");
+    assert_eq!(body["left"][0]["ticket"], "ENG-1301");
+
+    w.forge_says("MERGED", 1);
+    w.after(30).await;
+    let open = || get_json(&w.r, "/api/activity/open".into(), c.clone());
+    let (_, body) = open().await;
+    assert_eq!(body["left"], json!([]), "a merged one is not open");
+}

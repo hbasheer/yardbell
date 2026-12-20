@@ -3130,6 +3130,7 @@ pub(crate) mod insights_api;
 pub mod limits;
 mod mcp_auth_api;
 pub mod now_api;
+mod open_api;
 pub(crate) mod pipeline_api;
 mod projects_api;
 mod proposals_api;

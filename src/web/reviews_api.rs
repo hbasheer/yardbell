@@ -1,6 +1,7 @@
 use super::{detached, find_machine, start_session, ApiError, AppState, NewSession};
 use crate::config::{Config, Machine};
 use crate::dispatch::{own_review_prompt, review_prompt, ReviewedPull};
+use crate::journal::tickets::TRUNKS;
 use crate::journal::{Entry, Who};
 use crate::moment::Hold;
 use crate::reviews::{Review, Sent, Stage};
@@ -24,7 +25,6 @@ const SETTLE: chrono::Duration = chrono::Duration::seconds(90);
 const SILENT: chrono::Duration = chrono::Duration::minutes(10);
 const SCREEN_LINES: u32 = 400;
 const NO_TICKET: &str = "-";
-const TRUNKS: [&str; 5] = ["main", "master", "develop", "HEAD", "-"];
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()

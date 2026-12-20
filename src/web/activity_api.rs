@@ -21,6 +21,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/activity", get(log))
         .route("/api/activity/tickets", get(tickets))
         .route("/api/activity/places", get(places))
+        .route("/api/activity/open", get(super::open_api::open))
         .route("/api/activity/shipped", get(shipped))
         .route("/api/activity/numbers", get(numbers))
 }

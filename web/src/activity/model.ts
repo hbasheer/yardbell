@@ -1,3 +1,5 @@
+import { pullStatus, ready, type PullInfo } from '@/dashboard/model'
+
 export type Who = 'you' | 'dispatch' | 'pipeline' | 'trigger' | 'yardbell' | 'outside tool'
 export type PullNote = { forge: string; number: number; url: string; title?: string; repo?: string }
 export type Entry = {
@@ -45,6 +47,10 @@ export type Group = {
 }
 export type Tickets = { groups: Group[]; older: boolean; unread?: string[]; problem?: Problem | null; hidden?: string[] }
 export type Places = { machines: string[]; repositories: string[] }
+export type Opened = { pull: PullInfo; machine: string; branch: string; ticket: string; session: string; review?: unknown }
+export type LeftPull = { pull: PullNote; machine: string; branch: string; ticket: string; seen: string }
+export type Without = { machine: string; branch: string; ticket: string; session: string; why?: string }
+export type OpenPulls = { pulls: Opened[]; left: LeftPull[]; without: Without[]; enabled: boolean }
 export type Merged = PullNote & { merged: string; says?: string; release?: string; release_url?: string }
 export type Shipped = { pulls: Merged[]; older?: string | null }
 export type Share = { label: string; count: number }
@@ -213,6 +219,15 @@ export function refreshed(old: Page | null, fresh: Page): Page {
   const kept = old.entries.filter((e) => older(e.id, last.id))
   const joined = kept.length > 0 && old.entries.some((e) => !older(e.id, last.id))
   return joined ? { ...fresh, entries: [...fresh.entries, ...kept], cursor: old.cursor } : fresh
+}
+
+export const repoOf = (url: string) => url.replace(/^https?:\/\/[^/]+\//, '').replace(/\/(-\/merge_requests|pull)\/\d+.*$/, '')
+
+// What waits for the person first, then what is broken, then what waits for something else.
+export function openGroups(pulls: Opened[]): [string, Opened[]][] {
+  const broken = (p: PullInfo) => ['CI failing', 'conflicts', 'changes requested'].includes(pullStatus(p).word)
+  const groupOf = ({ pull }: Opened) => (ready(pull) ? 'Ready to merge' : broken(pull) ? 'Needs a fix' : 'In progress')
+  return ['Ready to merge', 'Needs a fix', 'In progress'].map((title): [string, Opened[]] => [title, pulls.filter((o) => groupOf(o) === title)]).filter(([, of]) => of.length > 0)
 }
 
 export function byRepo(pulls: Merged[]): [string, Merged[]][] {

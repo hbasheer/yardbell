@@ -60,6 +60,16 @@ pub struct Known {
     looked: String,
 }
 
+// An open pull request that no session works on any more. What its checks and its reviewers said
+// is not known any longer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Left {
+    pub pull: PullNote,
+    pub machine: String,
+    pub branch: String,
+    pub seen: String,
+}
+
 // A pull request with a session on its branch, as it was read last.
 #[derive(Debug, Clone, Default)]
 struct Sight {
@@ -266,6 +276,7 @@ impl Shipped {
     }
 
     pub fn start_loop(mut self, app: Arc<AppState>) -> JoinHandle<()> {
+        self.tell_left(&app);
         tokio::spawn(async move {
             // By then the machines and their pull requests have been read once.
             let first = tokio::time::Instant::now() + ROUND;
@@ -305,7 +316,19 @@ impl Shipped {
             self.hear(app, &cfg, &sights).await;
             self.ask(app, &cfg, &sights, now).await;
         }
+        self.tell_left(app);
         self.save();
+    }
+
+    fn tell_left(&self, app: &AppState) {
+        let open = self.known.values().filter(|k| k.state == "open");
+        let left = open.map(|k| Left {
+            pull: k.pull.clone(),
+            machine: k.machine.clone(),
+            branch: k.branch.clone(),
+            seen: k.seen.clone(),
+        });
+        app.state.set_left_pulls(left.collect());
     }
 
     // What the session said last is read once for each commit, when its agent is done with it.

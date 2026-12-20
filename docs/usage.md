@@ -1426,7 +1426,17 @@ The phone app does not have this page yet.
 
 **Activity** in the sidebar (under **More** on a phone) keeps a permanent record of what Yardbell
 did and what you decided. Nothing in Yardbell deletes it. In the phone app it opens with the clock
-at the top of the Feed, or from the menu of Dispatch. It has three tabs.
+at the top of the Feed, or from the menu of Dispatch. It has four tabs, and the
+phone app has the last three.
+
+**Open** lists the open pull and merge requests of your sessions, with the state of CI, the risk and
+the newest review: first those **Ready to merge**, then those that need a fix, then the rest. The
+button on the right opens the session. Two more lists follow when there is something in them:
+
+- **No session any more:** requests that were open when Yardbell last asked, but whose session ended.
+  They stay for 30 days. Their checks are not followed without a session.
+- **No pull request yet:** branches that a session works on and that no request was found for, and why
+  when Yardbell could not look.
 
 **Shipped** lists the pull and merge requests that were merged in the last seven days, by day and
 repository, and **Show older** goes further back. It has the ones Yardbell saw on the branch of a

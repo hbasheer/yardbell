@@ -10198,6 +10198,23 @@ class Suite:
             shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
         self.check_errors("the log by ticket")
 
+    def test_activity_lists_open_requests_and_branches_without_one(self):
+        b = self.b
+        self.pull_session()
+        b.goto(self.url("/ui/activity"))
+        b.wait("document.querySelector('section[aria-label=\"Needs a fix\"] [data-open=\"fix-login\"]')", "the open pull request", timeout=45)
+        text = b.js("document.querySelector('[data-open=\"fix-login\"]').innerText.replace(/\\s+/g, ' ')")
+        for want in ("Fix the login redirect", "#12", "CI failing", MACHINE):
+            if want not in text:
+                raise Failure(f"the open pull request does not say {want!r}: {text}")
+        for width in (390, 1280):
+            b.viewport(width, 900)
+            if b.js("document.documentElement.scrollWidth > innerWidth"):
+                raise Failure(f"the page scrolls sideways at {width}")
+        b.click(f"[data-open='fix-login'] button[aria-label='Open the session {PULL_SESSION}']")
+        b.wait("!location.pathname.includes('/activity')", "the session")
+        self.check_errors("the open pull requests")
+
     def test_activity_shows_what_shipped_and_copies_it(self):
         b = self.b
         day = 24 * 60
@@ -10218,7 +10235,7 @@ class Suite:
             *merged(12, 60, "Old quokka change", "acme/quokka"),
         )
         try:
-            b.goto(self.url("/ui/activity"))
+            b.goto(self.url("/ui/activity?tab=shipped"))
             b.wait("document.querySelector('[data-pull=\"#75\"]')", "what shipped")
             line = b.js("document.querySelector('[data-pull=\"#75\"]').innerText.replace(/\\s+/g, ' ')")
             for want in ("#75 Dedup imports", "Live in v2.7.3", "An import that runs twice shows each entry once."):

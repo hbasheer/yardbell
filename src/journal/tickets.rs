@@ -6,7 +6,7 @@ use regex::Regex;
 use serde::Serialize;
 use std::collections::HashMap;
 
-const TRUNKS: [&str; 6] = ["", "-", "HEAD", "main", "master", "develop"];
+pub const TRUNKS: [&str; 6] = ["", "-", "HEAD", "main", "master", "develop"];
 const STEPS: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
