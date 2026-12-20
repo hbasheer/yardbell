@@ -515,6 +515,17 @@ pub(crate) mod tests {
             std::fs::read_to_string(self.got_file()).unwrap_or_default()
         }
 
+        // The pane writes what it was sent a moment after tmux took it.
+        fn got_in_time(&self, text: &str) -> String {
+            for _ in 0..60 {
+                if self.got() == text {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            self.got()
+        }
+
         fn socket(&self) -> String {
             self.dir.path().join("tmux.sock").display().to_string()
         }
@@ -575,7 +586,8 @@ pub(crate) mod tests {
         t.run(&["send-keys", "-t", "=hp-app:", "x"]);
         let sends = send_script("hp-app", &look, true);
         assert!(was_sent(&t.sh(&sends, "fix the tests\nand push")));
-        assert_eq!(t.got(), "xfix the tests\nand push\n", "and Enter sends it");
+        let sent = "xfix the tests\nand push\n";
+        assert_eq!(t.got_in_time(sent), sent, "and Enter sends it");
     }
 
     #[test]
@@ -603,7 +615,7 @@ pub(crate) mod tests {
         t.draw(&working.replace("✻ Thinking… (12s", "· Thinking… (13s"));
         let sends = send_script("hp-app", &look, false);
         assert!(was_sent(&t.sh(&sends, "go on")), "only its timer went on");
-        assert_eq!(t.got(), "go on\n");
+        assert_eq!(t.got_in_time("go on\n"), "go on\n");
 
         t.draw("Do you want to run this?\n❯ 1. Yes\n  2. No\n");
         assert!(!was_sent(&t.sh(&sends, "go on")), "it asks now");
