@@ -25,10 +25,14 @@ function Row({ label, help, children }: { label: string; help: string; children:
 export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData; onSaved: () => Promise<void>; onCancel: () => void }) {
   const s = data.settings
   const [perMachine, setPerMachine] = useState(String(s.per_machine))
+  const [usageLimit, setUsageLimit] = useState(String(s.usage_limit ?? 90))
+  const [overflow, setOverflow] = useState(Boolean(s.overflow))
   const [minutes, setMinutes] = useState(String(s.minutes))
   const [tokenLimit, setTokenLimit] = useState(s.token_limit ? String(s.token_limit) : '')
   const [memoryOn, setMemoryOn] = useState(s.memory_limit > 0)
   const [memory, setMemory] = useState(s.memory_limit ? String(s.memory_limit) : '')
+  const [holdOutside, setHoldOutside] = useState(s.hold_outside !== false)
+  const [domains, setDomains] = useState((s.team_domains || []).join(', '))
   const [notes, setNotes] = useState(Object.entries(s.qa_notes || {}).map(([folder, note]) => ({ folder, note })))
   const [busy, setBusy] = useState(false)
 
@@ -38,10 +42,14 @@ export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData;
       const qa_notes = Object.fromEntries(notes.filter((n) => n.folder.trim()).map((n) => [n.folder.trim(), n.note]))
       await api('PUT', '/api/pipelines/settings', {
         per_machine: Number(perMachine),
+        usage_limit: Number(usageLimit),
+        overflow,
         minutes: Number(minutes),
         memory_limit: memoryOn ? Number(memory) : 0,
         token_limit: Number(tokenLimit) || 0,
-        qa_notes
+        qa_notes,
+        hold_outside: holdOutside,
+        team_domains: domains.split(',').map((d) => d.trim()).filter(Boolean)
       })
       toast('Saved to yardbell.yml')
       await onSaved()
@@ -65,6 +73,18 @@ export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData;
         <div className="rounded-xl border border-border bg-card px-4">
           <Row label="Agent steps at once" help="On each machine, from 1 to 6.">
             <input type="number" min={1} max={6} value={perMachine} onChange={(e) => setPerMachine(e.target.value)} className={input} />
+          </Row>
+          <Row
+            label="Plan use that holds new runs"
+            help="In percent. A new run waits while the plan of its first agent is used this much, and starts by itself after the reset. Runs that have started go on. 0 turns this off."
+          >
+            <input type="number" name="usage_limit" required min={0} max={100} value={usageLimit} onChange={(e) => setUsageLimit(e.target.value)} className={input} />
+          </Row>
+          <Row
+            label="Use another agent with room"
+            help="Instead of waiting for a plan, a new run uses another installed agent whose plan has room, for the steps that name no agent. The run says so. A run with a token limit waits, because only Claude Code reports its tokens."
+          >
+            <Switch checked={overflow} onCheckedChange={setOverflow} aria-label="Use another agent with room" className="sm:justify-self-end" />
           </Row>
           <Row label="Minutes a step may run" help="Past this the step waits for you. A step can set its own.">
             <input type="number" min={10} max={1440} value={minutes} onChange={(e) => setMinutes(e.target.value)} className={input} />
@@ -101,6 +121,25 @@ export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData;
             Off unless you switch it on. To turn it on, switch it on and enter the percent of memory in use, from 50 to 99, that holds new steps. New agent steps on that machine then wait until it has stayed under for two minutes, and at most one starts a minute. Running steps are never stopped. On a
             Mac this figure can read well above what macOS itself reports, so look at each machine's figure when it is idle before you choose.
           </p>
+        </div>
+      </section>
+
+      <section className="grid gap-2">
+        <h2 className={sectionTitle}>Ticket safety</h2>
+        <div className="grid gap-3 rounded-xl border border-border bg-card p-4">
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-[13px] font-medium">Hold tickets from outside your team</span>
+            <Switch checked={holdOutside} onCheckedChange={setHoldOutside} aria-label="Hold tickets from outside your team" />
+          </div>
+          <p className={helpText}>
+            On by default. A Linear ticket made by a bot, an integration, a guest or someone outside your team, or whose text one of them changed, waits before any agent reads it. Read it in Linear, then start it anyway or drop the run. Comments from outside your team are always left out of
+            what agents read.
+          </p>
+          <label className="grid gap-1">
+            <span className="text-[13px] font-medium">Your team's email domains</span>
+            <input placeholder="acme.com, acme.io" value={domains} onChange={(e) => setDomains(e.target.value)} className={input} />
+            <span className={helpText}>Separate them with commas. Empty means every member of your Linear workspace who is not a guest.</span>
+          </label>
         </div>
       </section>
 

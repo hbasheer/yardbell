@@ -2,6 +2,7 @@ import { useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import { routeIfSignedOut } from '../api/signedOut'
+import type { FollowUpGroup } from '../followups/model'
 import { useAppActive } from '../ui/useAppActive'
 import type { PairedServer } from '../servers/store'
 import {
@@ -20,9 +21,11 @@ import {
   sendToSession,
   startScan,
   stopConversation,
+  stopSession,
   type ReviewDecision
 } from './api'
 import {
+  catchesUp,
   hasNews,
   isOlder,
   mergeStreamed,
@@ -33,22 +36,23 @@ import {
   STREAM_CHECK_MS,
   streamStalled,
   withdrawnCount,
-  withdrawnText
+  withdrawnText,
+  type Phase
 } from './chatModel'
 import { BUSY_TEXT, type SendPayload } from './composer'
-import type { ActionEvent, Backend, Conversation, Decision, DispatchEvent, ReviewTarget, SavedPrompt, TrackedSession, Trigger } from './types'
+import { keptProgress } from './progress'
+import type { ActionEvent, Backend, Conversation, Decision, DispatchEvent, Progress, ReviewTarget, SavedPrompt, Trigger } from './types'
 
 const CATCH_UP_MS = 5000
-
-type Phase = 'idle' | 'sending' | 'streaming' | 'following'
 
 export type Notice = { tone: 'error' | 'info'; text: string }
 
 export type ChatMeta = {
   title: string
-  sessions: TrackedSession[]
+  progress: Progress[]
   trigger: Trigger | null
   backend?: Backend
+  followUps: FollowUpGroup[]
 }
 
 export type CardActions = {
@@ -56,7 +60,8 @@ export type CardActions = {
   answer: (index: number, key: string) => Promise<void>
   review: (index: number, child?: number) => Promise<void>
   scan: (index: number, kind: 'dead_code' | 'test_gaps' | 'security') => Promise<void>
-  sendPull: (index: number) => Promise<void>
+  sendPull: (index: number, text?: string) => Promise<void>
+  stopSession: (machine: string, name: string) => Promise<void>
   settleReview: (index: number, body: ReviewDecision) => Promise<void>
   loadTargets: (index: number) => Promise<ReviewTarget[]>
   decideGroup: (group: string, decision: Decision) => Promise<ActionEvent[]>
@@ -65,7 +70,7 @@ export type CardActions = {
 
 const messageOf = (error: unknown) => (error instanceof Error && error.message ? error.message : String(error))
 
-const EMPTY_META: ChatMeta = { title: '', sessions: [], trigger: null }
+const EMPTY_META: ChatMeta = { title: '', progress: [], trigger: null, followUps: [] }
 
 export function useConversation(server: PairedServer, routeId: string, onCreated: (id: string) => void, onMoved: (id: string) => void) {
   const fresh = routeId === 'new' ? null : routeId
@@ -124,12 +129,13 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
 
   const adopt = useCallback(
     (conversation: Conversation) => {
-      setMeta({
+      setMeta((was) => ({
         title: conversation.title,
-        sessions: conversation.sessions ?? [],
+        progress: keptProgress(was.progress, conversation.progress),
         trigger: conversation.trigger ?? null,
-        backend: conversation.backend
-      })
+        backend: conversation.backend,
+        followUps: conversation.followups ?? []
+      }))
       if (hasNews(shown.current, conversation) || conversation.events.length !== eventsRef.current.length) {
         update(() => conversation.events.slice())
       } else {
@@ -196,7 +202,9 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
       setLoadError(null)
       if (!isFresh(conversation, asked)) return
       if (phase.current === 'sending' || phase.current === 'streaming') {
+        setMeta((was) => ({ ...was, progress: keptProgress(was.progress, conversation.progress) }))
         update((list) => replaceSteps(list, conversation.events))
+        setMeta((now) => ({ ...now, followUps: conversation.followups ?? [] }))
         return
       }
       adopt(conversation)
@@ -372,7 +380,7 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
     useCallback(() => {
       if (!foreground) return
       const timer = setInterval(() => {
-        if (phase.current === 'idle' && !busyRef.current) void load()
+        if (catchesUp(phase.current, busyRef.current)) void load()
       }, CATCH_UP_MS)
       return () => clearInterval(timer)
     }, [load, foreground])
@@ -433,11 +441,12 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
           if (out.conversation !== here) callbacks.current.onMoved(out.conversation)
           else local((list) => mergeStreamed(list, out.step))
         }),
-      sendPull: (index) =>
+      sendPull: (index, text) =>
         guard(async () => {
-          const out = await sendToSession(server, cid(), index)
+          const out = await sendToSession(server, cid(), index, text)
           local((list) => mergeStreamed(replaceAt(list, index, out.card), out.step))
         }),
+      stopSession: (machine, name) => guard(() => stopSession(server, machine, name)),
       settleReview: (index, body) =>
         guard(async () => {
           const out = await decideReview(server, cid(), index, body)

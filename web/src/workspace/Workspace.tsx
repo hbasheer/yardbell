@@ -28,6 +28,7 @@ import {
   closeOthers,
   currentSpace,
   dockSession,
+  findItem,
   focusGroup,
   focusedGroup,
   groups,
@@ -89,6 +90,13 @@ function rects(node: Node, box: Box, path: number[], out: { groups: Placed[]; sp
 }
 
 const pct = (n: number) => `${n * 100}%`
+
+// Each of these tabs is a whole page with its own terminal or chat and sockets, so only the ones on
+// screen and the few used last stay loaded. The rest load again when shown: tmux redraws a
+// terminal, and a Dispatch tab reopens the conversation it last reported.
+const framed = (i: Item) => i.kind === 'session' || i.kind === 'dispatch' || i.kind === 'browser'
+const WARM_TABS = 4
+const RELEASE_HIDDEN_MS = 5 * 60_000
 const termSrc = (key: string) => {
   const [machine, ...rest] = key.split('/')
   return `/term/${encodeURIComponent(machine)}/${encodeURIComponent(rest.join('/'))}?embed=1`
@@ -247,11 +255,16 @@ function EmptyGroup({ store, state, group, actions }: { store: WorkspaceStore; s
   )
 }
 
+function DispatchFrame({ conversation }: { conversation?: string }) {
+  // The tab saves each conversation the frame reports; a changed src would reload the frame mid-reply.
+  const [src] = useState(`/dispatch${conversation ? `?c=${encodeURIComponent(conversation)}` : ''}`)
+  return <iframe title="Dispatch" src={src} data-unzoom="" className="size-full border-0" />
+}
+
 function ItemBody({ item, store, state, place }: { item: Item; store: WorkspaceStore; state: YardbellState | null; place: Place | null }) {
   if (item.kind === 'session' && item.key)
     return <iframe title={`Terminal for ${itemName(item, state)}`} src={termSrc(item.key)} data-key={item.key} data-unzoom="" className="size-full border-0" />
-  if (item.kind === 'dispatch')
-    return <iframe title="Dispatch" src={`/dispatch${item.conversation ? `?c=${encodeURIComponent(item.conversation)}` : ''}`} data-unzoom="" className="size-full border-0" />
+  if (item.kind === 'dispatch') return <DispatchFrame conversation={item.conversation} />
   if (item.kind === 'file') return <FileView machine={item.machine!} root={item.root!} path={item.path!} onDirty={() => {}} />
   if (item.kind === 'diff') return <DiffView machine={item.machine!} root={item.root!} path={item.path!} staged={Boolean(item.staged)} state={state} />
   if (item.kind === 'browser')
@@ -273,6 +286,7 @@ function GroupView({
   only,
   reserveRight,
   dragging,
+  live,
   onDragEnd
 }: {
   group: Group
@@ -283,6 +297,7 @@ function GroupView({
   only: boolean
   reserveRight: boolean
   dragging: boolean
+  live: Set<string>
   onDragEnd: () => void
 }) {
   const { update } = store
@@ -437,8 +452,8 @@ function GroupView({
       </div>
       <div className="relative min-h-0 flex-1">
         {group.items.map((item) => (
-          <div key={item.id} className="absolute inset-0" hidden={item.id !== group.active}>
-            <ItemBody item={item} store={store} state={state} place={actions.place} />
+          <div key={item.id} data-item={item.id} className="absolute inset-0" hidden={item.id !== group.active}>
+            {(!framed(item) || live.has(item.id)) && <ItemBody item={item} store={store} state={state} place={actions.place} />}
           </div>
         ))}
         {!group.items.length && <EmptyGroup store={store} state={state} group={group} actions={actions} />}
@@ -491,6 +506,7 @@ export function Workspace({
   const [findSignal, setFindSignal] = useState(0)
   const [terminalFor, setTerminalFor] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [warm, setWarm] = useState<string[]>([])
   const changePanel = (next: Partial<PanelPrefs>) =>
     setPanel((p) => {
       const merged = { ...p, ...next }
@@ -511,6 +527,23 @@ export function Workspace({
   if (place) lastPlace.current = place
   const ctx = useRef({ place, focused })
   ctx.current = { place, focused }
+
+  const frames = new Set(
+    Object.values(layout.spaces)
+      .flatMap((s) => groups(s.root).flatMap((g) => g.items))
+      .filter(framed)
+      .map((i) => i.id)
+  )
+  const onScreen = visible && sp ? groups(sp.root).flatMap((g) => (g.active && frames.has(g.active) ? [g.active] : [])) : []
+  const nextWarm = [...onScreen, ...warm.filter((id) => frames.has(id) && !onScreen.includes(id))].slice(0, onScreen.length + WARM_TABS)
+  if (nextWarm.join() !== warm.join()) setWarm(nextWarm)
+  const live = new Set(nextWarm)
+
+  useEffect(() => {
+    if (visible) return
+    const release = setTimeout(() => setWarm([]), RELEASE_HIDDEN_MS)
+    return () => clearTimeout(release)
+  }, [visible])
 
   const focusedSession = focused ? state?.sessions.find((s) => keyOf(s) === activeItem(focused)?.key) : undefined
   const actions: Actions = {
@@ -577,10 +610,15 @@ export function Workspace({
     const heard = (e: MessageEvent) => {
       if (e.origin !== location.origin) return
       if (e.data?.yardbell === 'key') shortcut(String(e.data.code))
+      const frame = () => [...(area.current?.querySelectorAll('iframe') ?? [])].find((f) => f.contentWindow === e.source)
       if (e.data?.yardbell === 'focused') {
-        const frame = [...(area.current?.querySelectorAll('iframe') ?? [])].find((f) => f.contentWindow === e.source)
-        const group = frame?.closest<HTMLElement>('[data-group]')?.dataset.group
+        const group = frame()?.closest<HTMLElement>('[data-group]')?.dataset.group
         if (group) update((l) => focusGroup(l, group))
+      }
+      if (e.data?.yardbell === 'dispatch' && e.data.action === 'conversation') {
+        const id = frame()?.closest<HTMLElement>('[data-item]')?.dataset.item
+        const conversation = String(e.data.id || '') || undefined
+        if (id) update((l) => (findItem(l, (i) => i.id === id)?.item.conversation === conversation ? l : updateItem(l, id, { conversation })))
       }
     }
     const key = (e: KeyboardEvent) => {
@@ -658,6 +696,7 @@ export function Workspace({
                     only={!many}
                     reserveRight={!panel.open && box.y === 0 && Math.abs(box.x + box.w - 1) < 1e-6}
                     dragging={dragging && shown}
+                    live={live}
                     onDragEnd={() => setDragging(false)}
                   />
                 </section>

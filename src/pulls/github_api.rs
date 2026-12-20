@@ -1,9 +1,12 @@
 use super::github::{
-    actions_url, excerpt, parse_resolved, parse_review_comments, parse_view, review_comments_query,
-    RESOLVED_QUERY,
+    actions_url, base_ref, excerpt, parse_base, parse_resolved, parse_review_comments, parse_view,
+    review_comments_query, with_workflow, BASE_QUERY, RESOLVED_QUERY,
 };
-use super::{Check, Fetched, Forge, Note, Pull, Remotes};
+use super::merged::{compare_path, holds};
+use super::risk::{self, Changes};
+use super::{BaseChecks, Check, Fetched, Forge, Note, Pull, Remotes};
 use crate::config::{GithubVia, Machine, MergeMethod, PullRequests};
+use crate::pipeline::record::PrRef;
 use crate::secrets::Secrets;
 use futures::future::BoxFuture;
 use reqwest::StatusCode;
@@ -13,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const BASE: &str = "https://api.github.com";
-const HOST: &str = "github.com";
+pub(crate) const HOST: &str = "github.com";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const USER_AGENT: &str = "yardbell";
 pub(crate) const QUERY: &str = "query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { pullRequests(headRefName: $branch, first: 5, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number url title state isDraft reviewDecision headRefOid createdAt mergeable baseRefName author { login } comments(last: 50) { nodes { id author { login } body url viewerDidAuthor isMinimized } } reviews(last: 50) { nodes { id author { login } body state } } commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name status conclusion detailsUrl checkSuite { workflowRun { workflow { name } } } } ... on StatusContext { context state targetUrl } } } } } } } } } } }";
@@ -28,17 +31,22 @@ fn as_gh_prints(pull: &Value) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|c| {
-            let mut check = c.clone();
-            check["workflowName"] = c["checkSuite"]["workflowRun"]["workflow"]["name"].clone();
-            check
-        })
+        .map(with_workflow)
         .collect();
     let mut out = pull.clone();
     out["comments"] = nodes(&pull["comments"]);
     out["reviews"] = nodes(&pull["reviews"]);
     out["statusCheckRollup"] = json!(checks);
     out
+}
+
+fn only_here(host: &str) -> Result<(), String> {
+    match host {
+        HOST => Ok(()),
+        _ => Err(format!(
+            "{host} is not github.com, so the GitHub token is not sent there"
+        )),
+    }
 }
 
 pub struct GitHubApi {
@@ -103,12 +111,7 @@ impl GitHubApi {
             .read(m, path, branch)
             .await
             .ok_or_else(|| format!("the branch {branch} has no remote Yardbell can read"))?;
-        if repo.host != HOST {
-            return Err(format!(
-                "{} is not github.com, so the GitHub token is not sent there",
-                repo.host
-            ));
-        }
+        only_here(&repo.host)?;
         repo.project
             .split_once('/')
             .map(|(owner, name)| (owner.to_string(), name.to_string()))
@@ -152,6 +155,23 @@ impl GitHubApi {
         } else {
             Err(Self::refused(res.status()))
         }
+    }
+
+    pub async fn state_of(&self, project: &str, number: u64) -> Result<Option<String>, String> {
+        let path = format!("/repos/{project}/pulls/{number}");
+        let res = match self.rest(&path).await {
+            Err(e) if e == Self::refused(StatusCode::NOT_FOUND) => return Ok(None),
+            read => read?,
+        };
+        let pull: Value = res
+            .json()
+            .await
+            .map_err(|_| "GitHub sent an answer Yardbell cannot read".to_string())?;
+        let state = match pull["merged"].as_bool() {
+            Some(true) => "merged",
+            _ => pull["state"].as_str().unwrap_or_default(),
+        };
+        Ok(Some(state.to_string()))
     }
 
     pub async fn create_draft(
@@ -223,6 +243,49 @@ impl GitHubApi {
 }
 
 impl Forge for GitHubApi {
+    fn changes<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        branch: &'a str,
+        number: u64,
+    ) -> BoxFuture<'a, Result<Changes, String>> {
+        Box::pin(async move {
+            #[derive(serde::Deserialize)]
+            struct File {
+                filename: String,
+                previous_filename: Option<String>,
+                #[serde(default)]
+                additions: u32,
+                #[serde(default)]
+                deletions: u32,
+            }
+            let (owner, name) = self.repo_of(m, path, branch).await?;
+            let mut changes = Changes::default();
+            for page in 1..=risk::PAGES {
+                let list: Vec<File> = self
+                    .rest(&format!(
+                        "/repos/{owner}/{name}/pulls/{number}/files?per_page={}&page={page}",
+                        risk::PER_PAGE
+                    ))
+                    .await?
+                    .json()
+                    .await
+                    .map_err(|_| "GitHub sent a list of files Yardbell cannot read".to_string())?;
+                let full = list.len() >= risk::PER_PAGE;
+                for f in list {
+                    let lines = f.additions.saturating_add(f.deletions);
+                    changes.add(f.filename, f.previous_filename, lines);
+                }
+                if !full {
+                    return Ok(changes);
+                }
+            }
+            changes.hidden = true;
+            Ok(changes)
+        })
+    }
+
     // The sha makes GitHub refuse the merge when the branch moved on since it was checked.
     fn merge<'a>(
         &'a self,
@@ -366,6 +429,55 @@ impl Forge for GitHubApi {
         })
     }
 
+    fn query<'a>(
+        &'a self,
+        _m: &'a Machine,
+        host: &'a str,
+        query: &'a str,
+        with: Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            only_here(host)?;
+            self.graphql(query, with).await
+        })
+    }
+
+    fn holds<'a>(
+        &'a self,
+        _m: &'a Machine,
+        pr: &'a PrRef,
+        release: &'a str,
+        commit: &'a str,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            only_here(&pr.host)?;
+            let path = compare_path(pr, release, commit)?;
+            let compared: Value = match self.rest(&format!("/{path}")).await {
+                Ok(answer) => answer
+                    .json()
+                    .await
+                    .map_err(|_| "GitHub sent an answer Yardbell cannot read".to_string())?,
+                Err(why) if why == Self::refused(StatusCode::NOT_FOUND) => return Ok(false),
+                Err(why) => return Err(why),
+            };
+            Ok(holds(compared["status"].as_str().unwrap_or_default()))
+        })
+    }
+
+    fn base_checks<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        base: &'a str,
+    ) -> BoxFuture<'a, Option<BaseChecks>> {
+        Box::pin(async move {
+            let (owner, name) = self.repo_of(m, path, "HEAD").await.ok()?;
+            let variables = json!({ "owner": owner, "name": name, "ref": base_ref(base) });
+            let answer = self.graphql(BASE_QUERY, variables).await.ok()?;
+            parse_base(&answer.to_string())
+        })
+    }
+
     fn problem(&self) -> Option<String> {
         self.problem.lock().expect("github problem").clone()
     }
@@ -421,6 +533,16 @@ impl Forge for GitHubEither {
         self.current().merge(m, path, branch, pull, method)
     }
 
+    fn changes<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        branch: &'a str,
+        number: u64,
+    ) -> BoxFuture<'a, Result<Changes, String>> {
+        self.current().changes(m, path, branch, number)
+    }
+
     fn failure_log<'a>(
         &'a self,
         m: &'a Machine,
@@ -446,6 +568,35 @@ impl Forge for GitHubEither {
         number: u64,
     ) -> BoxFuture<'a, Vec<String>> {
         self.current().resolved_comments(m, path, number)
+    }
+
+    fn query<'a>(
+        &'a self,
+        m: &'a Machine,
+        host: &'a str,
+        query: &'a str,
+        with: Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        self.current().query(m, host, query, with)
+    }
+
+    fn holds<'a>(
+        &'a self,
+        m: &'a Machine,
+        pr: &'a PrRef,
+        release: &'a str,
+        commit: &'a str,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        self.current().holds(m, pr, release, commit)
+    }
+
+    fn base_checks<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        base: &'a str,
+    ) -> BoxFuture<'a, Option<BaseChecks>> {
+        self.current().base_checks(m, path, base)
     }
 
     fn configure(&self, cfg: &PullRequests, secrets: &Result<Secrets, String>) {

@@ -1,5 +1,7 @@
 use super::*;
-use crate::pipeline::record::{Held, HoldKind, RunState, Subject, WaitKind, Waiting};
+use crate::pipeline::record::{
+    Fate, Held, HoldKind, Pause, Place, Run, RunState, Subject, WaitKind, Waiting,
+};
 
 async fn call(
     r: &Rig,
@@ -25,7 +27,7 @@ async fn call(
 async fn fake_linear() -> String {
     let app = axum::Router::new().fallback(|| async {
         json!({"data":{"viewer":{"assignedIssues":{"nodes":[
-            {"id":"u-1","identifier":"COM-1","title":"Fix login","url":"https://linear.app/c/issue/COM-1","state":{"name":"Todo"}},
+            {"id":"u-1","identifier":"COM-1","title":"Fix login","url":"https://linear.app/c/issue/COM-1","priority":1,"state":{"name":"Todo"}},
             {"id":"u-2","identifier":"COM-2","title":"Docs","url":"https://linear.app/c/issue/COM-2","state":{"name":"In Progress"}}
         ]}}}})
         .to_string()
@@ -42,6 +44,10 @@ async fn with_linear(r: &Rig) {
         .use_linear(crate::pipeline::linear::Linear::with_url(
             &fake_linear().await,
         ));
+    with_linear_key(r);
+}
+
+fn with_linear_key(r: &Rig) {
     let mut secrets = r.app.secrets().unwrap();
     secrets
         .set("linear", "lin_api_test", chrono::Utc::now())
@@ -87,7 +93,7 @@ async fn pipelines_list_with_counts_and_templates() {
     assert_eq!(body["pipelines"][0]["definition"]["id"], id);
     assert_eq!(
         body["pipelines"][0]["runs"],
-        json!({ "running": 0, "waiting": 1, "held": 0, "done": 0 })
+        json!({ "running": 0, "waiting": 1, "paused": 0, "held": 0, "done": 0 })
     );
     assert_eq!(body["settings"]["per_machine"], 2);
     assert_eq!(body["machines"], json!(["mini", "hp", "pro"]));
@@ -368,7 +374,9 @@ async fn starting_by_tickets_and_a_ticket_already_running() {
     };
     let (status, body) = start(json!(["COM-1"])).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["runs"][0]["subject"]["ticket"]["item_id"], "u-1");
+    let ticket = &body["runs"][0]["subject"]["ticket"];
+    assert_eq!(ticket["item_id"], "u-1");
+    assert_eq!(ticket["priority"], 1, "it stands in line as urgent");
     let (status, body) = start(json!(["COM-1"])).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(
@@ -451,6 +459,269 @@ async fn run_actions() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = call(&r, &c, "POST", "/api/runs/nope/retry", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_run_that_waits_for_something_else_goes_on_when_the_person_says_so() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let id = copy(&r, &c, IMPLEMENT).await;
+    let mut run = r
+        .app
+        .pipelines
+        .start(&id, vec![Subject::default()], "you")
+        .unwrap()
+        .remove(0);
+    let url = format!("/api/runs/{}/go-on", run.id);
+    let (status, body) = call(&r, &c, "POST", &url, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"]
+        .as_str()
+        .unwrap()
+        .contains("waits for nothing"));
+
+    run.state = RunState::Waiting;
+    run.step = "implement".into();
+    run.waiting = Some(Waiting {
+        kind: WaitKind::WaitsFor,
+        step: "implement".into(),
+        reason: "Waits for COM-123".into(),
+        screen: String::new(),
+        tool_hash: String::new(),
+    });
+    run.state_of("implement").pause = Some(Pause {
+        refs: vec!["COM-123".into()],
+        ..Pause::default()
+    });
+    r.app.pipelines.put(run);
+    let (_, list) = call(&r, &c, "GET", "/api/pipelines", None).await;
+    assert_eq!(
+        list["pipelines"][0]["runs"],
+        json!({ "running": 0, "waiting": 0, "paused": 1, "held": 0, "done": 0 })
+    );
+    let (_, state) = call(&r, &c, "GET", "/state", None).await;
+    assert_eq!(state["runs_waiting"], 0, "it goes on by itself");
+
+    let body = json!({ "note": "Merged by hand" });
+    let (status, body) = call(&r, &c, "POST", &url, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "queued");
+    assert_eq!(
+        body["steps"]["implement"]["resumed"],
+        "The person asks you to go on now. COM-123 is not done yet.\n\nThe person adds: Merged by hand\n\nGo on where you stopped."
+    );
+}
+
+#[tokio::test]
+async fn a_queued_run_starts_next_when_the_person_says_so() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let id = copy(&r, &c, IMPLEMENT).await;
+    let mut run = r
+        .app
+        .pipelines
+        .start(&id, vec![Subject::default()], "you")
+        .unwrap()
+        .remove(0);
+    let url = format!("/api/runs/{}/start-next", run.id);
+    run.state = RunState::Running;
+    r.app.pipelines.put(run.clone());
+    let (status, body) = call(&r, &c, "POST", &url, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"]
+        .as_str()
+        .unwrap()
+        .contains("stands in no line"));
+
+    run.state = RunState::Queued;
+    run.held = Some(Held {
+        place: 3,
+        ..Held::new(
+            HoldKind::InLine,
+            "hp",
+            "3rd in line on hp: 2 of 2 places are in use".into(),
+        )
+    });
+    r.app.pipelines.put(run);
+    let (status, body) = call(&r, &c, "POST", &url, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["held"]["reason"],
+        "1st in line on hp: 2 of 2 places are in use"
+    );
+    let (status, _) = call(&r, &c, "POST", "/api/runs/nope/start-next", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn plans_and_agents_come_from_what_yardbell_reads() {
+    use crate::pipeline::run::{Live, World};
+    let r = rig();
+    let ssh = Ssh::new(r._dir.path().join("state6"));
+    let forge = Arc::new(crate::pipeline::forge::Forge::new(r.fake.clone(), ssh));
+    let cfg = r.app.config().unwrap();
+    let live = Live::new(r.app.clone(), cfg, r.app.pipelines.linear(), forge);
+    let now = chrono::Local::now();
+    assert_eq!(live.plans(&now).agents, vec![], "nothing is known yet");
+
+    let account = r._dir.path().join("account");
+    std::fs::create_dir_all(&account).unwrap();
+    let sign_in = json!({ "claudeAiOauth": { "accessToken": "fixture" } });
+    std::fs::write(account.join(".credentials.json"), sign_in.to_string()).unwrap();
+    let resets = (now + chrono::Duration::days(2)).to_rfc3339();
+    let figures = json!({
+        "five_hour": { "utilization": 12.0, "resets_at": resets },
+        "seven_day": { "utilization": 94.0, "resets_at": resets },
+    });
+    let stand_in = crate::testing::FakeHttp::json(figures).await;
+    let account = crate::dispatch::ClaudeAccount {
+        url: stand_in.url.clone(),
+        dir: Some(account),
+        keychain: false,
+    };
+    let http = reqwest::Client::new();
+    r.app.dispatch.refresh_usage(&http, &account).await.unwrap();
+
+    let plans = live.plans(&now);
+    let run = Run::default();
+    let (plan, window) = plans.holding(&run, 90).expect("the plan is nearly full");
+    assert_eq!(
+        (plan.agent.as_str(), plan.plan.as_str()),
+        ("claude", "Claude")
+    );
+    assert_eq!((window.limit.as_str(), window.used), ("weekly limit", 94));
+
+    r.fake.stub(
+        "agent claude",
+        Output::ok_with("agent claude\nagent codex\n"),
+    );
+    assert_eq!(live.installed_agents("hp").await, ["claude", "codex"]);
+    let asked = r.fake.calls().len();
+    live.installed_agents("hp").await;
+    assert_eq!(r.fake.calls().len(), asked, "it is asked once in a while");
+    assert!(live.installed_agents("gone").await.is_empty());
+}
+
+async fn linear_with_standings() -> String {
+    let app = axum::Router::new().fallback(|body: String| async move {
+        let asked: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let id = asked["variables"]["id"].as_str().unwrap().to_string();
+        let (state, links) = match id.as_str() {
+            "COM-5" => ("completed", json!([])),
+            "COM-6" => ("canceled", json!([])),
+            "COM-7" => ("started", json!([])),
+            "COM-8" => ("started", json!([{ "url": "https://github.com/acme/app/pull/8" }])),
+            "COM-9" => ("started", json!([{ "url": "https://github.com/acme/app/pull/9" }])),
+            _ => {
+                return json!({ "data": null, "errors": [{ "message": "Entity not found: Issue" }] })
+                    .to_string()
+            }
+        };
+        json!({ "data": { "issue": {
+            "identifier": id, "state": { "type": state }, "attachments": { "nodes": links },
+        } } })
+        .to_string()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    format!("http://{addr}/graphql")
+}
+
+#[tokio::test]
+async fn a_run_looks_at_the_tickets_and_pull_requests_it_waits_for() {
+    use crate::pipeline::run::{Live, World};
+    let r = rig();
+    let linear = crate::pipeline::linear::Linear::with_url(&linear_with_standings().await);
+    r.app.pipelines.use_linear(linear);
+    let ssh = Ssh::new(r._dir.path().join("state6"));
+    let forge = Arc::new(crate::pipeline::forge::Forge::new(r.fake.clone(), ssh));
+    let live = || {
+        let cfg = r.app.config().unwrap();
+        Live::new(r.app.clone(), cfg, r.app.pipelines.linear(), forge.clone())
+    };
+    let run = Run {
+        place: Place {
+            machine: "hp".into(),
+            ..Place::default()
+        },
+        ..crate::pipeline::engine::tests::run_of(IMPLEMENT)
+    };
+    let gone = |why: &str| Fate::Gone(why.to_string());
+    let without = live().fate(&run, "COM-5").await;
+    assert!(
+        matches!(&without, Fate::Gone(why) if why.contains("the secret linear is not set")),
+        "{without:?}"
+    );
+    with_linear_key(&r);
+
+    let pull = |number: u64, title: &str, state: &str| -> crate::pulls::PullView {
+        serde_json::from_value(json!({
+            "forge": "github", "number": number, "title": title, "state": state,
+            "url": format!("https://github.com/acme/app/pull/{number}"),
+            "draft": false, "review": "", "ci": "passing",
+        }))
+        .unwrap()
+    };
+    let watched = |pulls: &[(&str, crate::pulls::PullView)]| {
+        let keyed = |(branch, pull): &(&str, crate::pulls::PullView)| {
+            let key = ("hp".to_string(), "/r/app".to_string(), branch.to_string());
+            (key, pull.clone())
+        };
+        r.app.state.set_pulls(pulls.iter().map(keyed).collect());
+    };
+    let live = live();
+    assert_eq!(live.fate(&run, "COM-5").await, Fate::Done);
+    assert_eq!(
+        live.fate(&run, "COM-6").await,
+        gone("COM-6 is canceled in Linear")
+    );
+    assert_eq!(
+        live.fate(&run, "COM-99").await,
+        gone("Linear has no ticket COM-99")
+    );
+    assert_eq!(live.fate(&run, "COM-7").await, Fate::Open);
+    watched(&[("com-7-login", pull(7, "Login", "merged"))]);
+    assert_eq!(live.fate(&run, "COM-7").await, Fate::Done);
+    watched(&[
+        ("com-7-login", pull(7, "Login", "merged")),
+        ("more", pull(17, "COM-7 the rest", "open")),
+    ]);
+    assert_eq!(
+        live.fate(&run, "COM-7").await,
+        Fate::Open,
+        "one is still open"
+    );
+    watched(&[("com-7-login", pull(7, "Login", "closed"))]);
+    assert_eq!(live.fate(&run, "COM-7").await, Fate::Open);
+
+    r.fake.stub(
+        "gh pr view 'https://github.com/acme/app/pull/8'",
+        Output::ok_with(r#"{"state":"MERGED"}"#),
+    );
+    r.fake.stub(
+        "gh pr view 'https://github.com/acme/app/pull/9'",
+        Output::failed(1, "network down"),
+    );
+    assert_eq!(live.fate(&run, "COM-8").await, Fate::Done);
+    assert_eq!(
+        live.fate(&run, "COM-9").await,
+        Fate::Unknown("gh on hp: network down".into())
+    );
+    let link = |n: u64| format!("https://github.com/acme/app/pull/{n}");
+    assert_eq!(live.fate(&run, &link(8)).await, Fate::Done);
+    assert_eq!(
+        live.fate(&run, &link(7)).await,
+        gone("acme/app#7 was closed without a merge")
+    );
+    let calls = r.fake.calls();
+    assert!(
+        !calls
+            .iter()
+            .flatten()
+            .any(|c| c.contains("acme/app/pull/7'")),
+        "a pull that is watched already costs no read"
+    );
 }
 
 #[tokio::test]
@@ -547,12 +818,16 @@ async fn settings_are_saved_to_yardbell_yml() {
         &c,
         "PUT",
         "/api/pipelines/settings",
-        Some(json!({ "per_machine": 3, "minutes": 90, "qa_notes": { "acme/web": "bin/rspec" } })),
+        Some(json!({ "per_machine": 3, "minutes": 90, "usage_limit": 75, "overflow": true, "qa_notes": { "acme/web": "bin/rspec" } })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let cfg = r.app.config().unwrap();
     assert_eq!((cfg.pipelines.per_machine, cfg.pipelines.minutes), (3, 90));
+    assert_eq!(
+        (cfg.pipelines.usage_limit, cfg.pipelines.overflow),
+        (75, true)
+    );
     assert_eq!(cfg.pipelines.qa_notes["acme/web"], "bin/rspec");
     let (status, body) = call(
         &r,
@@ -570,6 +845,23 @@ async fn settings_are_saved_to_yardbell_yml() {
             .contains("pipelines.per_machine must be from 1 to 6"),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn team_domains_are_cleaned_when_saved() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let body = json!({
+        "per_machine": 2,
+        "minutes": 120,
+        "hold_outside": false,
+        "team_domains": [" @Acme.COM ", "", "acme.io"]
+    });
+    let (status, body) = call(&r, &c, "PUT", "/api/pipelines/settings", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cfg = r.app.config().unwrap();
+    assert!(!cfg.pipelines.hold_outside);
+    assert_eq!(cfg.pipelines.team_domains, vec!["acme.com", "acme.io"]);
 }
 
 #[tokio::test]
@@ -671,6 +963,11 @@ async fn a_webhook_starts_a_run() {
         ),
         ("webhook", "T-9", "Fix it", "Long")
     );
+    r.app.journal.flush();
+    let day = chrono::Local::now() - chrono::Duration::days(1);
+    let started = r.app.journal.since(day);
+    let started = started.iter().find(|e| e.what == "run.started").unwrap();
+    assert_eq!(started.who, Who::OutsideTool);
 }
 
 #[tokio::test]
@@ -1174,11 +1471,9 @@ async fn a_linear_preview_says_linear_filtered() {
 
 fn held(told: bool) -> Held {
     Held {
-        kind: HoldKind::Memory,
-        machine: "hp".into(),
-        reason: "short of memory".into(),
         since: "2026-11-01T10:00:00+00:00".into(),
         told,
+        ..Held::new(HoldKind::Memory, "hp", "short of memory".into())
     }
 }
 
@@ -1345,4 +1640,60 @@ async fn brief_is_on_only_for_1_or_true() {
             "brief={value}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_run_that_waits_for_approval_sends_its_card() {
+    use crate::pipeline::record::{PullRef, RunState, Sections, WaitKind, Waiting};
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let mut run = crate::pipeline::engine::tests::run_of("Implement my tickets");
+    run.state = RunState::Waiting;
+    run.waiting = Some(Waiting {
+        kind: WaitKind::WaitStep,
+        step: "look".into(),
+        reason: "Look waits for you to continue".into(),
+        screen: String::new(),
+        tool_hash: String::new(),
+    });
+    run.pull = Some(PullRef {
+        url: "https://github.com/acme/app/pull/7".into(),
+        number: 7,
+    });
+    let st = run.state_of("implement");
+    st.started = "2026-12-19T10:00:00+01:00".into();
+    st.ended = "2026-12-19T10:20:00+01:00".into();
+    st.sections = Sections {
+        check: Some(vec!["Open the orders page".into()]),
+        ..Sections::default()
+    };
+    let url = format!("/api/runs/{}", run.id);
+    r.app.pipelines.put(run.clone());
+
+    let (status, body) = call(&r, &c, "GET", &url, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["card"]["check"],
+        json!([{ "step": "Implement", "text": "Open the orders page" }])
+    );
+    assert!(
+        body["card"]["pull"].is_null(),
+        "nothing is known about it yet"
+    );
+
+    let pull: crate::pulls::PullView = serde_json::from_value(json!({
+        "forge": "github", "number": 7, "url": "https://github.com/acme/app/pull/7",
+        "title": "Fix the login", "state": "open", "draft": false, "review": "none", "ci": "passing",
+    }))
+    .unwrap();
+    let key = ("hp".to_string(), "/r/app".to_string(), "fix".to_string());
+    r.app.state.set_pulls([(key, pull)].into());
+    let (_, body) = call(&r, &c, "GET", &url, None).await;
+    assert_eq!(body["card"]["pull"]["ci"], "passing");
+
+    run.state = RunState::Running;
+    run.waiting = None;
+    r.app.pipelines.put(run);
+    let (_, body) = call(&r, &c, "GET", &url, None).await;
+    assert!(body.get("card").is_none(), "{body}");
 }

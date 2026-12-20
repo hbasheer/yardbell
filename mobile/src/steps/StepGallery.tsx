@@ -37,6 +37,7 @@ const tools: ActionEvent[] = [
   step('t06', 'push_branch', { machine: 'hp', folder: 'yardbell', branch: 'fix-webhook-dedup' }),
   step('t07', 'move_session', { machine: 'hp', name: 'yardbell-3', to: 'mac-pro', stop_original: true, task: 'Carry on with the dedup fix and run the specs on this machine.' }),
   step('t08', 'call_connector', { connector: 'linear', call: 'create_issue' }),
+  step('t23', 'call_tool', { server: 'linear', tool: 'save_comment', arguments: { issueId: 'COM-1234', body: 'Fixed in the last release.\n\n- The webhook is sent once.\n- The old rows are cleaned up.' } }),
   step('t09', 'save_connector', { host: 'mcp.linear.app', connector: { name: 'linear', base_url: 'https://mcp.linear.app/mcp', headers: { Authorization: 'Bearer {{LINEAR_TOKEN}}' }, calls: [{ name: 'create_issue', path: '/issues', method: 'POST' }] } }),
   step('t10', 'remember', { change: 'replace', old: 'Prefers one big pull request per ticket.', entry: 'Prefers small pull requests, one concern each.', reason: 'You said so twice this week.' }),
   step('t11', 'remember', { change: 'forget', old: 'Uses the old staging server.' }),

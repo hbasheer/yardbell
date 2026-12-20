@@ -9,7 +9,9 @@ import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/class-names'
 import { confirmAction } from '@/lib/confirm'
 import { api } from '@/pipelines/model'
+import { LinearTickets, type LinearSettings } from './LinearTickets'
 import { TokenDialog, type TokenConnector, type TokenStart } from './TokenEditor'
+import { riskRules, riskText, type RiskRules } from './risk'
 import { areaClass, Field, Group, inputClass, Pill, Row, Section, type Tone } from './ui'
 
 type Server = {
@@ -40,9 +42,14 @@ export type SettingsData = {
       github_token?: string
       gitlab_via?: string
       gitlab?: Gitlab[]
+      risk?: RiskRules
+      auto_merge_low?: boolean
+      auto_repair?: boolean
     }
+    risk_defaults: RiskRules
     status: { github_checked: boolean; github_problem: string | null; hosts: Record<string, string | null>; machines: Record<string, string | null> }
   }
+  linear: LinearSettings
   keep_awake?: { mode: string; holding: boolean; error?: string | null; tool?: string }
   [k: string]: unknown
 }
@@ -295,11 +302,14 @@ function pullBody(data: SettingsData) {
   return {
     enabled: v.enabled,
     cards: v.cards,
+    auto_repair: v.auto_repair !== false,
     review_sessions: v.review_sessions || 'off',
     use_github: v.use_github !== false,
     use_gitlab: v.use_gitlab !== false,
     poll_seconds: v.poll_seconds,
     merge_method: v.merge_method || 'merge',
+    ...(v.risk ? { risk: v.risk } : {}),
+    auto_merge_low: Boolean(v.auto_merge_low),
     github_via: v.github_via || 'gh',
     github_token: v.github_token || '',
     gitlab_via: v.gitlab_via || 'token',
@@ -780,7 +790,7 @@ function ConnectFlow({
                   ))}
                 </div>
                 <small className="text-[11.5px] text-muted-foreground">
-                  Agent sessions on these machines get this connection. None picked means every machine.
+                  Agent sessions on these machines get this connection, and Dispatch does if it runs on one of them. None picked means every machine.
                 </small>
               </div>
               {server.kind === 'url' && (
@@ -1053,7 +1063,7 @@ function Catalog({
       <DialogContent className="flex h-[min(44rem,calc(100vh-2rem))] flex-col gap-0 p-0 sm:max-w-3xl">
         <div className="flex h-16 shrink-0 items-center gap-2 pr-4 pl-6">
           <DialogTitle className="min-w-0 flex-1">Connect a tool</DialogTitle>
-          <DialogDescription className="sr-only">Tools your agent sessions and pipelines can use, signed in with your own account.</DialogDescription>
+          <DialogDescription className="sr-only">Tools that Dispatch, your pipelines and your agent sessions can use, signed in with your own account.</DialogDescription>
           <button
             type="button"
             aria-label="Close"
@@ -1156,7 +1166,7 @@ function Catalog({
           )}
         </div>
         <p className="shrink-0 border-t border-border/50 px-6 py-2.5 text-[11.5px] text-muted-foreground">
-          You sign in in your browser with your own account. Agent sessions get every tool added here and sign in on their own machine.
+          You sign in in your browser with your own account, for Dispatch and your pipelines. Agent sessions get every tool added here too, and sign in on their own machine.
         </p>
       </DialogContent>
     </Dialog>
@@ -1317,6 +1327,16 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
     }
   }
 
+  const saveLinear = async (change: object) => {
+    try {
+      await api('POST', '/api/settings/linear', change)
+      toast('Saved')
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+    reload()
+  }
+
   const act = async (key: string, work: () => Promise<unknown>) => {
     setBusy(key)
     try {
@@ -1346,7 +1366,7 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
   }
 
   return (
-    <Section title="Integrations" description="The code hosts, trackers and tools Yardbell, its pipelines and your agent sessions can reach.">
+    <Section title="Integrations" description="The code hosts, trackers and tools that Dispatch, your pipelines and your agent sessions can reach.">
       <Group title="Review providers" description="The source hosts Yardbell uses for pull requests, merge requests, checks and review status on sessions, and what pipelines push.">
         <ProviderRow
           icon={<Github className="size-5" />}
@@ -1530,9 +1550,11 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
         </ProviderRow>
       </Group>
 
+      {linearKey && <LinearTickets data={data} save={saveLinear} />}
+
       <Group
         title="Connected tools"
-        description="MCP servers your agent sessions and pipeline steps can use. Agents sign in to each one themselves, on their own machine."
+        description="MCP servers that Dispatch, your pipeline steps and your agent sessions can use. Dispatch and pipelines use the sign-in saved here. Agents sign in themselves, on their own machine."
         action={
           <div className="flex gap-1.5">
             <Button size="sm" variant="ghost" onClick={() => setDialog({ token: { view: 'pick' } })}>
@@ -1590,7 +1612,7 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
                           if (
                             !(await confirmAction({
                               title: `Remove ${srv.name}?`,
-                              body: 'Agent sessions stop getting it. Its saved sign-in goes.',
+                              body: 'Dispatch, pipelines and agent sessions stop getting it. Its saved sign-in goes.',
                               confirm: 'Remove',
                               danger: true
                             }))
@@ -1678,6 +1700,18 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
           control={<Switch checked={v.cards} onCheckedChange={(on) => savePull({ cards: on })} aria-label="Post a card in Dispatch" />}
         />
         <Row
+          label="Send failed checks and conflicts to the session"
+          description="Yardbell types the card's instruction into a session that Dispatch started, once it is idle and at most twice in a row. A session you started yourself only gets the card."
+          control={
+            <Switch
+              checked={v.cards && v.auto_repair !== false}
+              disabled={!v.cards}
+              onCheckedChange={(on) => savePull({ auto_repair: on })}
+              aria-label="Send failed checks and conflicts to the session"
+            />
+          }
+        />
+        <Row
           label="Review my sessions' pull requests"
           description="When a pull or merge request opens or gets new commits, a read-only reviewer runs the tests and its findings come back in Dispatch. Each review uses your agent's tokens."
           control={
@@ -1716,6 +1750,12 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
             </span>
           }
         />
+        <Row
+          label="Merge low-risk pull requests by themselves"
+          description="Only when CI passed, nothing conflicts and Yardbell's review of that very commit found nothing, whoever opened it. Each one gets a card in Dispatch, and the emergency stop pauses it. A low-risk one can always be merged with one tap, without an approval."
+          control={<Switch checked={Boolean(v.auto_merge_low)} onCheckedChange={(on) => savePull({ auto_merge_low: on })} aria-label="Merge low-risk pull requests by themselves" />}
+        />
+        <RiskSettings rules={v.risk || data.pull_requests.risk_defaults} defaults={data.pull_requests.risk_defaults} save={(risk) => savePull({ risk })} />
       </Group>
 
       <Group title="Your folders" description="Which service each folder's origin remote is on.">
@@ -1818,5 +1858,56 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
       )}
       {dialog && typeof dialog === 'object' && !('flow' in dialog) && !('token' in dialog) && <SecretDialog name={dialog.secret} onClose={() => setDialog(null)} onSaved={refresh} />}
     </Section>
+  )
+}
+
+function RiskSettings({ rules, defaults, save }: { rules: RiskRules; defaults: RiskRules; save: (risk: RiskRules) => Promise<void> }) {
+  const saved = riskText(rules)
+  const savedLines = String(rules.big_lines)
+  const [text, setText] = useState(saved)
+  const [lines, setLines] = useState(savedLines)
+  useEffect(() => setText(saved), [saved])
+  useEffect(() => setLines(savedLines), [savedLines])
+  const changed = text !== saved || lines !== savedLines
+  const submit = () => {
+    try {
+      save({ big_lines: Number(lines), high: riskRules(text) })
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
+  return (
+    <>
+      <Row
+        label="A big change"
+        description="More changed lines of code than this makes a pull request medium risk. Tests, docs and lock files do not count."
+        control={
+          <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+            <input type="number" min={1} value={lines} onChange={(e) => setLines(e.target.value)} aria-label="A big change" className={cn(inputClass, 'w-24')} />
+            lines
+          </span>
+        }
+      />
+      <div className="space-y-2 py-3">
+        <div className="space-y-1">
+          <div className="text-[13px] font-medium">High-risk files</div>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            One rule per line: what it is, a colon, then file patterns. <code>*</code> matches anything, folders too, and case does not matter. Start a pattern with <code>!</code> to leave those
+            files out. A pull request that changes a matching file is high risk and needs an approval on GitHub or GitLab before Merge.
+          </p>
+        </div>
+        <textarea rows={9} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} aria-label="High-risk files" className={cn(areaClass, 'font-mono text-xs')} />
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" size="sm" onClick={() => { setText(riskText(defaults)); setLines(String(defaults.big_lines)) }}>
+            Use the defaults
+          </Button>
+          {changed && (
+            <Button size="sm" className="ml-auto" onClick={submit} aria-label="Save the risk rules">
+              Save
+            </Button>
+          )}
+        </div>
+      </div>
+    </>
   )
 }

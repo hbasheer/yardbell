@@ -1,6 +1,6 @@
 import { html } from "/vendor/lit-html/lit-html.js";
 
-const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g;
+const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s<>()[\]"'`]*[^\s<>()[\]"'`.,:;!?*])/g;
 
 export function inline(text) {
   const out = [];
@@ -9,7 +9,7 @@ export function inline(text) {
     out.push(text.slice(last, m.index));
     if (m[1] !== undefined) out.push(html`<code>${m[1]}</code>`);
     else if (m[2] !== undefined) out.push(html`<strong>${inline(m[2])}</strong>`);
-    else out.push(html`<a href=${m[4]} target="_blank" rel="noopener">${inline(m[3])}</a>`);
+    else out.push(html`<a href=${m[4] ?? m[5]} target="_blank" rel="noopener">${m[5] ?? inline(m[3])}</a>`);
     last = m.index + m[0].length;
   }
   out.push(text.slice(last));

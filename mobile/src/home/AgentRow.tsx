@@ -1,16 +1,9 @@
 import { Text } from 'react-native'
-import { statusOf, type ServerSession, type SessionStatus } from '@/state/views'
+import { stateWord, statusOf, type ServerSession, type SessionStatus } from '@/state/views'
 import { previewParts } from './presentation'
 import { AgentGlyph } from '@/ui/AgentGlyph'
 import { ListRow } from '@/ui/ListRow'
 import { colors, spacing, themedStyleSheet, useColorScheme } from '@/ui/theme'
-
-export const STATE_WORD: Record<SessionStatus, string> = {
-  'needs-you': 'Needs you',
-  working: 'Working',
-  idle: 'Idle',
-  stopped: 'Stopped'
-}
 
 export function stateColor(status: SessionStatus): string {
   if (status === 'needs-you') return colors.agentQuestionText
@@ -27,14 +20,14 @@ export function AgentRow({ session, onOpen }: { session: ServerSession; onOpen: 
   return (
     <ListRow
       title={title}
-      accessibilityLabel={`${title}, ${STATE_WORD[status]}`}
+      accessibilityLabel={`${title}, ${stateWord(session)}`}
       leading={<AgentGlyph activity={session.activity} stopped={session.stopped} />}
       disabled={!openable}
       onPress={() => onOpen(session)}
       detail={
         <>
           <Text style={styles.preview} numberOfLines={2} ellipsizeMode="tail">
-            <Text style={[styles.word, { color: stateColor(status) }]}>{STATE_WORD[status]}</Text>
+            <Text style={[styles.word, { color: stateColor(status) }]}>{stateWord(session)}</Text>
             {rest ? ` · ${rest}` : ''}
           </Text>
           <Text style={styles.footer} numberOfLines={1}>

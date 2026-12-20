@@ -289,6 +289,10 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
+fn fresh(meta: &Meta) -> bool {
+    meta.expires_at == 0 || meta.expires_at > now() + REFRESH_EARLY_SECONDS
+}
+
 fn read_meta(secrets: &Secrets, server: &str) -> Option<Meta> {
     serde_json::from_str(secrets.get(&name_of(server, "meta"))?).ok()
 }
@@ -574,8 +578,6 @@ impl Auth {
         if secrets.get(&name_of(&server.name, "access")).is_none() {
             return Ok(None);
         }
-        let fresh =
-            |meta: &Meta| meta.expires_at == 0 || meta.expires_at > now() + REFRESH_EARLY_SECONDS;
         let meta = read_meta(&secrets, &server.name)
             .filter(|m| m.server_url == server.url)
             .ok_or_else(lost)?;
@@ -693,13 +695,15 @@ impl Auth {
         if server.url.is_empty() || !server.headers.is_empty() {
             return "not_needed";
         }
+        let has = |part: &str| secrets.contains(&name_of(&server.name, part));
         match read_meta(secrets, &server.name) {
             Some(meta) if meta.failed => "sign_in_again",
-            Some(meta)
-                if meta.server_url == server.url
-                    && secrets.get(&name_of(&server.name, "access")).is_some() =>
-            {
-                "signed_in"
+            Some(meta) if meta.server_url == server.url && has("access") => {
+                if fresh(&meta) || has("refresh") {
+                    "signed_in"
+                } else {
+                    "sign_in_again"
+                }
             }
             _ => "not_signed_in",
         }

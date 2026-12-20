@@ -1,3 +1,4 @@
+import type { FollowUpGroup } from '../followups/model'
 import type { Activity, PullView } from '../state/types'
 
 export type Backend = 'claude' | 'codex'
@@ -41,6 +42,7 @@ export type ActionEvent = {
   status: StepStatus
   by?: 'dispatch' | 'you' | 'pipeline' | 'yardbell' | 'client'
   from?: string
+  why?: string
   at?: string
   decided?: string
   rule?: { action?: string; machine?: string; folder?: string; approval?: string }
@@ -62,6 +64,8 @@ export type GroupChild = {
   rule?: string
   state?: string
   worked?: boolean
+  waits?: string[]
+  result?: { status: string; summary?: string }
 }
 
 export type GroupEvent = {
@@ -89,6 +93,8 @@ export type ResultChild = {
   branch?: string
   state?: string
   screen?: string
+  said?: string
+  updated?: boolean
   result?: { status: string; summary?: string; details?: string[] }
 }
 
@@ -115,9 +121,28 @@ export type SessionEvent = {
   path?: string
   state: SessionState
   screen?: string
+  said?: string
+  at?: string
   options?: SessionOption[]
   answer?: { key: string; label: string; at?: string }
   review?: unknown
+  lost?: boolean
+}
+
+export type Stage = { name: string; state: 'done' | 'now' | 'failed' | 'next' }
+
+export type Progress = {
+  kind: 'session' | 'run'
+  machine: string
+  name: string
+  title: string
+  state: 'blocked' | 'failed' | 'working' | 'waiting' | 'offline' | 'done' | 'ended'
+  now: string
+  stages: Stage[]
+  open: boolean
+  since: string
+  run?: string
+  pipeline?: string
 }
 
 export type PullRef = { number: number; url?: string; title?: string; base?: string; forge?: string; head?: string }
@@ -164,7 +189,8 @@ export type PullNote = { kind?: string; author?: string; body?: string; url?: st
 
 export type PullEvent = {
   role: 'pull'
-  kind: 'ci' | 'conflict' | 'comments' | 'limit'
+  kind: 'ci' | 'conflict' | 'comments' | 'limit' | 'merged' | 'stuck'
+  merged?: boolean
   key?: string
   machine: string
   name: string
@@ -177,8 +203,13 @@ export type PullEvent = {
   more?: number
   error?: string
   resets?: string
+  minutes?: number
+  nudged?: boolean
+  why?: string | null
+  screen?: string
   instruction?: string
   sent?: { at?: string; step?: string }
+  repair?: { state: string; text: string; tries?: number; at?: string }
   at?: string
 }
 
@@ -229,9 +260,11 @@ export type Conversation = {
   updated: string
   events: DispatchEvent[]
   sessions: TrackedSession[]
+  progress?: Progress[]
   busy: boolean
   trigger?: Trigger | null
   backend?: Backend
+  followups?: FollowUpGroup[]
 }
 
 export type SavedPrompt = {
@@ -335,15 +368,18 @@ export type InsightTimeline = {
   dropped: number
 }
 
-export type InsightPart = {
-  asked?: string[]
-  question?: string
-  stopped_at?: string
-  summary?: string
-  said?: string
+export type InsightRequest = {
+  at: string
+  asked: string[]
+  answer: string
+  question: string
+  summary: string
   did: { tool: string; what: string }[]
-  files?: string[]
-  more?: number
+  more: number
+  files: string[]
+  seconds: number
+  news: InsightMark[]
+  open: boolean
 }
 
 export type Insights = {
@@ -352,8 +388,9 @@ export type Insights = {
   live: boolean
   attachable: boolean
   activity: Activity | null
-  work: { title?: string; first_prompt?: string; screen?: string; [key: string]: unknown } | null
-  parts: { before?: InsightPart; periods: InsightPart[] } | null
+  work: { title: string; screen: string; partial: boolean; shared: boolean } | null
+  requests: InsightRequest[] | null
+  older: number
   timeline: InsightTimeline | null
   earlier: Omit<InsightMark, 'at'>[]
   scrollback_error: string | null

@@ -1,4 +1,5 @@
 use crate::agents::{self, Agent};
+use crate::linear_states::Moment;
 use crate::secrets::{self, Secrets, SecretsError};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -107,6 +108,7 @@ pub struct PhoneNotifications {
     pub wait_minutes: u64,
     pub agent_waiting: bool,
     pub session_ended: bool,
+    pub session_stuck: bool,
     pub machines: bool,
     pub memory: bool,
     pub pipeline_waiting: bool,
@@ -127,6 +129,7 @@ impl Default for PhoneNotifications {
             wait_minutes: 2,
             agent_waiting: true,
             session_ended: true,
+            session_stuck: true,
             machines: true,
             memory: true,
             pipeline_waiting: true,
@@ -152,6 +155,8 @@ impl PhoneNotifications {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HealthChecks {
+    pub nudge: bool,
+    pub nudge_minutes: u64,
     pub run_queued: bool,
     pub run_queued_minutes: u64,
     pub run_waiting: bool,
@@ -169,6 +174,8 @@ pub struct HealthChecks {
 impl Default for HealthChecks {
     fn default() -> Self {
         HealthChecks {
+            nudge: true,
+            nudge_minutes: 20,
             run_queued: true,
             run_queued_minutes: 120,
             run_waiting: true,
@@ -187,6 +194,7 @@ impl Default for HealthChecks {
 
 pub const HEALTH_MINUTES_MIN: u64 = 5;
 pub const HEALTH_MINUTES_MAX: u64 = 10080;
+pub const NUDGE_MINUTES_MAX: u64 = 240;
 
 impl HealthChecks {
     pub fn is_default(&self) -> bool {
@@ -194,20 +202,26 @@ impl HealthChecks {
     }
 
     fn validate(&self) -> Result<(), String> {
+        let most = HEALTH_MINUTES_MAX;
         let all = [
-            ("run_queued_minutes", self.run_queued_minutes),
-            ("run_waiting_minutes", self.run_waiting_minutes),
-            ("step_quiet_minutes", self.step_quiet_minutes),
-            ("ci_pending_minutes", self.ci_pending_minutes),
-            ("trigger_failing_minutes", self.trigger_failing_minutes),
-            ("memory_short_minutes", self.memory_short_minutes),
+            ("nudge_minutes", self.nudge_minutes, NUDGE_MINUTES_MAX),
+            ("run_queued_minutes", self.run_queued_minutes, most),
+            ("run_waiting_minutes", self.run_waiting_minutes, most),
+            ("step_quiet_minutes", self.step_quiet_minutes, most),
+            ("ci_pending_minutes", self.ci_pending_minutes, most),
+            (
+                "trigger_failing_minutes",
+                self.trigger_failing_minutes,
+                most,
+            ),
+            ("memory_short_minutes", self.memory_short_minutes, most),
         ];
         match all
             .iter()
-            .find(|(_, m)| !(HEALTH_MINUTES_MIN..=HEALTH_MINUTES_MAX).contains(m))
+            .find(|(_, m, most)| !(HEALTH_MINUTES_MIN..=*most).contains(m))
         {
-            Some((name, _)) => Err(format!(
-                "health_checks.{name} must be from {HEALTH_MINUTES_MIN} to {HEALTH_MINUTES_MAX}"
+            Some((name, _, most)) => Err(format!(
+                "health_checks.{name} must be from {HEALTH_MINUTES_MIN} to {most}"
             )),
             None => Ok(()),
         }
@@ -242,6 +256,16 @@ pub struct PullRequests {
     pub review_sessions: ReviewSessions,
     #[serde(skip_serializing_if = "is_merge_commit")]
     pub merge_method: MergeMethod,
+    #[serde(skip_serializing_if = "is_default_risk")]
+    pub risk: crate::pulls::risk::RiskRules,
+    #[serde(skip_serializing_if = "is_off")]
+    pub auto_merge_low: bool,
+    #[serde(skip_serializing_if = "is_on")]
+    pub auto_repair: bool,
+}
+
+fn is_default_risk(risk: &crate::pulls::risk::RiskRules) -> bool {
+    *risk == crate::pulls::risk::RiskRules::default()
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,12 +360,34 @@ pub struct Pipelines {
     pub memory_limit: u32,
     #[serde(skip_serializing_if = "is_zero")]
     pub token_limit: u64,
+    // Percent of an agent's plan in use from which new runs wait for its reset; 0 turns that off.
+    #[serde(skip_serializing_if = "is_usage_limit")]
+    pub usage_limit: u32,
+    // Whether a new run takes another agent with room instead of waiting for the plan.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overflow: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub qa_notes: BTreeMap<String, String>,
+    // A Linear ticket whose text may come from outside the team waits before an agent reads it.
+    #[serde(skip_serializing_if = "is_true")]
+    pub hold_outside: bool,
+    // Email domains of the team; empty means any member of the Linear workspace who is not a guest.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub team_domains: Vec<String>,
 }
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+const USAGE_LIMIT: u32 = 90;
+
+fn is_usage_limit(n: &u32) -> bool {
+    *n == USAGE_LIMIT
 }
 
 impl Default for Pipelines {
@@ -351,7 +397,11 @@ impl Default for Pipelines {
             minutes: 120,
             memory_limit: 0,
             token_limit: 0,
+            usage_limit: USAGE_LIMIT,
+            overflow: false,
             qa_notes: BTreeMap::new(),
+            hold_outside: true,
+            team_domains: Vec::new(),
         }
     }
 }
@@ -359,6 +409,79 @@ impl Default for Pipelines {
 impl Pipelines {
     pub fn is_default(&self) -> bool {
         *self == Pipelines::default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinearTeam {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LinearTickets {
+    // Where a new ticket goes when the work it comes from has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<LinearTeam>,
+    // The team sees these moves, so only the person turns them on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub move_tickets: bool,
+    // The state for each moment. An empty one moves nothing then.
+    #[serde(skip_serializing_if = "LinearTickets::is_started")]
+    pub started: String,
+    #[serde(skip_serializing_if = "LinearTickets::is_review")]
+    pub review: String,
+    #[serde(skip_serializing_if = "LinearTickets::is_merged")]
+    pub merged: String,
+}
+
+impl Default for LinearTickets {
+    fn default() -> Self {
+        LinearTickets {
+            team: None,
+            move_tickets: false,
+            started: "In Progress".into(),
+            review: "Ready for Review".into(),
+            merged: "Ready for deploy".into(),
+        }
+    }
+}
+
+impl LinearTickets {
+    pub fn is_default(&self) -> bool {
+        *self == LinearTickets::default()
+    }
+
+    fn is_started(name: &str) -> bool {
+        name == LinearTickets::default().started
+    }
+
+    fn is_review(name: &str) -> bool {
+        name == LinearTickets::default().review
+    }
+
+    fn is_merged(name: &str) -> bool {
+        name == LinearTickets::default().merged
+    }
+
+    pub fn state_for(&self, moment: Moment) -> &str {
+        match moment {
+            Moment::Started => self.started.trim(),
+            Moment::Review => self.review.trim(),
+            Moment::Merged => self.merged.trim(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let names = [&self.started, &self.review, &self.merged];
+        let fits = |n: &&String| n.chars().count() <= 100 && !n.chars().any(char::is_control);
+        match names.iter().find(|n| !fits(n)) {
+            Some(name) => Err(format!(
+                "{name:?} is not the name of a state in Linear: use one line of up to 100 characters"
+            )),
+            None => Ok(()),
+        }
     }
 }
 
@@ -387,6 +510,9 @@ impl Default for PullRequests {
             gitlab_via: GitlabVia::Token,
             review_sessions: ReviewSessions::Off,
             merge_method: MergeMethod::Merge,
+            risk: crate::pulls::risk::RiskRules::default(),
+            auto_merge_low: false,
+            auto_repair: true,
         }
     }
 }
@@ -738,6 +864,8 @@ pub struct Config {
     pub pull_requests: PullRequests,
     #[serde(default, skip_serializing_if = "Pipelines::is_default")]
     pub pipelines: Pipelines,
+    #[serde(default, skip_serializing_if = "LinearTickets::is_default")]
+    pub linear: LinearTickets,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<crate::triggers::Trigger>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -880,10 +1008,15 @@ impl Config {
         self.pull_requests
             .validate_gitlab()
             .map_err(ConfigError::Invalid)?;
+        self.pull_requests
+            .risk
+            .validate()
+            .map_err(ConfigError::Invalid)?;
         self.validate_mcp_servers().map_err(ConfigError::Invalid)?;
         crate::connectors::validate(&self.connectors).map_err(ConfigError::Invalid)?;
         self.validate_dispatch().map_err(ConfigError::Invalid)?;
         self.validate_voice().map_err(ConfigError::Invalid)?;
+        self.linear.validate().map_err(ConfigError::Invalid)?;
         if !(1..=6).contains(&self.pipelines.per_machine) {
             return invalid("pipelines.per_machine must be from 1 to 6".into());
         }
@@ -893,6 +1026,17 @@ impl Config {
         let limit = self.pipelines.memory_limit;
         if limit != 0 && !(50..=99).contains(&limit) {
             return invalid("pipelines.memory_limit must be 0 (off) or from 50 to 99".into());
+        }
+        let limit = self.pipelines.usage_limit;
+        if limit != 0 && !(10..=100).contains(&limit) {
+            return invalid("pipelines.usage_limit must be 0 (off) or from 10 to 100".into());
+        }
+        if let Some(d) = self.pipelines.team_domains.iter().find(|d| {
+            !d.contains('.') || d.starts_with('.') || d.ends_with('.') || d.contains(['@', ' '])
+        }) {
+            return invalid(format!(
+                "pipelines.team_domains: {d} is not an email domain like acme.com"
+            ));
         }
         if !crate::pipeline::tokens::valid_limit(self.pipelines.token_limit) {
             return invalid(format!(
@@ -1472,6 +1616,8 @@ mod tests {
         assert!(!some.run_queued);
         assert_eq!(some.run_queued_minutes, 120);
         assert_eq!(some.ci_pending_minutes, 30);
+        assert!(some.nudge, "a section from before it was there");
+        assert_eq!(some.nudge_minutes, 20);
     }
 
     #[test]
@@ -1493,6 +1639,17 @@ mod tests {
             ))
             .unwrap();
         }
+        let nudge = |minutes: u64| {
+            load_str(&format!(
+                "{BASE}health_checks:\n  nudge_minutes: {minutes}\n"
+            ))
+        };
+        for minutes in [4, 241] {
+            let got = nudge(minutes).err().map(|e| e.to_string());
+            let want = "health_checks.nudge_minutes must be from 5 to 240";
+            assert!(got.as_ref().is_some_and(|e| e.contains(want)), "{got:?}");
+        }
+        assert_eq!(nudge(240).unwrap().health_checks.nudge_minutes, 240);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("y.yml");
         let mut cfg = fixture();
@@ -1542,6 +1699,47 @@ mod tests {
     }
 
     #[test]
+    fn pull_request_risk_rules_default_and_are_checked() {
+        let cfg = load_str(BASE).unwrap();
+        assert_eq!(
+            cfg.pull_requests.risk,
+            crate::pulls::risk::RiskRules::default()
+        );
+        assert!(!cfg.pull_requests.auto_merge_low);
+        assert!(cfg.pull_requests.is_default());
+        let own = load_str(&format!(
+            "{BASE}pull_requests:\n  auto_merge_low: true\n  risk:\n    big_lines: 300\n    high:\n      - reason: payments\n        patterns: [\"lib/pay/*\"]\n"
+        ))
+        .unwrap();
+        assert!(own.pull_requests.auto_merge_low);
+        assert_eq!(own.pull_requests.risk.big_lines, 300);
+        assert_eq!(own.pull_requests.risk.high.len(), 1);
+        for (yaml, why) in [
+            (
+                "    big_lines: 0\n",
+                "pull_requests.risk.big_lines must be at least 1",
+            ),
+            (
+                "    high:\n      - reason: \"\"\n        patterns: [\"x\"]\n",
+                "pull_requests.risk.high rule 1 needs a reason",
+            ),
+            (
+                "    high:\n      - reason: payments\n        patterns: []\n",
+                "pull_requests.risk.high rule 1 (payments) needs at least one pattern",
+            ),
+            (
+                "    high:\n      - reason: payments\n        patterns: [\" \"]\n",
+                "pull_requests.risk.high rule 1 (payments) has an empty pattern",
+            ),
+        ] {
+            match load_str(&format!("{BASE}pull_requests:\n  risk:\n{yaml}")) {
+                Err(ConfigError::Invalid(got)) => assert_eq!(got, why),
+                other => panic!("{yaml} was not refused: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn pipelines_settings_defaults_and_ranges() {
         let cfg = load_str(BASE).unwrap();
         assert_eq!((cfg.pipelines.per_machine, cfg.pipelines.minutes), (2, 120));
@@ -1570,6 +1768,14 @@ mod tests {
             (
                 "memory_limit: 100",
                 "pipelines.memory_limit must be 0 (off) or from 50 to 99",
+            ),
+            (
+                "usage_limit: 5",
+                "pipelines.usage_limit must be 0 (off) or from 10 to 100",
+            ),
+            (
+                "usage_limit: 101",
+                "pipelines.usage_limit must be 0 (off) or from 10 to 100",
             ),
             ("minutes: 5", "pipelines.minutes must be from 10 to 1440"),
         ] {
@@ -1648,6 +1854,63 @@ mod tests {
     }
 
     #[test]
+    fn the_team_for_new_tickets_is_kept_and_an_old_file_has_none() {
+        let mut cfg = load_str(BASE).unwrap();
+        assert_eq!(cfg.linear.team, None);
+        assert!(!serde_yaml::to_string(&cfg).unwrap().contains("linear"));
+        cfg.linear.team = Some(LinearTeam {
+            id: "t-1".into(),
+            name: "Commslayer".into(),
+        });
+        let saved = serde_yaml::to_string(&cfg).unwrap();
+        assert_eq!(load_str(&saved).unwrap().linear, cfg.linear, "{saved}");
+    }
+
+    #[test]
+    fn linear_tickets_stay_until_it_is_turned_on_and_defaults_are_left_out() {
+        let mut cfg = load_str(BASE).unwrap();
+        let names = [Moment::Started, Moment::Review, Moment::Merged]
+            .map(|m| cfg.linear.state_for(m).to_string());
+        assert!(!cfg.linear.move_tickets);
+        assert_eq!(
+            names,
+            ["In Progress", "Ready for Review", "Ready for deploy"]
+        );
+        cfg.linear.move_tickets = true;
+        cfg.linear.review = String::new();
+        let saved = serde_yaml::to_string(&cfg).unwrap();
+        let only = "linear:\n  move_tickets: true\n  review: ''\n";
+        assert!(saved.contains(only), "{saved}");
+        assert_eq!(load_str(&saved).unwrap().linear, cfg.linear);
+        cfg.linear.merged = "x".repeat(101);
+        let refused = cfg.validate().unwrap_err().to_string();
+        assert!(refused.contains("up to 100 characters"), "{refused}");
+    }
+
+    #[test]
+    fn ticket_safety_holds_by_default_and_keeps_its_domains() {
+        let cfg = load_str(BASE).unwrap();
+        assert!(cfg.pipelines.hold_outside);
+        assert!(cfg.pipelines.team_domains.is_empty());
+        assert!(cfg.pipelines.is_default());
+        let set = load_str(&format!(
+            "{BASE}pipelines:\n  hold_outside: false\n  team_domains: [acme.com, acme.io]\n"
+        ))
+        .unwrap();
+        assert!(!set.pipelines.hold_outside);
+        assert_eq!(set.pipelines.team_domains, vec!["acme.com", "acme.io"]);
+        let saved = serde_yaml::to_string(&set).unwrap();
+        assert_eq!(load_str(&saved).unwrap().pipelines, set.pipelines);
+        let err = load_str(&format!("{BASE}pipelines:\n  team_domains: [acme]\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("pipelines.team_domains: acme is not an email domain like acme.com"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn the_memory_limit_is_off_unless_set_and_a_set_value_is_kept() {
         assert_eq!(load_str(BASE).unwrap().pipelines.memory_limit, 0);
         let section = |body: &str| format!("{BASE}pipelines:\n  {body}\n");
@@ -1658,6 +1921,27 @@ mod tests {
             assert_eq!(cfg.pipelines.memory_limit, limit);
             let saved = serde_yaml::to_string(&cfg).unwrap();
             assert_eq!(load_str(&saved).unwrap().pipelines.memory_limit, limit);
+        }
+    }
+
+    #[test]
+    fn plan_limits_hold_from_90_percent_and_a_default_is_not_written() {
+        let cfg = load_str(BASE).unwrap();
+        assert_eq!(
+            (cfg.pipelines.usage_limit, cfg.pipelines.overflow),
+            (90, false)
+        );
+        let section = |body: &str| load_str(&format!("{BASE}pipelines:\n{body}")).unwrap();
+        let old = section("  per_machine: 3\n");
+        assert_eq!(old.pipelines.usage_limit, 90, "an old file holds as well");
+        let saved = serde_yaml::to_string(&old).unwrap();
+        assert!(!saved.contains("usage_limit"), "{saved}");
+        assert!(!saved.contains("overflow"), "{saved}");
+        for limit in [0, 10, 75, 100] {
+            let set = section(&format!("  usage_limit: {limit}\n  overflow: true\n"));
+            assert_eq!(set.pipelines.usage_limit, limit);
+            let saved = serde_yaml::to_string(&set).unwrap();
+            assert_eq!(load_str(&saved).unwrap().pipelines, set.pipelines);
         }
     }
 

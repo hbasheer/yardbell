@@ -1,7 +1,10 @@
 use crate::agents::Agent;
 use crate::config::{HostTerminal, Machine};
+use crate::journal::{self, Journal};
+use crate::moment::{self, Look};
 use crate::shell::{expand_home, login_shell, quote, without_shell_noise, Duration, Runner};
 use crate::ssh::Ssh;
+use crate::turns::{self, Turn};
 use crate::viewers::Plan;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -166,20 +169,52 @@ pub fn token_lines_command(path: &str, markers: &[String], pids: &[u32]) -> Stri
     )
 }
 
-// Its size, the start of the newest transcript and then its latest part. A transcript also holds
-// copies of whole API requests, which are skipped, as is any one line too long to send back.
-pub fn work_lines_command(path: &str) -> String {
+// Whose transcript to read: a running session's, or the one a session wrote that ended by then.
+#[derive(Clone, Copy)]
+pub enum Ran<'a> {
+    Now(u32),
+    Until(&'a str),
+}
+
+const WORK_LINE_MAX: usize = 1_000_000;
+const NEWEST_LINES_AWK: &str = r#"
+length($0) < longest {
+  size += length($0) + 1; kept += length($0) + 1; line[++last] = $0;
+  while (kept > most) { kept -= length(line[++first]) + 1; delete line[first]; }
+}
+END { printf "%.0f%s\n", size, own; for (i = first + 1; i <= last; i++) print line[i]; }"#;
+
+// The size of what Insights reads in a transcript, then those lines, the newest 4 MB of them.
+// Results of tools are most of a transcript and pictures most of a message, and neither is sent.
+// Claude Code keeps a running session's id in sessions/<pid>.json, which says which transcript is
+// its own; without that file it is the newest one in the folder.
+pub fn work_lines_command(path: &str, ran: Ran) -> String {
+    let folder = format!(
+        "cd \"$c/projects/$(printf %s {} | sed 's/[^a-zA-Z0-9]/-/g')\" 2>/dev/null || exit 0;",
+        quote(path)
+    );
+    let find = match ran {
+        Ran::Now(pid) => format!(
+            "i=$(sed -n 's/.*\"sessionId\"[[:space:]]*:[[:space:]]*\"\\([0-9a-fA-F-]\\{{1,64\\}}\\)\".*/\\1/p' \"$c/sessions/{pid}.json\" 2>/dev/null | head -n 1); \
+             if [ -n \"$i\" ]; then own=' own'; f=$(ls -- \"$c\"/projects/*/\"$i.jsonl\" 2>/dev/null | head -n 1); \
+             [ -n \"$f\" ] || {{ echo \"0$own\"; exit 0; }}; \
+             else {folder} f=$(ls -t -- *.jsonl 2>/dev/null | head -n 1); fi"
+        ),
+        Ran::Until(end) => format!(
+            "{folder} f=$(for g in $(ls -t -- *.jsonl 2>/dev/null); do \
+             t=$(grep -m 1 -o '\"timestamp\":\"[^\"]*\"' -- \"$g\" | head -n 1 | cut -d '\"' -f 4); \
+             [ -n \"$t\" ] && expr \"$t\" '<=' {} >/dev/null && {{ echo \"$g\"; break; }}; done)",
+            quote(end)
+        ),
+    };
     format!(
-        "d=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/projects/$(printf %s {} | sed 's/[^a-zA-Z0-9]/-/g')\"; \
-         cd \"$d\" 2>/dev/null || exit 0; \
-         f=$(ls -t -- *.jsonl 2>/dev/null | head -n 1); [ -n \"$f\" ] || exit 0; \
-         wc -c < \"$f\" | tr -d ' '; \
-         head -c 1048576 -- \"$f\" | grep -E '\"type\":\"user\"' | awk 'length($0) < 100000' | head -n 5; \
-         echo {}; \
-         tail -c {} -- \"$f\" | grep -E '\"type\":\"(user|assistant|ai-title)\"' | awk 'length($0) < 100000' | tail -n 1500; true",
-        quote(path),
-        quote(crate::insights::work::LATEST_MARK),
+        "export LC_ALL=C; c=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"; own=''; {find}; [ -n \"$f\" ] || exit 0; \
+         grep -F -e '\"type\":\"user\"' -e '\"type\":\"assistant\"' -e '\"type\":\"ai-title\"' -e '\"type\":\"queued_command\"' -- \"$f\" \
+         | grep -v -F '\"type\":\"tool_result\"' \
+         | sed -e 's|\"data\":\"[A-Za-z0-9+/=]*\"|\"data\":\"\"|g' -e 's|\"signature\":\"[A-Za-z0-9+/=]*\"|\"signature\":\"\"|g' \
+         | awk -v own=\"$own\" -v longest={WORK_LINE_MAX} -v most={} {}",
         crate::insights::work::READ_WHOLE,
+        quote(NEWEST_LINES_AWK),
     )
 }
 
@@ -298,13 +333,15 @@ fn start_script(m: &Machine, name: &str, folder_path: &str, run: &str, agent: &A
         "command -v {} >/dev/null 2>&1 || {{ echo {missing} >&2; exit 127; }}; \
          n={name}; i=2; \
          while tmux has-session -t \"=$n\" 2>/dev/null; do n={name}-$i; i=$((i+1)); done; \
+         {}; \
          tmux new -d -s \"$n\" -c {} {} || exit $?; \
          sleep 1; \
          tmux has-session -t \"=$n\" 2>/dev/null || {{ echo {stopped} >&2; exit 1; }}; \
          echo \"$n\"",
         quote(program),
+        turns::clear_script(),
         quote(folder_path),
-        quote(run),
+        turns::start_word(agent, run),
     )
 }
 
@@ -332,7 +369,17 @@ fn send_script(name: &str) -> String {
     paste_script(name, true)
 }
 
-fn paste_script(name: &str, enter: bool) -> String {
+// The bytes that end a bracketed paste would turn the rest of a text into keys, and a log or a
+// review comment can hold them.
+fn typeable(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
+}
+
+pub(crate) fn paste_script(name: &str, enter: bool) -> String {
     let target = quote(&format!("{}:", exact(name)));
     let paste = format!(
         "tmux send-keys -X -t {target} cancel </dev/null 2>/dev/null; b=yardbell-send-$$; \
@@ -366,11 +413,21 @@ pub fn upload_script(folder: &str, file: &str) -> String {
 pub struct Sessions {
     runner: Arc<dyn Runner>,
     ssh: Ssh,
+    journal: Journal,
 }
 
 impl Sessions {
     pub fn new(runner: Arc<dyn Runner>, ssh: Ssh) -> Sessions {
-        Sessions { runner, ssh }
+        Sessions {
+            runner,
+            ssh,
+            journal: Journal::default(),
+        }
+    }
+
+    pub fn with_journal(mut self, journal: Journal) -> Sessions {
+        self.journal = journal;
+        self
     }
 
     pub async fn create(&self, m: &Machine, launch: Launch<'_>) -> Result<String, String> {
@@ -423,7 +480,10 @@ impl Sessions {
 
     pub async fn stop(&self, m: &Machine, name: &str) -> Result<(), String> {
         self.exec(m, &format!("tmux kill-session -t {}", quote(&exact(name))))
-            .await
+            .await?;
+        self.journal
+            .record(journal::sessions::stopped(&m.name, name));
+        Ok(())
     }
 
     pub async fn open_shell(&self, m: &Machine) -> Result<String, String> {
@@ -479,6 +539,23 @@ impl Sessions {
         .await
     }
 
+    pub async fn turn(&self, m: &Machine, name: &str) -> Option<Turn> {
+        self.last_turn(m, name).await.ok().flatten()
+    }
+
+    // An error when the machine did not answer, so that is not taken for a turn without a report.
+    pub async fn last_turn(&self, m: &Machine, name: &str) -> Result<Option<Turn>, String> {
+        let out = self.output(m, &turns::read_command(name)).await?;
+        Ok(turns::parse(&out))
+    }
+
+    pub async fn is_gone(&self, m: &Machine, name: &str) -> bool {
+        let there = format!("tmux has-session -t {}", quote(&exact(name)));
+        self.output(m, &format!("{there} 2>/dev/null || echo gone"))
+            .await
+            .is_ok_and(|out| out.trim() == "gone")
+    }
+
     pub async fn transcript_lines(&self, m: &Machine, path: &str, needle: &str) -> Option<String> {
         self.output(m, &transcript_lines_command(path, needle))
             .await
@@ -522,8 +599,10 @@ impl Sessions {
             .ok()
     }
 
-    pub async fn work_lines(&self, m: &Machine, path: &str) -> Option<String> {
-        self.output(m, &work_lines_command(path)).await.ok()
+    pub async fn work_lines(&self, m: &Machine, path: &str, ran: Ran<'_>) -> Option<String> {
+        self.script(m, &work_lines_command(path, ran), STEP_TRANSCRIPT_WAIT)
+            .await
+            .ok()
     }
 
     pub async fn script(&self, m: &Machine, cmd: &str, wait: Duration) -> Result<String, String> {
@@ -538,9 +617,29 @@ impl Sessions {
     }
 
     pub async fn send(&self, m: &Machine, name: &str, text: &str) -> Result<(), String> {
-        self.output_with_input(m, &send_script(name), Some(text.to_string()))
+        self.output_with_input(m, &send_script(name), Some(typeable(text)))
             .await
             .map(|_| ())
+    }
+
+    pub async fn look(&self, m: &Machine, name: &str, pid: u32) -> Option<Look> {
+        let out = self.output(m, &moment::look_command(name, pid)).await;
+        moment::parse(pid, &out.ok()?)
+    }
+
+    // Types the text only when the session is still as the look saw it, and says whether it did.
+    pub async fn send_as_seen(
+        &self,
+        m: &Machine,
+        name: &str,
+        text: &str,
+        look: &Look,
+        same_screen: bool,
+    ) -> Result<bool, String> {
+        let script = moment::send_script(name, look, same_screen);
+        self.output_with_input(m, &script, Some(typeable(text)))
+            .await
+            .map(|out| moment::was_sent(&out))
     }
 
     // Text pasted into the prompt, left there for the user to finish unless `enter` sends it.
@@ -551,7 +650,7 @@ impl Sessions {
         text: &str,
         enter: bool,
     ) -> Result<(), String> {
-        self.output_with_input(m, &paste_script(name, enter), Some(text.to_string()))
+        self.output_with_input(m, &paste_script(name, enter), Some(typeable(text)))
             .await
             .map(|_| ())
     }
@@ -748,59 +847,192 @@ mod tests {
         Sessions::new(fake, Ssh::new(tempfile::tempdir().unwrap().keep()))
     }
 
-    #[test]
-    fn the_newest_transcript_gives_its_start_and_its_latest_part() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join(".claude/projects/-r-app");
+    fn run_work_lines(home: &std::path::Path, path: &str, ran: Ran) -> String {
+        let out = std::process::Command::new("sh")
+            .args(["-c", &work_lines_command(path, ran)])
+            .env("HOME", home)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn transcripts(home: &std::path::Path) -> std::path::PathBuf {
+        let dir = home.join(".claude/projects/-r-app");
         std::fs::create_dir_all(&dir).unwrap();
-        let line = |kind: &str, n: usize| format!("{{\"type\":\"{kind}\",\"n\":{n}}}\n");
-        let mut text = line("user", 0);
-        text.push_str(&line("api-request-blob", 1));
-        text.push_str(&format!(
-            "{{\"type\":\"assistant\",\"huge\":\"{}\"}}\n",
-            "x".repeat(300_000)
-        ));
-        for n in 2..2000 {
-            text.push_str(&line("assistant", n));
-        }
-        std::fs::write(dir.join("old.jsonl"), line("user", 99999)).unwrap();
+        dir
+    }
+
+    fn typed(at: &str, text: &str) -> String {
+        format!("{{\"isSidechain\":false,\"type\":\"user\",\"message\":{{\"content\":\"{text}\"}},\"timestamp\":\"{at}\"}}\n")
+    }
+
+    fn answered(at: &str, text: &str) -> String {
+        format!("{{\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}},\"type\":\"assistant\",\"timestamp\":\"{at}\"}}\n")
+    }
+
+    fn last_changed(file: &std::path::Path, stamp: &str) {
         std::process::Command::new("touch")
-            .args(["-t", "202601010000"])
-            .arg(dir.join("old.jsonl"))
+            .args(["-t", stamp])
+            .arg(file)
             .status()
             .unwrap();
-        std::fs::write(dir.join("new.jsonl"), &text).unwrap();
-        let out = std::process::Command::new("sh")
-            .args(["-c", &work_lines_command("/r/app")])
-            .env("HOME", home.path())
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&out.stdout).into_owned();
-        let lines: Vec<&str> = said.lines().collect();
-        assert_eq!(lines[0], text.len().to_string());
-        assert_eq!(lines[1], "{\"type\":\"user\",\"n\":0}");
-        assert!(lines.contains(&crate::insights::work::LATEST_MARK));
-        assert_eq!(
-            *lines.last().unwrap(),
-            "{\"type\":\"assistant\",\"n\":1999}"
-        );
-        assert!(
-            !said.contains("api-request-blob"),
-            "request copies are skipped"
-        );
-        assert!(!said.contains("xxxx"), "a line too long to keep is skipped");
-        assert!(!said.contains("\"n\":99999"), "only the newest transcript");
-        assert!(lines.len() < 1600);
+    }
 
-        let nothing = std::process::Command::new("sh")
-            .args(["-c", &work_lines_command("/r/none")])
-            .env("HOME", home.path())
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .output()
-            .unwrap();
-        assert!(nothing.status.success());
-        assert_eq!(String::from_utf8_lossy(&nothing.stdout), "");
+    #[test]
+    fn work_lines_come_from_the_whole_session() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = transcripts(home.path());
+        let result = format!(
+            "{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\"{}\"}}]}}}}\n",
+            "x".repeat(50_000)
+        );
+        let queued = "{\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"typed meanwhile\"},\"type\":\"attachment\"}\n";
+        let mut text = typed("2026-01-01T10:00:00.000Z", "the first message");
+        text.push_str(&result.repeat(100));
+        text.push_str("{\"type\":\"api-request-blob\",\"text\":\"a copy of a request\"}\n");
+        text.push_str("{\"type\":\"attachment\",\"attachment\":{\"type\":\"todo\"}}\n");
+        text.push_str(queued);
+        text.push_str("{\"type\":\"ai-title\",\"aiTitle\":\"Its title\"}\n");
+        text.push_str(&answered("2026-01-01T10:20:00.000Z", "done"));
+        text.push_str(&typed("2026-01-01T10:30:00.000Z", "the second message"));
+        std::fs::write(dir.join("a.jsonl"), &text).unwrap();
+        let said = run_work_lines(home.path(), "/r/app", Ran::Now(41));
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), 6, "a size, then one line each: {}", said.len());
+        for (line, part) in lines[1..].iter().zip([
+            "the first message",
+            "typed meanwhile",
+            "Its title",
+            "done",
+            "the second message",
+        ]) {
+            assert!(line.contains(part), "{part:?} is not in {line}");
+        }
+        assert!(!said.contains("\"type\":\"tool_result\""));
+        let sent: usize = lines[1..].iter().map(|l| l.len() + 1).sum();
+        assert_eq!(lines[0], sent.to_string());
+        assert_eq!(run_work_lines(home.path(), "/r/none", Ran::Now(41)), "");
+    }
+
+    #[test]
+    fn a_very_long_session_sends_its_newest_four_megabytes() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = transcripts(home.path());
+        let long = "y".repeat(60_000);
+        let text: String = (0..100)
+            .map(|n| answered("2026-01-01T10:00:00.000Z", &format!("number {n}. {long}")))
+            .collect();
+        std::fs::write(dir.join("a.jsonl"), &text).unwrap();
+        let said = run_work_lines(home.path(), "/r/app", Ran::Now(41));
+        let (size, lines) = said.split_once('\n').unwrap();
+        assert_eq!(size, text.len().to_string(), "the size of all of it");
+        let most = crate::insights::work::READ_WHOLE as usize;
+        assert!(lines.len() <= most && lines.len() > most - 70_000);
+        assert!(lines.starts_with('{'), "only whole lines");
+        assert!(!lines.contains("number 0.") && lines.contains("number 99."));
+    }
+
+    #[test]
+    fn a_message_with_a_picture_comes_without_the_picture() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = transcripts(home.path());
+        let picture = format!(
+            "{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"what is this\"}},{{\"type\":\"image\",\"source\":{{\"type\":\"base64\",\"data\":\"{}==\"}}}}]}}}}\n",
+            "iVBOR/w0+".repeat(300_000)
+        );
+        let thought = format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"thinking\",\"signature\":\"{}\"}}]}}}}\n",
+            "Eq+/".repeat(1000)
+        );
+        std::fs::write(dir.join("a.jsonl"), picture + &thought).unwrap();
+        let said = run_work_lines(home.path(), "/r/app", Ran::Now(41));
+        assert!(said.contains("what is this"), "{} bytes", said.len());
+        assert!(said.len() < 1000, "{} bytes", said.len());
+        for line in said.lines().skip(1) {
+            serde_json::from_str::<serde_json::Value>(line).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_running_session_is_read_from_its_own_transcript() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = transcripts(home.path());
+        std::fs::write(
+            dir.join("aaaa-1111.jsonl"),
+            typed("2026-01-01T10:00:00.000Z", "mine"),
+        )
+        .unwrap();
+        last_changed(&dir.join("aaaa-1111.jsonl"), "202601011000");
+        std::fs::write(
+            dir.join("bbbb-2222.jsonl"),
+            typed("2026-01-01T11:00:00.000Z", "of another session"),
+        )
+        .unwrap();
+        let newest = run_work_lines(home.path(), "/r/app", Ran::Now(41));
+        assert!(newest.contains("of another session"), "{newest}");
+        assert!(!newest.lines().next().unwrap().contains("own"));
+
+        pid_file(home.path(), 41, "aaaa-1111");
+        for folder in ["/r/app", "/r/app/inside"] {
+            let own = run_work_lines(home.path(), folder, Ran::Now(41));
+            assert!(own.contains("mine") && !own.contains("another"), "{own}");
+            assert!(own.lines().next().unwrap().ends_with(" own"), "{own}");
+        }
+        pid_file(home.path(), 41, "cccc-3333");
+        assert_eq!(
+            run_work_lines(home.path(), "/r/app", Ran::Now(41)),
+            "0 own\n",
+            "nothing was typed in it yet"
+        );
+    }
+
+    #[test]
+    fn an_ended_session_is_read_from_the_transcript_it_wrote() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = transcripts(home.path());
+        for (name, at, changed, text) in [
+            (
+                "a",
+                "2026-01-01T10:00:00.000Z",
+                "202601011030",
+                "the first session",
+            ),
+            (
+                "b",
+                "2026-01-01T12:00:00.000Z",
+                "202601011230",
+                "the second session",
+            ),
+            (
+                "c",
+                "2026-01-01T14:00:00.000Z",
+                "202601011430",
+                "the third session",
+            ),
+        ] {
+            let file = dir.join(format!("{name}.jsonl"));
+            let started = format!("{{\"type\":\"mode\"}}\n{}", typed(at, text));
+            std::fs::write(&file, started).unwrap();
+            last_changed(&file, changed);
+        }
+        for (end, part) in [
+            ("2026-01-01T10:40:00.000Z", "the first session"),
+            ("2026-01-01T12:40:00.000Z", "the second session"),
+            ("2026-01-01T18:00:00.000Z", "the third session"),
+        ] {
+            let said = run_work_lines(home.path(), "/r/app", Ran::Until(end));
+            assert!(said.contains(part), "ended {end}: {said}");
+            assert_eq!(said.lines().count(), 2, "{said}");
+        }
+        let before = run_work_lines(
+            home.path(),
+            "/r/app",
+            Ran::Until("2026-01-01T09:00:00.000Z"),
+        );
+        assert_eq!(before, "", "every transcript there is newer");
     }
 
     #[test]
@@ -1267,13 +1499,18 @@ mod tests {
                 "claude --continue",
                 &claude()
             ),
-            "command -v 'claude' >/dev/null 2>&1 || { echo 'Claude Code is not installed on hp' >&2; exit 127; }; \
+            format!(
+                "command -v 'claude' >/dev/null 2>&1 || {{ echo 'Claude Code is not installed on hp' >&2; exit 127; }}; \
              n='hp-app'; i=2; \
              while tmux has-session -t \"=$n\" 2>/dev/null; do n='hp-app'-$i; i=$((i+1)); done; \
-             tmux new -d -s \"$n\" -c '/r/my app' 'claude --continue' || exit $?; \
+             rm -f \"$HOME/.cache/yardbell/turns/$n.json\"; \
+             [ ! -d \"$HOME/.cache/yardbell/turns\" ] || find \"$HOME/.cache/yardbell/turns\" -type f -mtime +30 -exec rm -f '{{}}' + 2>/dev/null; \
+             tmux new -d -s \"$n\" -c '/r/my app' {} || exit $?; \
              sleep 1; \
-             tmux has-session -t \"=$n\" 2>/dev/null || { echo 'Claude Code stopped as soon as it started on hp' >&2; exit 1; }; \
-             echo \"$n\""
+             tmux has-session -t \"=$n\" 2>/dev/null || {{ echo 'Claude Code stopped as soon as it started on hp' >&2; exit 1; }}; \
+             echo \"$n\"",
+                quote(&signalled("claude --continue"))
+            )
         );
     }
 
@@ -1457,6 +1694,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn text_holds_nothing_a_terminal_takes_as_keys() {
+        let fake = Arc::new(FakeRunner::default());
+        fake.stub("load-buffer", Output::ok_with(""));
+        let s = sessions(fake.clone());
+        let text = "line\tone\r\nred \x1b[31mtwo\x1b[201~\r!rm\x07\u{9b}3~ é ✓\n";
+        s.send(&machine(false), "hp-app", text).await.unwrap();
+        s.paste(&machine(false), "hp-app", text, false)
+            .await
+            .unwrap();
+        let clean = "line\tone\nred [31mtwo[201~\n!rm3~ é ✓\n";
+        for input in fake.inputs() {
+            assert_eq!(input.as_deref(), Some(clean));
+        }
+    }
+
+    #[tokio::test]
     async fn pasted_text_presses_enter_only_when_asked() {
         let fake = Arc::new(FakeRunner::default());
         fake.stub("load-buffer", Output::ok_with(""));
@@ -1624,6 +1877,23 @@ mod tests {
         crate::agents::builtin().remove(0)
     }
 
+    fn signalled(run: &str) -> String {
+        format!("{run} {}", turns::flag(&claude()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_sessions_last_turn_is_read_from_its_machine() {
+        let fake = Arc::new(FakeRunner::default());
+        fake.stub(
+            "yardbell/turns\"/'hp-app.json'",
+            Output::ok_with("{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"Done.\"}"),
+        );
+        let s = sessions(fake.clone());
+        let turn = s.turn(&machine(false), "hp-app").await.unwrap();
+        assert_eq!((turn.text.as_str(), turn.paused()), ("Done.", false));
+        assert_eq!(s.turn(&machine(false), "hp-other").await, None);
+    }
+
     fn last_command(fake: &FakeRunner) -> String {
         fake.calls().pop().unwrap().last().unwrap().clone()
     }
@@ -1696,7 +1966,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(last_command(&fake).contains(r"'\''claude --continue'\'' || exit $?"));
+        assert!(last_command(&fake).contains(r"'\''claude --continue --settings "));
     }
 
     #[tokio::test]
@@ -1722,7 +1992,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(last_command(&fake).contains(r"'\''codex'\'' || exit $?"));
+        assert!(last_command(&fake).contains(r"printf %s '\''codex'\''; grep "));
         s.create(
             &machine(false),
             Launch {
@@ -1737,7 +2007,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(last_command(&fake).contains(r"'\''codex resume --last'\'' || exit $?"));
+        assert!(last_command(&fake).contains(r"printf %s '\''codex resume --last'\''; grep "));
     }
 
     #[tokio::test]

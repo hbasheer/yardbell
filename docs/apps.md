@@ -156,9 +156,16 @@ they arrive within a couple of minutes, and each has its own switch:
 
 - **CI failed:** once per commit, so running the same commit again says nothing new.
 - **Merge conflicts:** once per commit, and again if the conflict comes back after it was cleared.
-- **Ready to merge:** approved, CI green or no CI, no conflicts, and not a draft. Once per commit.
-  A repository that does not ask for reviews has no approval, so it never says this.
+- **Ready to merge:** approved, or [low risk](usage.md#risk-levels) with nobody asking for changes,
+  and CI green or no CI, no conflicts, and not a draft. Once per commit. In a repository that does
+  not ask for reviews, only low-risk ones say this. When Yardbell
+  [reviews your sessions' pull requests](usage.md#reviewing-your-sessions-pull-requests) by itself,
+  it waits for the review of that commit, at most 30 minutes, and says what the review found.
 - **Merged** and **Closed without merging:** when the state changes.
+
+**Session stuck, or no result:** a session that Dispatch started stopped moving and a nudge did not
+help, or its agent was gone before it answered. Once each, see
+[Sessions that get stuck](usage.md#sessions-that-get-stuck).
 
 **Usage limit reset:** an agent stopped at a usage limit that printed when it resets, such as
 `resets 3pm`, is told about once that time passes, in the machine's own time zone, and once per stop.

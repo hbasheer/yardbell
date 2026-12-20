@@ -1,0 +1,28 @@
+import { ApiClient, ServerError } from '../api/client'
+import type { PairedServer } from '../servers/store'
+import type { Choice, FollowUpGroup, Made } from './model'
+
+export type Team = { id: string; name: string }
+
+export type FollowUpList = { open: FollowUpGroup[]; decided: FollowUpGroup[] }
+
+const client = (server: PairedServer) => new ApiClient(server)
+
+// A server from before follow-ups does not know the address, and its Inbox still opens.
+export function listFollowUps(server: PairedServer): Promise<FollowUpList> {
+  return client(server)
+    .get<FollowUpList>('/api/follow-ups')
+    .catch((error) => {
+      if (error instanceof ServerError && error.status === 404) return { open: [], decided: [] }
+      throw error
+    })
+}
+
+// Without a ticket to take the team from, the answer is the teams to choose from, and nothing is made.
+export function decideFollowUps(server: PairedServer, ids: string[], choice: Choice, team?: string): Promise<{ made?: Made[]; teams?: Team[] }> {
+  return client(server).post('/api/follow-ups/decide', { ids, choice, ...(team ? { team } : {}) })
+}
+
+export function undoFollowUps(server: PairedServer, ids: string[]): Promise<unknown> {
+  return client(server).post('/api/follow-ups/undo', { ids })
+}

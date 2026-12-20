@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ActionEvent, GroupEvent, PullEvent, ResultsEvent, ReviewEvent, SessionEvent } from '../types'
+import type { ActionEvent, GroupEvent, Progress, PullEvent, ResultsEvent, ReviewEvent, SessionEvent } from '../types'
 import {
   childNote,
   childState,
@@ -8,20 +8,29 @@ import {
   findingGroups,
   firstError,
   groupBadge,
+  groupBar,
   groupGather,
   isLate,
+  lastWords,
+  mergedLine,
   optionLabel,
   pendingSteps,
   pickedOf,
   pullKind,
+  pullTitle,
   readable,
+  repairNote,
   resultBadge,
   resultsHead,
+  resultWhere,
   screenView,
+  sendable,
   sentNote,
   serverTime,
   sessionBadge,
   settleAction,
+  stuckLine,
+  toolTarget,
   triggerLine,
   triggerStanding
 } from './model'
@@ -47,11 +56,27 @@ describe('session text', () => {
     expect(screenView('a\nb', false).long).toBe(false)
   })
 
+  it('never cuts a question that waits', () => {
+    const question = ['Delete the old builds?', 'build', 'dist', 'tmp', '1. Yes', '2. No'].join('\n')
+    expect(screenView(question, false, true)).toEqual({ text: question, total: 6, long: false })
+  })
+
   it('badges a blocked, answered and ended session', () => {
     const base: SessionEvent = { role: 'session', machine: 'hp', name: 'a', state: 'blocked' }
     expect(sessionBadge(base).label).toBe('Waiting for you')
     expect(sessionBadge({ ...base, answer: { key: '1', label: 'Yes' } }).label).toBe('Answered')
     expect(sessionBadge({ ...base, state: 'ended' }).label).toBe('Ended')
+  })
+
+  it('badges a session by how it goes now, when the server says so', () => {
+    const base: SessionEvent = { role: 'session', machine: 'hp', name: 'a', state: 'idle' }
+    const line = (state: Progress['state'], now: string, open = true) => ({ kind: 'session', machine: 'hp', name: 'a', title: '', state, now, stages: [], open, since: '' }) as Progress
+    expect(sessionBadge(base, line('waiting', 'CI running'))).toEqual({ label: 'CI running', tone: 'muted' })
+    expect(sessionBadge(base, line('failed', 'CI failed: lint'))).toEqual({ label: 'CI failed: lint', tone: 'error' })
+    expect(sessionBadge(base, line('done', 'Merged', false))).toEqual({ label: 'Finished', tone: 'ok' })
+    const blocked = line('blocked', 'It asks you something')
+    expect(sessionBadge({ ...base, state: 'blocked' }, blocked)).toEqual({ label: 'Waiting for you', tone: 'warn' })
+    expect(sessionBadge({ ...base, state: 'blocked', answer: { key: '1', label: 'Yes' } }, blocked).label).toBe('Answered')
   })
 })
 
@@ -60,8 +85,53 @@ describe('pull cards', () => {
     expect(pullKind(pull()).label).toBe('CI failed')
     expect(pullKind(pull({ kind: 'conflict' })).label).toBe('Merge conflicts')
     expect(pullKind(pull({ kind: 'limit' })).label).toBe('Limit reset')
+    expect(pullKind(pull({ kind: 'merged', merged: true }))).toEqual({ label: 'Merged by itself', tone: 'ok' })
+    expect(pullKind(pull({ kind: 'merged', merged: false }))).toEqual({ label: 'Not merged', tone: 'error' })
     expect(pullKind(pull({ kind: 'comments', notes: [{ kind: 'changes_requested' }] })).label).toBe('Changes requested')
     expect(pullKind(pull({ kind: 'comments', notes: [{ kind: 'inline' }] })).label).toBe('New comments')
+  })
+
+  it('says why a pull request merged by itself, or why it did not', () => {
+    const card = pull({ kind: 'merged', merged: true, pull: { number: 7, base: 'main' } })
+    expect(mergedLine(card)).toBe("It merged into main without asking, as Settings allows: it is low risk, CI passed and Yardbell's review of that commit found nothing.")
+    expect(mergedLine({ ...card, merged: false, error: 'gh could not merge it: not allowed' })).toBe('It was ready to merge by itself, but did not merge: gh could not merge it: not allowed')
+  })
+
+  it('offers nothing to send for one that merged by itself', () => {
+    expect(sendable(pull(), null)).toBe(true)
+    expect(sendable(pull({ kind: 'merged', merged: false }), null)).toBe(false)
+    expect(sendable(pull(), { text: 'Sent.', again: false, tone: 'ok' })).toBe(false)
+    expect(sendable(pull(), { text: '', again: true, tone: 'muted' })).toBe(true)
+  })
+
+  it('names a session that stopped moving and what was tried', () => {
+    const stuck = { role: 'pull' as const, kind: 'stuck' as const, machine: 'hp', name: 'app-fix', folder: 'app', minutes: 20, nudged: true }
+    expect(pullKind(stuck)).toEqual({ label: 'Stuck', tone: 'error' })
+    expect(pullTitle(stuck)).toEqual({ ref: '', text: 'app' })
+    expect(stuckLine(stuck)).toBe('Nothing has moved on its screen for 20 minutes, also after Yardbell asked it to go on.')
+    expect(stuckLine({ ...stuck, nudged: false, why: null })).toBe('Nothing has moved on its screen for 20 minutes.')
+    const kept = { ...stuck, nudged: false, minutes: 40, why: 'its input box holds text that was not sent' }
+    expect(stuckLine(kept)).toBe('Nothing has moved on its screen for 40 minutes. Yardbell did not ask it to go on, because its input box holds text that was not sent.')
+    expect(sendable(stuck, null)).toBe(true)
+    expect(sendable({ ...stuck, repair: { state: 'over', text: 'It moves again' } }, null)).toBe(false)
+  })
+
+  it('says what Yardbell did by itself, and offers the button again once that was in vain', () => {
+    const card = (state: string, fields: Partial<PullEvent> = {}) => pull({ repair: { state, text: 'Two repairs did not fix it. It needs you' }, ...fields })
+    expect(repairNote(pull())).toBeNull()
+    expect(repairNote(card('sent'))).toEqual({ text: 'Two repairs did not fix it. It needs you.', tone: 'muted' })
+    expect(repairNote(card('needs_you'))?.tone).toBe('warn')
+    expect(repairNote(card('failed'))?.tone).toBe('warn')
+
+    const went = step({ status: 'auto', result: { ok: true, text: 'Sent' } })
+    const sent = (state: string) => {
+      const event = card(state, { sent: { step: 's1' } })
+      return sendable(event, sentNote(event, went, false))
+    }
+    expect(sent('sent')).toBe(false)
+    expect(sent('needs_you')).toBe(true)
+    expect(sendable(card('held'), null)).toBe(true)
+    expect(sendable(card('over'), null)).toBe(false)
   })
 
   it('finds the line of a log that says what broke', () => {
@@ -107,6 +177,62 @@ describe('group cards', () => {
     expect(childState({ label: 'x' }, started, false).badge.label).toBe('Started')
   })
 
+  it('counts a child that waits for its own command as working', () => {
+    const started = step({ status: 'approved', result: { ok: true, text: 'ok', session: { machine: 'hp', name: 'a-1' } } })
+    const child = { label: 'x', worked: true, waits: ['cargo test', 'npm test'] }
+    const waiting = childState(child, started, false, live('idle'))
+    expect(waiting.badge.label).toBe('Working')
+    expect(childNote(child, waiting)?.text).toBe('Running as a-1 on hp, waiting for cargo test and npm test')
+    expect(groupBadge({ ...group, children: [child] }, [waiting]).label).toBe('0 of 1 done')
+    expect(childNote(child, childState(child, started, false, live('active')))?.text).toBe('Running as a-1 on hp')
+  })
+
+  it('says how a child that gave its result did, once it stopped', () => {
+    const started = step({ status: 'approved', result: { ok: true, text: 'ok', session: { machine: 'hp', name: 'a-1' } } })
+    const child = (status: 'done' | 'partial' | 'failed', fields = {}) => ({ label: 'x', worked: true, state: 'idle', result: { status, summary: 'So far.' }, ...fields })
+    const word = (of: GroupEvent['children'][number], activity: 'active' | 'idle' | null = null) => childState(of, started, false, live(activity)).badge.label
+    expect(word(child('done'))).toBe('Done')
+    expect(word(child('partial'))).toBe('Partly done')
+    expect(word(child('failed', { state: 'ended' }))).toBe('Failed')
+    expect(word(child('partial'), 'active')).toBe('Working')
+    expect(word(child('partial', { waits: ['cargo test'] }), 'idle')).toBe('Working')
+    const states = [child('partial'), child('failed', { state: 'ended' }), { label: 'x', worked: true, state: 'working' }].map((c) => childState(c, started, false))
+    expect(groupBadge(group, states).label).toBe('2 of 3 done')
+  })
+
+  it('gives the bar one part for each child, in the words of its row', () => {
+    const at = (label: string, fields = {}) => ({ label, step: label, worked: true, ...fields })
+    const children = [
+      at('Guard', { state: 'working' }),
+      at('Router', { state: 'blocked' }),
+      at('Cookie', { state: 'idle', waits: ['cargo test'] }),
+      at('Cache', { state: 'idle', result: { status: 'partial' } }),
+      at('Proxy', { state: 'ended', result: { status: 'failed' } }),
+      at('Docs', { state: 'ended' }),
+      at('Old'),
+      { label: 'Pro', refused: 'no rule' },
+      { label: 'Lost', step: 'gone' }
+    ]
+    const started = step({ status: 'approved', result: { ok: true, text: 'ok', session: { machine: 'hp', name: 'a-1' } } })
+    const states = children.map((c) => childState(c, c.label === 'Lost' ? undefined : c.label === 'Old' ? step({ status: 'rejected' }) : started, false))
+    expect(groupBar(children, states)).toEqual([
+      { text: 'Guard: Working', tone: 'muted' },
+      { text: 'Router: Needs you', tone: 'warn' },
+      { text: 'Cookie: Working', tone: 'muted' },
+      { text: 'Cache: Partly done', tone: 'warn' },
+      { text: 'Proxy: Failed', tone: 'error' },
+      { text: 'Docs: Ended', tone: 'ok' },
+      { text: 'Pro: Refused', tone: 'error' }
+    ])
+  })
+
+  it('has no bar before the first child starts', () => {
+    const children = [...group.children, { label: 'Pro', refused: 'no rule' }]
+    const waiting = children.map((c) => childState(c, step(), false))
+    expect(groupBar(children, waiting)).toEqual([])
+    expect(groupBar(children, [childState({ label: 'a' }, step(), true), ...waiting.slice(1)]).map((part) => part.text)).toEqual(['a: Starting', 'b: Waiting for you', 'Pro: Refused'])
+  })
+
   it('explains a refused or failed child', () => {
     const refused = { label: 'x', refused: 'your rule refuses it' }
     expect(childNote(refused, childState(refused, undefined, false))?.text).toBe('Not started: your rule refuses it.')
@@ -118,6 +244,7 @@ describe('group cards', () => {
     const waiting = group.children.map(() => childState({ label: 'x' }, step(), false))
     expect(groupBadge(group, waiting).label).toBe('Waiting for you')
     expect(groupBadge(group, [waiting[0], childState({ label: 'x' }, undefined, false)]).label).toBe('1 wait for you')
+    expect(groupBadge({ ...group, status: 'gathering' }, []).label).toBe('Running')
     expect(groupBadge({ ...group, status: 'gathered' }, []).label).toBe('Results below')
     expect(groupBadge({ ...group, status: 'dropped' }, []).label).toBe('Nothing started')
     expect(groupBadge(group, []).label).toBe('Starting')
@@ -139,6 +266,20 @@ describe('results cards', () => {
     expect(resultBadge({ label: 'x', started: true, state: 'needs input' }).label).toBe('Needs you')
     expect(resultBadge({ label: 'x', started: true, state: 'still working' }).label).toBe('Still working')
     expect(resultBadge({ label: 'x', started: true }).label).toBe('No result')
+  })
+
+  it('shows the last words of a child without a result, or else its screen', () => {
+    expect(lastWords({ label: 'x', said: 'Running the tests now.', screen: '$' })).toEqual({ summary: 'No result block. The last it said', text: 'Running the tests now.' })
+    expect(lastWords({ label: 'x', screen: '$' })).toEqual({ summary: 'No result block. Where its screen ended', text: '$' })
+    expect(lastWords({ label: 'x' })).toEqual({ summary: 'No result block, and no screen to show' })
+    expect(lastWords({ label: 'x', state: 'needs input', said: 'Done.', screen: 'Go on? 1. Yes' }).text).toBe('Go on? 1. Yes')
+  })
+
+  it('says where a child ran and that its result was replaced', () => {
+    const child = { label: 'x', started: true, name: 'a-1', machine: 'hp', branch: 'fix' }
+    expect(resultWhere(child)).toBe('a-1 on hp · fix')
+    expect(resultWhere({ ...child, updated: true })).toBe('a-1 on hp · fix · newer result')
+    expect(resultWhere({ label: 'x', note: 'refused: no' })).toBe('Refused: no')
   })
 
   it('heads a finished and a timed out card', () => {
@@ -183,6 +324,14 @@ describe('review cards', () => {
     expect(decidedWords(review, { decision: 'sent', findings: [1], to: 'work-1' })).toMatch(/^Sent 1 finding to work-1/)
     expect(decidedWords(review, { decision: 'started', findings: [1, 2] })).toMatch(/^Asked for a new session to fix 2 findings/)
     expect(decidedWords(review, { decision: 'dismissed' })).toMatch(/^Dismissed/)
+  })
+})
+
+describe('tool lines', () => {
+  it('name the place a tool looked at', () => {
+    expect(toolTarget({ machine: 'hp', folder: 'app', branch: 'fix' })).toBe('hp · app · fix')
+    expect(toolTarget({ server: 'linear', tool: 'get_issue', arguments: { id: 'COM-1' } })).toBe('linear · get_issue')
+    expect(toolTarget(null)).toBe('')
   })
 })
 

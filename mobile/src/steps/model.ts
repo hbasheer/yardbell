@@ -25,6 +25,7 @@ const TITLES: Record<string, string> = {
   push_branch: 'Push a branch',
   move_session: 'Move a session',
   call_connector: 'Call a connected tool',
+  call_tool: 'Call an MCP tool',
   save_connector: 'Save a connection'
 }
 
@@ -43,7 +44,7 @@ const SETTINGS_AREAS: Record<string, string> = {
   pull_requests: 'Pull requests'
 }
 
-const RUN_ACTIONS: Record<string, string> = { answer: 'Answer', retry: 'Retry', continue_pass: 'Continue', continue_fail: 'Continue', drop: 'Drop' }
+const RUN_ACTIONS: Record<string, string> = { answer: 'Answer', retry: 'Retry', continue_pass: 'Continue', continue_fail: 'Continue', go_on: 'Go on now with', did_it: 'Your step is done:', start_next: 'Start next:', drop: 'Drop' }
 const RUN_DONE: Record<string, string> = { queued: 'Queued', running: 'Running again', waiting: 'Still waiting', done: 'Finished', dropped: 'Dropped' }
 
 const SCANS: Record<string, string> = { dead_code: 'Dead code scan', test_gaps: 'Test gap scan', security: 'Security scan' }
@@ -64,6 +65,7 @@ const RULE_STEPS: Record<string, string> = {
   draw_diagram: 'draw diagrams',
   save_connector: 'save connections',
   call_connector: 'call connected tools',
+  call_tool: 'call MCP tools',
   start_session: 'start sessions',
   stop_session: 'stop sessions',
   send_to_session: 'type into sessions',
@@ -182,6 +184,8 @@ export function whereLine(step: ActionEvent): string {
       return `${i.connector?.name ?? ''} · can reach ${i.host ?? ''}`
     case 'call_connector':
       return `${i.connector ?? ''} · ${i.call ?? ''}`
+    case 'call_tool':
+      return `${i.server ?? ''} · ${i.tool ?? ''}`
     case 'start_session': {
       const branch = i.branch ? ` · ${i.branch}${i.new_branch ? ` new${i.base ? ` from ${i.base}` : ''}` : ''}` : ''
       const folder = text(i.folder) || text(i.path)
@@ -319,7 +323,7 @@ export function clock(stamp: string | undefined, now: Date = new Date()): string
 
 export function ruleText(r: NonNullable<ActionEvent['rule']>): string {
   const action = RULE_STEPS[r.action ?? ''] ?? 'any step'
-  if (['save_connector', 'call_connector', 'remember', 'change_settings', 'save_task', 'run_trigger', 'save_pipeline', 'set_pipeline_enabled', 'run_pipeline', 'answer_run'].includes(r.action ?? '')) return action
+  if (['save_connector', 'call_connector', 'call_tool', 'remember', 'change_settings', 'save_task', 'run_trigger', 'save_pipeline', 'set_pipeline_enabled', 'run_pipeline', 'answer_run'].includes(r.action ?? '')) return action
   const machine = !r.machine || r.machine === 'any' ? 'any machine' : r.machine
   return `${action} on ${machine}${r.folder ? ` in ${r.folder}` : ''}`
 }
@@ -329,7 +333,8 @@ export function trail(step: ActionEvent, state: StepState, inFlight: Decision | 
   const mine = step.by === 'you'
   const words = mineWords(step)
   const review = reviewOf(step)
-  if (step.by === 'pipeline') parts.push(`Ran as part of the pipeline run started at ${clock(step.at)}`)
+  if (step.why) parts.push(`${step.why}, ${clock(step.at)}`)
+  else if (step.by === 'pipeline') parts.push(`Ran as part of the pipeline run started at ${clock(step.at)}`)
   else if (step.status === 'auto') parts.push(`Ran without asking ${clock(step.at)}`)
   else if (step.by === 'client') parts.push(`Proposed by ${step.from ?? 'a connected client'} ${clock(step.at)}`)
   else if (step.by === 'yardbell') parts.push(`Proposed by Yardbell when ${review?.pull?.number ? `#${review.pull.number}` : 'the pull request'} got new commits ${clock(step.at)}`)
@@ -512,6 +517,30 @@ function runBlocks(step: ActionEvent): Block[] {
   return blocks
 }
 
+// Line breaks inside a text are drawn, so it reads here as it will arrive.
+const readableJson = (value: unknown): string =>
+  JSON.stringify(value, null, 2).replace(/\\(.)/g, (pair, c) => (c === 'n' ? '\n' : pair))
+
+function answerOf(raw: string): string {
+  try {
+    const value = JSON.parse(raw)
+    return text(typeof value === 'string' ? value : value?.answer)
+  } catch {
+    return ''
+  }
+}
+
+function toolBlocks(step: ActionEvent): Block[] {
+  const sends = input(step).arguments ?? {}
+  const answer = step.result?.ok ? answerOf(step.result.text) : ''
+  return [
+    ...(Object.keys(sends).length
+      ? [{ kind: 'label' as const, text: 'What it sends' }, { kind: 'mono' as const, text: readableJson(sends) }]
+      : [{ kind: 'text' as const, muted: true, text: 'It sends nothing along.' }]),
+    ...(answer ? [{ kind: 'fold' as const, summary: 'What it answered', text: answer }] : [])
+  ]
+}
+
 function changeBlocks(step: ActionEvent): Block[] {
   const i = input(step)
   if (step.tool === 'run_trigger') {
@@ -589,6 +618,8 @@ export function bodyBlocks(step: ActionEvent): Block[] {
         { kind: 'code', text: shown }
       ]
     }
+    case 'call_tool':
+      return toolBlocks(step)
     case 'move_session': {
       const blocks: Block[] = [{ kind: 'text', muted: true, text: `The branch and its uncommitted changes go over ssh; nothing is committed or pushed. The same agent starts there with the task${i.stop_original ? ', and the original stops' : ''}.` }]
       if (i.task) blocks.push({ kind: 'label', text: 'Task' }, { kind: 'long', text: text(i.task) })

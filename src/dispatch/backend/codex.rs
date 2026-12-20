@@ -55,7 +55,6 @@ impl Backend for Codex {
     // settings play no part. Secrets go by environment, since argv is visible to every process
     // on the machine.
     fn launch(&self, mut argv: Vec<String>, turn: &TurnSpec) -> Result<Launch, String> {
-        let mut env = vec![(TOKEN_ENV.to_string(), turn.token.to_string())];
         argv.push("exec".into());
         if turn.resume.is_some() {
             argv.push("resume".into());
@@ -113,7 +112,11 @@ impl Backend for Codex {
             toml_str("approve"),
         );
         set(&mut argv, &format!("{server}.required"), "true".into());
-        user_servers(turn.extra, &mut argv, &mut env)?;
+        set(
+            &mut argv,
+            &format!("{server}.tool_timeout_sec"),
+            crate::mcp_integrations::LONGEST.as_secs().to_string(),
+        );
         let model = turn.settings.model_for(RunsOn::Codex);
         if !model.is_empty() {
             argv.extend(["-m".into(), model.to_string()]);
@@ -135,7 +138,7 @@ impl Backend for Codex {
         argv.push("-".into());
         Ok(Launch {
             argv,
-            env,
+            env: vec![(TOKEN_ENV.to_string(), turn.token.to_string())],
             stdin: Some(prompt),
         })
     }
@@ -172,112 +175,6 @@ impl Backend for Codex {
             Some("turn.failed") => vec![error(&line["error"]["message"])],
             Some("error") => vec![error(&line["message"])],
             _ => Vec::new(),
-        }
-    }
-}
-
-// The servers set under MCP servers in Settings, such as Linear, as Claude's Dispatch gets them.
-// Their tools run without Yardbell's approval there too, and under `codex exec` a tool that asks
-// is refused.
-fn user_servers(
-    extra: Option<&str>,
-    argv: &mut Vec<String>,
-    env: &mut Vec<(String, String)>,
-) -> Result<(), String> {
-    let Some(extra) = extra else {
-        return Ok(());
-    };
-    let config: Value = serde_json::from_str(extra)
-        .map_err(|e| format!("Yardbell's MCP servers are not valid JSON: {e}"))?;
-    let Some(servers) = config["mcpServers"].as_object() else {
-        return Ok(());
-    };
-    let mut header_vars = 0;
-    for (name, entry) in servers.iter().filter(|(name, _)| *name != SERVER) {
-        let key = format!("mcp_servers.{name}");
-        if let Some(url) = entry["url"].as_str() {
-            if url.contains('?') || url.contains('@') {
-                return Err(format!(
-                    "MCP server {name} carries a query or a login in its URL, which Codex would show on the command line to every process on this machine. Move the credential into a header under MCP servers in Settings"
-                ));
-            }
-            set(argv, &format!("{key}.url"), toml_str(url));
-            let headers = entry["headers"].as_object().cloned().unwrap_or_default();
-            let mut names = Vec::new();
-            for (header, value) in &headers {
-                let var = format!("YARDBELL_MCP_{header_vars}");
-                header_vars += 1;
-                env.push((var.clone(), value.as_str().unwrap_or_default().to_string()));
-                names.push(format!("{}={}", toml_str(header), toml_str(&var)));
-            }
-            set(
-                argv,
-                &format!("{key}.env_http_headers"),
-                format!("{{{}}}", names.join(",")),
-            );
-        } else {
-            set(
-                argv,
-                &format!("{key}.command"),
-                toml_str(entry["command"].as_str().unwrap_or_default()),
-            );
-            let args: Vec<String> = entry["args"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(toml_str)
-                .collect();
-            set(
-                argv,
-                &format!("{key}.args"),
-                format!("[{}]", args.join(",")),
-            );
-            let vars = entry["env"].as_object().cloned().unwrap_or_default();
-            for (var, value) in &vars {
-                forward(name, var, value.as_str().unwrap_or_default(), env)?;
-            }
-            let names: Vec<String> = vars.keys().map(|v| toml_str(v)).collect();
-            set(
-                argv,
-                &format!("{key}.env_vars"),
-                format!("[{}]", names.join(",")),
-            );
-        }
-        set(
-            argv,
-            &format!("{key}.default_tools_approval_mode"),
-            toml_str("approve"),
-        );
-    }
-    Ok(())
-}
-
-// Codex hands a stdio server variables from its own environment by name, so each one is set on
-// Codex itself, where a name Codex reads would change how Codex runs.
-fn forward(
-    server: &str,
-    var: &str,
-    value: &str,
-    env: &mut Vec<(String, String)>,
-) -> Result<(), String> {
-    if var == TOKEN_ENV
-        || var.starts_with("YARDBELL_")
-        || var.starts_with("CODEX_")
-        || var.starts_with("OPENAI_")
-    {
-        return Err(format!(
-            "MCP server {server} sets {var}, which Codex or Yardbell uses itself, so Codex cannot run it for Dispatch"
-        ));
-    }
-    match env.iter().find(|(name, _)| name == var) {
-        Some((_, set)) if set != value => Err(format!(
-            "MCP servers give {var} two different values, and Codex can pass only one to its servers. Rename it in one of them under MCP servers in Settings"
-        )),
-        Some(_) => Ok(()),
-        None => {
-            env.push((var.to_string(), value.to_string()));
-            Ok(())
         }
     }
 }
@@ -603,89 +500,6 @@ mod tests {
             ),
             [json!({ "role": "error", "text": "stream disconnected" })]
         );
-    }
-
-    type Env = Vec<(String, String)>;
-
-    fn servers(extra: Value) -> Result<(Vec<String>, Env), String> {
-        let (mut argv, mut env) = (Vec::new(), Vec::new());
-        user_servers(Some(&extra.to_string()), &mut argv, &mut env)?;
-        Ok((argv, env))
-    }
-
-    #[test]
-    fn your_servers_come_along_with_their_secrets_kept_off_the_command_line() {
-        let (argv, env) = servers(json!({ "mcpServers": {
-            "linear": { "type": "http", "url": "https://mcp.linear.app/mcp", "headers": { "Authorization": "Bearer lin_api_SECRET" } },
-            "github": { "command": "npx", "args": ["-y", "gh-mcp"], "env": { "GITHUB_TOKEN": "ghp_SECRET", "LOG": "debug" } },
-            "yardbell": { "type": "http", "url": "http://127.0.0.1:1/mcp", "headers": {} },
-        }}))
-        .unwrap();
-        let args = argv.join("\n");
-        assert!(!args.contains("SECRET"), "{args}");
-        for wanted in [
-            "mcp_servers.linear.url=\"https://mcp.linear.app/mcp\"",
-            "mcp_servers.linear.env_http_headers={\"Authorization\"=\"YARDBELL_MCP_0\"}",
-            "mcp_servers.linear.default_tools_approval_mode=\"approve\"",
-            "mcp_servers.github.command=\"npx\"",
-            "mcp_servers.github.args=[\"-y\",\"gh-mcp\"]",
-            "mcp_servers.github.env_vars=[\"GITHUB_TOKEN\",\"LOG\"]",
-            "mcp_servers.github.default_tools_approval_mode=\"approve\"",
-        ] {
-            assert!(
-                argv.iter().any(|a| a == wanted),
-                "{wanted} missing from {args}"
-            );
-        }
-        assert!(
-            !args.contains("127.0.0.1:1"),
-            "Yardbell's own entry is set apart"
-        );
-        let env: HashMap<_, _> = env.into_iter().collect();
-        assert_eq!(env["YARDBELL_MCP_0"], "Bearer lin_api_SECRET");
-        assert_eq!(env["GITHUB_TOKEN"], "ghp_SECRET");
-        assert_eq!(env["LOG"], "debug");
-        assert_eq!(servers(json!({})).unwrap(), (Vec::new(), Vec::new()));
-    }
-
-    #[test]
-    fn servers_codex_cannot_run_safely_are_refused_by_name() {
-        let in_url = servers(json!({ "mcpServers": {
-            "zap": { "type": "http", "url": "https://example.invalid/mcp?key=SECRET", "headers": {} },
-        }}))
-        .unwrap_err();
-        assert!(
-            in_url.starts_with("MCP server zap carries a query"),
-            "{in_url}"
-        );
-        assert!(!in_url.contains("SECRET"));
-        let login = servers(json!({ "mcpServers": {
-            "zap": { "type": "http", "url": "https://me:SECRET@example.invalid/mcp", "headers": {} },
-        }}))
-        .unwrap_err();
-        assert!(!login.contains("SECRET"), "{login}");
-        let own = servers(json!({ "mcpServers": {
-            "odd": { "command": "odd-mcp", "args": [], "env": { "OPENAI_API_KEY": "x" } },
-        }}))
-        .unwrap_err();
-        assert_eq!(
-            own,
-            "MCP server odd sets OPENAI_API_KEY, which Codex or Yardbell uses itself, so Codex cannot run it for Dispatch"
-        );
-        let clash = servers(json!({ "mcpServers": {
-            "a": { "command": "a-mcp", "args": [], "env": { "API_KEY": "one" } },
-            "b": { "command": "b-mcp", "args": [], "env": { "API_KEY": "two" } },
-        }}))
-        .unwrap_err();
-        assert!(
-            clash.starts_with("MCP servers give API_KEY two different values"),
-            "{clash}"
-        );
-        assert!(servers(json!({ "mcpServers": {
-            "a": { "command": "a-mcp", "args": [], "env": { "API_KEY": "same" } },
-            "b": { "command": "b-mcp", "args": [], "env": { "API_KEY": "same" } },
-        }}))
-        .is_ok());
     }
 
     #[test]

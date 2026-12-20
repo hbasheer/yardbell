@@ -1,5 +1,8 @@
-use super::{ApiError, AppState};
+use super::{followups_api, ApiError, AppState};
+use crate::followups::Source;
+use crate::journal::runs::Shown;
 use crate::pipeline::definition::{Definition, Outcome, Trigger};
+use crate::pipeline::engine::Who;
 use crate::pipeline::linear::Ticket;
 use crate::pipeline::record::{PrRef, Run, RunState, Subject, TicketRef};
 use crate::pipeline::Refusal;
@@ -40,6 +43,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/runs/{id}/accept-tool", post(accept_tool))
         .route("/api/runs/{id}/token-limit", post(token_limit))
         .route("/api/runs/{id}/continue", post(continue_on))
+        .route("/api/runs/{id}/go-on", post(go_on))
+        .route("/api/runs/{id}/start-next", post(start_next))
         .route("/api/runs/{id}/drop", post(drop_run))
         .route("/api/runs/{id}/stop-session", post(stop_session))
         .route(
@@ -69,9 +74,16 @@ fn problems(list: Vec<String>) -> Response {
         .into_response()
 }
 
-fn saved(app: &AppState, out: Result<Definition, Vec<String>>) -> Result<Response, ApiError> {
+fn saved(
+    app: &AppState,
+    did: &str,
+    out: Result<Definition, Vec<String>>,
+) -> Result<Response, ApiError> {
     Ok(match out {
         Ok(def) => {
+            let text = format!("{did} the pipeline \"{}\"", def.name);
+            let note = crate::journal::settings::note("pipelines", &text);
+            app.journal.record(note.run("", &def.id));
             app.state.touch();
             Json(json!(def)).into_response()
         }
@@ -107,7 +119,8 @@ async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
                 "definition": def,
                 "runs": {
                     "running": count(&[RunState::Queued, RunState::Running]),
-                    "waiting": count(&[RunState::Waiting]),
+                    "waiting": mine.iter().filter(|r| r.waits_for_person()).count(),
+                    "paused": mine.iter().filter(|r| r.goes_on_alone()).count(),
                     "held": mine.iter().filter(|r| r.held.as_ref().is_some_and(|h| h.told)).count(),
                     "done": count(&[RunState::Done]),
                 },
@@ -183,7 +196,7 @@ async fn create(
         }
         _ => return Err(bad("send empty, a template name or a definition".into())),
     };
-    saved(&app, out)
+    saved(&app, "Made", out)
 }
 
 async fn show(
@@ -201,14 +214,17 @@ async fn save(
     found(&app, &id)?;
     def.id = id;
     let cfg = app.config()?;
-    saved(&app, app.pipelines.library().save(def, &cfg))
+    saved(&app, "Changed", app.pipelines.library().save(def, &cfg))
 }
 
 async fn delete(
     AxState(app): AxState<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
+    let name = app.pipelines.library().get(&id).map(|d| d.name);
     app.pipelines.delete(&id).map_err(refused)?;
+    let text = format!("Deleted the pipeline \"{}\"", name.unwrap_or_default());
+    app.settings.log("pipelines", &text);
     app.state.touch();
     Ok(Json(json!({ "deleted": id })).into_response())
 }
@@ -225,8 +241,13 @@ async fn enabled(
 ) -> Result<Response, ApiError> {
     found(&app, &id)?;
     let cfg = app.config()?;
+    let did = match req.enabled {
+        true => "Turned on",
+        false => "Turned off",
+    };
     saved(
         &app,
+        did,
         app.pipelines.library().set_enabled(&id, req.enabled, &cfg),
     )
 }
@@ -288,6 +309,7 @@ async fn restore(
     let cfg = app.config()?;
     saved(
         &app,
+        "Restored an earlier version of",
         app.pipelines.library().restore(&id, req.version, &cfg),
     )
 }
@@ -299,6 +321,8 @@ async fn restore(
 fn with_terminals(app: &AppState, runs: Vec<Run>) -> Result<Vec<Value>, ApiError> {
     let cfg = app.config()?;
     let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
+    let pulls = app.state.pulls();
+    let noticed = followups_api::on_cards(app, &view, |from| matches!(from, Source::Run { .. }));
     Ok(runs
         .into_iter()
         .map(|run| {
@@ -338,6 +362,21 @@ fn with_terminals(app: &AppState, runs: Vec<Run>) -> Result<Vec<Value>, ApiError
             out["sessions_left"] = json!(left);
             out["tokens_used"] = json!(run.tokens.used());
             out["tokens_from_cache"] = json!(run.tokens.cache_read());
+            let url = run.pull_url();
+            let pull = pulls.iter().map(|(_, p)| p).find(|p| Some(&p.url) == url);
+            let mut card = crate::pipeline::card::card(&run, pull);
+            let noticed = noticed
+                .iter()
+                .find(|g| matches!(&g.from, Source::Run { run: id, .. } if *id == run.id));
+            if noticed.is_some() && run.state == RunState::Done {
+                card.get_or_insert_default();
+            }
+            if let Some(card) = card {
+                out["card"] = json!(card);
+                if let Some(noticed) = noticed {
+                    out["card"]["followups"] = json!(noticed);
+                }
+            }
             out
         })
         .collect())
@@ -668,8 +707,8 @@ pub(crate) async fn subjects(
                     id: t.id.clone(),
                     title: t.title.clone(),
                     url: t.url.clone(),
-                    description: String::new(),
-                    fields: Default::default(),
+                    priority: t.priority,
+                    ..Default::default()
                 }),
                 pr: None,
             });
@@ -829,6 +868,11 @@ async fn retry(
 #[derive(Deserialize)]
 struct ContinueReq {
     outcome: Outcome,
+    // The commit on the card and how many seconds it was on the screen, kept in the action log.
+    #[serde(default)]
+    head: String,
+    #[serde(default)]
+    read: Option<u32>,
 }
 
 async fn continue_on(
@@ -836,11 +880,46 @@ async fn continue_on(
     Path(id): Path<String>,
     Json(req): Json<ContinueReq>,
 ) -> Result<Response, ApiError> {
+    let head = req.head.trim();
+    if head.len() > 64 || !head.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(bad("head is not a commit".into()));
+    }
+    let shown = Shown {
+        head: head.to_string(),
+        seconds: req.read,
+    };
+    let run = app.pipelines.run(&id);
+    let url = run.as_ref().and_then(|r| r.pull_url());
+    let pulls = app.state.pulls();
+    let pull = pulls.iter().map(|(_, p)| p).find(|p| Some(&p.url) == url);
     acted(
         &app,
         app.pipelines
-            .continue_on(&id, req.outcome, crate::pipeline::engine::Who::Person),
+            .decide(&id, req.outcome, Who::Person, pull, &shown),
     )
+}
+
+#[derive(Deserialize)]
+struct GoOnReq {
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    did: bool,
+}
+
+async fn go_on(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<GoOnReq>,
+) -> Result<Response, ApiError> {
+    acted(&app, app.pipelines.go_on(&id, &req.note, req.did))
+}
+
+async fn start_next(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    acted(&app, app.pipelines.start_next(&id))
 }
 
 async fn delete_run(
@@ -916,6 +995,11 @@ async fn webhook_token(
     app.settings
         .set_reserved_secrets(&[(hook_secret(&def.id), token.clone())])
         .map_err(bad)?;
+    let text = format!(
+        "Made a new webhook address for the pipeline \"{}\"",
+        def.name
+    );
+    app.settings.log("pipelines", &text);
     let cfg = app.config()?;
     let url = crate::phone::base_url(&cfg)
         .map(|base| format!("{base}/hooks/pipeline/{}/{token}", def.id));
@@ -972,7 +1056,7 @@ fn hook_subject(def: &Definition, body: &Value) -> Result<Subject, String> {
             title: crate::pipeline::prompts::one_line(&title),
             url: crate::connectors::map::clean_url(&field("url")),
             description: field("description"),
-            fields: Default::default(),
+            ..Default::default()
         }),
         pr: None,
     })
@@ -1016,8 +1100,14 @@ async fn hook(
 
 async fn settings(
     AxState(app): AxState<Arc<AppState>>,
-    Json(req): Json<crate::config::Pipelines>,
+    Json(mut req): Json<crate::config::Pipelines>,
 ) -> Result<Response, ApiError> {
+    req.team_domains = req
+        .team_domains
+        .iter()
+        .map(|d| d.trim().trim_start_matches('@').to_lowercase())
+        .filter(|d| !d.is_empty())
+        .collect();
     app.settings.set_pipelines(req.clone()).map_err(bad)?;
     app.state.touch();
     Ok(Json(json!(req)).into_response())

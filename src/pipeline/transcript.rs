@@ -1,8 +1,12 @@
+use super::prompts;
 use super::record::Run;
-use crate::sessions::{STEP_TRANSCRIPT_FILE, STEP_TRANSCRIPT_MAX, STEP_TRANSCRIPT_SKIPPED};
+use crate::insights::work::{edits_file, summary_of, Action};
+use crate::sessions::{
+    RESULT_FOLDER, STEP_TRANSCRIPT_FILE, STEP_TRANSCRIPT_MAX, STEP_TRANSCRIPT_SKIPPED,
+};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 const TEXT_MAX: usize = 20_000;
 const INPUT_MAX: usize = 2_000;
@@ -41,6 +45,8 @@ pub enum Item {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct Transcript {
+    // What the step did, in one line.
+    pub summary: String,
     pub files: Vec<String>,
     pub items: Vec<Item>,
     // Lines too long to send, the oldest items left out past ITEMS_MAX, and whether the machine's
@@ -53,10 +59,12 @@ pub struct Transcript {
 // The marker in "step: <marker>", as every prompt and result of one try carries it. The prefix
 // keeps a step named "fix" from claiming the prompts of one named "review_fix".
 pub fn needles(run: &Run, step: &str) -> Vec<String> {
+    markers(run, step).map(|m| needle(&m)).collect()
+}
+
+fn markers<'a>(run: &'a Run, step: &'a str) -> impl Iterator<Item = String> + 'a {
     let runs = run.steps.get(step).map_or(0, |s| s.runs);
-    (1..=runs)
-        .map(|n| needle(&super::prompts::marker_of_try(run, step, n)))
-        .collect()
+    (1..=runs).map(move |n| prompts::marker_of_try(run, step, n))
 }
 
 fn needle(marker: &str) -> String {
@@ -78,6 +86,30 @@ pub(crate) fn cut(text: &str, max: usize) -> String {
         Some((at, _)) => format!("{}…", &text[..at]),
         None => text.to_string(),
     }
+}
+
+fn cut_start(text: &str, max: usize) -> String {
+    let over = text.chars().count().saturating_sub(max);
+    match text.char_indices().nth(over) {
+        Some((at, _)) if over > 0 => format!("…{}", &text[at..]),
+        _ => text.to_string(),
+    }
+}
+
+fn did(items: &[Item]) -> String {
+    let steps: Vec<Action> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Tool { name, input, .. } => Some(Action {
+                tool: name.clone(),
+                what: input.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    let edited = steps.iter().filter(|a| edits_file(&a.tool));
+    let files: BTreeSet<String> = edited.map(|a| a.what.clone()).collect();
+    summary_of(&steps, &Vec::from_iter(files))
 }
 
 pub(crate) fn text_of(content: &Value) -> String {
@@ -194,8 +226,13 @@ pub fn read(text: &str, run: &Run, step: &str) -> Transcript {
                         else {
                             continue;
                         };
-                        *result = cut(&text_of(&part["content"]), RESULT_MAX);
+                        let said = text_of(&part["content"]);
                         *failed = part["is_error"] == true;
+                        // What went wrong is at the end of a failed command's output.
+                        *result = match *failed {
+                            true => cut_start(&said, RESULT_MAX),
+                            false => cut(&said, RESULT_MAX),
+                        };
                     }
                 }
                 Some("assistant") if mine => {
@@ -203,11 +240,12 @@ pub fn read(text: &str, run: &Run, step: &str) -> Transcript {
                         match part["type"].as_str() {
                             Some("text") => {
                                 let text = part["text"].as_str().unwrap_or_default();
-                                if text.trim().is_empty() {
+                                let text = prompts::without_result(text);
+                                if text.is_empty() {
                                     continue;
                                 }
                                 t.items.push(Item::Agent {
-                                    text: cut(text, TEXT_MAX),
+                                    text: cut(&text, TEXT_MAX),
                                     at: at.clone(),
                                 });
                             }
@@ -234,6 +272,14 @@ pub fn read(text: &str, run: &Run, step: &str) -> Transcript {
             t.files.push(section.file.to_string());
         }
     }
+    let files: Vec<String> = markers(run, step)
+        .map(|m| format!("{RESULT_FOLDER}/{m}"))
+        .collect();
+    t.items.retain(|i| match i {
+        Item::Tool { input, failed, .. } => *failed || !files.iter().any(|f| input.contains(f)),
+        _ => true,
+    });
+    t.summary = did(&t.items);
     if t.items.len() > ITEMS_MAX {
         t.dropped = t.items.len() - ITEMS_MAX;
         t.items.drain(..t.dropped);
@@ -335,6 +381,131 @@ mod tests {
             }
         );
         assert_eq!(t.items.len(), 2, "the meta line is left out");
+    }
+
+    fn used(id: &str, name: &str, input: Value) -> String {
+        line(
+            json!({"type": "assistant", "timestamp": "t1", "message": {"content": [
+                {"type": "tool_use", "id": id, "name": name, "input": input},
+            ]}}),
+        )
+    }
+
+    fn gave(id: &str, failed: bool, text: &str) -> String {
+        line(
+            json!({"type": "user", "timestamp": "t2", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id, "is_error": failed, "content": text},
+            ]}}),
+        )
+    }
+
+    fn said(text: &str) -> String {
+        line(
+            json!({"type": "assistant", "timestamp": "t3", "message": {"content": [
+                {"type": "text", "text": text},
+            ]}}),
+        )
+    }
+
+    fn log(lines: &[String]) -> Transcript {
+        let mut all = vec![
+            "@@file a.jsonl".to_string(),
+            prompt("Fix it.\nstep: fix-1-abc123", "t0"),
+        ];
+        all.extend_from_slice(lines);
+        read(&all.join("\n"), &run(), "fix")
+    }
+
+    const RESULT: &str = "YARDBELL RESULT\nstep: fix-1-abc123\nstatus: pass\nsummary: Fixed it.\ncheck: nothing\nEND RESULT";
+
+    #[test]
+    fn a_log_says_what_the_step_did_in_one_line() {
+        let t = log(&[
+            used("1", "Bash", json!({"command": "bin/rspec"})),
+            used(
+                "2",
+                "Edit",
+                json!({"file_path": "/r/a.rb", "old_string": "x"}),
+            ),
+            used(
+                "3",
+                "Edit",
+                json!({"file_path": "/r/a.rb", "old_string": "y"}),
+            ),
+            used("4", "Bash", json!({"command": "bin/rspec"})),
+        ]);
+        assert_eq!(t.summary, "Edited 1 file, ran 2 commands");
+        assert_eq!(log(&[said("Nothing to do.")]).summary, "");
+    }
+
+    #[test]
+    fn a_long_log_still_counts_what_it_leaves_out() {
+        let lines: Vec<String> = (0..ITEMS_MAX + 5)
+            .map(|n| used(&n.to_string(), "Bash", json!({"command": "ls"})))
+            .collect();
+        let t = log(&lines);
+        assert!(t.dropped > 0);
+        assert_eq!(t.summary, format!("Ran {} commands", ITEMS_MAX + 5));
+    }
+
+    #[test]
+    fn the_result_block_is_left_out_of_the_log() {
+        let save = format!(
+            "cat > \"$(git rev-parse --git-path yardbell-result/fix-1-abc123)\" <<'X'\n{RESULT}\nX"
+        );
+        let t = log(&[
+            used("1", "Bash", json!({"command": save})),
+            gave("1", false, ""),
+            said(&format!("All specs pass.\n\n{RESULT}")),
+            said(RESULT),
+            said("YARDBELL RESULT is what I still owe you."),
+        ]);
+        assert_eq!(
+            t.items[1..],
+            [
+                Item::Agent {
+                    text: "All specs pass.".into(),
+                    at: "t3".into()
+                },
+                Item::Agent {
+                    text: "YARDBELL RESULT is what I still owe you.".into(),
+                    at: "t3".into()
+                },
+            ]
+        );
+        assert_eq!(t.summary, "", "saving the result is not part of the work");
+    }
+
+    #[test]
+    fn a_result_that_could_not_be_saved_stays_in_the_log() {
+        let save = "cat > \"$(git rev-parse --git-path yardbell-result/fix-1-abc123)\"";
+        let t = log(&[
+            used("1", "Bash", json!({"command": save})),
+            gave("1", true, "Permission denied"),
+        ]);
+        assert!(matches!(&t.items[1], Item::Tool { failed: true, .. }));
+    }
+
+    #[test]
+    fn a_failed_commands_output_keeps_its_end() {
+        let long = format!("start{}error at the end", "x".repeat(RESULT_MAX));
+        let t = log(&[
+            used("1", "Bash", json!({"command": "bin/rspec"})),
+            gave("1", true, &long),
+            used("2", "Bash", json!({"command": "cat log"})),
+            gave("2", false, &long),
+        ]);
+        let results: Vec<&str> = t
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Tool { result, .. } => Some(result.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(results[0].starts_with('…') && results[0].ends_with("error at the end"));
+        assert!(results[1].starts_with("start") && results[1].ends_with('…'));
+        assert!(results.iter().all(|r| r.chars().count() == RESULT_MAX + 1));
     }
 
     #[test]

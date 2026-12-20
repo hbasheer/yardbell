@@ -46,6 +46,11 @@ Codex, Yardbell also reads whether an idle agent's last turn ended on an error, 
 those two print (checked against Claude Code 2.1.319 and Codex 0.165.0); other agents show Idle
 after an error.
 
+In a session Yardbell starts, Claude Code and Codex also report their last answer themselves when a
+turn ends, and Claude Code says which commands it left running. Dispatch and pipelines use that to tell
+an agent that is done from one that waits for its tests. How it works, and when Yardbell leaves it out,
+is under **What the agent itself reports** in [automation.md](automation.md#how-a-run-works).
+
 Ended sessions resume with the agent they ran. Memory used by every agent process counts toward the
 blue share of the memory bar.
 
@@ -93,7 +98,8 @@ that uses one shows its `${secret:NAME}` reference, and any other credential sho
 | `list_tasks`, `read_task` | saved Dispatch tasks and their versions |
 | `list_pipelines`, `read_pipeline` | pipelines with their run counts; one definition and its versions |
 | `list_runs`, `read_run` | pipeline runs as summaries, newest first; one run in full |
-| `read_insights` | a session's working, waiting and idle time and its commands, or every session seen on a machine |
+| `read_insights` | a session's working, waiting and idle time, its steps and its test runs, or every session seen on a machine |
+| `read_activity` | the [action log](usage.md#activity): what happened in a time range, newest first, at most 200 entries, filtered as the Activity page filters it; words that came from outside are under `quoted` |
 | `list_pulls` | pull and merge requests for watched branches, with review state, CI and failing jobs |
 | `read_usage` | Claude and Codex usage as the sidebar shows it |
 
@@ -102,14 +108,14 @@ Dispatch also has tools that change things, each a step its approval setting and
 | Tool | What it does |
 |---|---|
 | `remember` | proposes a change to its own [memory](usage.md#memory) |
-| `change_settings` | replaces one changeable area (every `read_settings` area except `security` and `about`) with an edited copy, checked as Settings checks it and saved so Settings' Undo reverses it; a `(hidden)` left as it is keeps the saved value; machines are never added or removed; text around a `(hidden)` cannot be edited, and an entry whose url, host or command changes loses its kept credentials; the `dispatch` area, and any change that adds a `${secret:NAME}` reference, always wait for you |
+| `change_settings` | replaces one changeable area (every `read_settings` area except `security` and `about`) with an edited copy, checked as Settings checks it and saved so Settings' Undo reverses it; a `(hidden)` left as it is keeps the saved value; machines are never added or removed; text around a `(hidden)` cannot be edited, and an entry whose url, host or command changes loses its kept credentials; the `dispatch` area, the pull request [risk rules and auto-merge](usage.md#risk-levels), and any change that adds a `${secret:NAME}` reference, always wait for you |
 | `save_task` | saves a new task, or a new version of one |
 | `run_trigger` | runs a trigger now, as Settings' Run now does |
 | `save_connector` | saves a connection to an outside tool, checked as Settings checks it; it always waits for you, a new one arrives switched off, tokens can only be named as secrets, and `allow_private` can only be set in Settings |
 | `save_pipeline` | saves a new pipeline (switched off) or a new version of one, checked as the builder checks it; it always waits for you, and its card opens in the builder |
 | `set_pipeline_enabled` | switches a pipeline on or off, after checking that its trigger can run |
 | `run_pipeline` | starts runs of a pipeline on Linear tickets or pull and merge request links |
-| `answer_run` | answers a waiting run, retries its step, continues it as passed or failed, or drops it |
+| `answer_run` | answers a waiting run, retries its step, continues it as passed or failed, goes on before what it waits for has come, says that a step of yours is done, moves a queued run to the front of its line, or drops it |
 
 Other clients, such as Claude Code with Yardbell added, can call every one of these except
 `remember`. Each call is checked as it is for Dispatch, and a problem goes back to the client; a
@@ -117,6 +123,16 @@ change that passes waits in the **Proposals** inbox, and nothing changes until y
 there, whatever your approval setting or allow rules say (a rule that refuses the action still
 refuses it). The client's answer names the proposal. A pipeline run's own Dispatch turn cannot call
 any of them, whatever the rules say, so text in a ticket cannot answer the run it belongs to.
+
+Dispatch alone has four more, for your [integrations](usage.md#integrations), the MCP servers under
+**Connections** in Settings. Connect an outside tool to any other client directly.
+
+| Tool | What it does |
+|---|---|
+| `list_integrations` | the integrations, and whether each is ready, needs you to sign in, lacks a secret or is limited to other machines |
+| `list_integration_tools` | what one integration offers: each tool, what it takes and whether it only reads; `search` narrows a long list and `tool` shows one in full |
+| `read_integration` | runs a tool that only reads, at once; one that may change something is refused |
+| `call_tool` | runs any other tool, as a step the approval setting and rules decide |
 
 **Connections** in Settings lists other MCP servers (a command such as
 `npx -y @modelcontextprotocol/server-github`, or a URL) and the machines they are for. Claude Code
@@ -128,8 +144,9 @@ list to a file only your account can read on that machine and gives Claude Code 
 [`mcp_servers`](configuration.md#mcp_servers-optional). Other agents configure MCP their own way
 and do not get them.
 
-Signing in to a server under **Connections** is for Yardbell's own pipeline steps. An agent does not
-get that sign-in, and signs in to the server by itself on its own machine.
+Signing in to a server under **Connections** is for Yardbell itself, so its pipeline steps and
+Dispatch can use it. An agent session does not get that sign-in, and signs in to the server by
+itself on its own machine.
 
 ## Making every session openable
 

@@ -14,6 +14,7 @@ export type Session = {
   attachable?: boolean
   stale?: boolean
   stopped?: boolean
+  finished?: boolean
   tmux?: string
   path?: string
   cwd?: string
@@ -21,12 +22,15 @@ export type Session = {
 }
 export type Project = { id: string; machine: string; path: string; name: string; repo?: string; sessions: string[] }
 export type Agent = { name: string; label: string }
+export type Stop = { since: string; why?: string }
 export type YardbellState = {
+  stop?: Stop | null
   machines: Machine[]
   sessions: Session[]
   projects: Project[]
   agents: Agent[]
   proposals?: number
+  follow_ups?: number
   runs_waiting?: number
 }
 

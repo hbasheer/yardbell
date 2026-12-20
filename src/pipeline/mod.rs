@@ -1,9 +1,11 @@
+pub mod card;
 pub mod checks;
 pub mod definition;
 pub mod engine;
 pub mod forge;
 pub mod library;
 pub mod linear;
+pub mod plans;
 pub mod prompts;
 pub mod record;
 pub mod run;
@@ -12,6 +14,7 @@ pub mod templates;
 pub mod tokens;
 pub mod transcript;
 pub mod triggers;
+pub mod trust;
 pub mod watch;
 
 #[cfg(test)]
@@ -26,6 +29,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use store::Store;
 use tokio::task::JoinHandle;
+
+use crate::followups::{FollowUps, Listed, Source, Work};
+use crate::journal::{self, runs::Shown, Journal};
+use crate::linear_states::LinearStates;
+use crate::pulls::PullView;
+use crate::turns::Turn;
 
 const HOOKS_PER_MINUTE: u32 = 30;
 // A connector can take minutes to give up, and pipelines keep stepping only after this round's
@@ -60,6 +69,13 @@ fn state_word(state: RunState) -> &'static str {
     }
 }
 
+// Since when a run's session is quiet. A new report from its agent means it worked in between.
+struct Quiet {
+    marker: String,
+    turn: Option<Turn>,
+    since: chrono::DateTime<chrono::Local>,
+}
+
 pub struct Pipelines {
     library: Library,
     store: Store,
@@ -68,12 +84,17 @@ pub struct Pipelines {
     busy: Mutex<HashSet<String>>,
     cfg: Mutex<crate::config::Pipelines>,
     memory: Mutex<engine::MemoryWatch>,
+    quiet: Mutex<std::collections::HashMap<String, Quiet>>,
     ticking: tokio::sync::Mutex<()>,
     linear: Mutex<Arc<linear::Linear>>,
     connector_health: crate::connectors::Health,
     mcp_auth: crate::mcp_client::oauth::Auth,
     due_limit: Mutex<std::time::Duration>,
     hook_window: Mutex<std::collections::HashMap<String, (chrono::DateTime<chrono::Local>, u32)>>,
+    stop: Arc<crate::stop::Stop>,
+    journal: Journal,
+    followups: Arc<FollowUps>,
+    linear_states: LinearStates,
 }
 
 fn first_step(effects: Vec<Effect>) -> (Option<Effect>, Vec<String>) {
@@ -98,6 +119,39 @@ fn pull_of_run(run: &Run, url: &str, machine: &str, path: &str) -> bool {
             .any(|st| st.machine == machine && st.path == path)
 }
 
+fn source_of(run: &Run) -> Source {
+    Source::Run {
+        run: run.id.clone(),
+        pipeline: run.pipeline.clone(),
+        name: run.pipeline_name.clone(),
+    }
+}
+
+fn work_of(run: &Run) -> Work {
+    let ticket = run.subject.ticket.clone().unwrap_or_default();
+    let in_linear = ticket.is_linear();
+    Work {
+        label: run.subject.label(),
+        ticket: if in_linear { ticket.id } else { String::new() },
+        ticket_url: ticket.url,
+        branch: run.place.branch.clone(),
+        pull: run.pull_url().cloned().unwrap_or_default(),
+    }
+}
+
+fn noticed(run: &Run) -> Vec<Listed> {
+    let steps = run.definition.iter().flat_map(|d| &d.steps);
+    steps
+        .filter_map(|s| run.steps.get(&s.id))
+        .flat_map(|st| {
+            st.sections.followups.iter().map(|text| Listed {
+                text: text.clone(),
+                at: st.ended.clone(),
+            })
+        })
+        .collect()
+}
+
 impl Pipelines {
     pub fn new(dir: PathBuf) -> Pipelines {
         Pipelines {
@@ -107,13 +161,60 @@ impl Pipelines {
             busy: Mutex::new(HashSet::new()),
             cfg: Mutex::new(crate::config::Pipelines::default()),
             memory: Mutex::new(Default::default()),
+            quiet: Mutex::new(Default::default()),
             ticking: tokio::sync::Mutex::new(()),
             linear: Mutex::new(Arc::new(linear::Linear::new())),
             connector_health: Default::default(),
             mcp_auth: Default::default(),
             due_limit: Mutex::new(DUE_LIMIT),
             hook_window: Mutex::new(Default::default()),
+            stop: Arc::new(crate::stop::Stop::load(dir.join("stop.json"))),
+            journal: Journal::default(),
+            followups: Arc::new(FollowUps::load(dir.join("followups.json"))),
+            linear_states: LinearStates::load(dir.join("linear-states.json")),
         }
+    }
+
+    pub fn with_follow_ups(mut self, followups: Arc<FollowUps>) -> Pipelines {
+        self.followups = followups;
+        self
+    }
+
+    pub fn with_stop(mut self, stop: Arc<crate::stop::Stop>) -> Pipelines {
+        self.stop = stop;
+        self
+    }
+
+    pub fn stop(&self) -> &Arc<crate::stop::Stop> {
+        &self.stop
+    }
+
+    pub fn with_journal(mut self, journal: Journal) -> Pipelines {
+        self.journal = journal;
+        self
+    }
+
+    // Steps in other states have no agent at work: a queued one waits for the resume, and a
+    // built-in one in progress finishes and starts nothing after it.
+    pub fn halt(&self) -> usize {
+        let working: Vec<String> = self
+            .store
+            .all()
+            .into_iter()
+            .filter(|r| r.state == RunState::Running)
+            .filter(|r| {
+                let agent = r
+                    .def()
+                    .step(&r.step)
+                    .is_some_and(|s| matches!(s.kind, definition::StepKind::Agent { .. }));
+                agent && r.steps.get(&r.step).is_some_and(|s| !s.session.is_empty())
+            })
+            .map(|r| r.id)
+            .collect();
+        for id in &working {
+            self.person(id, Seen::Halted, |_| Ok(())).ok();
+        }
+        working.len()
     }
 
     pub fn library(&self) -> &Library {
@@ -205,6 +306,18 @@ impl Pipelines {
         })
     }
 
+    pub fn has_session(&self, machine: &str, name: &str) -> bool {
+        let mine = |st: &record::StepState| st.session == name && st.machine == machine;
+        self.store
+            .all()
+            .iter()
+            .any(|run| run.steps.values().any(mine))
+    }
+
+    pub fn linear_states(&self) -> &LinearStates {
+        &self.linear_states
+    }
+
     pub fn linear(&self) -> Arc<linear::Linear> {
         self.linear.lock().expect("pipelines linear").clone()
     }
@@ -274,6 +387,7 @@ impl Pipelines {
                     let (mut run, effects) = engine::start(run, now);
                     run.pending = first_step(effects).0;
                     self.store.put(run.clone());
+                    self.journal.record(journal::runs::started(&run));
                     started.push(run);
                 }
                 Err(e) => refused.push(e),
@@ -287,6 +401,36 @@ impl Pipelines {
 
     fn busy(&self, id: &str) -> bool {
         self.busy.lock().expect("pipelines busy").contains(id)
+    }
+
+    async fn hear(
+        &self,
+        world: &dyn World,
+        run: &Run,
+        view: &crate::state::StateView,
+        now: chrono::DateTime<chrono::Local>,
+    ) -> watch::Heard {
+        let heard = run::listen(world, run, view).await;
+        let mut quiet = self.quiet.lock().expect("pipelines quiet");
+        let before = quiet.remove(&run.id);
+        let Some(mut heard) = heard else {
+            return watch::Heard::default();
+        };
+        let marker = prompts::marker(run, &run.step);
+        let since = before
+            .filter(|q| q.marker == marker && q.turn == heard.turn)
+            .map_or(now, |q| q.since);
+        heard.quiet = Some(since);
+        let turn = heard.turn.clone();
+        quiet.insert(
+            run.id.clone(),
+            Quiet {
+                marker,
+                turn,
+                since,
+            },
+        );
+        heard
     }
 
     // Feeds what was seen to the engine and saves the result. The next step to carry out is
@@ -310,8 +454,12 @@ impl Pipelines {
                 run.pending = Some(Effect::StopSessions);
                 return Vec::new();
             }
-            let (next, effects) = engine::step(run.clone(), seen, &cfg, now);
+            let before = run.clone();
+            let (next, effects) = engine::step(run.clone(), seen.clone(), &cfg, now);
             *run = next;
+            for entry in journal::runs::changed(&before, run, &seen) {
+                self.journal.record(entry);
+            }
             let (step, notes) = first_step(effects);
             if step.is_some() {
                 run.pending = step;
@@ -321,6 +469,8 @@ impl Pipelines {
         let Some(run) = self.store.get(id) else {
             return;
         };
+        self.followups
+            .note(&source_of(&run), Some(&work_of(&run)), &noticed(&run), now);
         for note in notes.unwrap_or_default() {
             world.notify(run::Note::Waiting, &note, &run);
         }
@@ -332,12 +482,28 @@ impl Pipelines {
         seen: Seen,
         allowed: impl Fn(&Run) -> Result<(), String>,
     ) -> Result<Run, String> {
+        self.shown(id, seen, allowed, |entry, _| entry)
+    }
+
+    // `told` completes the entry of the log with what only the caller knows.
+    fn shown(
+        &self,
+        id: &str,
+        seen: Seen,
+        allowed: impl Fn(&Run) -> Result<(), String>,
+        told: impl Fn(journal::Entry, &Run) -> journal::Entry,
+    ) -> Result<Run, String> {
         let cfg = self.cfg.lock().expect("pipelines cfg").clone();
         self.store
             .update(id, |run| {
                 allowed(run)?;
-                let (next, effects) = engine::step(run.clone(), seen, &cfg, chrono::Local::now());
+                let before = run.clone();
+                let (next, effects) =
+                    engine::step(run.clone(), seen.clone(), &cfg, chrono::Local::now());
                 *run = next;
+                for entry in journal::runs::changed(&before, run, &seen) {
+                    self.journal.record(told(entry, run));
+                }
                 if let Some(step) = first_step(effects).0 {
                     run.pending = Some(step);
                 }
@@ -367,8 +533,39 @@ impl Pipelines {
         })
     }
 
+    pub fn take_more(&self, id: &str, texts: Vec<String>) -> Result<Run, String> {
+        self.person(id, Seen::Also(texts), |r| match engine::takes_more(r) {
+            Some(_) => Ok(()),
+            None => Err(format!(
+                "{} does not wait for your approval",
+                r.subject.label()
+            )),
+        })
+    }
+
     pub fn retry(&self, id: &str) -> Result<Run, String> {
         self.person(id, Seen::Retry, Self::waiting)
+    }
+
+    pub fn go_on(&self, id: &str, note: &str, did: bool) -> Result<Run, String> {
+        let seen = Seen::GoOn {
+            note: note.trim().to_string(),
+            did,
+        };
+        self.person(id, seen, |r| match r.can_go_on() {
+            true => Ok(()),
+            false => Err(format!(
+                "{} waits for nothing that you can pass",
+                r.subject.label()
+            )),
+        })
+    }
+
+    pub fn start_next(&self, id: &str) -> Result<Run, String> {
+        self.person(id, Seen::StartNext, |r| match r.is_in_line() {
+            true => Ok(()),
+            false => Err(format!("{} stands in no line", r.subject.label())),
+        })
     }
 
     pub fn raise_limit(&self, id: &str, limit: u64) -> Result<Run, String> {
@@ -407,10 +604,31 @@ impl Pipelines {
     }
 
     pub fn continue_on(&self, id: &str, outcome: Outcome, who: engine::Who) -> Result<Run, String> {
-        self.person(id, Seen::Continue(outcome), |r| {
-            Self::waiting(r)?;
-            engine::continue_refused(r, outcome, who).map_or(Ok(()), Err)
-        })
+        self.decide(id, outcome, who, None, &Shown::default())
+    }
+
+    // Continues a run, and keeps in the log which commit was approved or sent back and how long
+    // the card of it was open.
+    pub fn decide(
+        &self,
+        id: &str,
+        outcome: Outcome,
+        who: engine::Who,
+        pull: Option<&PullView>,
+        shown: &Shown,
+    ) -> Result<Run, String> {
+        self.shown(
+            id,
+            Seen::Continue(outcome),
+            |r| {
+                Self::waiting(r)?;
+                engine::continue_refused(r, outcome, who).map_or(Ok(()), Err)
+            },
+            |entry, run| match entry.what.as_str() {
+                "run.approved" | "run.rejected" => journal::runs::approved(entry, run, pull, shown),
+                _ => entry,
+            },
+        )
     }
 
     // Only the record goes: sessions, worktrees, branches and pull requests stay. A run whose
@@ -486,6 +704,9 @@ impl Pipelines {
         let Ok(_round) = self.ticking.try_lock() else {
             return Vec::new();
         };
+        if self.stop.is_on() {
+            return Vec::new();
+        }
         *self.cfg.lock().expect("pipelines cfg") = cfg.clone();
         if let Some(src) = sources {
             let limit = *self.due_limit.lock().expect("pipelines due limit");
@@ -514,33 +735,41 @@ impl Pipelines {
             .machines
             .iter()
             .filter_map(|m| Some((m.name.clone(), m.health?.pressure()?)));
-        let admission = {
+        let plans = self.plans(world.as_ref(), cfg, &all, &up, &now).await;
+        let mut admission = {
             let mut memory = self.memory.lock().expect("pipelines memory");
             memory.read(readings, &all, cfg.memory_limit, now);
-            engine::admit(&all, cfg, &up, &memory, &now)
+            engine::admit(&all, cfg, &up, &memory, &plans, &now)
         };
         for id in admission.start {
-            if !self.busy(&id) {
-                self.apply(world.as_ref(), &id, Seen::Admitted, now);
+            if self.busy(&id) {
+                continue;
             }
+            if let Some((agent, why)) = admission.runs_on.remove(&id) {
+                self.apply(world.as_ref(), &id, Seen::RunsOn { agent, why }, now);
+            }
+            self.apply(world.as_ref(), &id, Seen::Admitted, now);
         }
+        let unread = |m: &str| view.machines.iter().any(|x| x.name == m && x.is_unread());
         for run in all.iter().filter(|r| r.state == RunState::Queued) {
-            let on_a_live_machine = run.slot.as_deref().is_some_and(up);
-            if !on_a_live_machine || self.busy(&run.id) {
+            let unknown = run.slot.as_deref().is_some_and(unread);
+            if unknown || run.is_blocked() || self.busy(&run.id) {
                 continue;
             }
             let wanted = admission.held.get(&run.id);
             let same = match (&run.held, wanted) {
                 (None, None) => true,
-                (Some(h), Some((kind, machine, reason))) => {
-                    h.kind == *kind && h.machine == *machine && h.reason == *reason
-                }
+                (Some(was), Some(now)) => was.says(now),
                 _ => false,
             };
             if !same {
                 self.apply(world.as_ref(), &run.id, Seen::Held(wanted.cloned()), now);
             }
         }
+        self.quiet.lock().expect("pipelines quiet").retain(|id, _| {
+            all.iter()
+                .any(|r| r.id == *id && r.state == RunState::Running)
+        });
         let mut handles = Vec::new();
         for run in self.store.all() {
             if matches!(run.state, RunState::Running | RunState::Waiting)
@@ -576,6 +805,7 @@ impl Pipelines {
                 }
             }
             let watched = matches!(run.state, RunState::Running | RunState::Queued)
+                || run.goes_on_alone()
                 || run
                     .waiting
                     .as_ref()
@@ -583,47 +813,8 @@ impl Pipelines {
             if !watched || self.busy(&run.id) || run.pending.is_some() {
                 continue;
             }
-            let name = run
-                .steps
-                .get(&run.step)
-                .map(|s| s.session.clone())
-                .unwrap_or_default();
-            let shown = view
-                .sessions
-                .iter()
-                .find(|s| !name.is_empty() && s.tmux.as_deref() == Some(name.as_str()));
-            let screen = match shown {
-                Some(s) if s.activity != crate::snapshot::Activity::Active => {
-                    let marker = prompts::marker(&run, &run.step);
-                    let quiet = run.state == RunState::Running
-                        && s.activity == crate::snapshot::Activity::Idle;
-                    let filed = match quiet {
-                        true => {
-                            run::filed_result(world.as_ref(), &run, &s.machine, &s.path, &marker)
-                                .await
-                        }
-                        false => None,
-                    };
-                    if filed.is_some() {
-                        filed
-                    } else {
-                        let on_screen = world.screen(&s.machine, &name).await;
-                        let seen_it = on_screen
-                            .as_deref()
-                            .is_some_and(|text| prompts::outcome(text, &marker).is_some());
-                        if quiet && !seen_it {
-                            world
-                                .written_result(&s.machine, &s.agent, &s.path, &marker)
-                                .await
-                                .or(on_screen)
-                        } else {
-                            on_screen
-                        }
-                    }
-                }
-                _ => None,
-            };
-            if let Some(seen) = watch::seen(&run, &view, screen.as_deref(), now) {
+            let heard = self.hear(world.as_ref(), &run, &view, now).await;
+            if let Some(seen) = watch::seen(&run, &view, &heard, now) {
                 if matches!(seen, Seen::Ended { .. }) {
                     if let Some(used) = tokens::read(world.as_ref(), &run, &view, true).await {
                         self.apply(world.as_ref(), &run.id, used, now);
@@ -653,6 +844,31 @@ impl Pipelines {
         handles
     }
 
+    // Which agents a machine has is asked only while a plan holds a run that may take another one.
+    async fn plans(
+        &self,
+        world: &dyn World,
+        cfg: &crate::config::Pipelines,
+        runs: &[Run],
+        up: &impl Fn(&str) -> bool,
+        now: &chrono::DateTime<chrono::Local>,
+    ) -> plans::Plans {
+        if cfg.usage_limit == 0 {
+            return Default::default();
+        }
+        let mut plans = world.plans(now);
+        if cfg.overflow {
+            let queued = runs.iter().filter(|r| r.state == RunState::Queued);
+            for machine in plans.to_ask(&queued.collect::<Vec<_>>(), cfg.usage_limit) {
+                if up(&machine) {
+                    let agents = world.installed_agents(&machine).await;
+                    plans.installed.insert(machine, agents);
+                }
+            }
+        }
+        plans
+    }
+
     // A command can run for a long time, and a run dropped meanwhile must not wait for it. It is
     // told to stop rather than abandoned, so the machine ends what it started.
     async fn stoppable(
@@ -665,11 +881,13 @@ impl Pipelines {
         let work = run::act(world, cfg, run, effect);
         tokio::pin!(work);
         let mut told = false;
+        let mut halted = false;
         loop {
             tokio::select! {
-                seen = &mut work => return seen,
+                seen = &mut work => return if halted { vec![Seen::Halted] } else { seen },
                 () = tokio::time::sleep(COMMAND_WATCH), if !told => {
-                    if self.store.get(&run.id).is_none_or(|r| !r.state.active()) {
+                    halted = self.stop.is_on();
+                    if halted || self.store.get(&run.id).is_none_or(|r| !r.state.active()) {
                         told = true;
                         if let Some((machine, path)) = run::work_place(run) {
                             world.stop_command(&machine, &path).await;
@@ -690,6 +908,9 @@ impl Pipelines {
             let Some(effect) = run.pending.clone() else {
                 break;
             };
+            if self.stop.is_on() {
+                break;
+            }
             if run.conversation.is_empty() {
                 let title = format!("{}: {}", run.pipeline_name, run.subject.label());
                 run.conversation = world.open_conversation(&title);

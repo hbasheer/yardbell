@@ -1,10 +1,16 @@
-use super::{Check, Ci, Fetched, Forge, Mergeable, Note, Pull, Unsettled, UnsettledCheck};
+use super::merged::{compare_path, holds};
+use super::risk::Changes;
+use super::{
+    BaseChecks, Check, Ci, Fetched, Forge, Mergeable, Note, Pull, Unsettled, UnsettledCheck,
+};
 use crate::config::{Machine, MergeMethod};
+use crate::pipeline::record::PrRef;
 use crate::shell::{quote, Duration, Output, Runner};
 use crate::ssh::Ssh;
 use futures::future::BoxFuture;
 use regex::Regex;
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
@@ -72,8 +78,74 @@ pub fn merge_error(out: &Output, machine: &str) -> String {
     format!("gh could not merge it: {said}")
 }
 
+// GitHub lists at most 3000 files of a pull request; past that the rest go unseen.
+const FILES_MAX: usize = 3000;
+const FILES_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub fn files_command(number: u64) -> String {
+    format!(
+        "gh api --paginate 'repos/{{owner}}/{{repo}}/pulls/{number}/files?per_page=100' --jq '.[] | [.filename, (.additions + .deletions)], (select(.previous_filename) | [.previous_filename, 0]) | @tsv'"
+    )
+}
+
+pub fn parse_files(tsv: &str) -> Changes {
+    let files: Vec<(String, u32)> = tsv
+        .lines()
+        .filter_map(|l| {
+            let (path, lines) = l.rsplit_once('\t')?;
+            Some((path.to_string(), lines.trim().parse().unwrap_or(0)))
+        })
+        .collect();
+    Changes {
+        hidden: files.len() >= FILES_MAX,
+        files,
+    }
+}
+
 pub fn view_command(branch: &str) -> String {
     format!("gh pr view {} --json {FIELDS}", quote(branch))
+}
+
+// With the whole address in the call, gh needs no checkout of the repository.
+const ANYWHERE: &str = "/";
+
+fn api_command(host: &str) -> String {
+    match host {
+        "github.com" => "gh api".into(),
+        host => format!("gh api --hostname {}", quote(host)),
+    }
+}
+
+pub fn query_command(host: &str, query: &str, with: &Value) -> String {
+    let given: String = with
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| match value {
+            Value::String(text) => format!(" -f {key}={}", quote(text)),
+            other => format!(" -F {key}={other}"),
+        })
+        .collect();
+    format!(
+        "{} graphql{given} -f query={}",
+        api_command(host),
+        quote(query)
+    )
+}
+
+pub fn compare_command(host: &str, path: &str) -> String {
+    format!("{} {} --jq .status", api_command(host), quote(path))
+}
+
+fn refused(out: &Output, m: &Machine) -> String {
+    if matches!(out.status, Some(NO_GH | NOT_LOGGED_IN)) {
+        return super::no_gh(&m.name);
+    }
+    if out.timed_out {
+        return format!("gh did not answer in time on {}", m.name);
+    }
+    let said = out.stderr.lines().map(str::trim).find(|l| !l.is_empty());
+    format!("gh could not answer: {}", said.unwrap_or("no reason given"))
 }
 
 impl Forge for GitHub {
@@ -86,6 +158,39 @@ impl Forge for GitHub {
         Box::pin(async move {
             let out = self.gh(m, path, &view_command(branch), VIEW_TIMEOUT).await;
             classify(&out)
+        })
+    }
+
+    fn changes<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        _branch: &'a str,
+        number: u64,
+    ) -> BoxFuture<'a, Result<Changes, String>> {
+        Box::pin(async move {
+            let out = self
+                .gh(m, path, &files_command(number), FILES_TIMEOUT)
+                .await;
+            if out.ok() {
+                return Ok(parse_files(&out.stdout));
+            }
+            if out.status == Some(NO_GH) {
+                return Err(super::no_gh(&m.name));
+            }
+            if out.timed_out {
+                return Err(format!(
+                    "gh did not list the changed files in time on {}",
+                    m.name
+                ));
+            }
+            let said = out
+                .stderr
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("no reason given");
+            Err(format!("gh could not list the changed files: {said}"))
         })
     }
 
@@ -157,6 +262,53 @@ impl Forge for GitHub {
                 return Vec::new();
             }
             parse_resolved(&out.stdout)
+        })
+    }
+
+    fn query<'a>(
+        &'a self,
+        m: &'a Machine,
+        host: &'a str,
+        query: &'a str,
+        with: Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let command = query_command(host, query, &with);
+            let out = self.gh(m, ANYWHERE, &command, VIEW_TIMEOUT).await;
+            if !out.ok() {
+                return Err(refused(&out, m));
+            }
+            serde_json::from_str(&out.stdout).map_err(|e| format!("unexpected gh output: {e}"))
+        })
+    }
+
+    fn holds<'a>(
+        &'a self,
+        m: &'a Machine,
+        pr: &'a PrRef,
+        release: &'a str,
+        commit: &'a str,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let path = compare_path(pr, release, commit)?;
+            let command = compare_command(&pr.host, &path);
+            let out = self.gh(m, ANYWHERE, &command, VIEW_TIMEOUT).await;
+            if !out.ok() && !out.stderr.contains("HTTP 404") {
+                return Err(refused(&out, m));
+            }
+            Ok(out.ok() && holds(out.stdout.trim()))
+        })
+    }
+
+    fn base_checks<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        base: &'a str,
+    ) -> BoxFuture<'a, Option<BaseChecks>> {
+        Box::pin(async move {
+            let out = self.gh(m, path, &base_command(base), VIEW_TIMEOUT).await;
+            out.ok().then(|| parse_base(&out.stdout)).flatten()
         })
     }
 }
@@ -519,6 +671,52 @@ pub fn resolved_command(number: u64) -> String {
         "gh api graphql -F owner='{{owner}}' -F name='{{repo}}' -F number={number} -f query={}",
         quote(RESOLVED_QUERY)
     )
+}
+
+pub(crate) const BASE_QUERY: &str = "query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { ... on Commit { oid statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name status conclusion checkSuite { workflowRun { workflow { name } } } } ... on StatusContext { context state } } } } } } } } }";
+
+pub fn base_ref(base: &str) -> String {
+    format!("refs/heads/{base}")
+}
+
+pub fn base_command(base: &str) -> String {
+    format!(
+        "gh api graphql -F owner='{{owner}}' -F name='{{repo}}' -f ref={} -f query={}",
+        quote(&base_ref(base)),
+        quote(BASE_QUERY)
+    )
+}
+
+pub(super) fn with_workflow(check: &serde_json::Value) -> serde_json::Value {
+    let mut named = check.clone();
+    named["workflowName"] = check["checkSuite"]["workflowRun"]["workflow"]["name"].clone();
+    named
+}
+
+// A check that was run again can be there with its earlier try, and one pass is enough.
+pub fn parse_base(json: &str) -> Option<BaseChecks> {
+    let answer: serde_json::Value = serde_json::from_str(json).ok()?;
+    let commit = &answer["data"]["repository"]["ref"]["target"];
+    let mut base = BaseChecks {
+        head: commit["oid"].as_str()?.to_string(),
+        ..BaseChecks::default()
+    };
+    let mut pending = false;
+    let contexts = commit["statusCheckRollup"]["contexts"]["nodes"].as_array();
+    for check in contexts.into_iter().flatten() {
+        let Ok(check) = serde_json::from_value::<RawCheck>(with_workflow(check)) else {
+            continue;
+        };
+        match outcome(&check) {
+            Outcome::Pass => base.passed.push(check_name(&check)),
+            Outcome::Fail => base.failed.push(check_name(&check)),
+            Outcome::Pending => pending = true,
+        }
+    }
+    let passed = base.passed.clone();
+    base.failed.retain(|name| !passed.contains(name));
+    base.settled = !pending && !(base.passed.is_empty() && base.failed.is_empty());
+    Some(base)
 }
 
 pub fn parse_resolved(json: &str) -> Vec<String> {

@@ -10,6 +10,9 @@ mode = sys.argv[1]
 if mode == "dies":
     sys.stderr.write("first line\nboom shh-secret-1\n")
     sys.exit(3)
+if mode == "rambles":
+    sys.stderr.write("key shh-secret-1 " + "word " * 816 + "end boom\n")
+    sys.exit(3)
 def send(m):
     print(json.dumps(m), flush=True)
 child = None
@@ -198,6 +201,20 @@ async fn an_early_exit_gives_stderrs_last_line_scrubbed() {
     assert!(text.contains("boom"), "{text}");
     assert!(!text.contains("first line"), "{text}");
     assert!(!text.contains("shh-secret-1"), "{text}");
+}
+
+#[tokio::test]
+async fn a_long_last_line_on_stderr_keeps_no_half_of_a_secret() {
+    let r = Rig::new();
+    let e = StdioClient::new(r.options("rambles"))
+        .connect()
+        .await
+        .unwrap_err();
+    let Failure::Other(text) = e else {
+        panic!("{e:?}")
+    };
+    assert!(text.ends_with("end boom"), "{text}");
+    assert!(!text.contains("cret-1"), "{}", &text[..80]);
 }
 
 #[tokio::test]

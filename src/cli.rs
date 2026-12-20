@@ -1,4 +1,6 @@
 use crate::config::{expand_tilde, Config};
+use crate::dispatch::Heard;
+use crate::journal::Journal;
 use crate::onboarding::ssh_config::SshConfig;
 use crate::onboarding::Onboarding;
 use crate::phone::{base_url, Phone};
@@ -110,6 +112,7 @@ pub async fn serve(
     let secrets = crate::secrets::Secrets::for_config(&path)?;
     cfg.cookie_key(&secrets).map_err(anyhow::Error::msg)?;
     let dir = state_dir();
+    let journal = journal(&dir, &path);
     let runner: Arc<dyn Runner> = Arc::new(RealRunner::default());
     let ssh = Ssh::new(dir.clone());
     let state = State::default();
@@ -139,10 +142,14 @@ pub async fn serve(
         }
     });
     let phone = Arc::new(Phone::default());
-    let dispatch = Arc::new(crate::dispatch::Dispatch::new(
-        runner.clone(),
-        dir.join("dispatch"),
+    let stop = Arc::new(crate::stop::Stop::load(dir.join("stop.json")));
+    let automatic = Arc::new(crate::automatic::Automatic::load(
+        dir.join("automatic.json"),
     ));
+    let dispatch = Arc::new(
+        crate::dispatch::Dispatch::new(runner.clone(), dir.join("dispatch"))
+            .with_journal(journal.clone()),
+    );
     let usage = Arc::new(crate::usage::Usage::new(crate::usage::Config::system(&dir)));
     let usage_dispatch = dispatch.clone();
     let usage_check = usage.clone();
@@ -159,10 +166,18 @@ pub async fn serve(
     let after_state = state.clone();
     let after_tunnels = tunnels.clone();
     let after_phone = phone.clone();
-    let after_path = path.clone();
     let awake = Arc::new(crate::awake::Awake::system());
     awake.set_mode(cfg.keep_awake);
     let after_awake = awake.clone();
+    let after_stop = stop.clone();
+    let after_ends = crate::ended::Ends {
+        state: state.clone(),
+        dispatch: dispatch.clone(),
+        sessions: after_sessions.clone(),
+        phone: phone.clone(),
+        stop: stop.clone(),
+        journal: journal.clone(),
+    };
     let after: AfterTick = Arc::new(move |cfg: &Config| {
         let base = base_url(cfg);
         let host = base
@@ -176,14 +191,17 @@ pub async fn serve(
                 && cfg.machine(&s.machine).is_some_and(|m| m.is_local())
         });
         after_awake.observe(cfg.keep_awake, working);
+        let changes = after_dispatch.observe(&view);
         let pushes = after_phone.observe(
             &cfg.phone_notifications,
             &view,
             base.as_deref(),
             Instant::now(),
+            &crate::ended::followed(&changes),
         );
         after_phone.inbox.add(&pushes);
-        for change in after_dispatch.observe(&view) {
+        after_dispatch.place_follow_ups(&view);
+        for change in changes {
             let Some(m) = cfg.machine(&change.machine).cloned() else {
                 continue;
             };
@@ -193,58 +211,58 @@ pub async fn serve(
                 after_folders.clone(),
                 after_state.clone(),
             );
-            // A reviewer's report can run long, and it is read from the screen.
+            // A reviewer's report can run long, and some agents only leave it on the screen.
             let lines = if change.review.is_some() { 400 } else { 60 };
+            if change.state == "ended" {
+                let (ends, cfg) = (after_ends.clone(), cfg.clone());
+                tokio::spawn(async move {
+                    ends.report(&cfg, &m, &change, lines).await;
+                    state.touch();
+                });
+                continue;
+            }
             tokio::spawn(async move {
-                let screen = sessions
-                    .read(&m, &change.name, lines)
-                    .await
-                    .unwrap_or_default();
-                dispatch.report_from(&change, &screen, &folders, &m).await;
+                let heard = Heard::of(&sessions, &m, &change.name, lines).await;
+                dispatch.report_from(&change, heard, &folders, &m).await;
                 // The session card lands after the check that found the change, so open
                 // Dispatch pages are told again.
                 state.touch();
             });
         }
-        for due in after_dispatch.due(&view) {
+        // A group gathered while stopped stays due, so its follow-up comes after the resume.
+        let due = match after_stop.is_on() {
+            true => Vec::new(),
+            false => after_dispatch.due(&view),
+        };
+        for due in due {
             let (dispatch, sessions, state) = (
                 after_dispatch.clone(),
                 after_sessions.clone(),
                 after_state.clone(),
             );
-            let (cfg, path) = (cfg.clone(), after_path.clone());
+            let cfg = cfg.clone();
             tokio::spawn(async move {
-                let mut screens = Vec::new();
+                let mut heard = Vec::new();
                 for child in &due.children {
-                    screens.push(match cfg.machine(&child.machine) {
-                        Some(m) if child.live => sessions.read(m, &child.name, 400).await.ok(),
-                        _ => None,
+                    heard.push(match cfg.machine(&child.machine) {
+                        Some(m) => Heard::of(&sessions, m, &child.name, 400).await,
+                        None => Heard::default(),
                     });
                 }
-                let follow = dispatch.gathered(&due, &screens);
+                let follow = dispatch.gathered(&due, &heard);
                 state.touch();
                 if !follow {
                     return;
                 }
-                let extra = match (crate::secrets::Secrets::for_config(&path), cfg.host()) {
-                    (Ok(s), Some(m)) => cfg.mcp_config_for(&m.name, &s),
-                    (Err(e), Some(_)) if !cfg.mcp_servers.is_empty() => Err(e.to_string()),
-                    _ => Ok(None),
-                };
-                let started = match extra {
-                    Ok(extra) => {
-                        dispatch
-                            .follow_up(
-                                &due.conversation,
-                                &due.group,
-                                cfg.port,
-                                &cfg.dispatch,
-                                extra.as_deref(),
-                            )
-                            .await
-                    }
-                    Err(e) => Err(e),
-                };
+                let started = dispatch
+                    .follow_up(
+                        &due.conversation,
+                        &due.group,
+                        cfg.port,
+                        &cfg.dispatch,
+                        crate::mcp_integrations::names(&cfg).as_deref(),
+                    )
+                    .await;
                 if let Err(e) = started {
                     tracing::warn!(error = %e, "Dispatch did not follow up on a gathered group");
                 }
@@ -252,7 +270,19 @@ pub async fn serve(
             });
         }
     });
-    let pipelines = Arc::new(crate::pipeline::Pipelines::new(dir.clone()));
+    let pipelines = Arc::new(
+        crate::pipeline::Pipelines::new(dir.clone())
+            .with_stop(stop.clone())
+            .with_journal(journal.clone())
+            .with_follow_ups(dispatch.follow_ups().clone()),
+    );
+    let (runs, reviews) = (pipelines.clone(), dispatch.clone());
+    insights.log_to(
+        journal.clone(),
+        Box::new(move |machine, name| {
+            runs.has_session(machine, name) || reviews.is_reviewer(machine, name)
+        }),
+    );
     let owners = pipelines.clone();
     let pulls = Arc::new(
         crate::pulls::Pulls::new(
@@ -274,10 +304,31 @@ pub async fn serve(
     pulls
         .clone()
         .start(path.clone(), state.clone(), dispatch.clone());
-    let triggers = Arc::new(crate::triggers::Triggers::new(
-        Arc::new(crate::triggers::Live::new(runner.clone())),
-        dir.join("triggers.json"),
-    ));
+    let trigger_phone = phone.clone();
+    let trigger_cfg = path.clone();
+    let triggers = Arc::new(
+        crate::triggers::Triggers::new(
+            Arc::new(crate::triggers::Live::new(runner.clone())),
+            dir.join("triggers.json"),
+        )
+        .with_notify(Box::new(move |text| {
+            let Ok(cfg) = Config::load(&trigger_cfg) else {
+                return;
+            };
+            if !cfg.phone_notifications.dispatch {
+                return;
+            }
+            trigger_phone.inbox.add(&[crate::phone::Push {
+                title: "Yardbell triggers".into(),
+                message: text.to_string(),
+                tags: vec![],
+                priority: 3,
+                click: base_url(&cfg).map(|base| format!("{base}/settings#triggers")),
+            }]);
+        }))
+        .with_stop(stop.clone())
+        .with_journal(journal.clone()),
+    );
     triggers
         .clone()
         .start_loop(path.clone(), state.clone(), dispatch.clone());
@@ -302,16 +353,19 @@ pub async fn serve(
     let services = Services {
         state,
         ports: tunnels.clone(),
-        sessions: Sessions::new(runner.clone(), ssh.clone()),
+        sessions: Sessions::new(runner.clone(), ssh.clone()).with_journal(journal.clone()),
         onboarding,
         host_mesh: crate::mesh::HostMesh::new(runner.clone()),
         folders: crate::folders::Folders::new(runner.clone(), ssh.clone()),
         worktrees: crate::worktrees::Worktrees::new(runner.clone(), ssh.clone()),
-        settings: Arc::new(crate::settings::Settings::new(
-            path.clone(),
-            expand_tilde("~/.ssh/config"),
-            Arc::new(chrono::Local::now),
-        )),
+        settings: Arc::new(
+            crate::settings::Settings::new(
+                path.clone(),
+                expand_tilde("~/.ssh/config"),
+                Arc::new(chrono::Local::now),
+            )
+            .with_journal(journal.clone()),
+        ),
         phone,
         dispatch,
         usage,
@@ -323,6 +377,9 @@ pub async fn serve(
         pipelines: pipelines.clone(),
         pulls: pulls.clone(),
         awake: awake.clone(),
+        stop: stop.clone(),
+        journal: journal.clone(),
+        automatic,
         releases: crate::about::github(),
         refresh: Arc::new(move |machine: Option<String>| {
             let poller = poller.clone();
@@ -339,7 +396,14 @@ pub async fn serve(
     let app = Arc::new(AppState::new(path, services, &cfg, Arc::new(Instant::now)));
     crate::health::Ledger::load(dir.join("health.json")).start_loop(app.clone());
     crate::web::review_pulls::start(app.clone(), pulls);
+    crate::web::repairs::start(app.clone());
+    crate::web::stuck::start(app.clone());
     crate::web::limits::start_loop(app.clone());
+    crate::shipped::Shipped::load(dir.join("shipped.json")).start_loop(app.clone());
+    crate::web::ticket_mover::start_loop(
+        app.clone(),
+        crate::pipeline::forge::Forge::new(runner.clone(), ssh.clone()),
+    );
     pipelines.clone().start_loop(
         app.clone(),
         crate::pipeline::forge::Forge::new(runner.clone(), ssh.clone()),
@@ -378,7 +442,20 @@ pub async fn serve(
     for s in servers {
         s.abort();
     }
+    tokio::task::spawn_blocking(move || journal.flush())
+        .await
+        .ok();
     Ok(())
+}
+
+fn journal(dir: &std::path::Path, cfg_path: &std::path::Path) -> Journal {
+    let cfg_path = cfg_path.to_path_buf();
+    let saved = move || {
+        crate::secrets::Secrets::for_config(&cfg_path)
+            .map(|s| crate::mcp_read::values_in(&s))
+            .unwrap_or_default()
+    };
+    Journal::start(dir.join("activity"), Box::new(saved))
 }
 
 fn open_browser(url: &str) {

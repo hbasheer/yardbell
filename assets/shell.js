@@ -9,7 +9,7 @@
       if (!a || a.target || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
       const url = new URL(a.href, location.href);
       if (url.origin !== location.origin || url.pathname === location.pathname) return;
-      if (!["/", "/workspace", "/pipeline", "/diagrams", "/dispatch", "/proposals", "/settings"].includes(url.pathname)) return;
+      if (!["/", "/workspace", "/pipeline", "/diagrams", "/dispatch", "/ui/activity", "/proposals", "/settings"].includes(url.pathname)) return;
       e.preventDefault();
       parent.postMessage({ yardbell: "go", href: url.pathname + url.search }, location.origin);
     }, true);
@@ -92,7 +92,7 @@
     });
   }
 
-  const helpers = { confirm: ask, appKey, tabKey, checkBuild };
+  const helpers = { confirm: ask, appKey, tabKey, checkBuild, showStop: () => {} };
   const main = document.getElementById("main");
   // Pages still on the old sidebar have no #main, and Dispatch inside a Workspace pane draws no
   // second shell; both load this file for the helpers only.
@@ -108,6 +108,7 @@
     pipeline: svg('<circle cx="3.5" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="12.5" cy="8" r="1.5"/><path d="M5 8h1.5M9.5 8H11"/>'),
     diagrams: svg('<rect x="5.5" y="2" width="5" height="3.5" rx="1"/><rect x="1.5" y="10.5" width="5" height="3.5" rx="1"/><rect x="9.5" y="10.5" width="5" height="3.5" rx="1"/><path d="M8 5.5V8M4 10.5V8h8v2.5"/>'),
     dispatch: svg('<path d="M2.5 4.5h11v6h-6l-3 2.5v-2.5h-2z"/>'),
+    activity: svg('<path d="M3 8a5 5 0 1 0 1.6-3.7L3 5.8M3 2.8v3h3M8 5.2V8l2 1.3"/>'),
     proposals: svg('<path d="M2.5 9.5 4 3.5h8l1.5 6v3h-11z"/><path d="M2.5 9.5h3.5l.5 1.5h3l.5-1.5h3.5"/>'),
     settings: svg('<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>', 24, ' style="stroke-width:2.3"'),
     board: svg('<rect x="2" y="3" width="3.5" height="10" rx="1"/><rect x="6.25" y="3" width="3.5" height="7" rx="1"/><rect x="10.5" y="3" width="3.5" height="8.5" rx="1"/>'),
@@ -118,6 +119,7 @@
     side: svg('<rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M6 3v10"/>'),
     search: svg('<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/>'),
     logout: svg('<path d="M6.5 3H3.5v10h3M10 5l3 3-3 3M13 8H6.5"/>'),
+    stop: svg('<path d="M5.6 1.5h4.8l3.4 3.4v4.8l-3.4 3.4H5.6L2.2 9.7V4.9z"/><path d="m6 5.8 4 4M10 5.8l-4 4"/>'),
   };
   const PAGES = [
     { page: "dashboard", name: "Dashboard", href: "/", count: "dashboard" },
@@ -125,6 +127,7 @@
     { page: "pipeline", name: "Pipelines", href: "/pipeline", count: "pipelines" },
     { page: "diagrams", name: "Diagrams", href: "/diagrams" },
     { page: "dispatch", name: "Dispatch", href: "/dispatch" },
+    { page: "activity", name: "Activity", href: "/ui/activity" },
     { page: "proposals", name: "Proposals", href: "/proposals", count: "proposals" },
     { page: "settings", name: "Settings", href: "/settings" },
   ];
@@ -134,7 +137,7 @@
     { page: "pipeline", name: "Pipelines", href: "/pipeline", icon: "pipeline", count: "pipelines" },
     { page: "dispatch", name: "Dispatch", href: "/dispatch", icon: "dispatch" },
   ];
-  const MORE = ["diagrams", "proposals", "settings"];
+  const MORE = ["diagrams", "activity", "proposals", "settings"];
   const key = mac ? "⌘K" : "Ctrl+K";
   const columnless = document.body.dataset.column === "none";
   const here = document.body.dataset.page;
@@ -154,6 +157,7 @@
       ${columnless ? search : ""}
       ${PAGES.map((p) => `<a class="rail-link" data-page="${p.page}" href="${p.href}" title="${p.name}" aria-label="${p.name}"${current(p.page)}>${ICONS[p.page]}${count(p.count)}</a>`).join("")}
       <span class="rail-gap"></span>
+      <button class="rail-link stop-link" type="button" title="Stop all agents" aria-label="Stop all agents" data-stop>${ICONS.stop}</button>
       <button class="rail-link" type="button" data-theme-toggle></button>
       <button class="rail-link" id="logout" type="button" title="Log out" aria-label="Log out" data-logout>${ICONS.logout}</button>
     </nav>
@@ -169,6 +173,7 @@
         <a class="col-foot-link" data-page="settings" href="/settings" title="Settings" aria-label="Settings"${current("settings")}>${ICONS.settings}</a>
         <button class="col-foot-link" type="button" data-theme-toggle></button>
         <button class="col-foot-link" type="button" title="Log out" aria-label="Log out" data-logout>${ICONS.logout}</button>
+        <button class="col-foot-link stop-link" type="button" title="Stop all agents" aria-label="Stop all agents" data-stop>${ICONS.stop}</button>
       </footer>
     </aside>`}`;
   main.before(shell);
@@ -189,6 +194,7 @@
       <button role="menuitem" type="button" data-status-open="ports">${ICONS.plug}<span class="menu-label">Live ports</span><span class="menu-note" data-status-count="ports">0</span></button>
       <button role="menuitem" type="button" data-theme-toggle></button>
       <button role="menuitem" type="button" data-logout>${ICONS.logout}<span class="menu-label">Log out</span></button>
+      <button role="menuitem" class="danger" type="button" data-stop>${ICONS.stop}<span class="menu-label">Stop all agents</span></button>
     </div>`;
   shell.after(tabbar);
 
@@ -228,6 +234,73 @@
       await fetch("/logout", { method: "POST" }).catch(() => {});
       location.href = "/login";
     });
+  });
+
+  const banner = document.createElement("div");
+  banner.className = "banner stop-banner";
+  banner.id = "stop-banner";
+  banner.setAttribute("role", "status");
+  banner.hidden = true;
+  main.prepend(banner);
+  let stopNote = "";
+
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  function pressedText(p) {
+    const parts = [`Ended ${plural(p.agents.length, "agent", "agents")}.`];
+    if (p.runs) parts.push(`Held ${plural(p.runs, "pipeline step", "pipeline steps")}.`);
+    if (p.dispatch) parts.push(`Stopped ${plural(p.dispatch, "Dispatch reply", "Dispatch replies")}.`);
+    for (const f of p.failed) parts.push(`Could not stop ${f.name} on ${f.machine}: ${f.error}.`);
+    return parts.join(" ");
+  }
+
+  function since(iso) {
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime())) return "";
+    const today = at.toDateString() === new Date().toDateString();
+    return ` since ${at.toLocaleString(undefined, today ? { hour: "numeric", minute: "2-digit" } : { weekday: "short", hour: "numeric", minute: "2-digit" })}`;
+  }
+
+  function showStop(stop) {
+    banner.hidden = !stop;
+    if (!stop) {
+      stopNote = "";
+      banner.innerHTML = "";
+      return;
+    }
+    const markup = `<div class="banner-text"><strong>Emergency stop on${esc(since(stop.since))}.</strong><span>Triggers, pipelines and Dispatch's actions are paused.${stop.why ? ` ${esc(stop.why)}` : ""}</span>${stopNote ? `<span class="stop-pressed">${esc(stopNote)}</span>` : ""}</div><button class="btn" type="button" data-resume>Resume</button>`;
+    if (banner.innerHTML !== markup) banner.innerHTML = markup;
+  }
+  helpers.showStop = showStop;
+
+  async function stopCall(method) {
+    const res = await fetch("/api/stop", { method, headers: { Accept: "application/json", "Content-Type": "application/json" }, body: method === "POST" ? "{}" : undefined });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Yardbell answered ${res.status}`);
+    return data;
+  }
+
+  document.querySelectorAll("[data-stop]").forEach((b) => b.addEventListener("click", async () => {
+    showMore(false);
+    const yes = await ask("Stop everything?", "Ends every agent working in a Yardbell session, on every machine, and pauses triggers, pipelines and Dispatch's actions until you resume. Agents in your own terminals keep running, and you can still start sessions yourself.", { confirm: "Stop everything", danger: true });
+    if (!yes) return;
+    try {
+      const got = await stopCall("POST");
+      stopNote = pressedText(got);
+      showStop({ since: got.since, why: got.why });
+    } catch (err) {
+      stopNote = err.message;
+    }
+    window.YardbellNav?.refresh?.();
+  }));
+  banner.addEventListener("click", async (e) => {
+    if (!e.target.closest("[data-resume]")) return;
+    try {
+      await stopCall("DELETE");
+      showStop(null);
+    } catch (err) {
+      stopNote = err.message;
+    }
+    window.YardbellNav?.refresh?.();
   });
 
   const handlers = [];
@@ -350,11 +423,11 @@
 
   searchButton.addEventListener("click", () => window.YardbellPalette?.open());
 
-  function badge(name, n) {
+  function badge(name, n, listed = n) {
     document.querySelectorAll(`[data-count="${name}"]`).forEach((el) => {
       el.textContent = n ? String(n) : "";
       el.hidden = !n;
-      el.parentElement.classList.toggle("has-waiting", Boolean(n));
+      el.parentElement.classList.toggle("has-waiting", Boolean(listed));
     });
   }
 
@@ -419,7 +492,8 @@
     stateOf: null,
     update(state) {
       this.lastState = state;
-      badge("proposals", state.proposals || 0);
+      showStop(state.stop);
+      badge("proposals", state.proposals || 0, state.proposals || state.follow_ups);
       badge("dashboard", (state.problems || []).length);
       window.YardbellStrip?.update(state);
     },

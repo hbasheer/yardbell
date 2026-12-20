@@ -6,6 +6,7 @@
     { name: "Pipelines", href: "/pipeline" },
     { name: "Diagrams", href: "/diagrams" },
     { name: "Dispatch", href: "/dispatch" },
+    { name: "Activity", href: "/ui/activity" },
     { name: "Proposals", href: "/proposals" },
     { name: "Settings", href: "/settings" },
   ];
@@ -135,17 +136,19 @@
     return "no item";
   }
 
+  const goesOnAlone = (r) => ["waits_for", "continue_on"].includes(r.waiting?.kind);
+
   function runItems(body) {
     return (body.runs || []).map((r) => ({
       kind: "run",
       id: r.id,
       label: `${r.pipeline_name}: ${subjectOf(r)}`,
-      detail: r.state,
+      detail: goesOnAlone(r) ? "paused" : r.state,
       extra: [r.subject?.ticket?.id, r.place?.folder, ...refsOf(r.subject?.pr?.number)],
       href: `/pipeline?p=${encodeURIComponent(r.pipeline)}&tab=runs&run=${encodeURIComponent(r.id)}`,
       at: Date.parse(r.started) || 0,
-      waiting: r.state === "waiting",
-      warn: r.state === "waiting",
+      waiting: r.state === "waiting" && !goesOnAlone(r),
+      warn: r.state === "waiting" && !goesOnAlone(r),
     }));
   }
 

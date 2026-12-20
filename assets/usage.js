@@ -146,10 +146,18 @@
     return `<button class="status-usage ${toneOf(w)}" type="button" data-provider="${esc(p.id)}" aria-haspopup="dialog" aria-label="${esc(label)}" title="${esc(label)}">${iconOf(p)}<span class="status-meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pctOf(w)}"><i style="width:${pctOf(w)}%"></i></span><span class="status-words">${esc(words)}</span></button>`;
   }
 
+  // New figures arrive every few seconds, and drawing them must not take the keyboard's place away.
+  function draw(el, markup) {
+    const who = (x) => x.tagName + JSON.stringify(x.dataset);
+    const held = el.contains(document.activeElement) ? who(document.activeElement) : "";
+    el.innerHTML = markup;
+    if (held) [...el.querySelectorAll("button, a")].find((x) => who(x) === held)?.focus({ preventScroll: true });
+  }
+
   function renderBar() {
     const list = providers().filter((p) => p.windows.length);
     const trouble = machineTrouble().map((x) => `<button class="status-usage status-machine ${M().tone(x)}" type="button" data-machine="${esc(x.name)}" aria-haspopup="dialog">${ICONS.machine}<span class="status-words">${esc(x.name)}: ${esc(machineWord(x))}</span></button>`).join("");
-    bar.innerHTML = `${list.map(barItem).join("")}${trouble}<button class="status-refresh" type="button" data-usage-refresh aria-label="Check usage now" title="Check usage now">${ICONS.refresh}</button>`;
+    draw(bar, `${list.map(barItem).join("")}${trouble}<button class="status-refresh" type="button" data-usage-refresh aria-label="Check usage now" title="Check usage now">${ICONS.refresh}</button>`);
   }
 
   function windowRow(w) {
@@ -192,13 +200,13 @@
     const body = (list.length
       ? list.map(section).join("")
       : '<p class="usage-sheet-empty">No agent with plan limits is set up on this computer. Yardbell reads the Claude Code, Codex and Gemini CLI sign-ins.</p>') + machinesSection();
-    sheet.innerHTML = `<header class="usage-sheet-head">
+    draw(sheet, `<header class="usage-sheet-head">
         <h2 class="usage-sheet-title" id="usage-sheet-title">Usage</h2>
         <button class="usage-sheet-btn" type="button" data-usage-refresh aria-label="Check usage now" title="Check usage now">${ICONS.refresh}</button>
         <button class="usage-sheet-btn" type="button" data-usage-close aria-label="Close usage" title="Close (Esc)">${ICONS.close}</button>
       </header>
       <div class="usage-sheet-body">${body}</div>
-      <a class="usage-sheet-link" href="/settings#stats-usage"><span>Stats &amp; Usage</span><span class="usage-sheet-link-note">Tokens, sessions and models</span>${ICONS.next}</a>`;
+      <a class="usage-sheet-link" href="/settings#stats-usage"><span>Stats &amp; Usage</span><span class="usage-sheet-link-note">Tokens, sessions and models</span>${ICONS.next}</a>`);
   }
 
   function render() {

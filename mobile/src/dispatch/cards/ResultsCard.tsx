@@ -1,19 +1,20 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
 import { ClipboardList, Search, SquareTerminal } from 'lucide-react-native'
 import type { ResultChild, ResultsEvent } from '../types'
 import { colors, spacing, themedStyleSheet, useColorScheme } from '../../ui/theme'
-import { resultBadge, resultsHead, resultsTrail, type LiveLookup } from './model'
-import { Buttons, CardButton, CardFrame, CardHead, ClampedText, Fold, MonoBox, NoteLine, Pill } from './parts'
+import { lastWords, readable, resultBadge, resultsHead, resultsTrail, resultWhere, type LiveLookup } from './model'
+import { Buttons, CardButton, CardFrame, CardHead, ClampedText, Fold, MonoBox, NoteLine, Pill, ScreenBox } from './parts'
 
 export type ResultsCardProps = {
   event: ResultsEvent
   live?: LiveLookup
   onReview: (child: number) => Promise<void>
   onOpen?: (machine: string, name: string) => void
+  followUps?: (child: ResultChild) => ReactNode
 }
 
-export function ResultsCard({ event, live, onReview, onOpen }: ResultsCardProps) {
+export function ResultsCard({ event, live, onReview, onOpen, followUps }: ResultsCardProps) {
   useColorScheme()
   const head = resultsHead(event)
   return (
@@ -21,7 +22,7 @@ export function ResultsCard({ event, live, onReview, onOpen }: ResultsCardProps)
       <CardHead icon={ClipboardList} title={head.title} where={head.summary} badge={head.badge} whereLines={2} />
       <View style={styles.children}>
         {event.children.map((child, at) => (
-          <Row key={at} child={child} index={at} live={live} onReview={onReview} onOpen={onOpen} />
+          <Row key={at} child={child} index={at} live={live} onReview={onReview} onOpen={onOpen} followUps={child.started ? followUps?.(child) : null} />
         ))}
       </View>
       <Text style={styles.trail}>{resultsTrail(event)}</Text>
@@ -29,12 +30,14 @@ export function ResultsCard({ event, live, onReview, onOpen }: ResultsCardProps)
   )
 }
 
-function Row({ child, index, live, onReview, onOpen }: { child: ResultChild; index: number; live?: LiveLookup; onReview: (child: number) => Promise<void>; onOpen?: (machine: string, name: string) => void }) {
+function Row({ child, index, live, onReview, onOpen, followUps }: { child: ResultChild; index: number; live?: LiveLookup; onReview: (child: number) => Promise<void>; onOpen?: (machine: string, name: string) => void; followUps: ReactNode }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState('')
   const [error, setError] = useState<string | null>(null)
   const badge = resultBadge(child)
   const result = child.result
+  const last = lastWords(child)
+  const asks = child.state === 'needs input'
   const running = Boolean(child.started && child.name && child.machine && child.state !== 'ended' && (live ? live(child.machine, child.name) !== null : true))
 
   async function review() {
@@ -58,7 +61,7 @@ function Row({ child, index, live, onReview, onOpen }: { child: ResultChild; ind
             {child.label}
           </Text>
           <Text style={styles.childWhere} numberOfLines={2}>
-            {child.started ? `${child.name} on ${child.machine}${child.branch ? ` · ${child.branch}` : ''}` : (child.note ?? '').replace(/^./, (c) => c.toUpperCase())}
+            {resultWhere(child)}
           </Text>
         </View>
         <Pill badge={badge} />
@@ -75,10 +78,11 @@ function Row({ child, index, live, onReview, onOpen }: { child: ResultChild; ind
         </View>
       ) : null}
       {child.started && !result ? (
-        <Fold summary={child.screen ? 'No result block. Where its screen ended' : 'No result block, and no screen to show'}>
-          {child.screen ? <MonoBox text={child.screen} /> : null}
+        <Fold summary={last.summary} startsOpen={asks}>
+          {!last.text ? null : asks ? <ScreenBox text={readable(last.text)} /> : <MonoBox text={last.text} />}
         </Fold>
       ) : null}
+      {followUps}
       {said ? <NoteLine text={said} tone="ok" /> : null}
       {error ? <NoteLine text={error} tone="error" /> : null}
       {child.started ? (

@@ -16,10 +16,10 @@ const LIMIT: usize = 100;
 pub(crate) const LINEAR_QUERY: &str =
     "query { viewer { assignedIssues(first: 100, orderBy: updatedAt, \
 filter: { state: { type: { nin: [\"completed\", \"canceled\"] } } }) { nodes { id identifier \
-title url state { name } } } } }";
+title url priority state { name } } } } }";
 
 const LINEAR_WHERE: &str = "query($filter: IssueFilter) { viewer { assignedIssues(first: 100, \
-orderBy: updatedAt, filter: $filter) { nodes { id identifier title url state { name } } } } }";
+orderBy: updatedAt, filter: $filter) { nodes { id identifier title url priority state { name } } } } }";
 
 // Several names in one list mean any of them; different lists must all match.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,7 +76,7 @@ impl LinearFilter {
 const QUIET: &str = "GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_PAGER=cat NO_COLOR=1; \
 export GH_PROMPT_DISABLED GH_NO_UPDATE_NOTIFIER GH_PAGER NO_COLOR; ";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Ticket {
     pub id: String,
     pub ticket: String,
@@ -84,6 +84,8 @@ pub struct Ticket {
     pub url: String,
     pub state: String,
     pub repo: String,
+    // Linear's own: 1 is urgent, 4 is low, and 0 is none.
+    pub priority: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -99,6 +101,13 @@ pub trait Feeds: Send + Sync {
         key: &'a str,
         filter: &'a LinearFilter,
     ) -> BoxFuture<'a, Result<Vec<Ticket>, String>>;
+    // Why the ticket's text may come from outside the team; empty when it does not.
+    fn outside<'a>(
+        &'a self,
+        key: &'a str,
+        linear_id: &'a str,
+        domains: &'a [String],
+    ) -> BoxFuture<'a, Result<String, String>>;
     fn github(&self, list: GhList) -> BoxFuture<'_, Result<Vec<Ticket>, String>>;
 }
 
@@ -133,6 +142,19 @@ impl Feeds for Live {
         filter: &'a LinearFilter,
     ) -> BoxFuture<'a, Result<Vec<Ticket>, String>> {
         Box::pin(self.ask_linear(key, filter))
+    }
+
+    fn outside<'a>(
+        &'a self,
+        key: &'a str,
+        linear_id: &'a str,
+        domains: &'a [String],
+    ) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            let linear = crate::pipeline::linear::Linear::with_url(&self.linear_url);
+            let (text, _) = linear.ticket(key, linear_id, domains).await?;
+            Ok(text.outside)
+        })
     }
 
     fn github(&self, list: GhList) -> BoxFuture<'_, Result<Vec<Ticket>, String>> {
@@ -196,6 +218,8 @@ struct LinearIssue {
     url: String,
     #[serde(default)]
     state: Option<Named>,
+    #[serde(default)]
+    priority: Option<f64>,
 }
 
 pub fn parse_linear(body: &str) -> Result<Vec<Ticket>, String> {
@@ -226,6 +250,7 @@ pub fn parse_linear(body: &str) -> Result<Vec<Ticket>, String> {
             url: i.url,
             state: i.state.map(|s| s.name).unwrap_or_default(),
             repo: String::new(),
+            priority: i.priority.unwrap_or_default() as u8,
         })
         .collect())
 }
@@ -291,6 +316,7 @@ pub fn read_gh(out: &Output) -> Result<Vec<Ticket>, String> {
                 url: i.url,
                 state: "open".into(),
                 repo,
+                ..Ticket::default()
             }
         })
         .collect())
@@ -305,7 +331,7 @@ mod tests {
     use axum::Json;
 
     const ANSWER: &str = r#"{"data":{"viewer":{"assignedIssues":{"nodes":[
-        {"id":"i-1","identifier":"ENG-12","title":"Fix login","url":"https://linear.app/acme/issue/ENG-12","state":{"name":"Todo"}},
+        {"id":"i-1","identifier":"ENG-12","title":"Fix login","url":"https://linear.app/acme/issue/ENG-12","priority":2,"state":{"name":"Todo"}},
         {"id":"i-2","identifier":"ENG-13","title":"Docs","url":"https://linear.app/acme/issue/ENG-13","state":{"name":"In Progress"}},
         {"broken":true}
     ]}}}}"#;
@@ -354,8 +380,13 @@ mod tests {
                 url: "https://linear.app/acme/issue/ENG-12".into(),
                 state: "Todo".into(),
                 repo: String::new(),
+                priority: 2,
             }
         );
+        assert_eq!(tickets[1].priority, 0, "Linear did not say");
+        for query in [LINEAR_QUERY, LINEAR_WHERE] {
+            assert!(query.contains(" priority "), "{query}");
+        }
         for key in ["lin_api_bad", "lin_api_gql"] {
             let err = live.linear(key).await.unwrap_err();
             assert!(
@@ -448,6 +479,7 @@ mod tests {
                 url: "https://github.com/acme/web/issues/7".into(),
                 state: "open".into(),
                 repo: "acme/web".into(),
+                ..Ticket::default()
             }]
         );
         let reviews = live.github(GhList::ReviewRequested).await.unwrap();

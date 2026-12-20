@@ -79,7 +79,7 @@ function clock(stamp) {
 }
 
 const PHONE_SWITCHES = [
-  "agent_waiting", "session_ended", "machines", "memory", "pipeline_waiting", "pipeline_finished", "proposals",
+  "agent_waiting", "session_ended", "session_stuck", "machines", "memory", "pipeline_waiting", "pipeline_finished", "proposals",
   "pull_ci_failed", "pull_conflicts", "pull_ready", "pull_merged", "pull_closed", "limit_reset",
 ];
 
@@ -94,7 +94,7 @@ function renderPhone(p) {
   status.classList.toggle("ok", p.app_connected);
 }
 
-const HEALTH_CHECKS = ["run_queued", "run_waiting", "step_quiet", "ci_pending", "trigger_failing", "memory_short"];
+const HEALTH_CHECKS = ["nudge", "run_queued", "run_waiting", "step_quiet", "ci_pending", "trigger_failing", "memory_short"];
 
 function renderHealthChecks(h) {
   const f = $("health-form");
@@ -854,6 +854,7 @@ async function load() {
   renderVoice();
   renderKeepAwake(data.keep_awake);
   renderPullRequests();
+  renderLinearTickets();
   pullFoldersWanted();
   await loadConnections().catch((err) => toast(err.message));
   await loadTriggers().catch((err) => toast(err.message));
@@ -984,14 +985,36 @@ function serviceLine(why, fine) {
   return fine ? { cls: "pr-ok", text: fine } : { cls: "pr-wait", text: "Not checked yet. It is checked once a session has a branch here." };
 }
 
+// One rule per line, as Settings shows them: "reason: pattern, pattern, !left out".
+function riskText(rules) {
+  return (rules?.high || [])
+    .map((r) => `${r.reason}: ${[...r.patterns, ...(r.except || []).map((e) => `!${e}`)].join(", ")}`)
+    .join("\n");
+}
+
+function riskRules(text) {
+  return text.split("\n").map((line) => line.trim()).filter(Boolean).map((line, i) => {
+    const at = line.indexOf(":");
+    if (at < 1) throw new Error(`High-risk files, line ${i + 1}: write what it is, a colon, then the patterns`);
+    const items = line.slice(at + 1).split(",").map((p) => p.trim()).filter(Boolean);
+    const except = items.filter((p) => p.startsWith("!")).map((p) => p.slice(1).trim()).filter(Boolean);
+    return { reason: line.slice(0, at).trim(), patterns: items.filter((p) => !p.startsWith("!")), ...(except.length ? { except } : {}) };
+  });
+}
+
 function renderPullRequests() {
   const { value, status } = data.pull_requests;
   const f = $("pr-form");
   f.elements.enabled.checked = value.enabled;
   f.elements.cards.checked = value.cards;
+  f.elements.auto_repair.checked = value.auto_repair !== false;
   f.elements.review_sessions.value = value.review_sessions || "off";
   f.elements.poll_seconds.value = value.poll_seconds;
   f.elements.merge_method.value = value.merge_method || "merge";
+  const risk = value.risk || data.pull_requests.risk_defaults;
+  f.elements.auto_merge_low.checked = Boolean(value.auto_merge_low);
+  f.elements.big_lines.value = risk.big_lines;
+  f.elements.risk_rules.value = riskText(risk);
   f.elements.use_github.checked = value.use_github !== false;
   f.elements.use_gitlab.checked = value.use_gitlab !== false;
   f.elements.github_via.value = value.github_via || "gh";
@@ -1011,6 +1034,32 @@ function renderPullRequests() {
     return `<li class="${line.cls}"><strong>${esc(m.name)}</strong> ${esc(line.text)}</li>`;
   }).join("");
   renderFolders();
+}
+
+function renderLinearTickets() {
+  const { team, move_tickets, names, missing, problem } = data.linear;
+  $("linear-tickets").hidden = !(data.secrets?.list || []).some((x) => x.name === "linear");
+  $("linear-settings").querySelector("[name=move_tickets]").checked = move_tickets;
+  for (const part of $("linear-settings").querySelectorAll("[data-moment]")) part.hidden = !move_tickets;
+  for (const [name, state] of Object.entries(names)) $("linear-settings").querySelector(`[name=${name}]`).value = state;
+  const told = missing.map((m) => `${m.team} has no state named ${m.state}, so its tickets stay where they are.`);
+  if (problem) told.push(`The last try did not work: ${problem}`);
+  $("linear-trouble").textContent = told.join(" ");
+  $("linear-trouble").hidden = !told.length;
+  $("linear-team").textContent = team
+    ? `A follow-up goes to the team of the ticket its work is for. Without one it goes to ${team.name}.`
+    : "A follow-up goes to the team of the ticket its work is for. Without one, Yardbell asks you once and remembers the team.";
+  $("linear-team-forget").hidden = !team;
+}
+
+async function saveLinearTickets(change, words) {
+  try {
+    await api("POST", "/api/settings/linear", change);
+    saved(words);
+  } catch (err) {
+    toast(err.message);
+  }
+  await load();
 }
 
 function renderHosts() {
@@ -1117,6 +1166,14 @@ function pullFoldersWanted() {
 window.addEventListener("hashchange", pullFoldersWanted);
 
 $("pr-folders-refresh").addEventListener("click", loadPullFolders);
+
+$("risk-defaults").addEventListener("click", () => {
+  const f = $("pr-form");
+  const defaults = data.pull_requests.risk_defaults;
+  f.elements.big_lines.value = defaults.big_lines;
+  f.elements.risk_rules.value = riskText(defaults);
+  $("pr-save").hidden = false;
+});
 
 for (const type of ["input", "change"]) {
   $("pr-form").addEventListener(type, () => { $("pr-save").hidden = false; });
@@ -1246,17 +1303,30 @@ $("pr-hosts").addEventListener("click", (e) => {
   renderHosts();
 });
 
+$("linear-settings").addEventListener("change", ({ target }) => {
+  const value = target.type === "checkbox" ? target.checked : target.value;
+  const words = {
+    true: "Yardbell moves Linear tickets from now on.",
+    false: "Yardbell leaves Linear tickets where they are.",
+  };
+  saveLinearTickets({ [target.name]: value }, words[value] || "The state for that moment is changed.");
+});
+
+$("linear-team-forget").addEventListener("click", () => saveLinearTickets({ forget_team: true }, "Yardbell asks for the team again."));
+
 $("pr-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target;
   const body = {
     enabled: f.elements.enabled.checked,
     cards: f.elements.cards.checked,
+    auto_repair: f.elements.auto_repair.checked,
     review_sessions: f.elements.review_sessions.value,
     use_github: f.elements.use_github.checked,
     use_gitlab: f.elements.use_gitlab.checked,
     poll_seconds: Number(f.elements.poll_seconds.value),
     merge_method: f.elements.merge_method.value,
+    auto_merge_low: f.elements.auto_merge_low.checked,
     github_via: f.elements.github_via.value,
     github_token: f.elements.github_token.value,
     gitlab_via: f.elements.gitlab_via.value,
@@ -1264,6 +1334,7 @@ $("pr-form").addEventListener("submit", async (e) => {
   };
   const paste = $("forge-github").querySelector("[name=github_paste]");
   try {
+    body.risk = { big_lines: Number(f.elements.big_lines.value), high: riskRules(f.elements.risk_rules.value) };
     for (const [i, g] of gitlabHosts.entries()) {
       if (!g.paste?.trim()) continue;
       body.gitlab[i].token = await keptAsSecret(`gitlab_${g.host.trim()}`, g.paste.trim());
@@ -2151,7 +2222,7 @@ async function serverClick(e) {
   const remove = e.target.closest("[data-remove]");
   if (!remove) return;
   const srv = data.mcp_servers[Number(remove.dataset.remove)];
-  if (!(await Nav.confirm(`Remove ${srv.name}?`, "New sessions stop getting this server. Running sessions keep it until they end.", { confirm: "Remove", danger: true }))) return;
+  if (!(await Nav.confirm(`Remove ${srv.name}?`, "Dispatch, pipelines and new sessions stop getting this server. Running sessions keep it until they end.", { confirm: "Remove", danger: true }))) return;
   try {
     await saveServers(data.mcp_servers.filter((s) => s !== srv), `${srv.name} removed.`);
   } catch (err) {

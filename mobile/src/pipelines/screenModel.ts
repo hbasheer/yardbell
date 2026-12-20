@@ -1,12 +1,19 @@
+import type { PullView } from '../state/types'
 import type { DiagramRef, ListedPipeline, PipelineList, RunStart, TranscriptItem } from './api'
 import {
   ANSWERABLE,
   ENDED,
+  LOOKS,
   WORDS,
   ago,
   asksForYou,
   clock,
+  goesOnAlone,
+  heldHelp,
+  lowerFirst,
+  nodeState,
   runLabel,
+  silentPass,
   splitRunItems,
   staying,
   stateWord,
@@ -14,17 +21,30 @@ import {
   tokenCount,
   took,
   type BriefRun,
+  type Card,
   type Definition,
   type Run,
-  type Step
+  type Sections,
+  type Step,
+  type StepState
 } from './model'
 
-export type RunTone = 'wait' | 'ok' | 'run' | 'off'
+export type RunTone = 'wait' | 'ok' | 'run' | 'later' | 'off'
 
-export const runTone = (run: Pick<BriefRun, 'state' | 'held'>): RunTone =>
-  asksForYou(run) ? 'wait' : run.state === 'done' ? 'ok' : ENDED.includes(run.state) ? 'off' : 'run'
+type Toned = Pick<BriefRun, 'state' | 'held' | 'waiting'>
 
-export const RUN_WORD: Record<RunTone, string> = { wait: 'Waiting for you', ok: 'Done', run: 'Running', off: 'Ended' }
+export function runTone(run: Toned): RunTone {
+  if (asksForYou(run)) return 'wait'
+  if (run.state === 'done') return 'ok'
+  if (ENDED.includes(run.state)) return 'off'
+  return run.state === 'running' ? 'run' : 'later'
+}
+
+export function runWord(run: Toned): string {
+  const tone = runTone(run)
+  if (tone === 'later') return run.state === 'queued' ? 'Queued' : 'Paused'
+  return { wait: 'Waiting for you', ok: 'Done', run: 'Running', off: 'Ended' }[tone]
+}
 
 export const isEnded = (run: Pick<BriefRun, 'state'>) => ENDED.includes(run.state)
 
@@ -51,7 +71,7 @@ export function triggerIcon(kind?: string): TriggerIcon {
   return 'ticket'
 }
 
-export const waitingRuns = <T extends Pick<BriefRun, 'state' | 'held'>>(runs: T[]): T[] => runs.filter(asksForYou)
+export const waitingRuns = <T extends Toned>(runs: T[]): T[] => runs.filter(asksForYou)
 
 export const briefLabel = (run: Pick<BriefRun, 'subject'>) => (run.subject?.ticket || run.subject?.pr ? runLabel({ subject: run.subject, started: '' }) : 'Run with no ticket or link')
 
@@ -94,7 +114,8 @@ export type NeedBox = {
   screen: string
   commandNote: string | null
   answerable: boolean
-  primary: NeedButton
+  approval: boolean
+  primary: NeedButton | null
   fail: boolean
   pass: boolean
 }
@@ -106,14 +127,23 @@ const NEED_HELP: Record<string, string> = {
     'Yardbell did not start this step and did not reuse its last verdict. Run it again to read the same code, or continue on pass or fail to take that line yourself.',
   token_limit:
     'This step uses tokens and was not started. Raise the limit to go on, or start this one step and the run waits again after it.',
-  token_unknown: 'Starting it anyway leaves its use out of the total, and the run does not ask again.'
+  token_unknown: 'Starting it anyway leaves its use out of the total, and the run does not ask again.',
+  outside: 'No agent has read it yet. Once you start it, the run does not ask about this ticket again.'
+}
+
+const RETRY_WORDS: Record<string, string> = {
+  token_limit: 'Start this step anyway',
+  token_unknown: 'Start this step anyway',
+  unchanged: 'Run it again',
+  outside: 'Start it anyway'
 }
 
 export function needBox(run: Run, d: Definition): NeedBox {
   const w = run.waiting || { kind: '', step: '' }
   const name = stepName(d, w.step)
   const reason = w.reason || ''
-  const tokenWait = w.kind === 'token_limit' || w.kind === 'token_unknown'
+  const unstarted = ['token_limit', 'token_unknown', 'outside'].includes(w.kind)
+  const approval = w.kind === 'wait_step'
   const step = d.steps.find((s) => s.id === w.step)
   const command = step?.kind === 'command'
   const ran = run.steps?.[w.step]?.ran
@@ -121,10 +151,8 @@ export function needBox(run: Run, d: Definition): NeedBox {
   let commandNote: string | null = null
   if (command && !didRun) commandNote = 'This command has not run in this attempt, so the step cannot continue on pass.'
   else if (command && didRun && !ran!.passed) commandNote = 'This command failed. If you continue on pass, the run records that you overrode it.'
-  const primary: NeedButton =
-    w.kind === 'tool_changed'
-      ? { action: 'accept-tool', label: 'Accept and run' }
-      : { action: 'retry', label: tokenWait ? 'Start this step anyway' : w.kind === 'unchanged' ? 'Run it again' : 'Retry step' }
+  const again: NeedButton =
+    w.kind === 'tool_changed' ? { action: 'accept-tool', label: 'Accept and run' } : { action: 'retry', label: RETRY_WORDS[w.kind] ?? 'Retry step' }
   return {
     title: reason.startsWith(name) ? reason : name,
     reason: reason.startsWith(name) ? '' : reason,
@@ -134,10 +162,131 @@ export function needBox(run: Run, d: Definition): NeedBox {
     screen: w.screen || '',
     commandNote,
     answerable: ANSWERABLE.includes(w.kind),
-    primary,
-    fail: !tokenWait,
-    pass: !tokenWait && !(command && !didRun)
+    approval,
+    primary: approval ? null : again,
+    fail: !unstarted,
+    pass: !unstarted && !(command && !didRun)
   }
+}
+
+export type PauseBox = {
+  yours: boolean
+  title: string
+  steps: string[]
+  refs: { name: string; url: string; done: boolean }[]
+  help: string
+  then: string
+  problem: string
+  screen: string
+}
+
+
+// A ticket has no address of its own here, so it gets the one of the run's ticket with its id.
+function refUrl(run: Pick<Run, 'subject'>, ref: string): string {
+  if (ref.startsWith('https://')) return ref
+  const workspace = /^https:\/\/linear\.app\/[^/]+\/issue\//.exec(run.subject?.ticket?.url || '')?.[0]
+  return workspace ? workspace + ref : ''
+}
+
+function refName(ref: string): string {
+  const pull = /^https:\/\/[^/]+\/(.+?)(\/-\/merge_requests|\/pull)\/(\d+)/.exec(ref)
+  return pull ? `${pull[1]}${pull[2] === '/pull' ? '#' : '!'}${pull[3]}` : ref
+}
+
+export function pauseBox(run: Run, d: Definition): PauseBox | null {
+  const w = run.waiting
+  const yours = w?.kind === 'your_step'
+  if (!w || (!yours && !goesOnAlone(run))) return null
+  const p = run.steps?.[w.step]?.pause || {}
+  const refs = p.refs || []
+  let help = ''
+  if (!yours && !refs.length) help = 'It goes on by itself at that time.'
+  else if (!yours) help = `It goes on by itself ${p.until ? 'when all of it has come' : 'once that is done'}. ${LOOKS}`
+  return {
+    yours,
+    title: yours ? `${stepName(d, w.step)} needs a step from you` : w.reason || 'Paused',
+    steps: p.steps || [],
+    refs: refs.map((ref) => ({ name: refName(ref), url: refUrl(run, ref), done: Boolean(p.done?.includes(ref)) })),
+    help,
+    then: p.then ? `Then: ${p.then}` : '',
+    problem: p.problem ? `Yardbell could not look the last time. ${p.problem}` : '',
+    screen: w.screen || ''
+  }
+}
+
+export type CardPart = { id: 'check' | 'changes' | 'tested' | 'left' | 'noticed'; title: string; lines: { text: string; step: string }[]; note: string; warn: boolean }
+
+const cardItems = (card: Card) => [...card.check, ...card.changes, ...card.tested, ...card.left]
+
+export const reportFolds = (run: Run) => Boolean(run.card && cardItems(run.card).length)
+
+export function cardParts(card: Card): CardPart[] {
+  const named = new Set(cardItems(card).map((i) => i.step)).size > 1
+  const part = (id: CardPart['id'], title: string): CardPart => ({
+    id,
+    title,
+    lines: (card[id] ?? []).map((i) => ({ text: i.text, step: named ? i.step : '' })),
+    note: '',
+    warn: false
+  })
+  const yours = part('check', 'Your part')
+  if (!yours.lines.length) {
+    yours.note = card.says_check ? 'Nothing to check.' : 'The report does not say what to check.'
+    yours.warn = !card.says_check
+  }
+  const said = [part('changes', 'What changes'), part('tested', 'Tested'), part('left', 'Not done'), part('noticed', 'Follow-ups')].filter((p) => p.lines.length)
+  return card.open || yours.lines.length ? [yours, ...said] : said
+}
+
+export function stepCard(s: Sections): Card {
+  const items = (said?: string | string[]) => [said || []].flat().map((text) => ({ step: '', text }))
+  return {
+    open: s.check !== undefined,
+    says_check: s.check !== undefined,
+    check: items(s.check),
+    changes: items(s.changes),
+    tested: items(s.tested),
+    left: items(s.left),
+    noticed: items(s.followups)
+  }
+}
+
+export type PullWords = { ref: string; word: string; tone: 'ok' | 'warn' | 'bad' | ''; risk: string; riskTone: 'warn' | 'bad' | ''; why: string }
+
+function pullStatus(p: PullView): Pick<PullWords, 'word' | 'tone'> {
+  if (p.state === 'merged' || p.state === 'closed') return { word: p.state, tone: '' }
+  if (p.ci === 'failing') return { word: 'CI failing', tone: 'bad' }
+  if (p.mergeable === 'conflicting') return { word: 'conflicts', tone: 'bad' }
+  if (p.review === 'changes_requested') return { word: 'changes requested', tone: 'warn' }
+  if (p.ci === 'pending') return { word: 'CI running', tone: '' }
+  if (p.review === 'approved') return { word: 'approved', tone: 'ok' }
+  if (p.ci === 'passing') return { word: 'CI passing', tone: 'ok' }
+  return { word: p.draft ? 'draft' : 'open', tone: '' }
+}
+
+export function pullWords(p: PullView): PullWords {
+  const level = p.state === 'open' ? (p.risk?.level ?? '') : ''
+  return {
+    ref: `${p.forge === 'gitlab' ? '!' : '#'}${p.number}`,
+    ...pullStatus(p),
+    risk: p.state === 'open' && p.risk_why ? 'risk unknown' : level && `${level} risk`,
+    riskTone: level === 'high' ? 'bad' : level === 'medium' ? 'warn' : '',
+    why: level && level !== 'low' ? (p.risk?.reasons ?? []).join('. ') : ''
+  }
+}
+
+export const passed = (st?: StepState) => st?.outcome === 'pass'
+
+export type StepLine = { note: string; text: string; short: boolean }
+
+export function stepLine(run: Run, step: Step): StepLine {
+  const st = run.steps?.[step.id] ?? {}
+  const now = nodeState(run, step)
+  const short = now.cls === 'done' && passed(st)
+  const runs = (st.runs || 0) > 1 ? `${st.runs} runs` : ''
+  const brief = [took(st.started, st.ended) || WORDS.pass, runs, silentPass(step, st) && 'no report'].filter(Boolean).join(' · ')
+  const said = run.report ? '' : (st.report || '').trim()
+  return { note: short ? brief : now.note, text: short ? said.split('\n')[0] : said, short }
 }
 
 export function parseLimit(text: string): number | null {
@@ -173,16 +322,21 @@ export function tokenBar(run: Pick<Run, 'state' | 'tokens' | 'tokens_used' | 'to
   }
 }
 
-export function heldText(run: Pick<Run, 'held'>): { reason: string; help: string | null; plain: boolean } | null {
+export type HeldBox = { reason: string; help: string | null; shape: 'plain' | 'says' | 'held'; next: boolean; anyway: boolean }
+
+export function heldText(run: Pick<Run, 'held'>): HeldBox | null {
   const h = run.held
   if (!h) return null
-  if (h.kind === 'spacing') return { reason: h.reason || '', help: null, plain: true }
+  const reason = h.reason || ''
+  if (h.kind === 'spacing') return { reason, help: null, shape: 'plain', next: false, anyway: false }
+  const help = heldHelp(h)
+  const told = `Held since ${clock(h.since)}. It still starts by itself. To start it sooner, free memory on ${h.machine} or raise the limit in the Pipelines settings, or stop this run.`
   return {
-    reason: h.reason || '',
-    help: h.told
-      ? `Held since ${clock(h.since)}. It still starts by itself. To start it sooner, free memory on ${h.machine} or raise the limit in the Pipelines settings, or stop this run.`
-      : null,
-    plain: false
+    reason,
+    help: help || (h.told ? told : null),
+    shape: help ? 'says' : 'held',
+    next: (h.place || 0) > 1,
+    anyway: ['blocked', 'plan_limit'].includes(h.kind)
   }
 }
 
@@ -220,6 +374,7 @@ export type HistoryRow = { at: string; tone: HistoryTone; name: string; word: st
 type Entry = NonNullable<Run['history']>[number]
 
 function entryWord(run: Pick<Run, 'state'>, e: Entry, last: boolean): string {
+  if (e.paused) return lowerFirst(e.note || 'paused')
   if (e.outcome) return WORDS[e.outcome]
   if (last && !ENDED.includes(run.state)) return run.state === 'waiting' ? 'waiting for you' : run.state
   return 'ended without a result'
@@ -229,10 +384,10 @@ export function historyRows(run: Pick<Run, 'state' | 'history'>, d: Definition, 
   const all = run.history || []
   return all.flatMap((e, i) => {
     if (only && e.step !== only) return []
-    const tone: HistoryTone =
-      e.outcome === 'fail' ? 'fail' : e.outcome === 'needs_you' ? 'needs' : e.outcome ? 'ok' : e.step ? 'step' : 'run'
+    const outcome = e.paused ? undefined : e.outcome
+    const tone: HistoryTone = outcome === 'fail' ? 'fail' : outcome === 'needs_you' ? 'needs' : outcome ? 'ok' : e.step ? 'step' : 'run'
     if (!e.step) return [{ at: e.at, tone, name: 'Run', word: e.note || 'started', note: '' }]
-    return [{ at: e.at, tone, name: only ? '' : stepName(d, e.step), word: entryWord(run, e, i === all.length - 1), note: e.note || '' }]
+    return [{ at: e.at, tone, name: only ? '' : stepName(d, e.step), word: entryWord(run, e, i === all.length - 1), note: e.paused ? '' : e.note || '' }]
   })
 }
 
@@ -242,33 +397,52 @@ export function stepFacts(run: Run, step: Step, now: { note: string; cls: string
   const st = run.steps?.[step.id]
   if (!st) return []
   const again = (st.runs || 0) > 1
-  const outcome = st.outcome ? WORDS[st.outcome] : now.cls === 'now' || now.cls === 'waiting' ? now.note : 'No result'
+  const outcome = now.cls === 'paused' ? now.note : st.outcome ? WORDS[st.outcome] : now.cls === 'now' || now.cls === 'waiting' ? now.note : 'No result'
   const facts: StepFact[] = [
     { name: 'Outcome', value: outcome },
     { name: again ? 'Last started' : 'Started', value: clock(st.started) },
     { name: again ? 'Last ended' : 'Ended', value: clock(st.ended) },
     { name: 'Took', value: took(st.started, st.ended) },
     { name: 'Ran', value: st.runs === 1 ? 'Once' : st.runs ? `${st.runs} times` : '' },
-    { name: 'Machine', value: st.machine || '' },
-    { name: 'Folder', value: st.path || '', mono: true },
-    { name: 'Session', value: st.session || '', mono: true }
+    { name: 'Machine', value: st.machine || '' }
+  ]
+  return facts.filter((f) => f.value)
+}
+
+export function stepWhere(run: Run, step: Step): StepFact[] {
+  const st = run.steps?.[step.id]
+  const commit = st?.pin?.head ? `${st.pin.head.slice(0, 7)}${st.pin.changes ? ' with uncommitted changes' : ''}` : ''
+  const facts: StepFact[] = [
+    { name: 'Folder', value: st?.path || '', mono: true },
+    { name: 'Session', value: st?.session || '', mono: true },
+    { name: 'Commit', value: commit, mono: true }
   ]
   return facts.filter((f) => f.value)
 }
 
 export type TranscriptPart = { kind: 'tools'; list: TranscriptItem[] } | TranscriptItem
 
+// Calls in a row fold into one line. One that failed stands alone, and so does a last one that
+// never came back, since that is where the step stopped.
 export function transcriptParts(items: TranscriptItem[]): TranscriptPart[] {
   const parts: TranscriptPart[] = []
-  for (const item of items) {
+  items.forEach((item, at) => {
     const prev = parts.at(-1)
-    if (item.kind === 'tool' && prev?.kind === 'tools') prev.list.push(item)
-    else parts.push(item.kind === 'tool' ? { kind: 'tools', list: [item] } : item)
-  }
+    const alone = item.failed || (at === items.length - 1 && !item.result)
+    if (item.kind !== 'tool' || alone) parts.push(item)
+    else if (prev?.kind === 'tools') prev.list.push(item)
+    else parts.push({ kind: 'tools', list: [item] })
+  })
   return parts
 }
 
-export const PROMPT_FOLD = 280
+const LOG_TAIL = 12
+
+// What went wrong is at the end, so a step that did not pass shows that first.
+export function logTail(parts: TranscriptPart[], st: StepState | undefined, all: boolean): { shown: TranscriptPart[]; earlier: number } {
+  const earlier = all || passed(st) ? 0 : Math.max(0, parts.length - LOG_TAIL)
+  return { shown: parts.slice(earlier), earlier }
+}
 
 export type Confirm = { title: string; body: string; confirm: string }
 

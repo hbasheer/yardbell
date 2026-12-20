@@ -9,6 +9,7 @@ import { newChatHref } from '../dispatch/listModel'
 import { Segmented } from '../inbox/Segmented'
 import type { PairedServer } from '../servers/store'
 import { useServerState } from '../state/useServerState'
+import { StopBanner } from '../stop/StopBanner'
 import { ConfirmModal } from '../ui/ConfirmModal'
 import { ListGroup } from '../ui/ListGroup'
 import { NavBar } from '../ui/NavBar'
@@ -19,6 +20,7 @@ import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColo
 import { useAppActive } from '../ui/useAppActive'
 import { clearEndedRuns, pipelineHistory } from './api'
 import {
+  asksForYou,
   clock,
   describe,
   nodeState,
@@ -163,6 +165,7 @@ export function PipelineScreen({ server, id, multipleServers }: { server: Paired
           ) : undefined
         }
       />
+      <StopBanner server={server} stop={state?.stop} />
       {d ? (
         <View style={styles.header}>
           <Text style={styles.trigger} numberOfLines={2}>
@@ -298,7 +301,7 @@ function RunsTab({
               <Text style={styles.title} numberOfLines={1}>
                 {runLabel(r)}
               </Text>
-              <Text style={[styles.secondary, r.state === 'waiting' && styles.waiting]} numberOfLines={1}>
+              <Text style={[styles.secondary, asksForYou(r) && styles.waiting]} numberOfLines={1}>
                 {stateWord(r, r.definition || d)}
               </Text>
             </View>

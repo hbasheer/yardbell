@@ -34,7 +34,7 @@ import type { Data } from './Forms'
 const POLL = 5000
 const FULL_KEY = 'yb-pipeline-full'
 
-function useQuery(): [URLSearchParams, (change: Record<string, string | null>, push?: boolean) => void] {
+export function useQuery(): [URLSearchParams, (change: Record<string, string | null>, push?: boolean) => void] {
   const [query, setQueryState] = useState(() => new URLSearchParams(location.search))
   useEffect(() => {
     const back = () => setQueryState(new URLSearchParams(location.search))
@@ -664,6 +664,7 @@ export function PipelinesPage({ onDispatch }: { onDispatch: (prompt: string) => 
 
   const actions: RunActions = {
     busy,
+    reload: load,
     act: (run, what, body) => doing(() => api('POST', `/api/runs/${encodeURIComponent(run.id)}/${what}`, body || {})),
     removeRun: async (run) => {
       if (!(await confirmAction({ title: 'Delete this run?', body: `Its record goes: the step results, reports and history shown here.\n${staying([run])}`, confirm: 'Delete', danger: true }))) return

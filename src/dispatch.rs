@@ -4,12 +4,16 @@ mod backend;
 pub(crate) mod diff;
 mod follow;
 mod group;
+mod lost;
 mod mcp_config;
 mod memory;
+mod noticed;
+pub mod progress;
 mod prompt;
 mod pull;
 pub use pull::Place as PullPlace;
 mod read_only;
+mod repair;
 mod review;
 pub(crate) mod rules;
 mod store;
@@ -18,9 +22,11 @@ mod turn;
 mod usage;
 
 pub use actions::{changes_something, result as step_result, valid_id as valid_action_id, By};
+pub(crate) use actions::{review_told, subject as step_subject};
 pub use attachments::{Attachment, Kind as AttachmentKind};
 pub use diff::{Op as DiffOp, Part as DiffPart};
-pub use follow::Change;
+pub(crate) use follow::tail;
+pub use follow::{Change, Heard};
 pub use group::{
     clash as group_clash, clash_message as group_clash_message, parse as parse_result,
     plan as plan_group, with_request as with_result_request, ChildStart, Due as GroupDue,
@@ -29,7 +35,8 @@ pub use group::{
 };
 pub use mcp_config::CONVERSATION_HEADER;
 pub use memory::{Memory, MemoryChange};
-pub(crate) use review::{bullet, clip, is_marker, unframed, value_of};
+pub use repair::Own;
+pub(crate) use review::{bare, bullet, clip, is_marker, unframed, value_of};
 pub use review::{
     changed_file as review_file, changed_files as review_files, evidence_folder, file_view,
     fix_request, found_by, mark_for as review_mark_for, picked as review_picked, pin_standing,
@@ -53,6 +60,8 @@ pub use turn::{Message, Opening};
 pub use usage::ClaudeAccount;
 
 use crate::config::RunsOn;
+use crate::followups::FollowUps;
+use crate::journal::{steps, Journal, Who};
 use crate::shell::Runner;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -94,6 +103,8 @@ pub struct Dispatch {
     on_waiting: Mutex<Option<WaitingHook>>,
     on_withdrawn: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     told: Mutex<HashSet<String>>,
+    journal: Journal,
+    followups: Arc<FollowUps>,
 }
 
 pub type WaitingHook = Arc<dyn Fn(&str, bool) + Send + Sync>;
@@ -105,6 +116,7 @@ impl Dispatch {
     }
 
     pub fn new(runner: Arc<dyn Runner>, dir: PathBuf) -> Dispatch {
+        mcp_config::remove_left_over(&dir);
         let chats = Mutex::new(load(&dir));
         let usage = |runs_on| {
             std::fs::read(Shared::usage_file(&dir, runs_on))
@@ -120,6 +132,8 @@ impl Dispatch {
             on_waiting: Mutex::new(None),
             on_withdrawn: Mutex::new(None),
             told: Mutex::new(HashSet::new()),
+            journal: Journal::default(),
+            followups: Arc::new(FollowUps::load(dir.with_file_name("followups.json"))),
             shared: Arc::new(Shared {
                 dir,
                 chats,
@@ -128,6 +142,11 @@ impl Dispatch {
                 codex_home: backend::codex::home(),
             }),
         }
+    }
+
+    pub fn with_journal(mut self, journal: Journal) -> Dispatch {
+        self.journal = journal;
+        self
     }
 
     // Called with a conversation's id each time it gains a step that waits for the person, and
@@ -263,6 +282,20 @@ impl Dispatch {
             "trigger": c.stored.trigger,
             "backend": c.stored.backend,
         }))
+    }
+
+    pub fn progress(
+        &self,
+        id: &str,
+        runs: &[crate::pipeline::record::Run],
+        view: &crate::state::StateView,
+    ) -> Vec<progress::Progress> {
+        let chats = self.shared.lock();
+        let Some(c) = chats.get(id) else {
+            return Vec::new();
+        };
+        let (events, sessions) = (&c.stored.events, &c.stored.sessions);
+        progress::of(id, events, sessions, runs, view, chrono::Local::now())
     }
 
     // Where a session Dispatch started came from: the task it was given, and the saved task
@@ -431,6 +464,19 @@ impl Dispatch {
         if recorded.is_ok() {
             self.shared.send_live(id, &event);
         }
+        let who = match by {
+            By::You => Who::You,
+            By::Dispatch => Who::Dispatch,
+            By::Pipeline => Who::Pipeline,
+            By::Yardbell => Who::Yardbell,
+        };
+        self.journal.record(steps::ran(who, id, &event, outcome));
+    }
+
+    fn log(&self, id: &str, action: &str, entry: fn(&str, &Value) -> crate::journal::Entry) {
+        if let Some(step) = self.step(id, action) {
+            self.journal.record(entry(id, &step));
+        }
     }
 
     // Claims the step for the person who approved it, so a second click or a second device
@@ -441,10 +487,12 @@ impl Dispatch {
         action: &str,
         edited: Option<Value>,
     ) -> Result<(String, Value), Refusal> {
-        self.shared.edit(id, |s| {
+        let claimed = self.shared.edit(id, |s| {
             let a = undecided(&mut s.events, action)?;
             Ok(claimed(a, edited))
-        })
+        })?;
+        self.log(id, action, steps::approved);
+        Ok(claimed)
     }
 
     // A review of code that has one already stays waiting and says so, unless the person asked for
@@ -487,6 +535,9 @@ impl Dispatch {
             out
         };
         self.shared.save(id);
+        if out.is_ok() {
+            self.log(id, action, steps::approved);
+        }
         Ok(out)
     }
 
@@ -500,6 +551,16 @@ impl Dispatch {
                 .map(|c| (c.stored.id.as_str(), c.stored.events.as_slice())),
             alive,
         )
+    }
+
+    // The sessions that are done with what they were asked, by their ids.
+    pub fn finished(&self) -> std::collections::HashSet<String> {
+        let chats = self.shared.lock();
+        let all = chats.values().map(|c| &c.stored);
+        all.flat_map(|c| c.sessions.iter().map(move |t| (&c.events, t)))
+            .filter(|(events, t)| progress::is_finished(events, t))
+            .map(|(_, t)| format!("{}:{}", t.machine, t.name))
+            .collect()
     }
 
     pub fn is_reviewer(&self, machine: &str, name: &str) -> bool {
@@ -525,12 +586,14 @@ impl Dispatch {
 
     pub fn reject(&self, id: &str, action: &str) -> Result<Value, Refusal> {
         let at = now();
-        self.shared.edit(id, |s| {
+        let rejected = self.shared.edit(id, |s| {
             let a = undecided(&mut s.events, action)?;
             a["status"] = json!("rejected");
             a["decided"] = json!(at);
             Ok(a.clone())
-        })
+        })?;
+        self.journal.record(steps::refused(id, &rejected));
+        Ok(rejected)
     }
 
     pub fn ran(
@@ -540,13 +603,23 @@ impl Dispatch {
         outcome: &Result<Value, String>,
     ) -> Result<Value, Refusal> {
         let at = now();
-        self.shared.edit(id, |s| {
+        let event = self.shared.edit(id, |s| {
             let a = actions::find(&mut s.events, action).ok_or_else(|| missing("step"))?;
             a["result"] = actions::result(outcome, &at);
             let event = a.clone();
             track(s, &event);
             Ok(event)
-        })
+        })?;
+        match outcome {
+            // A group's child that the rules allow was never approved by anybody.
+            _ if event["status"] == "auto" => {
+                let ran = steps::ran(Who::Dispatch, id, &event, outcome);
+                self.journal.record(ran);
+            }
+            Err(e) => self.journal.record(steps::failed(id, &event, e)),
+            Ok(_) => {}
+        }
+        Ok(event)
     }
 
     pub fn answered(
@@ -575,7 +648,7 @@ impl Dispatch {
 
     pub fn review_outcome(&self, id: &str, index: usize, outcome: Value) -> Result<Value, Refusal> {
         let at = now();
-        self.shared.edit(id, |s| {
+        let review = self.shared.edit(id, |s| {
             let review = s
                 .events
                 .get_mut(index)
@@ -587,17 +660,32 @@ impl Dispatch {
             review["outcome"] = outcome;
             review["outcome"]["at"] = json!(at);
             Ok(review.clone())
-        })
+        })?;
+        self.journal.record(steps::settled(id, &review));
+        Ok(review)
     }
 
     pub fn observe(&self, view: &crate::state::StateView) -> Vec<Change> {
+        self.observe_at(view, chrono::Local::now())
+    }
+
+    pub fn observe_at(
+        &self,
+        view: &crate::state::StateView,
+        at: chrono::DateTime<chrono::Local>,
+    ) -> Vec<Change> {
         let mut found = Vec::new();
         let mut touched = Vec::new();
         {
             let mut chats = self.shared.lock();
             for c in chats.values_mut() {
                 let before = c.stored.sessions.clone();
-                found.extend(follow::changes(&c.stored.id, &mut c.stored.sessions, view));
+                found.extend(follow::changes(
+                    &c.stored.id,
+                    &mut c.stored.sessions,
+                    view,
+                    at,
+                ));
                 if c.stored.sessions != before {
                     touched.push(c.stored.id.clone());
                 }
@@ -609,13 +697,53 @@ impl Dispatch {
         found
     }
 
-    pub fn report(&self, change: &Change, screen: &str) {
-        if self.group_report(change, screen) {
+    // A session whose agent only waits for a command it left running is not done, so it gets no
+    // card yet. A report that is already written counts whatever still runs.
+    fn is_news(&self, change: &Change, heard: &Heard) -> bool {
+        let news = {
+            let mut chats = self.shared.lock();
+            let Some(c) = chats.get_mut(&change.conversation) else {
+                return true;
+            };
+            let said = heard.turn.as_ref().map_or("", |t| t.text.as_str());
+            let finished = match &change.review {
+                Some(of) if of.scan_kind().is_some() => review::parse_scan(said).is_some(),
+                Some(_) => review::parse(said).is_some(),
+                None => group::finished(&c.stored.events, &change.machine, &change.name, said),
+            };
+            let followed = &mut c.stored.sessions;
+            let Some(t) = followed
+                .iter_mut()
+                .find(|t| t.is(&change.machine, &change.name))
+            else {
+                return true;
+            };
+            t.heard(change, heard.turn.as_ref(), finished, chrono::Local::now())
+        };
+        self.shared.save(&change.conversation);
+        news
+    }
+
+    pub fn report(&self, change: &Change, heard: impl Into<Heard>) {
+        let heard = heard.into();
+        if !self.is_news(change, &heard) {
+            return;
+        }
+        let heard = &self.take_follow_ups(change, heard);
+        if self.group_report(change, heard) {
             return;
         }
         let event = self
-            .review_result(change, screen)
-            .unwrap_or_else(|| follow::event(change, screen));
+            .review_result(change, heard)
+            .unwrap_or_else(|| follow::event(change, heard));
+        self.tell(change, event);
+    }
+
+    fn tell(&self, change: &Change, event: Value) {
+        if event["role"] == "review" {
+            let reviewed = steps::reviewed(&change.conversation, &event);
+            self.journal.record(reviewed);
+        }
         self.shared.push(&change.conversation, event);
         self.shared.save(&change.conversation);
     }
@@ -625,14 +753,19 @@ impl Dispatch {
     pub async fn report_from(
         &self,
         change: &Change,
-        screen: &str,
+        heard: impl Into<Heard>,
         folders: &crate::folders::Folders,
         m: &crate::config::Machine,
     ) {
-        if self.group_report(change, screen) {
+        let heard = heard.into();
+        if !self.is_news(change, &heard) {
             return;
         }
-        let event = match self.review_result(change, screen) {
+        let heard = &self.take_follow_ups(change, heard);
+        if self.group_report(change, heard) {
+            return;
+        }
+        let event = match self.review_result(change, heard) {
             Some(scan) if scan["of"]["scan"].is_string() => scan,
             Some(review) => {
                 let store = self.evidence_dir(&change.conversation);
@@ -644,10 +777,9 @@ impl Dispatch {
                 }
                 card
             }
-            None => follow::event(change, screen),
+            None => follow::event(change, heard),
         };
-        self.shared.push(&change.conversation, event);
-        self.shared.save(&change.conversation);
+        self.tell(change, event);
     }
 
     fn evidence_dir(&self, id: &str) -> PathBuf {
@@ -685,11 +817,11 @@ impl Dispatch {
     // A reviewer that finished with its report gives a review result instead of a session card,
     // once: the same report seen again, after the person typed into the reviewer, is a card.
     // A scanner's report is read the same way, from its own block.
-    fn review_result(&self, change: &Change, screen: &str) -> Option<Value> {
+    fn review_result(&self, change: &Change, heard: &Heard) -> Option<Value> {
         let of = change.review.as_ref().filter(|_| change.state == "idle")?;
         let report = match of.scan_kind() {
-            Some(_) => review::parse_scan(screen)?.to_scan_json(),
-            None => review::parse(screen)?.to_json(),
+            Some(_) => heard.find(review::parse_scan)?.to_scan_json(),
+            None => heard.find(review::parse)?.to_json(),
         };
         let chats = self.shared.lock();
         let earlier = chats
@@ -721,6 +853,19 @@ impl Dispatch {
             event[key] = report[key].clone();
         }
         Some(event)
+    }
+
+    pub fn stop_all(&self) -> usize {
+        let answering: Vec<_> = self
+            .shared
+            .lock()
+            .values()
+            .filter_map(|c| c.cancel.clone())
+            .collect();
+        for cancel in &answering {
+            cancel.notify_one();
+        }
+        answering.len()
     }
 
     pub fn stop(&self, id: &str) {
@@ -822,12 +967,14 @@ fn track(stored: &mut Stored, action: &Value) {
         return;
     };
     t.review = serde_json::from_value(action["review"].clone()).ok();
+    t.since = now();
     let known = stored
         .sessions
-        .iter()
-        .any(|s| s.machine == t.machine && s.name == t.name);
-    if !known {
-        stored.sessions.push(t);
+        .iter_mut()
+        .find(|s| s.is(&t.machine, &t.name));
+    match known {
+        Some(earlier) => *earlier = t,
+        None => stored.sessions.push(t),
     }
 }
 
@@ -839,7 +986,7 @@ mod tests {
     use std::path::Path;
     use tokio::sync::mpsc;
 
-    pub(super) fn fake_script(dir: &Path, name: &str, shell: &str, script: &str) -> String {
+    fn fake_script(dir: &Path, name: &str, shell: &str, script: &str) -> String {
         static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let path = dir.join(format!("{name}-{n}"));
@@ -849,9 +996,15 @@ mod tests {
         path.display().to_string()
     }
 
+    // Run by a shell rather than exec'd, since a script written a moment ago can still be open in
+    // a process another test is forking ("Text file busy").
+    pub(super) fn fake_argv(dir: &Path, name: &str, shell: &str, script: &str) -> Vec<String> {
+        vec![shell.into(), fake_script(dir, name, shell, script)]
+    }
+
     pub(super) fn fake_claude(dir: &Path, script: &str) -> Dispatch {
         Dispatch::new(Arc::new(FakeRunner::default()), dir.join("dispatch"))
-            .with_command(vec![fake_script(dir, "claude", "/bin/sh", script)])
+            .with_command(fake_argv(dir, "claude", "/bin/sh", script))
     }
 
     pub(super) async fn drain(mut rx: mpsc::Receiver<Value>) -> Vec<Value> {
@@ -927,6 +1080,21 @@ mod tests {
         json!({ "machine": "hp", "folder": "app", "branch": "eng-1", "prompt": "fix it" })
     }
 
+    #[test]
+    fn keys_an_earlier_yardbell_left_in_files_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = dir.path().join("dispatch");
+        let kept = dispatch.join("memory.json");
+        let left = [dispatch.join("mcp.json"), dispatch.join("mcp/abc.json")];
+        std::fs::create_dir_all(dispatch.join("mcp")).unwrap();
+        for file in left.iter().chain([&kept]) {
+            std::fs::write(file, "{}").unwrap();
+        }
+        Dispatch::new(Arc::new(FakeRunner::default()), dispatch.clone());
+        assert!(left.iter().all(|f| !f.exists()));
+        assert!(kept.exists());
+    }
+
     #[tokio::test]
     async fn approved_sessions_are_followed_into_the_conversation() {
         use crate::snapshot::Activity;
@@ -939,29 +1107,17 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             args.display()
         );
         let dispatch = fake_claude(dir.path(), &script);
-        let linear =
-            r#"{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}}"#;
         let (id, rx) = dispatch
-            .ask(
-                None,
-                "fix it",
-                4000,
-                &DispatchSettings::default(),
-                Some(linear),
-            )
+            .ask(None, "fix it", 4000, &DispatchSettings::default(), None)
             .await
             .unwrap();
         drain(rx).await;
         let config =
             std::fs::read_to_string(dir.path().join(format!("dispatch/mcp/{id}.json"))).unwrap();
         assert!(
-            config.contains("mcp.linear.app")
-                && config.contains(&format!(r#""{CONVERSATION_HEADER}":"{id}""#)),
+            config.contains(&format!(r#""{CONVERSATION_HEADER}":"{id}""#)),
             "{config}"
         );
-        assert!(std::fs::read_to_string(&args)
-            .unwrap()
-            .contains("mcp__linear"));
 
         let step = dispatch
             .propose(
@@ -1394,6 +1550,31 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
         assert_eq!(dispatch.list(), json!([]));
     }
 
+    #[tokio::test]
+    async fn stop_all_ends_every_answering_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "sleep 30");
+        let mut answering = Vec::new();
+        for text in ["one", "two"] {
+            answering.push(
+                dispatch
+                    .ask(None, text, 4000, &DispatchSettings::default(), None)
+                    .await
+                    .unwrap()
+                    .1,
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(dispatch.stop_all(), 2);
+        for rx in answering {
+            assert_eq!(
+                drain(rx).await[0],
+                json!({ "role": "error", "text": "stopped" })
+            );
+        }
+        assert_eq!(dispatch.stop_all(), 0);
+    }
+
     fn started(name: &str) -> Value {
         json!({
             "role": "action", "id": format!("act-{name}"), "tool": "start_session",
@@ -1490,5 +1671,205 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
         let argv = std::fs::read_to_string(&args).unwrap();
         assert!(argv.contains("Fix the bugs"));
         assert!(!argv.contains("version"), "{argv}");
+    }
+
+    // A conversation that started one session, which is at work.
+    async fn following(dir: &Path, review: Option<ReviewOf>) -> (Dispatch, String) {
+        use crate::snapshot::Activity;
+        let dispatch = fake_claude(dir, "true");
+        let id = conversation(&dispatch, "fix it").await;
+        let step = dispatch
+            .propose(&id, "start_session", start_input(), By::You, review, None)
+            .unwrap();
+        let step = step["id"].as_str().unwrap();
+        dispatch.approve(&id, step, None).unwrap();
+        let place = json!({ "machine": "hp", "name": "hp-app", "path": "/r/app" });
+        dispatch.ran(&id, step, &Ok(place)).unwrap();
+        let working = view(Some(Activity::Active), "hp-app");
+        assert!(dispatch.observe(&working).is_empty());
+        (dispatch, id)
+    }
+
+    fn said(text: &str, running: &[&str], screen: &str) -> Heard {
+        Heard {
+            turn: Some(crate::turns::Turn {
+                text: text.into(),
+                running: running.iter().map(|r| r.to_string()).collect(),
+                resumes: false,
+            }),
+            screen: screen.into(),
+        }
+    }
+
+    fn events(dispatch: &Dispatch, id: &str) -> Vec<Value> {
+        let all = dispatch.get(id).unwrap()["events"].clone();
+        all.as_array().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn a_session_that_waits_for_its_tests_posts_no_card_until_it_ends() {
+        use crate::snapshot::Activity;
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id) = following(dir.path(), None).await;
+        let before = events(&dispatch, &id).len();
+        let idle = view(Some(Activity::Idle), "hp-app");
+        let now = chrono::Local::now();
+        let change = dispatch.observe_at(&idle, now).pop().unwrap();
+        dispatch.report(&change, said("Running the tests.", &["cargo test"], "❯"));
+        assert_eq!(events(&dispatch, &id).len(), before, "a pause is no news");
+        let followed = dispatch.get(&id).unwrap()["sessions"][0].clone();
+        assert_eq!(followed["paused"]["on"], json!(["cargo test"]));
+
+        let look = dispatch
+            .observe_at(&idle, now + chrono::Duration::seconds(40))
+            .pop()
+            .expect("it is looked at again");
+        dispatch.report(&look, said("All green.", &[], "❯"));
+        let events = events(&dispatch, &id);
+        assert_eq!(events.len(), before + 1);
+        let card = events.last().unwrap();
+        assert_eq!(
+            (&card["state"], &card["said"]),
+            (&json!("idle"), &json!("All green."))
+        );
+    }
+
+    const NOTICED: &str = "Done.\n\nFollow-ups:\n- Urgent: the key is in the log";
+
+    #[tokio::test]
+    async fn a_sessions_task_asks_for_follow_ups_and_its_step_keeps_the_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = conversation(&dispatch, "fix it").await;
+        let run = |tool: &str, input: Value, review: Option<ReviewOf>| {
+            let step = dispatch
+                .propose(&id, tool, input.clone(), By::Dispatch, review, None)
+                .unwrap();
+            dispatch.run_input(&id, step["id"].as_str().unwrap(), input)
+        };
+        let prompt = run("start_session", start_input(), None)["prompt"].clone();
+        let prompt = prompt.as_str().unwrap();
+        assert!(
+            prompt.starts_with("fix it\n\n") && prompt.contains("\"Follow-ups:\""),
+            "{prompt}"
+        );
+        let of: ReviewOf =
+            serde_json::from_value(json!({ "machine": "hp", "name": "hp-x", "path": "/r/app" }))
+                .unwrap();
+        assert_eq!(run("start_session", start_input(), Some(of)), start_input());
+        let typed = json!({ "machine": "hp", "name": "hp-x", "text": "go on" });
+        assert_eq!(run("send_to_session", typed.clone(), None), typed);
+    }
+
+    #[tokio::test]
+    async fn what_a_session_noticed_is_kept_and_leaves_its_card() {
+        use crate::snapshot::Activity;
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id) = following(dir.path(), None).await;
+        let idle = view(Some(Activity::Idle), "hp-app");
+        let change = dispatch.observe(&idle).pop().unwrap();
+        dispatch.report(
+            &change,
+            said("Testing. Follow-ups: none", &["cargo test"], "❯"),
+        );
+        assert!(dispatch.follow_ups().all().is_empty());
+        dispatch.report(&change, said(NOTICED, &[], "❯"));
+        let kept = dispatch.follow_ups().all();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            (kept[0].text.as_str(), kept[0].urgent),
+            ("the key is in the log", true)
+        );
+        let since = dispatch.get(&id).unwrap()["sessions"][0]["since"].clone();
+        assert_eq!(
+            kept[0].from,
+            crate::followups::Source::Session {
+                conversation: id.clone(),
+                machine: "hp".into(),
+                name: "hp-app".into(),
+                since: since.as_str().unwrap().into(),
+            }
+        );
+        let card = events(&dispatch, &id).pop().unwrap();
+        assert_eq!(card["said"], "Done.", "they have a place of their own");
+        dispatch.report(&change, said("Pushed.", &[], "❯"));
+        assert_eq!(
+            dispatch.follow_ups().all().len(),
+            1,
+            "a short answer is no list"
+        );
+    }
+
+    #[tokio::test]
+    async fn follow_ups_come_only_from_the_words_of_a_session_that_dispatch_started() {
+        use crate::snapshot::Activity;
+        let dir = tempfile::tempdir().unwrap();
+        let (working, idle) = (Activity::Active, Activity::Idle);
+        let (dispatch, _) = following(dir.path(), None).await;
+        let change = dispatch.observe(&view(Some(idle), "hp-app")).pop().unwrap();
+        dispatch.report(&change, NOTICED);
+        assert!(dispatch.follow_ups().all().is_empty(), "read off a screen");
+
+        let dir = tempfile::tempdir().unwrap();
+        let (asking, _) = following(dir.path(), None).await;
+        let blocked = view(Some(Activity::Blocked), "hp-app");
+        let change = asking.observe(&blocked).pop().unwrap();
+        assert_eq!(change.state, "blocked");
+        asking.report(&change, said(NOTICED, &[], "1. Yes"));
+        assert!(asking.follow_ups().all().is_empty(), "its turn goes on");
+
+        let of: ReviewOf =
+            serde_json::from_value(json!({ "machine": "hp", "name": "hp-x", "path": "/r/app" }))
+                .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (reviewing, _) = following(dir.path(), Some(of)).await;
+        let change = reviewing
+            .observe(&view(Some(idle), "hp-app"))
+            .pop()
+            .unwrap();
+        reviewing.report(&change, said(NOTICED, &[], "❯"));
+        assert!(reviewing.follow_ups().all().is_empty(), "a reviewer's");
+
+        let dir = tempfile::tempdir().unwrap();
+        let piped = fake_claude(dir.path(), "true");
+        let id = piped.open_conversation("COM-1: Fix the login");
+        let place = json!({ "machine": "hp", "name": "hp-com-1", "path": "/r/app" });
+        piped.record_as(
+            &id,
+            "start_session",
+            start_input(),
+            None,
+            None,
+            &Ok(place),
+            By::Pipeline,
+            Some("2026-10-29T09:40:00+03:00"),
+        );
+        assert!(piped.observe(&view(Some(working), "hp-com-1")).is_empty());
+        let change = piped.observe(&view(Some(idle), "hp-com-1")).pop().unwrap();
+        piped.report(&change, said(NOTICED, &[], "❯"));
+        assert!(piped.follow_ups().all().is_empty(), "its run has them");
+        let card = events(&piped, &id).pop().unwrap();
+        assert_eq!(card["said"], NOTICED);
+    }
+
+    #[tokio::test]
+    async fn a_reviewers_report_is_taken_from_its_own_words_before_its_screen() {
+        use crate::snapshot::Activity;
+        let dir = tempfile::tempdir().unwrap();
+        let of: ReviewOf =
+            serde_json::from_value(json!({ "machine": "hp", "name": "hp-x", "path": "/r/app" }))
+                .unwrap();
+        let (dispatch, id) = following(dir.path(), Some(of)).await;
+        let idle = view(Some(Activity::Idle), "hp-app");
+        let change = dispatch.observe(&idle).pop().unwrap();
+        let report = "YARDBELL REVIEW\nverdict: ready\nsummary: Reads well.\n- none\nEND REVIEW";
+        let cut_off = "summary: Reads w\nEND REVIEW";
+        dispatch.report(&change, said(report, &["npm run dev"], cut_off));
+        let card = events(&dispatch, &id).pop().unwrap();
+        assert_eq!(
+            (&card["role"], &card["summary"]),
+            (&json!("review"), &json!("Reads well.")),
+            "its report is there, whatever it left running"
+        );
     }
 }

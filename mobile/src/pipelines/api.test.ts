@@ -84,6 +84,7 @@ describe('pipelines api', () => {
       [() => acceptTool(server, 'r1'), 'POST', '/api/runs/r1/accept-tool', {}],
       [() => dropRun(server, 'r1'), 'POST', '/api/runs/r1/drop', {}],
       [() => continueRun(server, 'r1', 'fail'), 'POST', '/api/runs/r1/continue', { outcome: 'fail' }],
+      [() => continueRun(server, 'r1', 'pass', { head: 'cafe42', read: 12 }), 'POST', '/api/runs/r1/continue', { outcome: 'pass', head: 'cafe42', read: 12 }],
       [() => setTokenLimit(server, 'r1', 5000), 'POST', '/api/runs/r1/token-limit', { limit: 5000 }],
       [() => stopRunSession(server, 'r1', 'yb-1'), 'POST', '/api/runs/r1/stop-session', { name: 'yb-1' }],
       [() => deleteRun(server, 'r1'), 'DELETE', '/api/runs/r1', undefined]

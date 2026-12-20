@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
+import { activityApi } from './preview-activity.mjs'
 import { counts, dispatchApi, dispatchFixtures } from './preview-dispatch.mjs'
+import { followUpCounts, followUpsApi } from './preview-followups.mjs'
 import { addReviewChat, reviewApi } from './preview-review.mjs'
 import { runsWaiting, step3Api, step3Fixtures } from './preview-step3.mjs'
 
@@ -87,6 +89,7 @@ const hpSessions = [
   session('hp', 8, { folder: 'feedgest', branch: 'inl-90-search', activity: 'active', attachable: false, tmux: null, path: '/home/dev/Projects/feedgest/app' }),
   session('hp', 9, { folder: 'notes', branch: '', agent: 'codex', activity: 'idle', attachable: false, tmux: null, path: '/home/dev/Projects/notes' }),
   session('hp', 6, { folder: 'eitjar', branch: 'main', activity: 'idle', stale: true }),
+  session('hp', 10, { folder: 'feedgest', branch: 'inl-92-tidy-imports', finished: true, path: '/home/dev/Projects/feedgest/app' }),
   session('hp', 7, {
     folder: 'commslayer-checkout-flow-rewrite-with-a-long-name',
     ticket: 'COM-1234',
@@ -144,6 +147,7 @@ const servers = [
 
 function stateFor(server) {
   const { proposals, waiting } = counts(server.dispatch)
+  const { follow_ups, urgent } = server.name === 'hp' ? followUpCounts() : { follow_ups: 0, urgent: 0 }
   return {
     agents: [
       { name: 'claude', label: 'Claude Code' },
@@ -163,7 +167,9 @@ function stateFor(server) {
     host_terminal: { enabled: false },
     mesh: null,
     server: { machine: server.name, address: `http://${HOST}:${server.port}`, version: server.version },
-    proposals,
+    stop: server.stop ?? null,
+    proposals: proposals + urgent,
+    follow_ups,
     waiting,
     runs_waiting: runsWaiting(server.step3)
   }
@@ -246,6 +252,15 @@ function startSession(req, res, server) {
   })
 }
 
+function pressStop(res, server) {
+  server.stop ??= { since: new Date().toISOString() }
+  const agents = server.sessions.filter((s) => s.activity === 'active' && s.tmux).map(({ machine, tmux }) => ({ machine, name: tmux }))
+  server.sessions = server.sessions.filter((s) => !(s.activity === 'active' && s.tmux))
+  const failed = ['backup-1', 'photos-2'].map((name) => ({ machine: 'nas', name, error: 'nas did not answer in time' }))
+  const reply = { ...server.stop, why: '', agents, failed: server.name === 'hp' ? failed : [], runs: 1, dispatch: 0 }
+  setTimeout(() => json(res, 200, reply), 1500)
+}
+
 function handler(server) {
   return async (req, res) => {
     const path = new URL(req.url, 'http://x').pathname
@@ -257,6 +272,11 @@ function handler(server) {
     if (!webImage && !(req.headers.authorization ?? '').startsWith('Bearer ')) return json(res, 401, { error: 'sign in again' })
     if (path === '/app/about') return json(res, 200, { machine: server.name, api: 1, version: server.version })
     if (path === '/state') return json(res, 200, stateFor(server))
+    if (path === '/api/stop' && req.method === 'POST') return pressStop(res, server)
+    if (path === '/api/stop' && req.method === 'DELETE') {
+      server.stop = null
+      return json(res, 200, { ok: true })
+    }
     const machinePart = path.match(/^\/machines\/([^/]+)\/(browse|branches|agents)$/)
     if (machinePart) return machineApi(req, res, machinePart[2])
     if (/^\/sessions\/[^/]+\/[^/]+\/agent$/.test(path)) {
@@ -292,6 +312,8 @@ function handler(server) {
     }
     if (path === '/sessions' && req.method === 'POST') return startSession(req, res, server)
     if (path === '/dispatch/usage' || path === '/dispatch/usage/refresh') return json(res, 200, usage)
+    if (activityApi(req, res, { json })) return
+    if (path.startsWith('/api/follow-ups') && server.name === 'hp') return followUpsApi(req, res, path, { json })
     if (await step3Api(req, res, server.step3, { json })) return
     if (await reviewApi(req, res, { json, cors })) return
     if (await dispatchApi(req, res, server.dispatch, { json, cors })) return

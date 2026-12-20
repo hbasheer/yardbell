@@ -1,11 +1,15 @@
 use super::checks::{self, Read, Verdict};
 use super::definition::{MachineChoice, Outcome, Step, StepKind, END, WAIT};
+use super::plans::Plans;
 use super::record::{
-    CommandRan, Effect, Entry, Held, HoldKind, Question, Run, RunState, Seen, WaitKind, Waiting,
+    CommandRan, Effect, Entry, Fate, Held, HoldKind, Pause, PrRef, Question, Run, RunState, Seen,
+    WaitKind, Waiting,
 };
 use super::tokens;
 use crate::config::Pipelines as Cfg;
+use crate::pulls::both;
 use chrono::{DateTime, Duration, Local};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
 const OFFLINE_MINUTES: i64 = 30;
@@ -14,6 +18,10 @@ const SCREEN_LINES: usize = 10;
 const SETTLE_SECONDS: i64 = 120;
 const SPACING_SECONDS: i64 = 60;
 const HELD_TOO_LONG_MINUTES: i64 = 30;
+const LOOK_MINUTES: i64 = 5;
+const AT_ONCE_MINUTES: i64 = 5;
+const AT_ONCE_MAX: u32 = 3;
+const YEAR_SHOWN_AFTER_DAYS: i64 = 300;
 
 fn tail(text: &str, lines: usize) -> String {
     let all: Vec<&str> = text.trim_end().lines().collect();
@@ -25,6 +33,20 @@ fn elapsed(since: &str, now: &DateTime<Local>) -> Option<i64> {
     Some((*now - since.with_timezone(&Local)).num_minutes())
 }
 
+fn due(at: Option<&String>, now: &DateTime<Local>) -> bool {
+    at.is_none_or(|at| DateTime::parse_from_rfc3339(at).is_ok_and(|at| *now >= at))
+}
+
+fn day_and_time(at: &DateTime<Local>, now: &DateTime<Local>) -> String {
+    let far = (*at - *now).num_days() > YEAR_SHOWN_AFTER_DAYS;
+    let shape = if far {
+        "%a %-d %b %Y, %H:%M"
+    } else {
+        "%a %-d %b, %H:%M"
+    };
+    at.format(shape).to_string()
+}
+
 fn duration(minutes: i64) -> String {
     if minutes < 60 {
         format!("{minutes} min")
@@ -34,6 +56,7 @@ fn duration(minutes: i64) -> String {
 }
 
 pub const PERSON_CONTINUED: &str = "continued by you";
+const SENT_BACK: &str = "sent back by you with follow-ups";
 
 // Who asks to continue a waiting run: a person on the run's page, or an agent's tool call, whatever
 // a rule or an approved card says about it.
@@ -195,7 +218,11 @@ fn enter_step(
         st.ran = None;
         st.overridden = false;
     }
-    let runs = run.steps.get(id).map_or(0, |s| s.runs);
+    if let Some(st) = run.steps.get_mut(id).filter(|_| past_limit) {
+        st.at_once = 0;
+    }
+    let counted = |s: &super::record::StepState| s.runs.saturating_sub(s.paused);
+    let runs = run.steps.get(id).map_or(0, counted);
     if runs >= step.max_runs && !past_limit {
         let times = if runs == 1 { "time" } else { "times" };
         let reason = format!("{} ran {runs} {times}", step.name);
@@ -212,7 +239,7 @@ fn enter_step(
         step: id.to_string(),
         outcome: None,
         at: now.to_rfc3339(),
-        note: String::new(),
+        ..Default::default()
     });
     let effect = match &step.kind {
         StepKind::Agent { .. } => {
@@ -244,6 +271,15 @@ fn enter_step(
     (run, vec![effect])
 }
 
+fn note_outcome(run: &mut Run, step: &str, outcome: Outcome, now: &DateTime<Local>) {
+    let st = run.state_of(step);
+    st.outcome = Some(outcome);
+    st.ended = now.to_rfc3339();
+    if let Some(last) = run.history.iter_mut().rev().find(|e| e.step == step) {
+        last.outcome = Some(outcome);
+    }
+}
+
 // Follows the line for an outcome from the current step.
 fn follow(mut run: Run, outcome: Outcome, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
     let from = run.step.clone();
@@ -251,12 +287,8 @@ fn follow(mut run: Run, outcome: Outcome, now: &DateTime<Local>) -> (Run, Vec<Ef
         let reason = format!("{from} does not exist");
         return wait(run, WaitKind::Stopped, &from, reason, "");
     };
-    let st = run.state_of(&from);
-    st.outcome = Some(outcome);
-    st.ended = now.to_rfc3339();
-    if let Some(last) = run.history.iter_mut().rev().find(|e| e.step == from) {
-        last.outcome = Some(outcome);
-    }
+    note_outcome(&mut run, &from, outcome, now);
+    run.state_of(&from).also.clear();
     let report = run
         .steps
         .get(&from)
@@ -283,6 +315,254 @@ fn follow(mut run: Run, outcome: Outcome, now: &DateTime<Local>) -> (Run, Vec<Ef
             enter(run, &to, now, false)
         }
     }
+}
+
+fn until(pause: &Pause) -> Option<DateTime<Local>> {
+    let at = DateTime::parse_from_rfc3339(&pause.until).ok()?;
+    Some(at.with_timezone(&Local))
+}
+
+pub(super) fn short(what: &str) -> String {
+    match PrRef::parse(what) {
+        Some(pr) if pr.forge == "gitlab" => format!("{}!{}", pr.project, pr.number),
+        Some(pr) => format!("{}#{}", pr.project, pr.number),
+        None => what.to_string(),
+    }
+}
+
+fn left(pause: &Pause) -> Vec<String> {
+    let left = pause.refs.iter().filter(|r| !pause.done.contains(r));
+    left.map(|r| short(r)).collect()
+}
+
+fn pause_line(pause: &Pause, now: &DateTime<Local>) -> String {
+    let left = left(pause);
+    let at = until(pause).map(|at| day_and_time(&at, now));
+    match (left.is_empty(), at) {
+        (true, at) => format!("Goes on {}", at.unwrap_or_else(|| "now".into())),
+        (false, None) => format!("Waits for {}", both(&left)),
+        (false, Some(at)) => format!("Waits for {}, and not before {at}", both(&left)),
+    }
+}
+
+fn pause(mut run: Run, mut pause: Pause, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    let id = run.step.clone();
+    let own = run.subject.ticket.as_ref().map(|t| t.id.to_uppercase());
+    let pull = run.pull_url().cloned();
+    let named = pause.refs.clone();
+    pause
+        .refs
+        .retain(|r| Some(r) != own.as_ref() && Some(r) != pull.as_ref());
+    if pause.refs.is_empty() && pause.until.is_empty() && pause.steps.is_empty() {
+        let st = run.state_of(&id);
+        let waits = format!("{}\nWaits for: {}", st.report, named.join(", "));
+        st.report = waits.trim_start().to_string();
+        return follow(run, Outcome::NeedsYou, now);
+    }
+    note_outcome(&mut run, &id, Outcome::NeedsYou, now);
+    let name = name_of(&run, &id);
+    let label = run.subject.label();
+    let st = run.state_of(&id);
+    let report = st.report.clone();
+    if let [first, rest @ ..] = &pause.steps[..] {
+        let of = match rest.len() {
+            0 => String::new(),
+            more => format!(" (1 of {})", more + 1),
+        };
+        let text = format!("{label} needs a step from you: {first}{of}");
+        let yours = if rest.is_empty() { "step" } else { "steps" };
+        let reason = format!("Your {yours}: {}", pause.steps.join("; "));
+        st.pause = Some(pause);
+        let (run, _) = wait(run, WaitKind::YourStep, &id, reason, &report);
+        return (run, vec![Effect::Notify { text }]);
+    }
+    let line = pause_line(&pause, now);
+    if st.at_once >= AT_ONCE_MAX {
+        let reason = format!(
+            "{name} waited {} times in a row for something that was over already. Now: {line}",
+            st.at_once
+        );
+        return wait(run, WaitKind::NeedsYou, &id, reason, &report);
+    }
+    let kind = if pause.refs.is_empty() {
+        WaitKind::ContinueOn
+    } else {
+        WaitKind::WaitsFor
+    };
+    st.pause = Some(pause);
+    if let Some(last) = run.history.iter_mut().rev().find(|e| e.step == id) {
+        last.note.clone_from(&line);
+        last.paused = true;
+    }
+    let (mut run, _) = wait(run, kind, &id, line, &report);
+    run.next_try = None;
+    (run, vec![])
+}
+
+fn tick_paused(run: Run, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    let Some(pause) = run.pause().cloned() else {
+        return (run, vec![]);
+    };
+    if left(&pause).is_empty() {
+        return match until(&pause).is_some_and(|at| *now < at) {
+            true => (run, vec![]),
+            false => pause_over(run, pause, now),
+        };
+    }
+    look_again(run, now)
+}
+
+fn looked(mut run: Run, found: Vec<(String, Fate)>, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    let Some(mut pause) = run.pause().cloned() else {
+        return (run, vec![]);
+    };
+    let id = run.step.clone();
+    pause.problem.clear();
+    let mut gone = Vec::new();
+    for (what, fate) in found.into_iter().filter(|(r, _)| pause.refs.contains(r)) {
+        match fate {
+            Fate::Open => {}
+            Fate::Done if pause.done.contains(&what) => {}
+            Fate::Done => pause.done.push(what),
+            Fate::Gone(why) => gone.push(why),
+            Fate::Unknown(why) => pause.problem = why,
+        }
+    }
+    if !gone.is_empty() {
+        let name = name_of(&run, &id);
+        let report = run.state_of(&id).report.clone();
+        run.state_of(&id).pause = None;
+        let reason = format!("{}, and {name} waits for it", both(&gone));
+        return wait(run, WaitKind::NeedsYou, &id, reason, &report);
+    }
+    let line = pause_line(&pause, now);
+    if let Some(w) = run.waiting.as_mut() {
+        w.reason = line;
+    }
+    let over = left(&pause).is_empty() && until(&pause).is_none_or(|at| *now >= at);
+    run.state_of(&id).pause = Some(pause.clone());
+    match over {
+        true => pause_over(run, pause, now),
+        false => (run, vec![]),
+    }
+}
+
+fn pause_over(mut run: Run, pause: Pause, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    let id = run.step.clone();
+    let mut happened = Vec::new();
+    let done: Vec<String> = pause.refs.iter().map(|r| short(r)).collect();
+    if !done.is_empty() {
+        let (are, their) = match done.len() {
+            1 => ("is", "its change"),
+            _ => ("are", "their changes"),
+        };
+        happened.push(format!(
+            "{} {are} done. If you need {their}, bring the newest main into your branch first.",
+            both(&done)
+        ));
+    }
+    if let Some(at) = until(&pause) {
+        let at = day_and_time(&at, now);
+        happened.push(format!("The time you waited for, {at}, has come."));
+    }
+    if !pause.then.is_empty() {
+        let then = pause.then.trim_end_matches('.');
+        happened.push(format!("Then you wanted to: {then}."));
+    }
+    let st = run.state_of(&id);
+    let quick = elapsed(&st.ended, now).is_some_and(|m| m < AT_ONCE_MINUTES);
+    st.at_once = if quick { st.at_once + 1 } else { 0 };
+    happened.push("Go on where you stopped.".into());
+    resume(run, &id, happened.join(" "), now, false)
+}
+
+fn resume(
+    mut run: Run,
+    id: &str,
+    told: String,
+    now: &DateTime<Local>,
+    by_person: bool,
+) -> (Run, Vec<Effect>) {
+    let st = run.state_of(id);
+    st.pause = None;
+    st.paused += 1;
+    st.again = true;
+    st.resumed = told;
+    enter(run, id, now, by_person)
+}
+
+fn at_a_pause(run: &Run) -> bool {
+    run.waiting.as_ref().is_some_and(|w| w.kind.is_pause())
+}
+
+fn person_ends_the_pause(
+    run: Run,
+    note: &str,
+    did: bool,
+    now: &DateTime<Local>,
+) -> (Run, Vec<Effect>) {
+    let Some(pause) = run.pause().cloned() else {
+        return (run, vec![]);
+    };
+    let left = left(&pause);
+    let told = if !pause.steps.is_empty() {
+        let said = match did {
+            true => "The person did this",
+            false => "The person asks you to go on without this, which is not done",
+        };
+        format!("{said}:\n- {}", pause.steps.join("\n- "))
+    } else if !left.is_empty() {
+        let are = if left.len() == 1 { "is" } else { "are" };
+        format!(
+            "The person asks you to go on now. {} {are} not done yet.",
+            both(&left)
+        )
+    } else {
+        let at = until(&pause).map_or_else(String::new, |at| day_and_time(&at, now));
+        format!("The person asks you to go on now, before {at}.")
+    };
+    let told = match (note.trim(), pause.steps.is_empty()) {
+        ("", true) => format!("{told} Go on where you stopped."),
+        ("", false) => format!("{told}\n\nGo on where you stopped."),
+        (note, _) => format!("{told}\n\nThe person adds: {note}\n\nGo on where you stopped."),
+    };
+    let id = run.step.clone();
+    resume(run, &id, told, now, true)
+}
+
+// Nothing started yet, so this try does not count.
+fn blocked(mut run: Run, by: &[String], now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    let id = run.step.clone();
+    let since = run
+        .held
+        .take()
+        .filter(|h| h.kind == HoldKind::Blocked)
+        .map_or_else(|| now.to_rfc3339(), |h| h.since);
+    if run.state == RunState::Running {
+        let st = run.state_of(&id);
+        st.runs = st.runs.saturating_sub(1);
+        if run.history.last().is_some_and(|e| e.step == id) {
+            run.history.pop();
+        }
+    }
+    run.state = RunState::Queued;
+    run.slot = None;
+    run.next_try = Some((*now + Duration::minutes(LOOK_MINUTES)).to_rfc3339());
+    let reason = format!("Blocked by {} in Linear", both(by));
+    run.held = Some(Held {
+        since,
+        ..Held::new(HoldKind::Blocked, "", reason)
+    });
+    (run, vec![])
+}
+
+fn look_again(mut run: Run, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    if !due(run.next_try.as_ref(), now) {
+        return (run, vec![]);
+    }
+    run.next_try = Some((*now + Duration::minutes(LOOK_MINUTES)).to_rfc3339());
+    let step = run.step.clone();
+    (run, vec![Effect::Look { step }])
 }
 
 // A step that ended without a usable result runs once more before the run waits.
@@ -384,7 +664,8 @@ fn tick(mut run: Run, cfg: &Cfg, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
 // The run stays queued so it starts by itself, but the person hears of it once.
 fn held_too_long(mut run: Run, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
     let label = run.subject.label();
-    let Some(held) = run.held.as_mut().filter(|h| !h.told) else {
+    let lasts = |h: &&mut Held| h.kind.is_memory() && !h.told;
+    let Some(held) = run.held.as_mut().filter(lasts) else {
         return (run, vec![]);
     };
     let minutes = elapsed(&held.since, now).unwrap_or_default();
@@ -439,11 +720,7 @@ fn tick_unsettled(mut run: Run, cfg: &Cfg, now: &DateTime<Local>) -> (Run, Vec<E
         }
         return (run, vec![]);
     }
-    let due = match &run.next_try {
-        Some(at) => DateTime::parse_from_rfc3339(at).is_ok_and(|at| *now >= at),
-        None => true,
-    };
-    if !due {
+    if !due(run.next_try.as_ref(), now) {
         return (run, vec![]);
     }
     run.next_try = None;
@@ -559,6 +836,44 @@ fn answer(mut run: Run, text: String, now: &DateTime<Local>) -> (Run, Vec<Effect
     }
 }
 
+pub fn wrote(run: &Run) -> Option<&Step> {
+    let writes = |s: &&Step| {
+        let ran = run.steps.get(&s.id).is_some_and(|st| st.runs > 0);
+        let agent = matches!(
+            s.kind,
+            StepKind::Agent {
+                read_only: false,
+                ..
+            }
+        );
+        ran && agent
+    };
+    run.definition.as_ref()?.steps.iter().find(writes)
+}
+
+// Where a run that waits for approval takes follow-ups to: the first step that wrote code, so
+// every check after it runs again on the new code.
+pub fn takes_more(run: &Run) -> Option<String> {
+    let w = run.waiting.as_ref()?;
+    if run.state != RunState::Waiting || w.kind != WaitKind::WaitStep {
+        return None;
+    }
+    Some(wrote(run)?.id.clone())
+}
+
+fn also(mut run: Run, wanted: Vec<String>, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+    let Some(step) = takes_more(&run) else {
+        return (run, vec![]);
+    };
+    if let Some(e) = run.history.last_mut() {
+        e.note = SENT_BACK.into();
+    }
+    let st = run.state_of(&step);
+    st.also = wanted;
+    st.again = true;
+    enter(run, &step, now, true)
+}
+
 pub fn start(run: Run, now: DateTime<Local>) -> (Run, Vec<Effect>) {
     let first = run.def().start.clone();
     enter(run, &first, &now, false)
@@ -653,11 +968,16 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             }
             enter(run, &w.step, now, true)
         }
+        Seen::GoOn { note, did } if at_a_pause(&run) => person_ends_the_pause(run, &note, did, now),
+        Seen::Retry if at_a_pause(&run) => person_ends_the_pause(run, "", false, now),
         Seen::Retry if waiting => {
             let w = run.waiting.take();
             let kind = w.as_ref().map(|w| w.kind);
             if kind == Some(WaitKind::TokenUnknown) {
                 run.tokens.go_on_unknown = true;
+            }
+            if kind == Some(WaitKind::Outside) {
+                run.trusted = true;
             }
             let at = w.map_or(id, |w| w.step);
             // Going on past a token wait says nothing about the code, so a review of code it
@@ -684,6 +1004,7 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
                 run.step = w.step;
             }
             let at = run.step.clone();
+            run.state_of(&at).pause = None;
             let failed = run
                 .steps
                 .get(&at)
@@ -709,7 +1030,12 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             (run, effects)
         }
         Seen::Answer(text) if waiting => answer(run, text, now),
+        Seen::Also(wanted) if waiting => also(run, wanted, now),
         Seen::Tick if waits_on_an_unsettled_check(&run) => tick_unsettled(run, cfg, now),
+        Seen::Tick if run.goes_on_alone() => tick_paused(run, now),
+        Seen::Looked { step, found } if step == id && run.goes_on_alone() => {
+            looked(run, found, now)
+        }
         Seen::ChecksRead {
             step,
             read,
@@ -718,6 +1044,47 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             checks_read(run, read, every_seconds, now)
         }
         _ if waiting => (run, vec![]),
+        Seen::Blocked(by) => blocked(run, &by, now),
+        Seen::Tick if run.is_blocked() => look_again(run, now),
+        Seen::Unblocked if run.is_blocked() => enter(run, &id, now, false),
+        Seen::GoOn { .. } if run.can_start_anyway() => {
+            run.anyway = true;
+            if run.is_blocked() {
+                return enter(run, &id, now, false);
+            }
+            run.held = None;
+            (run, vec![])
+        }
+        Seen::StartNext if run.state == RunState::Queued => {
+            run.front = Some(now.to_rfc3339());
+            if let Some(held) = run.held.as_mut().filter(|h| h.place > 1) {
+                held.place = 1;
+                if let Some((_, rest)) = held.reason.split_once(IN_LINE) {
+                    held.reason = format!("{}{IN_LINE}{rest}", nth(1));
+                }
+            }
+            (run, vec![])
+        }
+        Seen::RunsOn { agent, why } if run.state == RunState::Queued => {
+            for step in run.definition.iter_mut().flat_map(|d| &mut d.steps) {
+                if let StepKind::Agent { agent: own, .. } = &mut step.kind {
+                    if own.is_empty() {
+                        own.clone_from(&agent);
+                    }
+                }
+            }
+            run.notes.push(why.clone());
+            run.runs_on = why;
+            (run, vec![])
+        }
+        Seen::Unsure(why) => {
+            if let Some(last) = run.history.last_mut() {
+                last.note = format!(
+                    "Linear could not say whether another ticket has to be done first: {why}"
+                );
+            }
+            (run, vec![])
+        }
         Seen::Tick => tick(run, cfg, now),
         Seen::Offline if run.state == RunState::Queued => {
             run.offline_since.get_or_insert_with(|| now.to_rfc3339());
@@ -726,6 +1093,7 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
         Seen::Admitted if run.state == RunState::Queued => {
             run.offline_since = None;
             run.held = None;
+            run.front = None;
             run.state = RunState::Running;
             run.step_since = now.to_rfc3339();
             let machine = run.slot.clone().unwrap_or_default();
@@ -733,24 +1101,27 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             let st = run.state_of(&id);
             if !retried {
                 st.runs += 1;
+                st.typed = false;
             }
             st.started = now.to_rfc3339();
             st.machine = machine;
             (run, vec![Effect::Agent { step: id }])
         }
         Seen::Held(hold) if run.state == RunState::Queued => {
-            // Only a machine that answers is judged, and held is what keeps a run off a machine
-            // that came back, so an old offline note must not stop it later.
-            run.offline_since = None;
+            // Any other hold means that its machine answers, so an old offline note must not stop
+            // it later.
+            if hold.as_ref().is_none_or(|h| h.kind != HoldKind::Offline) {
+                run.offline_since = None;
+            }
             let was = run.held.take();
-            run.held = hold.map(|(kind, machine, reason)| Held {
-                kind,
-                machine,
-                reason,
-                since: was
-                    .as_ref()
-                    .map_or_else(|| now.to_rfc3339(), |h| h.since.clone()),
-                told: was.as_ref().is_some_and(|h| h.told),
+            run.held = hold.map(|mut held| {
+                let lasts = |was: &Held| {
+                    was.kind == held.kind || (was.kind.is_memory() && held.kind.is_memory())
+                };
+                let was = was.filter(lasts);
+                held.told = was.as_ref().is_some_and(|h| h.told);
+                held.since = was.map_or_else(|| now.to_rfc3339(), |h| h.since);
+                held
             });
             (run, vec![])
         }
@@ -780,6 +1151,11 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             wait(run, WaitKind::Closed, &id, reason, "")
         }
         Seen::Refused(reason) => wait(run, WaitKind::Refused, &id, reason, ""),
+        Seen::Outside(reason) => wait(run, WaitKind::Outside, &id, reason, ""),
+        Seen::Halted if run.state == RunState::Running => {
+            let reason = "The emergency stop ended this step.".to_string();
+            (wait(run, WaitKind::Stopped, &id, reason, "").0, vec![])
+        }
         Seen::ToolChanged {
             hash,
             reason,
@@ -829,10 +1205,30 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             st.session = session;
             st.machine = machine;
             st.path = path;
+            // The try that got the task typed is the step's first, whatever it took to get there.
+            if !std::mem::replace(&mut st.typed, true) {
+                run.retried = false;
+            }
             (run, vec![])
         }
         Seen::Started { result: Err(e), .. } => again(run, &e, now),
-        Seen::NoResult { screen, .. } => again(run, &screen, now),
+        Seen::Busy {
+            step,
+            at: (session, machine, path),
+        } => {
+            let st = run.state_of(&step);
+            st.session = session;
+            st.machine = machine;
+            st.path = path;
+            run.retried = false;
+            (run, vec![])
+        }
+        Seen::NoResult { screen, .. } => {
+            if !run.state_of(&id).typed {
+                run.retried = false;
+            }
+            again(run, &screen, now)
+        }
         Seen::Sent(Err(e)) => again(run, &e, now),
         Seen::PersonStopped(name) if run.steps.get(&id).is_some_and(|s| s.session == name) => wait(
             run,
@@ -848,19 +1244,19 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             "The agent is asking something".into(),
             &screen,
         ),
-        Seen::Ended {
-            step,
-            outcome,
-            report,
-            details,
-        } => {
+        Seen::Ended { step, result } => {
             let st = run.state_of(&step);
-            st.report = report;
-            st.details = details;
+            st.report = result.report;
+            st.details = result.details;
+            st.sections = result.sections;
             st.judged = st.pin.clone();
             st.again = false;
+            st.resumed.clear();
             run.step = step;
-            follow(run, outcome, now)
+            match result.pause {
+                Some(waits) => pause(run, *waits, now),
+                None => follow(run, result.outcome, now),
+            }
         }
         // A fix pushed again goes to the pull or merge request the first push opened.
         Seen::Pushed(Ok(())) if run.pull.is_some() => follow(run, Outcome::Pass, now),
@@ -939,7 +1335,7 @@ impl MemoryWatch {
         // two minutes again rather than slipping through.
         for run in runs.iter().filter(|r| r.state == RunState::Queued) {
             if let Some(h) = &run.held {
-                if h.kind != HoldKind::Spacing {
+                if matches!(h.kind, HoldKind::Memory | HoldKind::Settling) {
                     self.over_at.entry(h.machine.clone()).or_insert(now);
                 }
             }
@@ -998,20 +1394,50 @@ fn last_starts(runs: &[Run]) -> HashMap<&str, DateTime<Local>> {
 #[derive(Debug, Default, PartialEq)]
 pub struct Admission {
     pub start: Vec<String>,
-    pub held: HashMap<String, (HoldKind, String, String)>,
+    pub held: HashMap<String, Held>,
+    // The agent each of these runs starts on instead of the default one, and why.
+    pub runs_on: HashMap<String, (String, String)>,
 }
 
-// Which queued runs may start their agent step now, oldest first, as slots on their machines
-// allow, and why the rest on a machine that answers are held. A run only short of a slot is not
-// held: it is plainly queued.
+const IN_LINE: &str = " in line ";
+
+fn nth(n: u32) -> String {
+    let ending = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{ending}")
+}
+
+// The id comes last so that two looks at the same runs never differ.
+fn turn(run: &Run) -> impl Ord {
+    let time = |at: &str| DateTime::parse_from_rfc3339(at).ok();
+    let front = run.front.as_deref().and_then(time);
+    let since = time(&run.step_since);
+    let ticket = run.subject.ticket.as_ref();
+    let (urgency, age) = match run.under_way() {
+        true => (0, since),
+        false => match ticket.map_or(0, |t| t.priority) {
+            0 => (u8::MAX, time(&run.started)),
+            priority => (priority, time(&run.started)),
+        },
+    };
+    (Reverse(front), urgency, age, since, run.id.clone())
+}
+
+// Which queued runs may start their agent step now, in the order of the line, and why each of the
+// others does not.
 pub fn admit(
     runs: &[Run],
     cfg: &Cfg,
     up: &dyn Fn(&str) -> bool,
     memory: &MemoryWatch,
+    plans: &Plans,
     now: &DateTime<Local>,
 ) -> Admission {
-    let since = |r: &Run| DateTime::parse_from_rfc3339(&r.step_since).ok();
     let mut busy: HashMap<&str, u32> = HashMap::new();
     for r in runs.iter().filter(|r| r.state == RunState::Running) {
         if let Some(m) = &r.slot {
@@ -1022,51 +1448,99 @@ pub fn admit(
         .iter()
         .filter(|r| r.state == RunState::Queued)
         .collect();
-    queued.sort_by_key(|r| since(r));
+    queued.sort_by_cached_key(|r| turn(r));
     let mut last = last_starts(runs);
+    let mut line: HashMap<&str, u32> = HashMap::new();
     let mut out = Admission::default();
     for r in queued {
         let Some(m) = r.slot.as_deref() else {
             continue;
         };
-        if !up(m) {
+        let full = plans.holding(r, cfg.usage_limit);
+        let instead = match full {
+            Some(_) if cfg.overflow => plans.instead(r, cfg.usage_limit),
+            _ => None,
+        };
+        if let (true, Some((plan, window)), None) = (up(m), full, instead) {
+            let reason = window.waits(&plan.plan, now);
+            let held = Held::new(HoldKind::PlanLimit, m, reason);
+            out.held.insert(r.id.clone(), held);
             continue;
         }
-        if let Some((kind, reason)) = memory.hold(m, cfg.memory_limit, now) {
-            out.held.insert(r.id.clone(), (kind, m.to_string(), reason));
-            continue;
-        }
+        let place = line.entry(m).or_default();
         let used = busy.entry(m).or_default();
-        if *used >= cfg.per_machine {
-            continue;
+        let hold = match up(m) {
+            false => Some((HoldKind::Offline, format!("{m} is offline"))),
+            true => memory.hold(m, cfg.memory_limit, now),
         }
-        let spaced = cfg.memory_limit > 0
-            && last
-                .get(m)
-                .is_some_and(|at| (*now - *at).num_seconds() < SPACING_SECONDS);
-        if spaced {
-            let reason = format!(
-                "{m} started a step less than a minute ago. Yardbell starts at most one step a minute on each machine."
-            );
-            out.held
-                .insert(r.id.clone(), (HoldKind::Spacing, m.to_string(), reason));
+        .or_else(|| {
+            let free = cfg.per_machine.saturating_sub(*used);
+            (free == 0).then(|| (HoldKind::InLine, in_line(*place + 1, m, cfg.per_machine)))
+        })
+        .or_else(|| {
+            let spaced = cfg.memory_limit > 0
+                && last
+                    .get(m)
+                    .is_some_and(|at| (*now - *at).num_seconds() < SPACING_SECONDS);
+            spaced.then(|| {
+                let reason = format!(
+                    "{m} started a step less than a minute ago. Yardbell starts at most one step a minute on each machine."
+                );
+                (HoldKind::Spacing, reason)
+            })
+        });
+        if let Some((kind, reason)) = hold {
+            *place += 1;
+            let held = Held {
+                place: *place,
+                ..Held::new(kind, m, reason)
+            };
+            out.held.insert(r.id.clone(), held);
             continue;
         }
         *used += 1;
         last.insert(m, *now);
+        if let (Some((plan, window)), Some(other)) = (full, instead) {
+            let why = format!(
+                "Runs on {} because the {} plan is {}% used",
+                other.label, plan.plan, window.used
+            );
+            out.runs_on.insert(r.id.clone(), (other.agent.clone(), why));
+        }
         out.start.push(r.id.clone());
     }
     out
 }
 
+fn in_line(place: u32, machine: &str, places: u32) -> String {
+    let full = match places {
+        1 => "its only place is in use".to_string(),
+        n => format!("{n} of {n} places are in use"),
+    };
+    format!("{}{IN_LINE}on {machine}: {full}", nth(place))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::pipeline::record::{Plan, PullRef, RunState, Subject, TicketRef, WaitKind};
+    use crate::pipeline::plans::tests::plans;
+    use crate::pipeline::record::{
+        Fate, Pause, Plan, PullRef, RunState, StepResult, Subject, TicketRef, WaitKind,
+    };
     use chrono::TimeZone;
 
     pub(crate) fn cfg() -> Cfg {
         Cfg::default()
+    }
+
+    fn admit(
+        runs: &[Run],
+        cfg: &Cfg,
+        up: &dyn Fn(&str) -> bool,
+        memory: &MemoryWatch,
+        now: &DateTime<Local>,
+    ) -> Admission {
+        super::admit(runs, cfg, up, memory, &Plans::default(), now)
     }
 
     pub(crate) fn at(minute: u32) -> DateTime<Local> {
@@ -1090,8 +1564,7 @@ pub(crate) mod tests {
                     id: "COM-1".into(),
                     title: "Fix the login".into(),
                     url: "https://linear.app/acme/issue/COM-1".into(),
-                    description: String::new(),
-                    fields: Default::default(),
+                    ..Default::default()
                 }),
                 pr: None,
             },
@@ -1114,9 +1587,7 @@ pub(crate) mod tests {
     fn ended(step: &str, outcome: Outcome) -> Seen {
         Seen::Ended {
             step: step.into(),
-            outcome,
-            report: format!("{step} {}", outcome.word()),
-            details: vec![],
+            result: StepResult::new(outcome, format!("{step} {}", outcome.word())),
         }
     }
 
@@ -1261,7 +1732,94 @@ pub(crate) mod tests {
         run.slot = Some("hp".into());
         run.state_of(id).runs = 1;
         run.state_of(id).machine = "hp".into();
+        run.state_of(id).typed = true;
         run
+    }
+
+    fn no_result(id: &str) -> Seen {
+        Seen::NoResult {
+            step: id.into(),
+            screen: String::new(),
+        }
+    }
+
+    fn got_its_task(id: &str) -> Seen {
+        Seen::Started {
+            step: id.into(),
+            result: Ok(("hp-main".into(), "hp".into(), "/r/main".into())),
+        }
+    }
+
+    fn busy(id: &str) -> Seen {
+        Seen::Busy {
+            step: id.into(),
+            at: ("hp-main".into(), "hp".into(), "/r/main".into()),
+        }
+    }
+
+    fn feed(run: Run, seen: Seen) -> Run {
+        step(run, seen, &cfg(), at(5)).0
+    }
+
+    #[test]
+    fn a_session_that_stays_busy_never_uses_up_the_steps_tries() {
+        let mut run = at_step("Implement my tickets", "fix");
+        run.state_of("fix").typed = false;
+        for _ in 0..4 {
+            run = feed(run, busy("fix"));
+            let st = &run.steps["fix"];
+            assert_eq!(
+                (st.session.as_str(), st.path.as_str()),
+                ("hp-main", "/r/main")
+            );
+            run = feed(run, no_result("fix"));
+            assert_eq!(run.state, RunState::Queued, "its task is still to be typed");
+            run = feed(run, Seen::Admitted);
+        }
+        assert_eq!(run.steps["fix"].runs, 1, "one run of the step");
+    }
+
+    #[test]
+    fn a_step_that_got_its_task_late_is_still_asked_for_its_result() {
+        let mut run = at_step("Implement my tickets", "fix");
+        run.state_of("fix").typed = false;
+        for seen in [
+            busy("fix"),
+            no_result("fix"),
+            Seen::Admitted,
+            got_its_task("fix"),
+        ] {
+            run = feed(run, seen);
+        }
+        assert!(run.steps["fix"].typed);
+        run = feed(run, no_result("fix"));
+        assert_eq!((run.state, run.retried), (RunState::Queued, true));
+        run = feed(feed(run, Seen::Admitted), no_result("fix"));
+        assert_eq!(waiting(&run).0, WaitKind::NoResult);
+    }
+
+    #[test]
+    fn a_session_that_works_again_before_it_is_asked_keeps_its_second_try() {
+        let mut run = at_step("Implement my tickets", "fix");
+        for seen in [
+            no_result("fix"),
+            Seen::Admitted,
+            busy("fix"),
+            no_result("fix"),
+        ] {
+            run = feed(run, seen);
+        }
+        assert_eq!(run.state, RunState::Queued);
+        assert!(run.steps["fix"].typed, "it has its task already");
+    }
+
+    #[test]
+    fn a_new_run_of_a_step_needs_its_task_typed() {
+        let mut run = at_step("Implement my tickets", "fix");
+        run.state = RunState::Queued;
+        assert!(!feed(run.clone(), Seen::Admitted).steps["fix"].typed);
+        run.retried = true;
+        assert!(feed(run, Seen::Admitted).steps["fix"].typed, "the same run");
     }
 
     fn waiting(run: &Run) -> (WaitKind, String, String) {
@@ -1798,9 +2356,7 @@ pub(crate) mod tests {
             run,
             Seen::Ended {
                 step: "implement".into(),
-                outcome: Outcome::NeedsYou,
-                report: "Which page?".into(),
-                details: vec![],
+                result: StepResult::new(Outcome::NeedsYou, "Which page?"),
             },
             &cfg(),
             at(5),
@@ -1809,6 +2365,504 @@ pub(crate) mod tests {
         assert_eq!((kind, step_id.as_str()), (WaitKind::NeedsYou, "implement"));
         assert_eq!(run.waiting.clone().unwrap().screen, "Which page?");
         assert_eq!(run.slot, None, "a waiting run gives its machine slot back");
+    }
+
+    fn paused(pause: Pause) -> Seen {
+        Seen::Ended {
+            step: "implement".into(),
+            result: StepResult {
+                pause: Some(Box::new(pause)),
+                ..StepResult::new(Outcome::NeedsYou, "The API is missing.")
+            },
+        }
+    }
+
+    fn waits_for(refs: &[&str]) -> Pause {
+        Pause {
+            refs: refs.iter().map(|r| r.to_string()).collect(),
+            ..Pause::default()
+        }
+    }
+
+    fn until(at: DateTime<Local>) -> Pause {
+        Pause {
+            until: at.to_rfc3339(),
+            then: "read the error rate".into(),
+            ..Pause::default()
+        }
+    }
+
+    fn look() -> Vec<Effect> {
+        vec![Effect::Look {
+            step: "implement".into(),
+        }]
+    }
+
+    fn found(list: &[(&str, Fate)]) -> Seen {
+        Seen::Looked {
+            step: "implement".into(),
+            found: list
+                .iter()
+                .map(|(what, fate)| (what.to_string(), fate.clone()))
+                .collect(),
+        }
+    }
+
+    // Implementing COM-1, with an open session and one run used.
+    fn implementing() -> Run {
+        let mut run = at_step("Implement my tickets", "implement");
+        let st = run.state_of("implement");
+        st.runs = 1;
+        st.session = "hp-1".into();
+        run.slot = Some("hp".into());
+        run.history.push(Entry {
+            step: "implement".into(),
+            ..Entry::default()
+        });
+        run
+    }
+
+    #[test]
+    fn a_step_that_waits_for_a_ticket_goes_on_when_it_is_done() {
+        let pr = "https://github.com/acme/app/pull/12";
+        let (run, did) = step(
+            implementing(),
+            paused(waits_for(&["COM-123", pr])),
+            &cfg(),
+            at(5),
+        );
+        assert!(did.is_empty(), "nobody is called for it: {did:?}");
+        assert_eq!(
+            waiting(&run),
+            (
+                WaitKind::WaitsFor,
+                "implement".into(),
+                "Waits for COM-123 and acme/app#12".into()
+            )
+        );
+        assert!(!run.asks_for_person() && run.goes_on_alone());
+        assert_eq!(run.slot, None, "it holds no place on its machine");
+        assert_eq!(run.waiting.as_ref().unwrap().screen, "The API is missing.");
+        let last = run.history.last().unwrap();
+        assert_eq!(last.outcome, Some(Outcome::NeedsYou));
+        assert_eq!(last.note, "Waits for COM-123 and acme/app#12");
+        assert!(last.paused, "its history does not say that it needs you");
+
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(5));
+        assert_eq!(did, look(), "a new wait is looked at right away");
+        let (run, did) = step(
+            run,
+            found(&[("COM-123", Fate::Open), (pr, Fate::Done)]),
+            &cfg(),
+            at(6),
+        );
+        assert!(did.is_empty());
+        assert_eq!(waiting(&run).2, "Waits for COM-123");
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(9));
+        assert!(
+            did.is_empty(),
+            "looked at every few minutes, not every tick"
+        );
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(10));
+        assert_eq!(did, look());
+
+        let (run, did) = step(run, found(&[("COM-123", Fate::Done)]), &cfg(), at(11));
+        assert!(did.is_empty());
+        assert_eq!(
+            (run.state, run.slot.as_deref()),
+            (RunState::Queued, Some("hp"))
+        );
+        assert_eq!(run.waiting, None);
+        assert_eq!(
+            run.steps["implement"].resumed,
+            "COM-123 and acme/app#12 are done. If you need their changes, bring the newest main into your branch first. Go on where you stopped."
+        );
+        let (run, did) = step(run, Seen::Admitted, &cfg(), at(12));
+        assert_eq!(did, agent("implement"));
+        assert_eq!(
+            run.steps["implement"].runs, 2,
+            "the next result has its own number"
+        );
+        let (run, _) = step(run, ended("implement", Outcome::Pass), &cfg(), at(20));
+        assert_eq!(run.steps["implement"].resumed, "", "told once");
+        assert_eq!(run.step, "review");
+    }
+
+    #[test]
+    fn waiting_does_not_use_up_the_steps_tries() {
+        let mut run = at_step("Implement my tickets", "fix");
+        let max = run.def().step("fix").unwrap().max_runs;
+        let wait_for = |n: u32| Seen::Ended {
+            step: "fix".into(),
+            result: StepResult {
+                pause: Some(Box::new(waits_for(&[&format!("COM-{}", n + 50)]))),
+                ..StepResult::new(Outcome::NeedsYou, "")
+            },
+        };
+        for n in 0..max + 2 {
+            run = step(run, Seen::Admitted, &cfg(), at(0)).0;
+            run = step(run, wait_for(n), &cfg(), at(1)).0;
+            let done = Seen::Looked {
+                step: "fix".into(),
+                found: vec![(format!("COM-{}", n + 50), Fate::Done)],
+            };
+            run = step(run, done, &cfg(), at(30)).0;
+            assert_eq!(run.state, RunState::Queued, "wait {n}");
+        }
+        assert_eq!(run.steps["fix"].paused, max + 2);
+        let (run, _) = step(run, Seen::Admitted, &cfg(), at(31));
+        assert_eq!(run.steps["fix"].runs, max + 3);
+    }
+
+    #[test]
+    fn a_step_that_names_what_is_done_already_again_and_again_asks_the_person() {
+        let mut run = implementing();
+        for n in 0..3 {
+            run = step(run, paused(waits_for(&["COM-5"])), &cfg(), at(5)).0;
+            assert!(run.goes_on_alone(), "wait {n}");
+            run = step(run, found(&[("COM-5", Fate::Done)]), &cfg(), at(6)).0;
+            assert_eq!(run.state, RunState::Queued, "wait {n}");
+            run = step(run, Seen::Admitted, &cfg(), at(7)).0;
+        }
+        let (run, did) = step(run, paused(waits_for(&["COM-5"])), &cfg(), at(8));
+        assert_eq!(
+            waiting(&run),
+            (
+                WaitKind::NeedsYou,
+                "implement".into(),
+                "Implement waited 3 times in a row for something that was over already. Now: Waits for COM-5".into()
+            )
+        );
+        assert_eq!(did.len(), 1, "the person hears of it");
+        let (run, _) = step(
+            run,
+            Seen::Answer("It is merged, look".into()),
+            &cfg(),
+            at(9),
+        );
+        assert_eq!(
+            run.steps["implement"].at_once, 0,
+            "their word starts the count again"
+        );
+    }
+
+    #[test]
+    fn a_ticket_that_will_never_be_done_asks_the_person() {
+        let (run, _) = step(
+            implementing(),
+            paused(waits_for(&["COM-123", "COM-124"])),
+            &cfg(),
+            at(5),
+        );
+        let gone = Fate::Gone("COM-123 is canceled in Linear".into());
+        let (run, did) = step(
+            run,
+            found(&[("COM-123", gone), ("COM-124", Fate::Done)]),
+            &cfg(),
+            at(6),
+        );
+        assert_eq!(
+            waiting(&run),
+            (
+                WaitKind::NeedsYou,
+                "implement".into(),
+                "COM-123 is canceled in Linear, and Implement waits for it".into()
+            )
+        );
+        assert!(run.asks_for_person());
+        assert!(
+            matches!(&did[..], [Effect::Notify { text }] if text.contains("needs your answer"))
+        );
+        let (run, _) = step(run, Seen::Answer("Do it without".into()), &cfg(), at(9));
+        assert_eq!(run.state, RunState::Queued);
+        assert_eq!(run.steps["implement"].answer, "Do it without");
+    }
+
+    #[test]
+    fn a_look_that_fails_keeps_waiting_and_says_why() {
+        let (run, _) = step(
+            implementing(),
+            paused(waits_for(&["COM-123"])),
+            &cfg(),
+            at(5),
+        );
+        let (run, _) = step(run, Seen::Tick, &cfg(), at(5));
+        let failed = Fate::Unknown("Linear did not answer".into());
+        let (run, did) = step(run, found(&[("COM-123", failed)]), &cfg(), at(6));
+        assert!(did.is_empty() && run.goes_on_alone());
+        assert_eq!(run.pause().unwrap().problem, "Linear did not answer");
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(10));
+        assert_eq!(did, look());
+        let (run, _) = step(run, found(&[("COM-123", Fate::Open)]), &cfg(), at(11));
+        assert_eq!(run.pause().unwrap().problem, "");
+    }
+
+    #[test]
+    fn a_wait_for_a_date_goes_on_at_that_time() {
+        let (run, did) = step(implementing(), paused(until(at(30))), &cfg(), at(5));
+        assert!(did.is_empty());
+        assert_eq!(
+            waiting(&run),
+            (
+                WaitKind::ContinueOn,
+                "implement".into(),
+                "Goes on Thu 29 Oct, 09:30".into()
+            )
+        );
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(29));
+        assert!(
+            did.is_empty() && run.goes_on_alone(),
+            "there is nothing to look at"
+        );
+        let (run, _) = step(run, Seen::Tick, &cfg(), at(30));
+        assert_eq!(run.state, RunState::Queued);
+        assert_eq!(
+            run.steps["implement"].resumed,
+            "The time you waited for, Thu 29 Oct, 09:30, has come. Then you wanted to: read the error rate. Go on where you stopped."
+        );
+        let past = step(implementing(), paused(until(at(1))), &cfg(), at(5)).0;
+        let (past, _) = step(past, Seen::Tick, &cfg(), at(5));
+        assert_eq!(
+            past.state,
+            RunState::Queued,
+            "a date in the past goes on at once"
+        );
+        let far = until(at(0) + Duration::days(400));
+        let (far, _) = step(implementing(), paused(far), &cfg(), at(5));
+        assert_eq!(waiting(&far).2, "Goes on Fri 3 Dec 2027, 09:00");
+    }
+
+    #[test]
+    fn a_ticket_and_a_date_both_have_to_come() {
+        let pause = Pause {
+            until: at(30).to_rfc3339(),
+            ..waits_for(&["COM-123"])
+        };
+        let (run, _) = step(implementing(), paused(pause), &cfg(), at(5));
+        assert_eq!(
+            waiting(&run).2,
+            "Waits for COM-123, and not before Thu 29 Oct, 09:30"
+        );
+        let (run, _) = step(run, found(&[("COM-123", Fate::Done)]), &cfg(), at(6));
+        assert_eq!(waiting(&run).2, "Goes on Thu 29 Oct, 09:30");
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(20));
+        assert!(did.is_empty(), "nothing is left to look at: {did:?}");
+        let (run, _) = step(run, Seen::Tick, &cfg(), at(31));
+        assert_eq!(run.state, RunState::Queued);
+    }
+
+    #[test]
+    fn a_step_for_the_person_calls_them_and_goes_on_when_they_did_it() {
+        let steps = Pause {
+            steps: vec!["Make the API key in Stripe".into(), "Save it".into()],
+            ..Pause::default()
+        };
+        let (run, did) = step(implementing(), paused(steps), &cfg(), at(5));
+        let (kind, _, reason) = waiting(&run);
+        assert_eq!(kind, WaitKind::YourStep);
+        assert_eq!(reason, "Your steps: Make the API key in Stripe; Save it");
+        assert!(run.asks_for_person());
+        assert_eq!(
+            did,
+            vec![Effect::Notify {
+                text:
+                    "COM-1 Fix the login needs a step from you: Make the API key in Stripe (1 of 2)"
+                        .into()
+            }]
+        );
+        let (waits, did) = step(run.clone(), Seen::Tick, &cfg(), at(55));
+        assert!(did.is_empty() && waits.state == RunState::Waiting);
+
+        let did_it = Seen::GoOn {
+            note: "It is in 1Password".into(),
+            did: true,
+        };
+        let (done, _) = step(run.clone(), did_it, &cfg(), at(9));
+        assert_eq!(done.state, RunState::Queued);
+        assert_eq!(
+            done.steps["implement"].resumed,
+            "The person did this:\n- Make the API key in Stripe\n- Save it\n\nThe person adds: It is in 1Password\n\nGo on where you stopped."
+        );
+        let without = Seen::GoOn {
+            note: String::new(),
+            did: false,
+        };
+        let (run, _) = step(run, without, &cfg(), at(9));
+        assert_eq!(
+            run.steps["implement"].resumed,
+            "The person asks you to go on without this, which is not done:\n- Make the API key in Stripe\n- Save it\n\nGo on where you stopped."
+        );
+    }
+
+    #[test]
+    fn the_person_can_end_any_wait_now() {
+        let now = || Seen::GoOn {
+            note: String::new(),
+            did: false,
+        };
+        let (run, _) = step(
+            implementing(),
+            paused(waits_for(&["COM-123"])),
+            &cfg(),
+            at(5),
+        );
+        let (on, _) = step(run.clone(), now(), &cfg(), at(6));
+        assert_eq!(on.state, RunState::Queued);
+        assert_eq!(
+            on.steps["implement"].resumed,
+            "The person asks you to go on now. COM-123 is not done yet. Go on where you stopped."
+        );
+        assert_eq!(on.steps["implement"].paused, 1);
+        let (retried, _) = step(run.clone(), Seen::Retry, &cfg(), at(6));
+        assert_eq!(retried, on, "Retry from an older app does the same");
+        let (dropped, _) = step(run, Seen::Drop, &cfg(), at(6));
+        assert_eq!(dropped.state, RunState::Dropped);
+
+        let (run, _) = step(implementing(), paused(until(at(30))), &cfg(), at(5));
+        let (run, _) = step(run, now(), &cfg(), at(6));
+        assert_eq!(
+            run.steps["implement"].resumed,
+            "The person asks you to go on now, before Thu 29 Oct, 09:30. Go on where you stopped."
+        );
+        let (late, did) = step(
+            run.clone(),
+            found(&[("COM-123", Fate::Done)]),
+            &cfg(),
+            at(7),
+        );
+        assert!(
+            did.is_empty() && late == run,
+            "an answer that comes too late changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_wait_for_its_own_ticket_is_a_question() {
+        let (run, _) = step(implementing(), paused(waits_for(&["COM-1"])), &cfg(), at(5));
+        assert_eq!(waiting(&run).0, WaitKind::NeedsYou);
+        assert_eq!(
+            run.waiting.as_ref().unwrap().screen,
+            "The API is missing.\nWaits for: COM-1"
+        );
+        let (run, _) = step(
+            implementing(),
+            paused(waits_for(&["COM-1", "COM-2"])),
+            &cfg(),
+            at(5),
+        );
+        assert_eq!(waiting(&run).2, "Waits for COM-2");
+    }
+
+    #[test]
+    fn a_run_past_its_token_limit_does_not_go_on_by_itself() {
+        let (mut run, _) = step(implementing(), paused(until(at(6))), &cfg(), at(5));
+        run.tokens.limit = Some(10);
+        run.tokens.raised = true;
+        run.tokens.sources.insert(
+            "hp:a.jsonl".into(),
+            tokens::Tokens {
+                input: 50,
+                ..Default::default()
+            },
+        );
+        let (held, _) = step(run.clone(), Seen::Tick, &cfg(), at(7));
+        assert_eq!(waiting(&held).0, WaitKind::TokenLimit);
+        assert!(
+            !held.steps["implement"].resumed.is_empty(),
+            "still told what happened"
+        );
+        let go_on = Seen::GoOn {
+            note: String::new(),
+            did: false,
+        };
+        let (run, _) = step(run, go_on, &cfg(), at(7));
+        assert_eq!(run.state, RunState::Queued, "the person's word is enough");
+    }
+
+    #[test]
+    fn a_blocked_ticket_waits_in_the_queue_until_it_is_free() {
+        let (run, _) = start(run_of("Implement my tickets"), at(0));
+        let (run, did) = step(run, Seen::Blocked(vec!["COM-12".into()]), &cfg(), at(1));
+        assert!(did.is_empty());
+        assert_eq!((run.state, run.step.as_str()), (RunState::Queued, "plan"));
+        assert!(run.is_blocked() && !run.asks_for_person());
+        assert_eq!(
+            run.held.as_ref().unwrap().reason,
+            "Blocked by COM-12 in Linear"
+        );
+        assert_eq!(run.steps["plan"].runs, 0, "nothing ran");
+        assert!(run.history.is_empty());
+
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(5));
+        assert!(did.is_empty());
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(6));
+        assert_eq!(
+            did,
+            vec![Effect::Look {
+                step: "plan".into()
+            }]
+        );
+        let again = vec!["COM-12".into(), "COM-13".into()];
+        let (run, _) = step(run, Seen::Blocked(again), &cfg(), at(6));
+        let held = run.held.clone().unwrap();
+        assert_eq!(held.reason, "Blocked by COM-12 and COM-13 in Linear");
+        assert_eq!(held.since, at(1).to_rfc3339(), "held since the first time");
+        let (run, did) = step(run, Seen::Tick, &cfg(), at(50));
+        assert!(
+            !matches!(&did[..], [Effect::Notify { .. }]) && !run.asks_for_person(),
+            "a long wait for another ticket calls nobody"
+        );
+
+        let nothing_read = Seen::Looked {
+            step: "plan".into(),
+            found: vec![],
+        };
+        let (run, _) = step(run, nothing_read, &cfg(), at(51));
+        assert!(run.is_blocked(), "a read that failed changes nothing");
+        let (free, did) = step(run.clone(), Seen::Unblocked, &cfg(), at(55));
+        assert_eq!(
+            did,
+            vec![Effect::Plan {
+                step: "plan".into()
+            }]
+        );
+        assert_eq!(free.state, RunState::Running);
+        assert_eq!((free.history.len(), free.steps["plan"].runs), (1, 1));
+        assert!(!free.anyway);
+
+        let go_on = Seen::GoOn {
+            note: String::new(),
+            did: false,
+        };
+        let (anyway, did) = step(run, go_on, &cfg(), at(52));
+        assert_eq!(did.len(), 1);
+        assert!(anyway.anyway && anyway.state == RunState::Running);
+    }
+
+    #[test]
+    fn a_blocked_agent_step_gives_its_place_back() {
+        let mut run = implementing();
+        run.state_of("implement").session = String::new();
+        let (run, _) = step(run, Seen::Blocked(vec!["COM-12".into()]), &cfg(), at(1));
+        assert_eq!((run.state, run.slot.clone()), (RunState::Queued, None));
+        let (run, _) = step(run, Seen::Unblocked, &cfg(), at(9));
+        assert_eq!(
+            (run.state, run.slot.as_deref()),
+            (RunState::Queued, Some("hp"))
+        );
+        assert_eq!(run.held, None);
+    }
+
+    #[test]
+    fn a_run_notes_that_nobody_knows_whether_it_is_blocked() {
+        let (run, _) = start(run_of("Implement my tickets"), at(0));
+        let unsure = Seen::Unsure("Linear answered 502".into());
+        let (run, did) = step(run, unsure, &cfg(), at(1));
+        assert!(did.is_empty() && run.state == RunState::Running);
+        assert_eq!(
+            run.history.last().unwrap().note,
+            "Linear could not say whether another ticket has to be done first: Linear answered 502"
+        );
     }
 
     #[test]
@@ -1908,7 +2962,7 @@ pub(crate) mod tests {
             step: "implement".into(),
             outcome: None,
             at: at(4).to_rfc3339(),
-            note: String::new(),
+            ..Default::default()
         });
         let (run, _) = step(run, ended("implement", Outcome::Fail), &cfg(), at(5));
         let (run, _) = step(run, Seen::Continue(Outcome::Pass), &cfg(), at(6));
@@ -1940,9 +2994,7 @@ pub(crate) mod tests {
             run,
             Seen::Ended {
                 step: "implement".into(),
-                outcome: Outcome::NeedsYou,
-                report: "Which page?".into(),
-                details: vec![],
+                result: StepResult::new(Outcome::NeedsYou, "Which page?"),
             },
             &cfg(),
             at(5),
@@ -2381,6 +3433,65 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_outside_ticket_waits() {
+        let why = "COM-1: It was made by Eve, who is not on your team.";
+        let run = at_step("Implement my tickets", "implement");
+        let (run, _) = step(run, Seen::Outside(why.into()), &cfg(), at(5));
+        assert_eq!(waiting(&run).0, WaitKind::Outside);
+        assert_eq!(waiting(&run).2, why);
+        assert!(!run.trusted);
+    }
+
+    #[test]
+    fn starting_it_anyway_trusts_the_ticket() {
+        let run = at_step("Implement my tickets", "implement");
+        let (run, _) = step(run, Seen::Outside("outside".into()), &cfg(), at(5));
+        let (run, _) = step(run, Seen::Retry, &cfg(), at(6));
+        assert!(run.trusted);
+        assert!(run.waiting.is_none());
+        assert_eq!(
+            (run.step.as_str(), run.state),
+            ("implement", RunState::Queued),
+            "the step waits for its slot again"
+        );
+    }
+
+    #[test]
+    fn the_emergency_stop_holds_a_running_step() {
+        let run = at_step("Implement my tickets", "implement");
+        let (run, did) = step(run, Seen::Halted, &cfg(), at(5));
+        assert_eq!(
+            waiting(&run),
+            (
+                WaitKind::Stopped,
+                "implement".into(),
+                "The emergency stop ended this step.".into()
+            )
+        );
+        assert_eq!(did, vec![], "the person pressed it, so nobody is told");
+    }
+
+    #[test]
+    fn the_emergency_stop_leaves_a_run_that_is_not_running() {
+        let run = at_step("Implement my tickets", "implement");
+        let (asked, _) = step(run, Seen::Outside("outside".into()), &cfg(), at(5));
+        let (same, did) = step(asked.clone(), Seen::Halted, &cfg(), at(6));
+        assert_eq!((same.waiting, did), (asked.waiting, vec![]));
+    }
+
+    #[test]
+    fn retry_after_the_emergency_stop_starts_the_step_again() {
+        let run = at_step("Implement my tickets", "implement");
+        let (run, _) = step(run, Seen::Halted, &cfg(), at(5));
+        let (run, _) = step(run, Seen::Retry, &cfg(), at(6));
+        assert!(run.waiting.is_none());
+        assert_eq!(
+            (run.step.as_str(), run.state),
+            ("implement", RunState::Queued)
+        );
+    }
+
+    #[test]
     fn an_agent_that_cannot_report_holds_a_limited_run_and_keeps_its_try() {
         let blind = Seen::TokenBlind {
             step: "implement".into(),
@@ -2518,7 +3629,12 @@ pub(crate) mod tests {
         let watch = watching(&[("hp", 90), ("devbox", 89)], at(5));
         let out = admit(&runs, &limited(), &|_| true, &watch, &at(5));
         assert_eq!(out.start, vec!["r2"]);
-        let (kind, machine, reason) = &out.held["r1"];
+        let Held {
+            kind,
+            machine,
+            reason,
+            ..
+        } = &out.held["r1"];
         assert_eq!((*kind, machine.as_str()), (HoldKind::Memory, "hp"));
         assert!(reason.contains("hp is short of memory: 90%"), "{reason}");
         assert!(reason.contains("the limit is 90%"), "{reason}");
@@ -2534,7 +3650,7 @@ pub(crate) mod tests {
         watch.read(under(), &runs, 90, secs(5, 10));
         let out = start(&watch, secs(5, 10));
         assert!(out.start.is_empty());
-        assert_eq!(out.held["r1"].0, HoldKind::Settling);
+        assert_eq!(out.held["r1"].kind, HoldKind::Settling);
         assert!(start(&watch, secs(6, 59)).start.is_empty());
         assert_eq!(start(&watch, at(7)).start, vec!["r1"]);
 
@@ -2556,7 +3672,10 @@ pub(crate) mod tests {
         );
         let mut watch = watching(&[("hp", 95)], at(5));
         watch.read([], &runs, 90, secs(5, 10));
-        assert_eq!(start(&watch, secs(5, 10)).held["r1"].0, HoldKind::Settling);
+        assert_eq!(
+            start(&watch, secs(5, 10)).held["r1"].kind,
+            HoldKind::Settling
+        );
         assert_eq!(start(&watch, at(7)).start, vec!["r1"]);
     }
 
@@ -2564,17 +3683,14 @@ pub(crate) mod tests {
     fn a_restart_does_not_let_a_held_step_slip_through() {
         let mut run = queued_on("r1", 1, "hp");
         run.held = Some(Held {
-            kind: HoldKind::Memory,
-            machine: "hp".into(),
-            reason: "short".into(),
             since: at(1).to_rfc3339(),
-            told: false,
+            ..Held::new(HoldKind::Memory, "hp", "short".into())
         });
         let runs = vec![run];
         let mut fresh = MemoryWatch::default();
         fresh.read([("hp".to_string(), 40)], &runs, 90, at(5));
         let out = admit(&runs, &limited(), &|_| true, &fresh, &at(5));
-        assert_eq!(out.held["r1"].0, HoldKind::Settling);
+        assert_eq!(out.held["r1"].kind, HoldKind::Settling);
         let later = admit(&runs, &limited(), &|_| true, &fresh, &at(7));
         assert_eq!(later.start, vec!["r1"]);
     }
@@ -2596,29 +3712,314 @@ pub(crate) mod tests {
         let none = MemoryWatch::default();
         let out = admit(&runs, &roomy, &|_| true, &none, &secs(5, 59));
         assert_eq!(out.start, vec!["r2"], "one a round, on each machine");
-        assert_eq!(out.held["r1"].0, HoldKind::Spacing);
-        assert_eq!(out.held["r3"].0, HoldKind::Spacing);
+        assert_eq!(out.held["r1"].kind, HoldKind::Spacing);
+        assert_eq!(out.held["r3"].kind, HoldKind::Spacing);
         let out = admit(&runs, &roomy, &|_| true, &none, &at(6));
         assert_eq!(out.start, vec!["r1", "r2"]);
     }
 
-    #[test]
-    fn a_run_short_of_a_slot_is_plainly_queued() {
-        let mut full = queued_on("r0", 0, "hp");
-        full.state = RunState::Running;
-        let mut slots = limited();
-        slots.per_machine = 1;
-        let runs = vec![full, queued_on("r1", 1, "hp")];
-        let out = admit(&runs, &slots, &|_| true, &MemoryWatch::default(), &at(5));
-        assert_eq!(out, Admission::default());
+    fn busy_on(id: &str, machine: &str) -> Run {
+        let mut run = queued_on(id, 0, machine);
+        run.state = RunState::Running;
+        run
+    }
+
+    fn places(per_machine: u32) -> Cfg {
+        Cfg {
+            per_machine,
+            ..cfg()
+        }
     }
 
     #[test]
-    fn a_machine_that_is_down_is_not_judged() {
+    fn a_queued_run_says_its_place_in_line() {
+        let mut runs = vec![
+            busy_on("b1", "hp"),
+            busy_on("b2", "hp"),
+            busy_on("b3", "mini"),
+        ];
+        runs.extend((1..=3).map(|n| queued_on(&format!("r{n}"), n, "hp")));
+        runs.push(queued_on("m1", 4, "mini"));
+        let none = MemoryWatch::default();
+        let out = admit(&runs, &places(2), &|_| true, &none, &at(5));
+        assert_eq!(out.start, vec!["m1"]);
+        let says = |id: &str| (out.held[id].place, out.held[id].reason.as_str());
+        assert_eq!(
+            [says("r1"), says("r2"), says("r3")],
+            [
+                (1, "1st in line on hp: 2 of 2 places are in use"),
+                (2, "2nd in line on hp: 2 of 2 places are in use"),
+                (3, "3rd in line on hp: 2 of 2 places are in use"),
+            ]
+        );
+        assert_eq!(out.held["r3"].kind, HoldKind::InLine);
+        let out = admit(&runs, &places(1), &|_| true, &none, &at(5));
+        assert_eq!(
+            out.held["m1"].reason,
+            "1st in line on mini: its only place is in use"
+        );
+        let words: Vec<String> = [4, 11, 12, 13, 21, 22, 103, 111].map(nth).to_vec();
+        assert_eq!(
+            words,
+            ["4th", "11th", "12th", "13th", "21st", "22nd", "103rd", "111th"]
+        );
+    }
+
+    #[test]
+    fn a_run_for_a_machine_that_is_down_says_so_and_still_asks_after_a_while() {
         let runs = vec![queued_on("r1", 1, "hp")];
         let watch = watching(&[("hp", 95)], at(5));
         let out = admit(&runs, &limited(), &|_| false, &watch, &at(5));
-        assert_eq!(out, Admission::default());
+        assert!(out.start.is_empty());
+        let held = out.held["r1"].clone();
+        assert_eq!(
+            (held.kind, held.reason.as_str()),
+            (HoldKind::Offline, "hp is offline")
+        );
+        let (run, _) = step(runs[0].clone(), Seen::Offline, &cfg(), at(5));
+        let (run, _) = step(run, Seen::Held(Some(held)), &cfg(), at(6));
+        let (gone, _) = step(run.clone(), Seen::Tick, &cfg(), at(35));
+        assert_eq!(gone.waiting.map(|w| w.kind), Some(WaitKind::Offline));
+        let back = Held::new(HoldKind::InLine, "hp", "1st in line on hp".into());
+        let (run, _) = step(run, Seen::Held(Some(back)), &cfg(), at(20));
+        let (run, _) = step(run, Seen::Tick, &cfg(), at(35));
+        assert_eq!(run.state, RunState::Queued, "the machine came back");
+    }
+
+    fn going(mut run: Run) -> Run {
+        run.state_of("implement").session = "hp-1".into();
+        run
+    }
+
+    fn prioritized(mut run: Run, priority: u8) -> Run {
+        run.subject.ticket = Some(TicketRef {
+            priority,
+            ..TicketRef::default()
+        });
+        run
+    }
+
+    fn line(runs: &[Run]) -> Vec<String> {
+        let none = MemoryWatch::default();
+        admit(runs, &places(20), &|_| true, &none, &at(30)).start
+    }
+
+    #[test]
+    fn the_line_has_runs_under_way_first_then_new_ones_by_priority_and_age() {
+        let runs = vec![
+            queued_on("none", 1, "hp"),
+            prioritized(queued_on("low", 2, "hp"), 4),
+            prioritized(queued_on("urgent", 8, "hp"), 1),
+            prioritized(queued_on("high, newer", 7, "hp"), 2),
+            prioritized(queued_on("high, older", 6, "hp"), 2),
+            prioritized(queued_on("medium", 3, "hp"), 3),
+            going(queued_on("fix round", 9, "hp")),
+            going(prioritized(queued_on("later step", 5, "hp"), 4)),
+        ];
+        assert_eq!(
+            line(&runs),
+            [
+                "later step",
+                "fix round",
+                "urgent",
+                "high, older",
+                "high, newer",
+                "medium",
+                "low",
+                "none"
+            ]
+        );
+        let started = |id: &str, started: u32, queued: u32| Run {
+            started: at(started).to_rfc3339(),
+            ..queued_on(id, queued, "hp")
+        };
+        let planned_longer = vec![started("second", 2, 3), started("first", 1, 9)];
+        assert_eq!(line(&planned_longer), ["first", "second"]);
+    }
+
+    #[test]
+    fn a_run_moved_to_the_front_starts_next_and_only_once() {
+        let mut runs = vec![
+            going(queued_on("r1", 1, "hp")),
+            queued_on("r2", 2, "hp"),
+            queued_on("r3", 3, "hp"),
+        ];
+        let none = MemoryWatch::default();
+        let full = [vec![busy_on("b1", "hp")], runs.clone()].concat();
+        let out = admit(&full, &places(1), &|_| true, &none, &at(9));
+        let to_front = |run: &Run, minute| step(run.clone(), Seen::StartNext, &cfg(), at(minute)).0;
+        let mut third = runs[2].clone();
+        third.held = Some(out.held["r3"].clone());
+        let third = to_front(&third, 10);
+        let held = third.held.clone().unwrap();
+        assert_eq!(
+            (held.place, held.reason.as_str()),
+            (1, "1st in line on hp: its only place is in use"),
+            "it says so before the next look"
+        );
+        runs[2] = third;
+        assert_eq!(line(&runs), ["r3", "r1", "r2"]);
+        runs[1] = to_front(&runs[1], 11);
+        assert_eq!(
+            line(&runs),
+            ["r2", "r3", "r1"],
+            "the last one moved is first"
+        );
+
+        let saved = serde_json::to_string(&runs).unwrap();
+        let loaded: Vec<Run> = serde_json::from_str(&saved).unwrap();
+        assert_eq!(line(&loaded), line(&runs), "a restart changes nothing");
+
+        let (run, _) = step(runs[1].clone(), Seen::Admitted, &cfg(), at(12));
+        assert_eq!(run.front, None, "its later steps have no such right");
+    }
+
+    fn with_plans(runs: &[Run], cfg: &Cfg, plans: &Plans) -> Admission {
+        super::admit(runs, cfg, &|_| true, &MemoryWatch::default(), plans, &at(0))
+    }
+
+    #[test]
+    fn a_nearly_full_plan_holds_new_runs_and_lets_the_others_go_on() {
+        let claude = plans(&[("claude", "Claude", 94)], &["claude"]);
+        let mut anyway = queued_on("anyway", 3, "hp");
+        anyway.anyway = true;
+        let runs = vec![
+            queued_on("new", 1, "hp"),
+            going(queued_on("fix", 2, "hp")),
+            anyway,
+        ];
+        let out = with_plans(&runs, &places(1), &claude);
+        assert_eq!(out.start, vec!["fix"]);
+        let held = &out.held["new"];
+        assert_eq!((held.kind, held.place), (HoldKind::PlanLimit, 0));
+        assert_eq!(
+            held.reason,
+            "Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00"
+        );
+        assert_eq!(
+            out.held["anyway"].reason,
+            "1st in line on hp: its only place is in use"
+        );
+        let off = Cfg {
+            usage_limit: 0,
+            ..places(6)
+        };
+        assert_eq!(with_plans(&runs, &off, &claude).start.len(), 3);
+        let room = plans(&[("claude", "Claude", 89)], &["claude"]);
+        assert_eq!(with_plans(&runs, &places(6), &room).start.len(), 3);
+    }
+
+    fn at_its_first_agent() -> Run {
+        let mut run = at_step("Implement my tickets", "implement");
+        run.state = RunState::Queued;
+        run.steps.clear();
+        run
+    }
+
+    #[test]
+    fn another_agent_with_room_takes_a_new_run_only_when_that_is_on() {
+        let both = plans(
+            &[("claude", "Claude", 93), ("codex", "Codex", 40)],
+            &["codex"],
+        );
+        let runs = vec![at_its_first_agent()];
+        let out = with_plans(&runs, &cfg(), &both);
+        assert_eq!(out.held["r1"].kind, HoldKind::PlanLimit);
+        let mut on = Cfg {
+            overflow: true,
+            ..places(1)
+        };
+        let out = with_plans(&runs, &on, &both);
+        assert_eq!(out.start, vec!["r1"]);
+        let (agent, why) = &out.runs_on["r1"];
+        assert_eq!(
+            (agent.as_str(), why.as_str()),
+            ("codex", "Runs on Codex because the Claude plan is 93% used")
+        );
+        let full = [vec![busy_on("b1", "hp")], runs.clone()].concat();
+        let out = with_plans(&full, &on, &both);
+        assert!(out.runs_on.is_empty(), "it is chosen when the run starts");
+        assert_eq!(out.held["r1"].kind, HoldKind::InLine);
+        on.usage_limit = 95;
+        let out = with_plans(&runs, &on, &both);
+        assert!(out.start == vec!["r1"] && out.runs_on.is_empty());
+    }
+
+    #[test]
+    fn a_run_that_moved_to_another_agent_stays_there() {
+        let mut run = at_its_first_agent();
+        for s in &mut run.definition.as_mut().unwrap().steps {
+            if let (true, StepKind::Agent { agent, .. }) = (s.id == "qa", &mut s.kind) {
+                *agent = "gemini".into();
+            }
+        }
+        let agent_of = |run: &Run, id: &str| match &run.def().step(id).unwrap().kind {
+            StepKind::Agent { agent, .. } => agent.clone(),
+            other => panic!("{other:?}"),
+        };
+        let why = "Runs on Codex because the Claude plan is 93% used";
+        let moved = Seen::RunsOn {
+            agent: "codex".into(),
+            why: why.into(),
+        };
+        let (run, did) = step(run, moved, &cfg(), at(1));
+        assert!(did.is_empty() && run.state == RunState::Queued);
+        let agents = ["implement", "review", "fix", "qa"].map(|id| agent_of(&run, id));
+        assert_eq!(agents, ["codex", "codex", "codex", "gemini"]);
+        assert_eq!(run.runs_on, why);
+        assert_eq!(run.notes, [why], "its report can say so too");
+        let codex_full = plans(
+            &[("claude", "Claude", 10), ("codex", "Codex", 99)],
+            &["claude"],
+        );
+        let on = Cfg {
+            overflow: true,
+            ..cfg()
+        };
+        let out = with_plans(&[going(run)], &on, &codex_full);
+        assert!(out.start == vec!["r1"] && out.runs_on.is_empty());
+    }
+
+    #[test]
+    fn a_place_in_line_or_a_full_plan_never_calls_the_person() {
+        for kind in [HoldKind::InLine, HoldKind::PlanLimit] {
+            let hold = Seen::Held(Some(Held::new(kind, "hp", "why".into())));
+            let (run, _) = step(queued_on("r1", 1, "hp"), hold, &cfg(), at(1));
+            let (run, did) = step(run, Seen::Tick, &cfg(), at(50));
+            assert!(did.is_empty() && !run.asks_for_person(), "{did:?}");
+            let (run, _) = step(run, held_seen(HoldKind::Memory), &cfg(), at(50));
+            assert_eq!(run.held.as_ref().unwrap().since, at(50).to_rfc3339());
+            let (run, did) = step(run, Seen::Tick, &cfg(), at(59));
+            assert!(did.is_empty(), "its 30 minutes start with the memory");
+            assert_eq!(run.state, RunState::Queued);
+        }
+    }
+
+    #[test]
+    fn a_run_held_by_a_plan_starts_when_the_person_says_so() {
+        let hold = Seen::Held(Some(Held::new(HoldKind::PlanLimit, "hp", "why".into())));
+        let (run, _) = step(queued_on("r1", 1, "hp"), hold, &cfg(), at(1));
+        assert!(run.can_go_on());
+        let go_on = Seen::GoOn {
+            note: String::new(),
+            did: false,
+        };
+        let (run, did) = step(run, go_on, &cfg(), at(2));
+        assert!(did.is_empty());
+        assert_eq!((run.state, run.held.clone()), (RunState::Queued, None));
+        let claude = plans(&[("claude", "Claude", 94)], &["claude"]);
+        assert_eq!(with_plans(&[run], &cfg(), &claude).start, vec!["r1"]);
+    }
+
+    #[test]
+    fn a_place_in_line_is_not_taken_for_short_memory_after_a_restart() {
+        let mut run = queued_on("r1", 1, "hp");
+        run.held = Some(Held::new(HoldKind::InLine, "hp", "1st in line".into()));
+        let runs = vec![run];
+        let mut fresh = MemoryWatch::default();
+        fresh.read([("hp".to_string(), 40)], &runs, 90, at(5));
+        let out = admit(&runs, &limited(), &|_| true, &fresh, &at(5));
+        assert_eq!(out.start, vec!["r1"]);
     }
 
     #[test]
@@ -2639,7 +4040,7 @@ pub(crate) mod tests {
     }
 
     fn held_seen(kind: HoldKind) -> Seen {
-        Seen::Held(Some((kind, "hp".into(), "hp is short of memory".into())))
+        Seen::Held(Some(Held::new(kind, "hp", "hp is short of memory".into())))
     }
 
     #[test]
@@ -2701,6 +4102,79 @@ pub(crate) mod tests {
             (run.state, run.slot.as_deref()),
             (RunState::Queued, Some("hp"))
         );
+    }
+
+    fn at_approval() -> Run {
+        let mut run = run_of("Implement my tickets");
+        let def = run.definition.as_mut().unwrap();
+        let mut look = Step {
+            kind: StepKind::Wait {
+                message: "Look before pushing".into(),
+            },
+            id: "look".into(),
+            name: "Look".into(),
+            ..def.step("push").unwrap().clone()
+        };
+        look.next.pass = "push".into();
+        def.steps.push(look);
+        let qa = def.steps.iter_mut().find(|s| s.id == "qa").unwrap();
+        qa.next.pass = "look".into();
+        run.place.machine = "hp".into();
+        run.step = "implement".into();
+        run.state = RunState::Queued;
+        for id in ["implement", "review", "qa"] {
+            assert_eq!(run.step, id);
+            run.slot = Some("hp".into());
+            let (next, _) = step(run, Seen::Admitted, &cfg(), at(1));
+            run = step(next, ended(id, Outcome::Pass), &cfg(), at(2)).0;
+        }
+        assert_eq!(waiting(&run).0, WaitKind::WaitStep);
+        run
+    }
+
+    #[test]
+    fn follow_ups_go_back_to_the_writer_and_the_approval_waits_again() {
+        let mut run = at_approval();
+        assert_eq!(takes_more(&run).as_deref(), Some("implement"));
+        let wanted = vec!["the old port".to_string()];
+        let did;
+        (run, did) = step(run, Seen::Also(wanted.clone()), &cfg(), at(3));
+        assert_eq!(did, vec![]);
+        assert_eq!(
+            (run.step.as_str(), run.state),
+            ("implement", RunState::Queued)
+        );
+        assert!(run.waiting.is_none());
+        assert_eq!(run.steps["implement"].also, wanted);
+        assert_eq!(takes_more(&run), None, "not while it works");
+        for id in ["implement", "review", "qa"] {
+            assert_eq!(run.step, id, "every check runs again");
+            let (next, did) = step(run, Seen::Admitted, &cfg(), at(4));
+            assert_eq!(did, agent(id));
+            run = step(next, ended(id, Outcome::Pass), &cfg(), at(5)).0;
+            assert_eq!(run.steps["implement"].also, Vec::<String>::new());
+        }
+        assert_eq!(waiting(&run).0, WaitKind::WaitStep);
+        assert_eq!(run.steps["implement"].runs, 2);
+    }
+
+    #[test]
+    fn only_an_approval_takes_follow_ups_and_only_with_a_step_that_writes() {
+        let mut asks = at_approval();
+        asks.waiting.as_mut().unwrap().kind = WaitKind::NeedsYou;
+        assert_eq!(takes_more(&asks), None);
+        let (same, did) = step(asks.clone(), Seen::Also(vec!["x".into()]), &cfg(), at(3));
+        assert_eq!((same, did), (asks, vec![]));
+
+        let mut reads = at_approval();
+        for s in &mut reads.definition.as_mut().unwrap().steps {
+            if let StepKind::Agent { read_only, .. } = &mut s.kind {
+                *read_only = true;
+            }
+        }
+        assert_eq!(takes_more(&reads), None);
+        let (same, did) = step(reads.clone(), Seen::Also(vec!["x".into()]), &cfg(), at(3));
+        assert_eq!((same, did), (reads, vec![]));
     }
 
     #[test]

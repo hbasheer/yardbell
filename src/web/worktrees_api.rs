@@ -1,5 +1,7 @@
 use super::{asset, find_machine, label_of, mcp_config, ApiError, AppState};
 use crate::config::{Config, Machine};
+use crate::journal::{self, Entry, How};
+use crate::pulls::MergeAt;
 use crate::sessions::{Launch, Start};
 use crate::worktrees::cleanup::RemoveError;
 use crate::worktrees::integrate::Integration;
@@ -137,6 +139,8 @@ pub struct MergePull {
     // The commit the person looked at; empty means the one the badge shows now.
     #[serde(default)]
     pub head: String,
+    #[serde(skip)]
+    pub tap: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -370,6 +374,12 @@ pub async fn remove(app: &AppState, r: &RemoveWorktree) -> Result<Value, Refused
             }
         })?;
     app.state.worktree_removed(&m.name, &ins.path);
+    let text = format!("Removed the worktree {} on {}", label_of(&ins.path), m.name);
+    app.journal.record(
+        Entry::acted("worktree.removed", text)
+            .machine(&m.name)
+            .branch(&ins.branch),
+    );
     app.recheck(&m.name);
     Ok(json!({ "machine": m.name, "removed": removed }))
 }
@@ -383,6 +393,12 @@ pub async fn integrate(app: &AppState, r: &IntegrateBranches) -> Result<Value, A
         .integrate(&app.folders, &m, &repo, &r.plan)
         .await
         .map_err(ApiError::gateway)?;
+    let text = format!("Merged branches in {} on {}", label_of(&repo), m.name);
+    app.journal.record(
+        Entry::acted("branch.integrated", text)
+            .outside(done.summary())
+            .machine(&m.name),
+    );
     app.recheck(&m.name);
     Ok(json!({ "machine": m.name, "integrated": done, "summary": done.summary() }))
 }
@@ -408,6 +424,12 @@ pub async fn push(app: &AppState, r: &PushBranch) -> Result<Value, ApiError> {
             };
             ApiError(status, e)
         })?;
+    let text = format!("Pushed {} from {}", r.branch, m.name);
+    app.journal.record(
+        Entry::acted("branch.pushed", text)
+            .machine(&m.name)
+            .branch(&r.branch),
+    );
     app.recheck(&m.name);
     Ok(json!({ "machine": m.name, "pushed": pushed }))
 }
@@ -542,7 +564,15 @@ pub async fn move_session(app: &AppState, r: &MoveSession) -> Result<Value, ApiE
             ))
         })?;
     app.remember_task(&to.name, &name, &task);
+    let text = format!("Moved {} from {} to {}", r.name, from.name, to.name);
+    app.journal.record(
+        Entry::acted("session.moved", text)
+            .session(&to.name, &name)
+            .folder(&folder)
+            .branch(&src.branch),
+    );
     let stopped = if r.stop_original {
+        app.state.hand_on(&from.name, &r.name);
         app.sessions.stop(&from, &r.name).await.is_ok()
     } else {
         false
@@ -637,7 +667,10 @@ async fn merge_route(
 ) -> Result<Response, ApiError> {
     let mut body = with_machine(body, &machine);
     body["name"] = json!(name);
-    let r: MergePull = arg(body)?;
+    let r = MergePull {
+        tap: true,
+        ..arg(body)?
+    };
     Ok(Json(merge_pull(&app, &r).await?).into_response())
 }
 
@@ -668,9 +701,34 @@ pub async fn merge_pull(app: &AppState, r: &MergePull) -> Result<Value, ApiError
     let secrets = crate::secrets::Secrets::for_config(&app.cfg_path).map_err(|e| e.to_string());
     let pull = app
         .pulls
-        .merge(&cfg, &secrets, &m, &s.path, &s.branch, &head)
-        .await
-        .map_err(|why| ApiError(StatusCode::CONFLICT, why))?;
+        .merge(
+            &cfg,
+            &secrets,
+            &m,
+            MergeAt {
+                path: &s.path,
+                branch: &s.branch,
+                head: &head,
+                tap: r.tap,
+            },
+        )
+        .await;
+    let at = |entry: Entry| entry.session(&m.name, &r.name).branch(&s.branch);
+    let pull = match pull {
+        Ok(pull) => pull,
+        Err(why) => {
+            if let Some(shown) = &s.pull {
+                let failed = journal::pulls::not_merged(shown, &why).quiet(true);
+                app.journal.record(at(failed));
+            }
+            return Err(ApiError(StatusCode::CONFLICT, why));
+        }
+    };
+    let how = match r.tap && pull.review != "approved" {
+        true => How::OneTap,
+        false => How::Forge,
+    };
+    app.journal.record(at(journal::pulls::merged(&pull, how)));
     app.state.touch();
     Ok(json!({
         "merged": true,

@@ -6,6 +6,7 @@ import {
   badge,
   bodyBlocks,
   canEdit,
+  clock,
   diffRows,
   editNote,
   editedInput,
@@ -41,6 +42,7 @@ describe('titles', () => {
     ['push_branch', {}, 'Push a branch'],
     ['move_session', {}, 'Move a session'],
     ['call_connector', {}, 'Call a connected tool'],
+    ['call_tool', {}, 'Call an MCP tool'],
     ['save_connector', {}, 'Save a connection'],
     ['remember', { change: 'add' }, 'Remember this'],
     ['remember', { change: 'replace' }, 'Change a memory'],
@@ -59,6 +61,9 @@ describe('titles', () => {
     ['answer_run', { action: 'retry', subject: 'PR 4' }, 'Retry PR 4'],
     ['answer_run', { action: 'continue_fail', subject: 'PR 4' }, 'Continue PR 4 as failed'],
     ['answer_run', { action: 'continue_pass', subject: 'PR 4' }, 'Continue PR 4 as passed'],
+    ['answer_run', { action: 'go_on', subject: 'COM-1 Fix the login' }, 'Go on now with COM-1 Fix the login'],
+    ['answer_run', { action: 'did_it', subject: 'COM-1 Fix the login' }, 'Your step is done: COM-1 Fix the login'],
+    ['answer_run', { action: 'start_next', subject: 'COM-1 Fix the login' }, 'Start next: COM-1 Fix the login'],
     ['something_new', {}, 'something_new']
   ])('%s %j is "%s"', (tool, input, title) => {
     expect(stepTitle(step(tool, input))).toBe(title)
@@ -89,6 +94,7 @@ describe('what can be edited', () => {
     ['stop_session', {}, false],
     ['push_branch', {}, false],
     ['save_connector', {}, false],
+    ['call_tool', {}, false],
     ['run_trigger', {}, false]
   ])('%s %j editable is %s', (tool, input, editable) => {
     expect(canEdit(step(tool, input))).toBe(editable)
@@ -260,6 +266,33 @@ describe('bodies', () => {
   })
 })
 
+describe('a call to an integration', () => {
+  const input = { server: 'linear', tool: 'save_comment', arguments: { body: 'Fixed.\n\nRead C:\\new.' } }
+  const last = (raw: string, ok = true) => bodyBlocks(step('call_tool', input, { status: 'approved', result: { ok, text: raw } })).at(-1)
+
+  it('shows where it goes and what it sends, with the line breaks of a text drawn', () => {
+    expect(whereLine(step('call_tool', input))).toBe('linear · save_comment')
+    expect(bodyBlocks(step('call_tool', input))).toEqual([
+      { kind: 'label', text: 'What it sends' },
+      { kind: 'mono', text: '{\n  "body": "Fixed.\n\nRead C:\\\\new."\n}' }
+    ])
+    expect(bodyBlocks(step('call_tool', { server: 'linear', tool: 'sync', arguments: {} }))).toEqual([
+      { kind: 'text', muted: true, text: 'It sends nothing along.' }
+    ])
+  })
+
+  it('folds the answer, whether Dispatch or a pipeline made the call', () => {
+    const answer = { kind: 'fold', summary: 'What it answered', text: 'Added c-1' }
+    expect(last('{"server":"linear","answer":"Added c-1","note":"data"}')).toEqual(answer)
+    expect(last('"Added c-1"')).toEqual(answer)
+    expect(last('linear needs you to sign in again', false)).toMatchObject({ kind: 'mono' })
+  })
+
+  it('names the rule without a machine', () => {
+    expect(trail(step('call_tool', input, { rule: { action: 'call_tool' } }), 'pending')).toBe('Proposed by Dispatch · Your rule: call MCP tools')
+  })
+})
+
 describe('where, trail and outcome', () => {
   it('describes where a session starts', () => {
     expect(whereLine(step('start_session', { machine: 'hp', folder: 'yardbell', branch: 'fix', new_branch: true, base: 'main', agent: 'claude' }))).toBe(
@@ -274,6 +307,9 @@ describe('where, trail and outcome', () => {
     expect(trail(step('stop_session', {}, { status: 'rejected', by: 'you' }), 'rejected')).toBe('You asked for this · Cancelled')
     expect(trail(step('stop_session', {}, { status: 'withdrawn' }), 'withdrawn')).toBe('Proposed by Dispatch · Withdrawn when you sent a new message')
     expect(trail(step('stop_session', {}, { status: 'auto' }), 'done')).toBe('Ran without asking')
+    const why = 'Sent by Yardbell because CI failed on pull request #12'
+    const at = new Date().toISOString()
+    expect(trail(step('send_to_session', {}, { status: 'auto', by: 'yardbell', why, at }), 'done')).toBe(`${why}, ${clock(at)}`)
     expect(trail(step('stop_session', {}, { rule: { action: 'start_session', machine: 'any', folder: 'app' } }), 'pending')).toContain('start sessions on any machine in app')
   })
 

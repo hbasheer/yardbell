@@ -419,6 +419,19 @@ fn put(cfg: &mut Config, area: &str, value: Value) -> Result<(), String> {
     Ok(())
 }
 
+// What merges without an approval on the forge is the person's to decide, whatever their rules let
+// Dispatch change alone.
+pub fn moves_merge_rules(cfg: &Config, change: &Value) -> bool {
+    if change["area"] != "pull_requests" {
+        return false;
+    }
+    let now = &cfg.pull_requests;
+    serde_json::from_value::<crate::config::PullRequests>(change["value"].clone())
+        .map_or(true, |next| {
+            next.risk != now.risk || next.auto_merge_low != now.auto_merge_low
+        })
+}
+
 // The config as it would be after the change, checked as Settings checks it. No problem it
 // reports quotes a credential.
 pub fn check(
@@ -578,6 +591,17 @@ mod tests {
         assert_eq!(
             Config::load(&path).unwrap().machines[0].root,
             "/srv/projects"
+        );
+    }
+
+    #[test]
+    fn only_the_person_lets_yardbell_move_linear_tickets() {
+        let (settings, _dir) = settings();
+        let on = json!({ "move_tickets": true });
+        let err = apply(&settings, "linear", on, &[]).unwrap_err();
+        assert!(
+            err.contains("linear cannot be changed through tools"),
+            "{err}"
         );
     }
 

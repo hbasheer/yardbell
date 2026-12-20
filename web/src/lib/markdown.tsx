@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from 'react'
 
-const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g
+const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s<>()[\]"'`]*[^\s<>()[\]"'`.,:;!?*])/g
 
 function inline(text: string): ReactNode[] {
   const out: ReactNode[] = []
@@ -17,8 +17,8 @@ function inline(text: string): ReactNode[] {
     else if (m[2] !== undefined) out.push(<strong key={n++}>{inline(m[2])}</strong>)
     else
       out.push(
-        <a key={n++} href={m[4]} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
-          {inline(m[3])}
+        <a key={n++} href={m[4] ?? m[5]} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 [overflow-wrap:anywhere]">
+          {m[5] ?? inline(m[3])}
         </a>
       )
     last = (m.index ?? 0) + m[0].length
@@ -26,6 +26,8 @@ function inline(text: string): ReactNode[] {
   out.push(text.slice(last))
   return out
 }
+
+export const Inline = ({ text }: { text: string }) => <>{inline(text)}</>
 
 const cells = (line: string) =>
   line

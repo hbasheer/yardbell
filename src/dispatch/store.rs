@@ -81,6 +81,12 @@ impl Shared {
         }
     }
 
+    pub(super) fn touch(&self, id: &str) {
+        if let Some(c) = self.lock().get_mut(id) {
+            c.stored.updated = now();
+        }
+    }
+
     pub(super) fn save(&self, id: &str) {
         let Some(stored) = self.lock().get(id).map(|c| c.stored.clone()) else {
             return;

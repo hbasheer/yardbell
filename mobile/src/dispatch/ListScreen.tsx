@@ -1,7 +1,8 @@
 import { useRouter } from 'expo-router'
-import { Ellipsis, Inbox, MessagesSquare, Plus, Search, Server, Trash2, Workflow } from 'lucide-react-native'
+import { Ellipsis, History, Inbox, MessagesSquare, Plus, Search, Server, Trash2, Workflow } from 'lucide-react-native'
 import { useRef, useState } from 'react'
 import { RefreshControl, ScrollView, Text, View, type HostInstance } from 'react-native'
+import { activityHref } from '@/activity/model'
 import { routeIfSignedOut } from '@/api/signedOut'
 import { ServerError } from '@/api/client'
 import { HeaderIconButton, HomeHeader } from '@/home/HomeHeader'
@@ -126,6 +127,11 @@ export function ListScreen({ servers, rows, ready, errors, refresh, bottomPad }:
       label: 'Pipelines',
       icon: Workflow,
       onPress: () => onServer('Which server for pipelines?', (s) => router.push(pipelinesHref(s.id) as never))
+    },
+    {
+      label: 'Activity',
+      icon: History,
+      onPress: () => onServer('Which server for its activity?', (s) => router.push(activityHref(s.id) as never))
     },
     {
       label: 'Clear all',

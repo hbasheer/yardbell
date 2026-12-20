@@ -3,14 +3,19 @@ pub mod inbox;
 
 use crate::config::{Config, PhoneNotifications};
 use crate::events::{self, Event, Message, PullChange, Tracker};
+use crate::pulls::PullView;
 use crate::snapshot::Activity;
 use crate::state::StateView;
 use inbox::Inbox;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const HOLD_CAP: usize = 100;
+// A review that starts by itself is known a moment after the checks of a new commit passed.
+const REVIEW_SHOWS_UP: Duration = Duration::from_secs(30);
+const REVIEW_TAKES: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Push {
@@ -20,6 +25,16 @@ pub struct Push {
     pub priority: u8,
     pub click: Option<String>,
 }
+
+// How far Yardbell's own review of a pull request's newest commit is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Review {
+    Coming,
+    Done(String),
+}
+
+// By pull request and commit. None when no review starts by itself, so none is waited for.
+pub type Reviews = Option<HashMap<(String, String), Review>>;
 
 struct Held {
     session_id: String,
@@ -32,9 +47,40 @@ struct Held {
 struct Watch {
     tracker: Tracker,
     held: Vec<Held>,
+    ends: HashMap<String, Push>,
+    reviews: Reviews,
+    ready: Vec<(Event, Instant)>,
 }
 
 impl Watch {
+    // "Ready to merge" is said once the review of that commit is there, with what it found.
+    fn reviewed(&mut self, view: &StateView, base: Option<&str>, now: Instant) -> Vec<Push> {
+        let mut pushes = Vec::new();
+        for (event, since) in std::mem::take(&mut self.ready) {
+            let Some(pull) = still_open(view, &event) else {
+                continue;
+            };
+            let at = (pull.url.clone(), pull.head.clone());
+            let review = self.reviews.as_ref().map(|all| all.get(&at));
+            let waited = now.duration_since(since);
+            let wait = match review {
+                Some(Some(Review::Coming)) => REVIEW_TAKES,
+                Some(None) => REVIEW_SHOWS_UP,
+                _ => Duration::ZERO,
+            };
+            if waited >= wait && events::ready(pull) {
+                let mut push = push_for(&event, view, base, 0);
+                if let Some(Some(Review::Done(said))) = review {
+                    push.message.push_str(&format!(". {said}"));
+                }
+                pushes.push(push);
+            } else if waited < REVIEW_TAKES {
+                self.ready.push((event, since));
+            }
+        }
+        pushes
+    }
+
     fn hold(&mut self, session_id: String, event: Event, due: Instant, wait_minutes: u64) {
         self.held.retain(|held| held.session_id != session_id);
         self.held.push(Held {
@@ -101,11 +147,13 @@ impl Phone {
         view: &StateView,
         base: Option<&str>,
         now: Instant,
+        ended: &HashSet<String>,
     ) -> Vec<Push> {
         let mut watch = self.watch.lock().expect("phone lock");
         let events = watch.tracker.observe(view, now);
         if !self.inbox.listening(now) {
             watch.held.clear();
+            watch.ready.clear();
             return Vec::new();
         }
         watch.held.retain(|held| !answered(view, &held.session_id));
@@ -117,11 +165,29 @@ impl Phone {
                     let due = now + Duration::from_secs(settings.wait_minutes * 60);
                     watch.hold(id, event, due, settings.wait_minutes);
                 }
-                _ => pushes.push(push_for(&event, view, base, 0)),
+                _ if is_ready(&event) => watch.ready.push((event, now)),
+                _ => {
+                    let push = push_for(&event, view, base, 0);
+                    match ended_session(&event).filter(|id| ended.contains(*id)) {
+                        Some(id) => drop(watch.ends.insert(id.to_string(), push)),
+                        None => pushes.push(push),
+                    }
+                }
             }
         }
+        pushes.extend(watch.reviewed(view, base, now));
         pushes.extend(watch.release(settings, view, base, now));
         pushes
+    }
+
+    pub fn set_reviews(&self, reviews: Reviews) {
+        self.watch.lock().expect("phone lock").reviews = reviews;
+    }
+
+    // The notification of an end that `observe` left to whoever finds out how it came.
+    pub fn end_of(&self, session_id: &str) -> Option<Push> {
+        let mut watch = self.watch.lock().expect("phone lock");
+        watch.ends.remove(session_id)
     }
 }
 
@@ -220,6 +286,29 @@ fn waiting_session(event: &Event) -> Option<&str> {
     }
 }
 
+fn is_ready(event: &Event) -> bool {
+    let Event::Pull { change, .. } = event else {
+        return false;
+    };
+    *change == PullChange::Ready
+}
+
+// The pull request of an event as it is now, while it is open and has no newer commit.
+fn still_open<'a>(view: &'a StateView, event: &Event) -> Option<&'a PullView> {
+    let Event::Pull { pull, .. } = event else {
+        return None;
+    };
+    let mut there = view.sessions.iter().filter_map(|s| s.pull.as_ref());
+    there.find(|p| p.url == pull.url && p.head == pull.head && p.state == "open")
+}
+
+fn ended_session(event: &Event) -> Option<&str> {
+    match event {
+        Event::SessionEnded { session_id, .. } => Some(session_id),
+        _ => None,
+    }
+}
+
 fn answered(view: &StateView, session_id: &str) -> bool {
     view.sessions
         .iter()
@@ -239,7 +328,7 @@ fn still_waiting(view: &StateView, session_id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::config::HostTerminal;
-    use crate::pulls::{Ci, Mergeable, PullView};
+    use crate::pulls::{Ci, Mergeable};
     use crate::snapshot::Health;
     use crate::state::{AgentView, MachineView, SessionView};
     use std::path::Path;
@@ -420,6 +509,7 @@ mod tests {
                 view,
                 self.base,
                 self.t0 + Duration::from_secs(secs),
+                &HashSet::new(),
             )
         }
     }
@@ -692,6 +782,8 @@ mod tests {
             head: "a".into(),
             base: "main".into(),
             mergeable: Mergeable::Unknown,
+            risk: None,
+            risk_why: None,
         };
         view(
             vec![machine("devbox", true)],
@@ -740,6 +832,118 @@ mod tests {
         assert_eq!(sent(off.clone(), "open", Ci::Failing), 0);
         assert_eq!(sent(off.clone(), "merged", Ci::Passing), 0);
         assert_eq!(sent(off, "closed", Ci::Passing), 0);
+    }
+
+    fn green(head: &str, state: &str) -> StateView {
+        let mut view = with_pull(state, Ci::Passing);
+        let pull = view.sessions[0].pull.as_mut().unwrap();
+        pull.head = head.into();
+        pull.review = "approved".into();
+        pull.mergeable = Mergeable::Clean;
+        view
+    }
+
+    fn reviews(head: &str, review: Option<Review>) -> Reviews {
+        let url = with_pull("open", Ci::Passing).sessions[0].pull.clone();
+        let at = (url.unwrap().url, head.to_string());
+        Some(review.into_iter().map(|r| (at.clone(), r)).collect())
+    }
+
+    fn told(pushes: &[Push]) -> Vec<&str> {
+        pushes.iter().map(|p| p.message.as_str()).collect()
+    }
+
+    #[test]
+    fn ready_to_merge_waits_for_yardbells_own_review() {
+        let rig = Rig::new();
+        rig.phone.set_reviews(reviews("a", Some(Review::Coming)));
+        rig.observe(&with_pull("open", Ci::Pending), 0);
+        assert_eq!(rig.observe(&green("a", "open"), 5), vec![]);
+        assert_eq!(rig.observe(&green("a", "open"), 600), vec![]);
+        let done = Review::Done("Its review found nothing".into());
+        rig.phone.set_reviews(reviews("a", Some(done)));
+        let pushes = rig.observe(&green("a", "open"), 605);
+        assert_eq!(pushes[0].title, "acme/api: #12 is ready to merge");
+        assert_eq!(
+            told(&pushes),
+            ["Fix login, on devbox. Its review found nothing"]
+        );
+        assert_eq!(rig.observe(&green("a", "open"), 610), vec![], "told once");
+    }
+
+    #[test]
+    fn a_review_that_takes_too_long_or_never_comes_hides_nothing() {
+        for (review, seconds) in [(Some(Review::Coming), 1800), (None, 30)] {
+            let rig = Rig::new();
+            rig.phone.set_reviews(reviews("a", review));
+            rig.observe(&with_pull("open", Ci::Pending), 0);
+            assert_eq!(rig.observe(&green("a", "open"), 5), vec![]);
+            let later = rig.t0 + Duration::from_secs(seconds);
+            rig.phone.inbox.page(None, 0, later);
+            assert_eq!(rig.observe(&green("a", "open"), 4 + seconds), vec![]);
+            assert_eq!(rig.observe(&green("a", "open"), 5 + seconds).len(), 1);
+        }
+    }
+
+    #[test]
+    fn one_that_is_not_ready_for_a_while_rings_once_when_it_is() {
+        let rig = Rig::new();
+        rig.phone.set_reviews(reviews("a", Some(Review::Coming)));
+        rig.observe(&with_pull("open", Ci::Pending), 0);
+        assert_eq!(rig.observe(&green("a", "open"), 5), vec![]);
+        let done = Review::Done("Its review found nothing".into());
+        rig.phone.set_reviews(reviews("a", Some(done)));
+        let again = with_pull("open", Ci::Pending);
+        assert_eq!(rig.observe(&again, 10), vec![], "its checks run again");
+        let pushes = rig.observe(&green("a", "open"), 15);
+        assert_eq!(
+            told(&pushes),
+            ["Fix login, on devbox. Its review found nothing"]
+        );
+    }
+
+    #[test]
+    fn without_automatic_reviews_ready_to_merge_is_told_at_once() {
+        let rig = Rig::new();
+        rig.observe(&with_pull("open", Ci::Pending), 0);
+        let pushes = rig.observe(&green("a", "open"), 5);
+        assert_eq!(told(&pushes), ["Fix login, on devbox"]);
+    }
+
+    #[test]
+    fn a_newer_commit_or_a_merge_takes_the_place_of_ready_to_merge() {
+        for (head, state, after) in [("b", "open", 0), ("a", "merged", 1)] {
+            let rig = Rig::new();
+            rig.phone.set_reviews(reviews("a", Some(Review::Coming)));
+            rig.observe(&with_pull("open", Ci::Pending), 0);
+            assert_eq!(rig.observe(&green("a", "open"), 5), vec![]);
+            rig.phone.set_reviews(reviews(head, Some(Review::Coming)));
+            assert_eq!(rig.observe(&green(head, state), 10).len(), after);
+            let done = Review::Done("Its review found nothing".into());
+            rig.phone.set_reviews(reviews("a", Some(done)));
+            assert_eq!(rig.observe(&green(head, state), 15), vec![], "{state}");
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_followed_session_is_left_to_who_finds_out_how_it_came() {
+        let rig = Rig::new();
+        let gone = devbox(vec![session("s2", Activity::Idle)]);
+        let both = devbox(vec![
+            session("s1", Activity::Active),
+            session("s2", Activity::Idle),
+        ]);
+        let at = |secs: u64| rig.t0 + Duration::from_secs(secs);
+        let followed = HashSet::from(["s1".to_string()]);
+        let see = |view: &StateView, secs: u64| {
+            rig.phone
+                .observe(&rig.settings, view, rig.base, at(secs), &followed)
+        };
+        assert_eq!(see(&both, 0), vec![]);
+        assert_eq!(see(&gone, 5), vec![], "not told yet");
+        assert_eq!(rig.phone.end_of("s1").unwrap().title, "acme/api ended");
+        assert_eq!(rig.phone.end_of("s1"), None, "taken once");
+        assert_eq!(see(&devbox(vec![]), 10)[0].title, "acme/api ended");
     }
 
     #[test]

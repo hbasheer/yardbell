@@ -1,4 +1,4 @@
-use super::follow::{self, Tracked};
+use super::follow::{self, Heard, Tracked};
 use super::review::{bullet, clip, is_marker, unframed, value_of};
 use super::store::now;
 use super::{actions, missing, Dispatch, Refusal, Rule};
@@ -170,7 +170,8 @@ pub fn with_request(prompt: &str, title: &str, gather: &str) -> String {
 can gather your result with the others:\n\n{START}\nstatus: done, partial, or failed\n\
 summary: one to three sentences on what you did and what you found\n\
 branch: the branch your work is on\n- one line for each detail worth knowing, such as a test \
-result or a risk\n{END}"
+result or a risk\nfollow-up: {}\n{END}",
+        crate::followups::LINE
     );
     if !gather.is_empty() {
         let stop = if gather.ends_with(['.', '!', '?']) {
@@ -218,7 +219,13 @@ fn status(word: &str) -> Option<&'static str> {
 // is not a status, so a screen that only shows the task, or a block still being written, gives
 // None.
 pub fn parse(screen: &str) -> Option<Outcome> {
-    let lines: Vec<&str> = screen.lines().map(unframed).collect();
+    let rest = crate::followups::taken(screen).map(|(_, rest)| rest);
+    let lines: Vec<&str> = rest
+        .as_deref()
+        .unwrap_or(screen)
+        .lines()
+        .map(unframed)
+        .collect();
     let start = lines.iter().rposition(|l| is_marker(l, START))?;
     let end = start + lines[start..].iter().position(|l| is_marker(l, END))?;
     let mut found = None;
@@ -291,7 +298,17 @@ fn start_of(events: &[Value], step: &str) -> Start {
 }
 
 fn done(child: &Value) -> bool {
-    child["state"] == "ended" || (child["state"] == "idle" && child["worked"] == true)
+    child["state"] == "ended"
+        || (child["state"] == "idle" && child["worked"] == true && child["waits"].is_null())
+}
+
+// Whether a group's child wrote its result for good. A partial one can still grow.
+pub(super) fn finished(events: &[Value], machine: &str, name: &str, said: &str) -> bool {
+    child_of(events, machine, name).is_some() && is_final(said)
+}
+
+fn is_final(said: &str) -> bool {
+    parse(said).is_some_and(|o| o.status != "partial")
 }
 
 fn stamp(at: DateTime<Local>) -> String {
@@ -322,12 +339,14 @@ pub struct Gathering {
 }
 
 // Moves each group on: it runs once no child waits to be decided or is still starting, and it is
-// due once every child that started is done (idle after working, or ended), or its time is up.
+// due once every child that started is done (idle after working, or ended) and waits for no
+// command of its own, or its time is up.
 // The clock starts when the group starts running, so time spent waiting for approval is not
 // counted. Returns whether anything changed.
 pub(super) fn advance(
     conversation: &str,
     events: &mut [Value],
+    sessions: &[Tracked],
     view: &StateView,
     at: DateTime<Local>,
 ) -> (bool, Vec<Due>) {
@@ -379,25 +398,32 @@ pub(super) fn advance(
                 continue;
             };
             let child = &mut group["children"][i];
-            let before = (child["state"].clone(), child["worked"].clone());
+            let before = child.clone();
             child["session"] = json!({ "machine": t.machine, "name": t.name, "path": t.path });
-            if let Some(state) = follow::state_now(t, view) {
+            let followed = sessions.iter().find(|s| s.is(&t.machine, &t.name));
+            let starting = child["state"].is_null() && followed.is_some_and(|s| s.starting(at));
+            let state = follow::state_now(t, view).filter(|s| *s != "ended" || !starting);
+            if let Some(state) = state {
                 child["state"] = json!(state);
                 if state == "working" || state == "blocked" {
                     child["worked"] = json!(true);
                 }
+            }
+            let paused = followed.and_then(|s| s.paused.as_ref()).filter(|p| !p.told);
+            if let Some(child) = child.as_object_mut() {
+                child.remove("waits");
+            }
+            if let Some(paused) = paused {
+                child["waits"] = json!(paused.on);
             }
             if let Some(s) = view
                 .sessions
                 .iter()
                 .find(|s| !s.stale && s.machine == t.machine && s.tmux.as_deref() == Some(&t.name))
             {
-                if child["branch"] != s.branch.as_str() {
-                    child["branch"] = json!(s.branch);
-                    changed = true;
-                }
+                child["branch"] = json!(s.branch);
             }
-            changed |= (child["state"].clone(), child["worked"].clone()) != before;
+            changed |= *child != before;
             gathering.push(Gathering {
                 child: i,
                 machine: t.machine.clone(),
@@ -433,7 +459,7 @@ pub(super) fn resumed(events: &mut [Value]) {
     }
 }
 
-// The group whose child a session is, while the group still gathers it, and that child's index.
+// The group whose child a session is, and that child's index.
 fn child_of(events: &[Value], machine: &str, name: &str) -> Option<(usize, usize)> {
     let step = events.iter().find(|e| {
         e["role"] == "action"
@@ -441,11 +467,9 @@ fn child_of(events: &[Value], machine: &str, name: &str) -> Option<(usize, usize
             && e["result"]["session"]["machine"] == machine
             && e["result"]["session"]["name"] == name
     })?;
-    let gi = events.iter().position(|e| {
-        e["role"] == "group"
-            && e["id"] == step["group"]
-            && matches!(text(e, "status"), "waiting" | "running" | "gathering")
-    })?;
+    let gi = events
+        .iter()
+        .position(|e| e["role"] == "group" && e["id"] == step["group"])?;
     let ci = events[gi]["children"]
         .as_array()?
         .iter()
@@ -453,8 +477,38 @@ fn child_of(events: &[Value], machine: &str, name: &str) -> Option<(usize, usize
     Some((gi, ci))
 }
 
+pub(super) struct ToldOf {
+    pub seen: bool,
+    pub finished: bool,
+    pub said: String,
+}
+
+// What a group's cards hold about one of its sessions.
+pub(super) fn told_of(events: &[Value], machine: &str, name: &str) -> Option<ToldOf> {
+    let (gi, ci) = child_of(events, machine, name)?;
+    let child = &events[gi]["children"][ci];
+    let gathered = events
+        .iter()
+        .rev()
+        .find(|e| e["role"] == "results" && e["group"] == events[gi]["id"])
+        .map(|e| &e["children"][ci]);
+    let said = [gathered, Some(child)]
+        .into_iter()
+        .flatten()
+        .flat_map(|c| [text(&c["result"], "summary"), text(c, "said")])
+        .find(|said| !said.is_empty())
+        .unwrap_or_default();
+    let result = gathered.is_some_and(|c| c["result"].is_object()) || child["result"].is_object();
+    Some(ToldOf {
+        seen: !child["state"].is_null(),
+        finished: result || (child["state"] == "idle" && done(child)),
+        said: said.to_string(),
+    })
+}
+
 fn state_word(child: &Value) -> &'static str {
     match text(child, "state") {
+        _ if !child["waits"].is_null() => "still working",
         "blocked" => "needs input",
         "working" => "still working",
         "ended" => "ended",
@@ -466,7 +520,18 @@ fn state_word(child: &Value) -> &'static str {
 
 fn told(card: &Value) -> String {
     let title = text(card, "title");
+    let newer: Vec<&str> = card["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["untold"] == true)
+        .map(|c| text(c, "label"))
+        .collect();
     let head = match text(card, "why") {
+        _ if !newer.is_empty() => format!(
+            "The group \"{title}\" has a newer result from {}.",
+            newer.join(" and ")
+        ),
         "timeout" => format!(
             "The group \"{title}\" timed out after {} minutes, so Yardbell gathered what its \
 children had.",
@@ -479,6 +544,7 @@ children had.",
         .into_iter()
         .flatten()
         .enumerate()
+        .filter(|(_, c)| newer.is_empty() || c["untold"] == true)
         .map(|(i, c)| {
             let label = text(c, "label");
             if c["started"] != true {
@@ -514,14 +580,16 @@ children had.",
                     text(r, "summary")
                 );
             }
-            let screen = follow::tail(text(c, "screen"), TOLD_LINES)
-                .lines()
-                .map(str::trim)
-                .collect::<Vec<_>>()
-                .join(" / ");
-            match screen.as_str() {
-                "" => format!("{who}: no result block."),
-                screen => format!("{who}: no result block; its screen ends with: {screen}"),
+            let one_line = |text: &str| {
+                let lines: Vec<&str> = text.lines().map(str::trim).collect();
+                lines.join(" / ")
+            };
+            let said = clip(&one_line(&follow::tail(text(c, "said"), usize::MAX)));
+            let screen = one_line(&follow::tail(text(c, "screen"), TOLD_LINES));
+            match (said.as_str(), screen.as_str()) {
+                ("", "") => format!("{who}: no result block."),
+                ("", screen) => format!("{who}: no result block; its screen ends with: {screen}"),
+                (said, _) => format!("{who}: no result block; it last said: {said}"),
             }
         })
         .collect();
@@ -533,10 +601,55 @@ pub(super) fn untold(card: &mut Value) -> Option<String> {
         return None;
     }
     card["told"] = json!(true);
-    Some(told(card))
+    let line = told(card);
+    for child in card["children"].as_array_mut().into_iter().flatten() {
+        if let Some(child) = child.as_object_mut() {
+            child.remove("untold");
+        }
+    }
+    Some(line)
 }
 
-fn results(events: &[Value], group: &Value, due: &Due, screens: &[Option<String>]) -> Value {
+// A result that comes after the group was gathered takes the old one's place, so the card always
+// shows what is true now. The screen can still show the old one, so only the agent's own words
+// make the same result count as said again.
+fn replace_result(events: &mut [Value], (gi, ci): (usize, usize), heard: &Heard) -> bool {
+    let group = events[gi]["id"].clone();
+    let Some(found) = heard.find(parse).map(|o| o.to_json()) else {
+        return false;
+    };
+    let Some(card) = events
+        .iter_mut()
+        .rev()
+        .find(|e| e["role"] == "results" && e["group"] == group)
+    else {
+        return false;
+    };
+    let was_told = card["told"] == true;
+    let child = &mut card["children"][ci];
+    if child["result"] == found {
+        return heard
+            .turn
+            .as_ref()
+            .is_some_and(|t| parse(&t.text).is_some());
+    }
+    if let Some(child) = child.as_object_mut() {
+        child.remove("said");
+    }
+    if !text(&found, "branch").is_empty() {
+        child["branch"] = found["branch"].clone();
+    }
+    child["result"] = found;
+    child["state"] = json!("finished");
+    child["updated"] = json!(true);
+    if was_told {
+        child["untold"] = json!(true);
+        card["told"] = json!(false);
+    }
+    true
+}
+
+fn results(events: &[Value], group: &Value, due: &Due, heard: &[Heard]) -> Value {
     let children: Vec<Value> = group["children"]
         .as_array()
         .into_iter()
@@ -556,13 +669,12 @@ fn results(events: &[Value], group: &Value, due: &Due, screens: &[Option<String>
                 return json!({ "label": label, "started": false, "note": note });
             };
             let g = &due.children[at];
-            let screen = screens
-                .get(at)
-                .cloned()
-                .flatten()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| text(c, "screen").to_string());
-            let outcome = parse(&screen)
+            let mut heard = heard.get(at).cloned().unwrap_or_default();
+            if heard.screen.trim().is_empty() {
+                heard.screen = text(c, "screen").to_string();
+            }
+            let outcome = heard
+                .find(parse)
                 .map(|o| o.to_json())
                 .or_else(|| c["result"].is_object().then(|| c["result"].clone()));
             let input = c["step"]
@@ -582,6 +694,11 @@ fn results(events: &[Value], group: &Value, due: &Due, screens: &[Option<String>
             .into_iter()
             .find(|b| !b.is_empty())
             .unwrap_or_default();
+            let state = state_word(c);
+            let screen = match state {
+                "needs input" => follow::question(&heard.screen).0,
+                _ => follow::tail(&heard.screen, SCREEN_LINES),
+            };
             let mut child = json!({
                 "label": label,
                 "started": true,
@@ -589,11 +706,13 @@ fn results(events: &[Value], group: &Value, due: &Due, screens: &[Option<String>
                 "name": g.name,
                 "path": c["session"]["path"],
                 "branch": branch,
-                "state": state_word(c),
-                "screen": follow::tail(&screen, SCREEN_LINES),
+                "state": state,
+                "screen": screen,
             });
-            if let Some(outcome) = outcome {
-                child["result"] = outcome;
+            match (outcome, heard.said()) {
+                (Some(outcome), _) => child["result"] = outcome,
+                (None, Some(said)) => child["said"] = json!(crate::followups::without(&said)),
+                (None, None) => {}
             }
             child
         })
@@ -708,26 +827,33 @@ impl Dispatch {
         })
     }
 
-    // The input a child's step runs with: its task, with the result block asked for at the end.
+    // The input a step runs with: a child's task asks for the result block at its end, and any
+    // other session's task for what it notices.
     pub fn run_input(&self, id: &str, step: &str, mut input: Value) -> Value {
         let chats = self.shared.lock();
         let Some(events) = chats.get(id).map(|c| &c.stored.events) else {
             return input;
         };
-        let group = events
+        let Some(action) = events
             .iter()
             .find(|e| e["role"] == "action" && e["id"] == step)
-            .and_then(|a| a["group"].as_str())
+        else {
+            return input;
+        };
+        let group = action["group"]
+            .as_str()
             .and_then(|g| events.iter().find(|e| e["role"] == "group" && e["id"] == g));
-        if let Some(group) = group {
-            let prompt = with_request(
-                text(&input, "prompt"),
-                text(group, "title"),
-                text(group, "gather"),
-            );
-            if !prompt.is_empty() {
-                input["prompt"] = json!(prompt);
-            }
+        let Some(group) = group else {
+            let reviews = action["review"].is_object();
+            return crate::followups::task(text(action, "tool"), reviews, input);
+        };
+        let prompt = with_request(
+            text(&input, "prompt"),
+            text(group, "title"),
+            text(group, "gather"),
+        );
+        if !prompt.is_empty() {
+            input["prompt"] = json!(prompt);
         }
         input
     }
@@ -789,9 +915,12 @@ impl Dispatch {
         {
             let mut chats = self.shared.lock();
             for c in chats.values_mut() {
-                let (changed, due) = advance(&c.stored.id, &mut c.stored.events, view, at);
+                let stored = &mut c.stored;
+                let (changed, due) =
+                    advance(&stored.id, &mut stored.events, &stored.sessions, view, at);
                 if changed {
-                    touched.push(c.stored.id.clone());
+                    stored.updated = now();
+                    touched.push(stored.id.clone());
                 }
                 found.extend(due);
             }
@@ -804,7 +933,7 @@ impl Dispatch {
 
     // Posts the Results card from the screens read for the due children, in their order. True
     // when Dispatch is to act on the results in a turn of its own.
-    pub fn gathered(&self, due: &Due, screens: &[Option<String>]) -> bool {
+    pub fn gathered(&self, due: &Due, heard: &[Heard]) -> bool {
         let card = self
             .shared
             .edit(&due.conversation, |s| {
@@ -816,13 +945,26 @@ impl Dispatch {
                 if s.events[gi]["status"] != "gathering" {
                     return Err(Refusal::Taken("this group was already gathered".into()));
                 }
-                let card = results(&s.events, &s.events[gi], due, screens);
+                let mut waits = false;
+                for (g, h) in due.children.iter().zip(heard) {
+                    let child = s.sessions.iter_mut().find(|t| t.is(&g.machine, &g.name));
+                    if let (Some(t), true, "done") = (child, g.live, due.why) {
+                        let finished = h.turn.as_ref().is_some_and(|t| is_final(&t.text));
+                        waits |= t.waits(h.turn.as_ref(), finished, Local::now());
+                    }
+                }
+                if waits {
+                    s.events[gi]["status"] = json!("running");
+                    return Ok(None);
+                }
+                let card = results(&s.events, &s.events[gi], due, heard);
                 s.events[gi]["status"] = json!("gathered");
                 s.events[gi]["gathered"] = card["at"].clone();
                 s.events.push(card.clone());
-                Ok(card)
+                Ok(Some(card))
             })
-            .ok();
+            .ok()
+            .flatten();
         let Some(card) = card else {
             return false;
         };
@@ -832,26 +974,40 @@ impl Dispatch {
 
     // A grouped child's report while its group runs: its screen is kept for the gather, and only
     // a question it asks becomes a session card. True when the report needs no card.
-    pub(super) fn group_report(&self, change: &super::Change, screen: &str) -> bool {
-        let card = {
+    pub(super) fn group_report(&self, change: &super::Change, heard: &Heard) -> bool {
+        let asks = change.state == "blocked";
+        let taken = {
             let mut chats = self.shared.lock();
             let Some(c) = chats.get_mut(&change.conversation) else {
                 return false;
             };
-            let Some((gi, ci)) = child_of(&c.stored.events, &change.machine, &change.name) else {
+            let events = &mut c.stored.events;
+            let Some((gi, ci)) = child_of(events, &change.machine, &change.name) else {
                 return false;
             };
-            let child = &mut c.stored.events[gi]["children"][ci];
-            if !screen.trim().is_empty() {
-                child["screen"] = json!(follow::tail(screen, SCREEN_LINES * 4));
-                if let Some(outcome) = parse(screen) {
-                    child["result"] = outcome.to_json();
+            match text(&events[gi], "status") {
+                "waiting" | "running" | "gathering" => {
+                    let child = &mut events[gi]["children"][ci];
+                    if heard.turn.is_some() {
+                        child["worked"] = json!(true);
+                    }
+                    if !heard.screen.trim().is_empty() {
+                        child["screen"] = json!(follow::tail(&heard.screen, SCREEN_LINES * 4));
+                    }
+                    if let Some(outcome) = heard.find(parse) {
+                        child["result"] = outcome.to_json();
+                    }
+                    !asks
                 }
+                "gathered" if !asks => replace_result(events, (gi, ci), heard),
+                _ => false,
             }
-            change.state == "blocked"
         };
+        if taken {
+            self.shared.touch(&change.conversation);
+        }
         self.shared.save(&change.conversation);
-        !card
+        taken
     }
 
     // Starts one Dispatch turn with the gathered results when the group asked for one, unless
@@ -863,7 +1019,7 @@ impl Dispatch {
         group: &str,
         port: u16,
         settings: &crate::config::DispatchSettings,
-        extra: Option<&str>,
+        integrations: Option<&str>,
     ) -> Result<bool, String> {
         let (title, instruction) = {
             let chats = self.shared.lock();
@@ -886,7 +1042,7 @@ gather instruction you gave when you started the group; I did not type it. I may
 so say what you did and what waits for my approval."
         );
         let (_, mut rx) = self
-            .follow_turn(id, &note, &instruction, port, settings, extra)
+            .follow_turn(id, &note, &instruction, port, settings, integrations)
             .await?;
         tokio::spawn(async move { while rx.recv().await.is_some() {} });
         Ok(true)
@@ -1097,6 +1253,10 @@ mod tests {
             ask["input"]["prompt"], "Fix it in the guard.",
             "the card keeps the task as proposed"
         );
+        assert!(
+            prompt.contains("\nfollow-up: work you noticed but did not do"),
+            "{prompt}"
+        );
         let lone = json!({ "machine": "hp", "prompt": "x" });
         assert_eq!(dispatch.run_input(&id, "zzzzzzzz", lone.clone()), lone);
 
@@ -1110,6 +1270,47 @@ mod tests {
             .siblings(&id, steps[1].as_deref().unwrap())
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_childs_follow_ups_are_kept_and_are_no_part_of_its_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let text = "YARDBELL RESULT\nstatus: done\nsummary: Guarded the redirect.\nfollow-up: The README names\nthe old port\nbranch: a\n- 12 tests pass\nfollow-ups:\n- The login page has no rate limit\nEND RESULT";
+        let outcome = parse(text).unwrap();
+        assert_eq!(
+            (outcome.summary.as_str(), outcome.branch.as_str()),
+            ("Guarded the redirect.", "a")
+        );
+        assert_eq!(outcome.details, vec!["12 tests pass"]);
+
+        let both = [("hp-a", Activity::Active), ("hp-b", Activity::Active)];
+        assert!(dispatch.observe(&view(&both)).is_empty());
+        let one = [("hp-a", Activity::Idle), ("hp-b", Activity::Active)];
+        let change = dispatch.observe(&view(&one)).pop().unwrap();
+        let heard = Heard {
+            turn: Some(crate::turns::Turn {
+                text: text.into(),
+                ..Default::default()
+            }),
+            screen: String::new(),
+        };
+        dispatch.report(&change, heard);
+        assert_eq!(last(&dispatch, &id)["role"], "action", "no card of its own");
+        let kept = dispatch.follow_ups().all();
+        let texts: Vec<&str> = kept.iter().map(|f| f.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "The README names the old port",
+                "The login page has no rate limit"
+            ]
+        );
+        let name = match &kept[0].from {
+            crate::followups::Source::Session { name, .. } => name.as_str(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(name, "hp-a");
     }
 
     #[tokio::test]
@@ -1144,9 +1345,9 @@ mod tests {
         );
         assert!(dispatch.due_at(&both, t0).is_empty(), "it is gathered once");
 
-        assert!(dispatch.gathered(&due[0], &[Some(DONE.into()), None]));
+        assert!(dispatch.gathered(&due[0], &[DONE.into(), Heard::default()]));
         assert!(
-            !dispatch.gathered(&due[0], &[None, None]),
+            !dispatch.gathered(&due[0], &[Heard::default(), Heard::default()]),
             "a second card is refused"
         );
         let results = last(&dispatch, &id);
@@ -1215,7 +1416,7 @@ mod tests {
         assert_eq!(due[0].why, "timeout");
         assert!(due[0].children.iter().all(|g| g.live));
         let question = "Run the migration?\n ❯ 1. Yes\n   2. No";
-        assert!(dispatch.gathered(&due[0], &[Some(DONE.into()), Some(question.into())]));
+        assert!(dispatch.gathered(&due[0], &[DONE.into(), question.into()]));
         let results = last(&dispatch, &id);
         assert_eq!(results["why"], "timeout");
         assert_eq!(results["children"][1]["state"], "needs input");
@@ -1238,6 +1439,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_results_hold_the_whole_question_of_a_child_that_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let t0 = Local::now();
+        let stuck = view(&[("hp-a", Activity::Idle), ("hp-b", Activity::Blocked)]);
+        dispatch.due_at(&stuck, t0);
+        let due = dispatch.due_at(&stuck, t0 + chrono::Duration::minutes(30));
+        let asks = format!(
+            "older output\n{}\nRun these?\n{}  1. Yes\n  2. No",
+            "─".repeat(60),
+            "cargo test\n".repeat(20)
+        );
+        let stopped = "a line\n".repeat(20);
+        assert!(dispatch.gathered(&due[0], &[stopped.as_str().into(), asks.as_str().into()]));
+        let results = last(&dispatch, &id);
+        let screen = |at: usize| results["children"][at]["screen"].as_str().unwrap();
+        assert!(screen(1).starts_with("Run these?"), "{}", screen(1));
+        assert!(screen(1).ends_with("2. No"));
+        assert_eq!(screen(0).lines().count(), SCREEN_LINES);
+    }
+
+    #[tokio::test]
     async fn a_child_that_is_idle_at_first_sight_is_not_done_yet() {
         let dir = tempfile::tempdir().unwrap();
         let (dispatch, id, _, _) = started(dir.path()).await;
@@ -1251,6 +1474,31 @@ mod tests {
             group_of(&dispatch, &id)["children"][0]["worked"],
             Value::Null
         );
+    }
+
+    #[tokio::test]
+    async fn a_child_whose_agent_is_gone_before_it_answered_has_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let change = |name: &str, state| crate::dispatch::Change {
+            conversation: id.clone(),
+            machine: "hp".into(),
+            name: name.into(),
+            path: format!("/r/{name}"),
+            state,
+            review: None,
+            look: false,
+        };
+        let result = |child: usize| group_of(&dispatch, &id)["children"][child]["result"].clone();
+        dispatch.report_lost(&change("hp-a", "ended"), "Killed\n");
+        assert_eq!(result(0)["status"], "failed");
+        assert_eq!(result(0)["summary"], "It ended without a result");
+        assert_ne!(last(&dispatch, &id)["role"], "session", "the group says it");
+
+        dispatch.report(&change("hp-b", "idle"), DONE);
+        dispatch.report_lost(&change("hp-b", "ended"), "");
+        assert_eq!(result(1)["status"], "done", "it keeps the result it gave");
+        assert_eq!(last(&dispatch, &id)["lost"], true);
     }
 
     #[tokio::test]
@@ -1309,7 +1557,7 @@ mod tests {
         );
         let due = again.due_at(&quiet, t0 + chrono::Duration::minutes(31));
         assert_eq!(due.len(), 1);
-        assert!(again.gathered(&due[0], &[None, None]));
+        assert!(again.gathered(&due[0], &[Heard::default(), Heard::default()]));
         assert_eq!(group_of(&again, &id)["status"], "gathered");
         assert_eq!(last(&again, &id)["group"], json!(group));
         assert!(again.step(&id, &steps[0]).unwrap()["result"]["ok"] == true);
@@ -1352,7 +1600,7 @@ mod tests {
             &view(&[("hp-a", Activity::Idle), ("hp-b", Activity::Idle)]),
             t0,
         );
-        assert!(dispatch.gathered(&due[0], &[Some(DONE.into()), None]));
+        assert!(dispatch.gathered(&due[0], &[DONE.into(), Heard::default()]));
         let settings = crate::config::DispatchSettings::default();
         let waiting = dispatch
             .propose(
@@ -1459,6 +1707,257 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("END RESULT"));
+    }
+
+    const PARTIAL: &str =
+        "YARDBELL RESULT\nstatus: partial\nsummary: Tests still run.\nbranch: b\nEND RESULT";
+    const ROUTED: &str =
+        "YARDBELL RESULT\nstatus: done\nsummary: Fixed the router.\nbranch: b\nEND RESULT";
+
+    fn said(text: &str, running: &[&str]) -> Heard {
+        Heard {
+            turn: Some(crate::turns::Turn {
+                text: text.into(),
+                running: running.iter().map(|r| r.to_string()).collect(),
+                resumes: false,
+            }),
+            screen: "❯".into(),
+        }
+    }
+
+    fn working() -> StateView {
+        view(&[("hp-a", Activity::Active), ("hp-b", Activity::Active)])
+    }
+
+    fn quiet() -> StateView {
+        view(&[("hp-a", Activity::Idle), ("hp-b", Activity::Idle)])
+    }
+
+    // One check of the machines, as the server makes it.
+    fn check(
+        dispatch: &Dispatch,
+        view: &StateView,
+        at: DateTime<Local>,
+    ) -> (Vec<String>, Vec<Due>) {
+        let changed = dispatch.observe_at(view, at);
+        let names = changed.into_iter().map(|c| c.name).collect();
+        (names, dispatch.due_at(view, at))
+    }
+
+    fn news(dispatch: &Dispatch, id: &str) -> Vec<String> {
+        let told = dispatch
+            .shared
+            .edit(id, |s| Ok(actions::untold(&mut s.events)));
+        told.unwrap()
+    }
+
+    fn count(dispatch: &Dispatch, id: &str) -> usize {
+        dispatch.get(id).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .len()
+    }
+
+    #[tokio::test]
+    async fn a_child_waiting_for_its_tests_keeps_the_group_running() {
+        for waiting in ["Running the tests now.", PARTIAL] {
+            let dir = tempfile::tempdir().unwrap();
+            let (dispatch, id, _, _) = started(dir.path()).await;
+            let t0 = Local::now();
+            let at = |seconds| t0 + chrono::Duration::seconds(seconds);
+            check(&dispatch, &working(), at(0));
+            let (_, due) = check(&dispatch, &quiet(), at(5));
+            assert_eq!(due[0].why, "done");
+            let heard = [DONE.into(), said(waiting, &["cargo test"])];
+            assert!(!dispatch.gathered(&due[0], &heard), "{waiting}");
+            let shown = dispatch.get(&id).unwrap()["updated"].clone();
+            let (_, due) = check(&dispatch, &quiet(), at(10));
+            assert_eq!(due, vec![], "it is not read again at every check");
+            assert_ne!(
+                dispatch.get(&id).unwrap()["updated"],
+                shown,
+                "open pages read it again"
+            );
+            let card = group_of(&dispatch, &id);
+            assert_eq!(card["status"], "running");
+            assert_eq!(card["children"][0].get("waits"), None);
+            assert_eq!(card["children"][1]["waits"], json!(["cargo test"]));
+
+            let look = dispatch.observe_at(&quiet(), at(45)).pop().unwrap();
+            assert_eq!(look.name, "hp-b");
+            dispatch.report(&look, said(ROUTED, &[]));
+            let (_, due) = check(&dispatch, &quiet(), at(46));
+            assert!(dispatch.gathered(&due[0], &[DONE.into(), said(ROUTED, &[])]));
+            let router = last(&dispatch, &id)["children"][1].clone();
+            assert_eq!(router["result"]["summary"], "Fixed the router.");
+            assert_eq!(router["state"], "finished");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_child_that_is_not_there_yet_is_not_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let t0 = Local::now();
+        let at = |seconds| t0 + chrono::Duration::seconds(seconds);
+        check(&dispatch, &view(&[("hp-a", Activity::Active)]), at(0));
+        let only_a = view(&[("hp-a", Activity::Idle)]);
+        let (_, due) = check(&dispatch, &only_a, at(5));
+        assert_eq!(due, vec![], "hp-b has not shown up yet");
+        assert_eq!(group_of(&dispatch, &id)["status"], "running");
+        let (_, due) = check(&dispatch, &only_a, at(125));
+        assert_eq!(due[0].why, "done", "it never came");
+    }
+
+    #[tokio::test]
+    async fn a_child_with_its_result_is_done_whatever_it_left_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let t0 = Local::now();
+        check(&dispatch, &working(), t0);
+        let (_, due) = check(&dispatch, &quiet(), t0);
+        let heard = [DONE.into(), said(ROUTED, &["npm run dev"])];
+        assert!(dispatch.gathered(&due[0], &heard));
+        let router = last(&dispatch, &id)["children"][1].clone();
+        assert_eq!(router["result"]["status"], "done");
+    }
+
+    #[tokio::test]
+    async fn a_child_without_a_result_is_quoted_without_its_follow_ups() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let t0 = Local::now();
+        check(&dispatch, &working(), t0);
+        let (_, due) = check(&dispatch, &quiet(), t0);
+        let words = "Guarded it.\n\nFollow-ups:\n- The README names the old port";
+        assert!(dispatch.gathered(&due[0], &[DONE.into(), said(words, &[])]));
+        let router = last(&dispatch, &id)["children"][1].clone();
+        assert_eq!(router["said"], "Guarded it.");
+    }
+
+    #[tokio::test]
+    async fn a_timeout_says_what_a_waiting_child_said_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let t0 = Local::now();
+        check(&dispatch, &working(), t0);
+        let waits = || [DONE.into(), said("Running the tests now.", &["cargo test"])];
+        let (_, due) = check(&dispatch, &quiet(), t0);
+        assert!(!dispatch.gathered(&due[0], &waits()));
+        let (_, due) = check(&dispatch, &quiet(), t0 + chrono::Duration::minutes(30));
+        assert_eq!(due[0].why, "timeout");
+        assert!(dispatch.gathered(&due[0], &waits()));
+        let router = last(&dispatch, &id)["children"][1].clone();
+        assert_eq!(router["state"], "still working");
+        assert_eq!(router["said"], "Running the tests now.");
+        let told = news(&dispatch, &id).pop().unwrap();
+        assert!(
+            told.contains("still working): no result block; it last said: Running the tests now."),
+            "{told}"
+        );
+
+        let change = dispatch
+            .observe_at(&quiet(), t0 + chrono::Duration::minutes(31))
+            .pop()
+            .expect("it is still followed after the group gathered");
+        dispatch.report(&change, said(ROUTED, &[]));
+        let router = last(&dispatch, &id)["children"][1].clone();
+        assert_eq!(router["state"], "finished");
+        assert_eq!(router["result"]["summary"], "Fixed the router.");
+        assert!(router.get("said").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_server_left_running_does_not_hold_a_group_until_its_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let server = || said("The page is up.", &["npm run dev"]);
+        let t0 = Local::now();
+        let at = |seconds| t0 + chrono::Duration::seconds(seconds);
+        check(&dispatch, &working(), t0);
+        let (_, due) = check(&dispatch, &quiet(), t0);
+        assert!(!dispatch.gathered(&due[0], &[DONE.into(), server()]));
+        dispatch
+            .shared
+            .edit(&id, |s| {
+                for paused in s.sessions.iter_mut().filter_map(|t| t.paused.as_mut()) {
+                    paused.since = stamp(t0 - chrono::Duration::minutes(11));
+                }
+                Ok(())
+            })
+            .unwrap();
+        let look = dispatch
+            .observe_at(&quiet(), at(40))
+            .pop()
+            .expect("it is looked at again");
+        dispatch.report(&look, server());
+        let (_, due) = check(&dispatch, &quiet(), at(41));
+        assert_eq!(due[0].why, "done");
+        assert!(dispatch.gathered(&due[0], &[DONE.into(), server()]));
+        let router = last(&dispatch, &id)["children"][1].clone();
+        assert_eq!(
+            (&router["state"], &router["said"]),
+            (&json!("finished"), &json!("The page is up."))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_newer_result_replaces_the_one_on_the_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        check(&dispatch, &working(), Local::now());
+        let (_, due) = check(&dispatch, &quiet(), Local::now());
+        assert!(dispatch.gathered(&due[0], &[DONE.into(), said(PARTIAL, &[])]));
+        let told = news(&dispatch, &id).pop().unwrap();
+        assert!(told.starts_with("Every child of the group"), "{told}");
+        let before = count(&dispatch, &id);
+        let goes_on = view(&[("hp-a", Activity::Idle), ("hp-b", Activity::Active)]);
+        let finish = |heard: Heard| {
+            assert!(dispatch.observe(&goes_on).is_empty());
+            let change = dispatch.observe(&quiet()).pop().unwrap();
+            dispatch.report(&change, heard);
+        };
+        finish(said(ROUTED, &[]));
+        assert_eq!(count(&dispatch, &id), before, "no card of its own");
+        let card = last(&dispatch, &id);
+        assert_eq!(
+            card["children"][0]["result"]["summary"],
+            "Guarded the redirect."
+        );
+        assert_eq!(
+            card["children"][1]["result"]["summary"],
+            "Fixed the router."
+        );
+        assert_eq!(card["children"][1]["updated"], true);
+        let told = news(&dispatch, &id).pop().unwrap();
+        assert!(
+            told.starts_with(
+                "The group \"Three ways to fix the redirect\" has a newer result from Router."
+            ),
+            "{told}"
+        );
+        finish(said(ROUTED, &[]));
+        assert_eq!(
+            news(&dispatch, &id),
+            Vec::<String>::new(),
+            "the same again is no news"
+        );
+        assert_eq!(count(&dispatch, &id), before);
+        finish(said("The button is blue now.", &[]));
+        assert_eq!(last(&dispatch, &id)["role"], "session");
+    }
+
+    #[tokio::test]
+    async fn a_child_that_finished_before_it_was_seen_working_is_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let looks = dispatch.observe(&quiet());
+        assert!(dispatch.due_at(&quiet(), Local::now()).is_empty());
+        for look in &looks {
+            dispatch.report(look, said(ROUTED, &[]));
+        }
+        assert_eq!(group_of(&dispatch, &id)["children"][0]["worked"], true);
+        assert_eq!(dispatch.due_at(&quiet(), Local::now()).len(), 1);
     }
 
     #[test]

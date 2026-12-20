@@ -5,6 +5,164 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.114] - 2026-12-20
+
+- **Agents list work that they noticed but did not do, and you decide about it.** Pipeline steps and
+  the sessions that Dispatch starts now end with their **Follow-ups**, on the run's card and on the
+  session's card. Choose one or several: **Do it now** gives them to the same agent as part of this
+  change, **Linear ticket** makes a ticket in the team of the work's own ticket, **Later** keeps them,
+  and **Drop** takes them away, with **Undo**. What you did not decide when the work is over waits in
+  a list on the **Proposals** page and in the phone's **Inbox**, and only urgent ones count on the
+  badge. Only your click makes a ticket.
+- **Linear tickets can move by themselves.** With **Move Linear tickets by itself** on, under
+  Settings, Integrations, a ticket goes to In Progress when work on it starts, to Ready for Review
+  when its pull request is ready, and to Ready for deploy when it is merged, for pipeline runs and
+  for sessions. You can change each state or leave it empty. Tickets only move forward, never when
+  they are done, and never after someone else moved them. It is off until you turn it on, because your
+  team sees it.
+- **Pipeline runs wait for something else and go on by themselves.** An agent that cannot go on can
+  name tickets, pull requests or a date, and the run shows **Waits for COM-123** or **Goes on Thu 24
+  Dec, 09:00**. Yardbell looks every five minutes, and the same step goes on in its session once the
+  ticket is completed, the pull request is merged or the time has come. Such a wait sends no
+  notification and uses none of the step's tries. When the agent needs you to do something outside of
+  Yardbell, the run lists it with **I did it** and a note. **Go on now** ends any of these waits.
+- **A ticket that is blocked in Linear waits in the queue** with **Blocked by COM-12 in Linear**, and
+  its run starts once the blocker is completed or canceled. **Start it anyway** starts it now.
+- **Queued runs have an order and say what they wait for.** Runs that have started go first, then new
+  ones by their priority in Linear, then the oldest, and **Start next** moves one to the front. Each
+  says in one sentence why it does not start, such as **3rd in line on hp: 2 of 2 places are in use**.
+- **New runs wait while your plan is nearly full.** From 90% of the 5-hour or weekly limit of the plan
+  its first agent uses, a new run waits for the reset, and runs that have started go on. The percent is
+  in the Pipelines settings, and 0 turns it off. **Use another agent with room**, off by default, starts
+  the run on another installed agent instead and says so on the run's page.
+- **Failed checks and conflicts go to the session by themselves.** When a check fails or a conflict
+  appears on the pull or merge request of a session that Dispatch started, Yardbell types the card's
+  instruction into it, with the end of the failed log, at most twice in a row and only when the
+  session is idle and nobody is typing there. The card says what was sent, and after two tries it
+  says **It needs you** and your phone rings. When the same check fails on main too, nothing is sent
+  until main passes, and then the session is told to take it in. A Dispatch rule about typing into
+  the session still wins. **Send failed checks and conflicts to the session** under Pull and merge
+  requests turns it off.
+- **Yardbell notices a session that got stuck.** When nothing moves on the screen of a session that
+  Dispatch started for 20 minutes while it works, it gets one short message to go on. If that does
+  not help, you get a **Stuck** card with its last lines, **Send a message**, **Open** and **Stop**,
+  and one notification. A session whose agent is gone before it answered says **It ended without a
+  result**. The minutes, the message and the notification are in Settings, under Health checks and
+  Phone notifications.
+- **"Ready to merge" waits for the review.** When Yardbell reviews your sessions' pull requests by
+  itself, the notification comes after the review of that commit and says what it found.
+- **A session that did its task says Finished** instead of Idle when it has no pull request.
+- **Smaller fixes around sessions:** text that Yardbell types into a session no longer holds control
+  characters that a terminal would take as keys, the log of a failed GitLab job is read through
+  `glab` too, a session started again under an old name is followed again, and the health check for a
+  step with an unchanged screen is no longer fooled by a running timer.
+- **An Activity page that keeps what happened, for good.** A permanent log of what Yardbell did and
+  what you decided, by day, with filters and a search: merges, approvals, sessions, runs, repairs,
+  reviews, follow-ups, triggers, changed settings and the emergency stop, each with who did it. An
+  approval says which commit it was for, its risk and how it was given: with one tap, after the card
+  and how long that was read, on GitHub or GitLab, or automatically. The files are in the state
+  folder, one for each month, and nothing in Yardbell deletes them. The phone has it too, and you can
+  ask Dispatch "what happened while I was away?".
+- **What shipped, by day and repository.** The first tab of Activity lists the pull and merge
+  requests that were merged, also the ones merged on GitHub or GitLab, with one sentence on what
+  each changes and **Live in v2.7.3** once a release contains the merge commit. **Copy** gives a day
+  or the last 7 days as plain text for a standup.
+- **Numbers, with suggestions.** How many pull requests were merged, how long they waited for your
+  approval, how often work was sent back, how you approved, and more, for the last 7 or 30 days. A
+  suggestion appears only with enough cases, says which, and opens the setting it is about.
+- **Yardbell hears it from the agent when its turn is over.** Claude Code and Codex now report their
+  whole last answer themselves, in every session Yardbell starts, and Claude Code says which commands
+  it left running. A pipeline step ends when its result is there, so an agent that waits for its own
+  tests is no longer taken for finished, and one that stops without a result is asked only for the
+  result instead of getting its task again. In a group, a child that waits for its tests keeps the
+  group waiting, and a newer result replaces the older one on the **Results** card. Nothing is
+  installed on your machines, and other agents are read from their screen as before.
+- **A session that has only just started is not taken for a closed one.** Dispatch could look before
+  the session showed up, call it ended, and never report it again, or close its group too early. It
+  now gets two minutes to show up.
+- **One card for your decision on a pipeline run.** A run that waits for your approval shows what you
+  should check first, then what changes, what was tested, what is not done, and the pull request with
+  its CI and risk, with **Approve**, **Reject** and **Drop** under it. Agents are asked for these
+  points with every result. The card is on the web, the classic pages and the phone, and a finished
+  run keeps it.
+- **Run pages and logs say less, and the right part.** A step that passed is one line, and its log
+  stays closed with a line like "Edited 3 files, ran 14 commands". A step that failed opens its log at
+  the end, with the failed command open. Commands that worked, Yardbell's own prompts, the history and
+  where a step ran are folded. The final report is at the top, and folded when the card already says it.
+- **A run's page keeps its panel in a small window.** Below about 1,000 pixels the web app hid it, and
+  with it the buttons for your answer.
+- **A run held for a ticket from outside your team can be started from the phone.** It offered
+  **Retry step** there, which could not work.
+- **Addresses in reports and Dispatch answers are links** on the web and classic pages too.
+- **Dispatch shows how far everything is.** Each session and pipeline run in progress has a line above
+  the message box, with a bar of its steps and what it does now, such as **It asks you something** or
+  **CI failed: lint**. Click a line to open the session or the run. It shows only what Yardbell
+  knows, so there is no percentage. The web app, the classic page and the phone show the same.
+- **One card for each session in Dispatch.** The newest update is the card, with the agent's own last
+  words, and the earlier ones are folded inside it. A question that waits for you shows whole, with
+  every choice, however long it is.
+- **Groups show their progress.** A group's card has a bar with one part for each session, and a
+  session that gave its result says **Done**, **Partly done** or **Failed**. The card says **Running**
+  instead of Gathering.
+- **Insights say what you asked and how it ended.** For a Claude Code session, **Insights** now lists
+  your requests, newest first, ten at a time: the time, what you asked, the first line of the answer,
+  and how long it took with the commands it ran and the files it changed. Click one for the whole
+  answer, the files, the test runs and every step. The rows that only said Working, Idle or Waiting
+  are gone, one line gives the totals, and everything else is folded under **Details**. The phone
+  shows the same.
+- **Insights look much further back.** They used to read only the end of a long session. Now they read
+  up to 4 MB of your messages, the answers and the steps alone, with the messages you typed while the
+  agent was working and those that start with pasted text. A very long session opens as fast as a
+  short one, and Insights says so when its oldest requests are left out.
+- **Dispatch's own runs no longer fill Insights.** They are not your sessions, so they no longer push
+  yours out of the 100 that are kept.
+- **Risk levels on pull requests.** An open pull or merge request shows low, medium or high risk
+  from the files it changes, with the reason on hover. A low-risk one merges with one tap, without
+  an approval on GitHub or GitLab. **Merge low-risk pull requests by themselves**, off by default,
+  merges one when CI passed and Yardbell's review of that commit found nothing, and says so in
+  Dispatch. The risky files are a list you edit in Settings, GitHub and GitLab, and Dispatch never
+  changes it, or auto-merge, without your approval.
+- **An emergency stop.** The stop button in the sidebar ends every agent working in a Yardbell
+  session on every machine, stops Dispatch's reply, holds the pipeline runs it interrupted, and
+  pauses triggers, pipelines, pull request reviews and Dispatch's steps until you press
+  **Resume**. A banner on every page says it is on, and it survives a restart. On the phone, the stop
+  button is at the top of the home screen and in the menu of a machine or a chat. It asks first, then
+  says what it ended and what it could not reach.
+- **Tickets from outside your team wait before an agent reads them.** A Linear ticket made by a
+  bot, an integration, a guest or someone outside your team, or whose text one of them changed,
+  holds its pipeline run with the reason, and **Start it anyway** or **Drop** decides. Comments
+  from outside your team are left out of what agents read. A legacy Linear trigger skips such a
+  ticket and says so. **Ticket safety** under Pipelines, Settings turns the hold off and limits
+  your team to its email domains.
+- **The desktop app no longer grows in memory with every tab you open.** The Workspace keeps
+  only the terminal, Dispatch and browser tabs on screen and the 4 you used last loaded, in every
+  layout. Any other tab loads again when you show it, and its terminal comes back with the
+  session's screen. A Dispatch tab remembers its conversation, so it reopens the same one.
+  When you leave the Workspace or a classic page for 5 minutes, its tabs are let go too.
+- **Dispatch can use your integrations.** Ask about a ticket, an error or a page in any tool you
+  connected, or have it post a comment there. It uses the sign-ins and secrets saved under Settings,
+  Integrations, on Claude Code and Codex alike. Before, it only got each tool's address, so one that
+  needs a browser sign-in never worked in Dispatch.
+- **Changes in an integration follow your Dispatch rules.** Reading runs at once. Any other call is
+  a **Call an MCP tool** card that shows what it sends, and your approval setting and the rule of
+  that name decide it. A tool connected with a key used to skip both.
+- **Dispatch's agent no longer gets integration secrets.** Yardbell makes the calls and takes saved
+  secrets out of the answers. When it starts, it deletes the files that held them for Dispatch.
+- **Dispatch names an integration that needs you to sign in**, lacks a secret or does not answer,
+  and says where to fix it. A missing secret no longer stops every Dispatch message and trigger.
+- **Pipeline conversations show what a connected tool was sent and what it answered.** The card
+  used to show neither.
+- **Dispatch on Claude Code waits up to five minutes for a step.** Claude Code gives up after one by
+  default, so a slow **Start a session** could be reported as failed while the session started.
+- **A sign-in renewed during a pipeline step stays out of the step's answer and errors.** Saved
+  secrets already did, but a token that new was missed.
+- **An expired sign-in that cannot renew itself says Sign in again** in Settings, not Signed in.
+- **The usage bar and its panel keep the keyboard focus on the classic pages** when new figures
+  arrive. It was lost every few seconds.
+- **`read_settings` reads `connectors`**, an area it listed but refused.
+- **The phone needs a new build for these cards.** An older one shows only `call_tool`, not what it
+  would send, so update the app before you approve one there.
+
 ## [0.11.113] - 2026-12-19
 
 - **The Mac app sees the sessions on its own machine again.** Opened from the Dock, Finder or at

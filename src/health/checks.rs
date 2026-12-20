@@ -112,14 +112,18 @@ fn clip(text: &str) -> String {
 
 pub fn run_queued(runs: &[Run]) -> Vec<Finding> {
     runs.iter()
-        .filter(|run| run.state == RunState::Queued)
+        .filter(|run| run.state == RunState::Queued && !run.can_start_anyway())
         .map(|run| {
             let machine = run.slot.clone().unwrap_or_default();
+            let reason = run.held.as_ref().map_or_else(
+                || format!("waits for a place on {machine}"),
+                |held| held.reason.clone(),
+            );
             Finding {
                 key: format!("run_queued:{}:{}", run.id, run.step),
                 check: Check::RunQueued,
                 title: format!("{} is still queued", run.subject.label()),
-                detail: format!("{}: no free slot on {machine}", run.pipeline_name),
+                detail: clip(&format!("{}: {reason}", run.pipeline_name)),
                 link: run_link(run),
                 since: time(&run.step_since),
                 not_before: None,
@@ -135,11 +139,28 @@ pub fn run_waiting(runs: &[Run]) -> Vec<Finding> {
         .filter(|run| run.state == RunState::Waiting)
         .filter_map(|run| {
             let waiting = run.waiting.as_ref()?;
+            let label = run.subject.label();
+            let (title, reason) = match run.goes_on_alone() {
+                false => (
+                    format!("{label} is still waiting for you"),
+                    waiting.reason.clone(),
+                ),
+                true => {
+                    let problem = &run.pause()?.problem;
+                    if problem.is_empty() {
+                        return None;
+                    }
+                    (
+                        format!("{label} cannot go on by itself"),
+                        format!("{}. {problem}", waiting.reason),
+                    )
+                }
+            };
             Some(Finding {
                 key: format!("run_waiting:{}:{}:{:?}", run.id, waiting.step, waiting.kind),
                 check: Check::RunWaiting,
-                title: format!("{} is still waiting for you", run.subject.label()),
-                detail: clip(&format!("{}: {}", run.pipeline_name, waiting.reason)),
+                title,
+                detail: clip(&format!("{}: {reason}", run.pipeline_name)),
                 link: run_link(run),
                 since: None,
                 not_before: None,
@@ -289,7 +310,7 @@ mod tests {
     use super::*;
     use crate::config::HostTerminal;
     use crate::pipeline::engine::tests::{at, run_of};
-    use crate::pipeline::record::{WaitKind, Waiting};
+    use crate::pipeline::record::{Held, HoldKind, Pause, WaitKind, Waiting};
     use crate::pulls::Mergeable;
     use crate::snapshot::{Activity, Health};
     use crate::state::{MachineView, SessionView};
@@ -392,6 +413,8 @@ mod tests {
                 head: head.into(),
                 base: String::new(),
                 mergeable: Mergeable::Unknown,
+                risk: None,
+                risk_why: None,
             },
         )
     }
@@ -408,6 +431,22 @@ mod tests {
         assert_eq!(found[0].title, "COM-1 Fix the login is still queued");
         assert_eq!(found[0].scopes, ["machine:hp"]);
         assert!(found[0].link.starts_with("/pipeline?p="));
+        assert_eq!(
+            found[0].detail,
+            "Implement my tickets: waits for a place on hp"
+        );
+    }
+
+    #[test]
+    fn a_queued_run_says_what_it_waits_for_and_a_full_plan_is_no_problem() {
+        let mut queued = run(RunState::Queued);
+        let reason = "3rd in line on hp: 2 of 2 places are in use";
+        queued.held = Some(Held::new(HoldKind::InLine, "hp", reason.into()));
+        let found = run_queued(std::slice::from_ref(&queued));
+        assert_eq!(found[0].detail, format!("Implement my tickets: {reason}"));
+        let reason = "Waits for the Claude plan: 94% of the weekly limit is used";
+        queued.held = Some(Held::new(HoldKind::PlanLimit, "hp", reason.into()));
+        assert_eq!(run_queued(&[queued]), vec![]);
     }
 
     #[test]
@@ -427,6 +466,36 @@ mod tests {
         assert_eq!(found[0].since, None);
         assert!(found[0].detail.ends_with("Implement needs you"));
         assert_ne!(found[0].key, run_waiting(&[second])[0].key);
+    }
+
+    #[test]
+    fn a_run_that_goes_on_by_itself_speaks_only_when_it_cannot_look() {
+        let mut waits = run(RunState::Waiting);
+        waits.waiting = Some(Waiting {
+            kind: WaitKind::WaitsFor,
+            step: "implement".into(),
+            reason: "Waits for COM-123".into(),
+            screen: String::new(),
+            tool_hash: String::new(),
+        });
+        waits.state_of("implement").pause = Some(Pause {
+            refs: vec!["COM-123".into()],
+            ..Pause::default()
+        });
+        assert_eq!(run_waiting(std::slice::from_ref(&waits)), vec![]);
+        let pause = waits.state_of("implement").pause.as_mut().unwrap();
+        pause.problem = "Linear answered 401".into();
+        let found = run_waiting(&[waits]);
+        assert_eq!(found[0].title, "COM-1 Fix the login cannot go on by itself");
+        assert_eq!(
+            found[0].detail,
+            "Implement my tickets: Waits for COM-123. Linear answered 401"
+        );
+
+        let mut blocked = run(RunState::Queued);
+        let reason = "Blocked by COM-12 in Linear";
+        blocked.held = Some(Held::new(HoldKind::Blocked, "", reason.into()));
+        assert_eq!(run_queued(&[blocked]), vec![]);
     }
 
     #[test]

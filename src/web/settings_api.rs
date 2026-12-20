@@ -26,6 +26,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/settings/health", post(health_save))
         .route("/api/settings/pull-requests", post(pull_requests_save))
         .route("/api/settings/pull-requests/folders", get(pull_folders))
+        .route("/api/settings/linear", post(linear_save))
         .route("/api/settings/agents", post(add_agent))
         .route("/api/settings/devices", get(devices))
         .route("/api/settings/devices/{id}/revoke", post(device_revoke))
@@ -100,6 +101,7 @@ async fn show(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
             "wait_minutes": phone.wait_minutes,
             "agent_waiting": phone.agent_waiting,
             "session_ended": phone.session_ended,
+            "session_stuck": phone.session_stuck,
             "machines": phone.machines,
             "memory": phone.memory,
             "pipeline_waiting": phone.pipeline_waiting,
@@ -139,7 +141,9 @@ async fn show(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
                         "pull_requests": {
             "value": crate::mcp_read::shown_area(&app, &cfg, "pull_requests"),
             "status": app.state.pull_health(),
+            "risk_defaults": crate::pulls::risk::RiskRules::default(),
         },
+        "linear": linear_view(&app, &cfg.linear),
         "can_undo": app.settings.can_undo(),
         "undo_note": app.settings.undo_note(),
         "service_installed": crate::service::installed(),
@@ -315,6 +319,54 @@ async fn pull_requests_save(
 ) -> Result<Response, ApiError> {
     let saved = crate::mcp_read::saved_values(&app);
     crate::mcp_change::apply(&app.settings, "pull_requests", value, &saved).map_err(bad)?;
+    app.state.touch();
+    Ok(Json(json!({ "saved": true })).into_response())
+}
+
+fn linear_view(app: &AppState, linear: &crate::config::LinearTickets) -> serde_json::Value {
+    let (missing, problem) = app.pipelines.linear_states().trouble(linear);
+    json!({
+        "team": linear.team,
+        "move_tickets": linear.move_tickets,
+        "names": { "started": linear.started, "review": linear.review, "merged": linear.merged },
+        "missing": missing,
+        "problem": problem,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinearEdit {
+    #[serde(default)]
+    forget_team: bool,
+    move_tickets: Option<bool>,
+    started: Option<String>,
+    review: Option<String>,
+    merged: Option<String>,
+}
+
+async fn linear_save(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(edit): Json<LinearEdit>,
+) -> Result<Response, ApiError> {
+    let save = |cfg: &mut crate::config::Config| {
+        let linear = &mut cfg.linear;
+        if edit.forget_team {
+            linear.team = None;
+        }
+        linear.move_tickets = edit.move_tickets.unwrap_or(linear.move_tickets);
+        for (name, new) in [
+            (&mut linear.started, edit.started),
+            (&mut linear.review, edit.review),
+            (&mut linear.merged, edit.merged),
+        ] {
+            if let Some(new) = new {
+                *name = new.trim().to_string();
+            }
+        }
+        Ok(())
+    };
+    app.settings.change(save).map_err(bad)?;
     app.state.touch();
     Ok(Json(json!({ "saved": true })).into_response())
 }
@@ -558,7 +610,11 @@ async fn device_revoke(
     AxState(app): AxState<Arc<AppState>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Response, ApiError> {
+    let name = app.devices.list().into_iter().find(|d| d.id == id);
     if app.devices.revoke(&id).map_err(bad)? {
+        let name = name.map(|d| d.name).unwrap_or_default();
+        let text = format!("Removed the phone {name}");
+        app.settings.log("devices", &text);
         return Ok(Json(json!({ "ok": true })).into_response());
     }
     Err(ApiError(
@@ -700,7 +756,7 @@ async fn linear_check(
         sent
     };
     let res = reqwest::Client::new()
-        .post(crate::triggers::LINEAR_API)
+        .post(crate::pipeline::linear::address())
         .header("Authorization", &key)
         .timeout(std::time::Duration::from_secs(15))
         .json(&json!({ "query": "{ viewer { name email organization { name urlKey } } }" }))

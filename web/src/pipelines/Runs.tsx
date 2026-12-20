@@ -1,28 +1,42 @@
-import { useEffect, useState } from 'react'
-import { AlertCircle, Check, ChevronLeft, ExternalLink, Loader2, MessageSquare, MoreHorizontal, Server, Square, Trash2, X } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { AlertCircle, Check, ChevronLeft, ChevronRight, Clock, ExternalLink, Loader2, MessageSquare, MoreHorizontal, Server, Square, Trash2, X } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { later } from '@/components/ui/menu-items'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/class-names'
 import { Markdown } from '@/lib/markdown'
 import { PipelineCanvas } from './Canvas'
+import { RunCard } from './RunCard'
+import { StepLog } from './StepLog'
 import {
   ANSWERABLE,
-  api,
   asksForYou,
+  canStartAnyway,
+  canStartNext,
+  cardItems,
   clock,
   ENDED,
+  entryWord,
+  heldHelp,
   KINDS,
   nameOf,
   nodeState,
+  passed,
+  passedNote,
+  pauseHelp,
+  PAUSES,
+  refLink,
+  refName,
   runLabel,
   silentPass,
   stateWord,
+  stepCard,
   SUBJECTLESS,
   tokens,
   took,
   WORDS,
   type Definition,
+  type Outcome,
   type PipelinesData,
   type Run,
   type Step
@@ -30,6 +44,7 @@ import {
 
 export type RunActions = {
   busy: boolean
+  reload: () => Promise<unknown>
   act: (run: Run, what: string, body?: unknown) => void
   removeRun: (run: Run) => void
   clearRuns: () => void
@@ -38,10 +53,20 @@ export type RunActions = {
 
 const help = 'text-xs leading-relaxed text-muted-foreground'
 const head = 'text-[11px] font-semibold tracking-[0.05em] text-muted-foreground uppercase'
+const chip = 'inline-flex h-6 items-center gap-1 rounded-full border border-border px-2 text-[11px] text-muted-foreground hover:border-foreground/30 hover:text-foreground'
 const TERMINAL_KEY = 'yb-pipeline-terminal'
 
+type Tone = 'wait' | 'ok' | 'run' | 'later' | 'off'
+
+function runTone(run: Run): Tone {
+  if (asksForYou(run)) return 'wait'
+  if (run.state === 'done') return 'ok'
+  if (ENDED.includes(run.state)) return 'off'
+  return run.state === 'running' ? 'run' : 'later'
+}
+
 export function RunDot({ run }: { run: Run }) {
-  const tone = asksForYou(run) ? 'wait' : run.state === 'done' ? 'ok' : run.state === 'dropped' ? 'off' : 'run'
+  const tone = runTone(run)
   return (
     <span
       aria-hidden
@@ -50,6 +75,7 @@ export function RunDot({ run }: { run: Run }) {
         tone === 'wait' && 'bg-status-warning',
         tone === 'ok' && 'bg-status-success',
         tone === 'run' && 'animate-pulse bg-foreground motion-reduce:animate-none',
+        tone === 'later' && 'bg-muted-foreground/60',
         tone === 'off' && 'border-[1.5px] border-muted-foreground'
       )}
     />
@@ -91,14 +117,18 @@ function TokenUse({ run }: { run: Run }) {
 function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
   const [text, setText] = useState('')
   const [raise, setRaise] = useState('')
+  const opened = useRef(Date.now())
   const w = run.waiting || { kind: '', step: '' }
   const tokenWait = w.kind === 'token_limit' || w.kind === 'token_unknown'
+  const outside = w.kind === 'outside'
+  const approval = w.kind === 'wait_step'
   const answerable = ANSWERABLE.includes(w.kind)
   const open = (run.questions || []).filter((q) => !q.answer)
   const step = d.steps.find((s) => s.id === w.step)
   const command = step?.kind === 'command'
   const ran = run.steps?.[w.step]?.ran
   const didRun = Boolean(ran) && ran!.command === step?.command && step?.approved === step?.command
+  const goOn = (outcome: Outcome) => a.act(run, 'continue', { outcome, head: run.card?.pull?.head, read: Math.round((Date.now() - opened.current) / 1000) })
   return (
     <div className="grid gap-2 rounded-lg border border-status-warning/50 bg-status-warning/8 p-3" id="pl-need">
       <p className="text-[13px]">
@@ -110,6 +140,7 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
           </>
         )}
       </p>
+      {run.card && <RunCard card={run.card} reload={a.reload} />}
       {w.kind === 'questions' && open.length > 0 && (
         <ol className="list-decimal pl-5 text-[13px]">
           {open.map((q) => (
@@ -148,6 +179,7 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
         </>
       )}
       {w.kind === 'token_unknown' && <p className={help}>Starting it anyway leaves its use out of the total, and the run does not ask again.</p>}
+      {outside && <p className={help}>No agent has read it yet. Once you start it, the run does not ask about this ticket again.</p>}
       {w.screen && <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px]">{w.screen}</pre>}
       {command && !didRun && <p className={help}>This command has not run in this attempt, so the step cannot continue on pass.</p>}
       {command && didRun && !ran!.passed && <p className={help}>This command failed. If you continue on pass, the run records that you overrode it.</p>}
@@ -169,19 +201,19 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
           <Button size="sm" disabled={a.busy} onClick={() => a.act(run, 'accept-tool')}>
             Accept and run
           </Button>
-        ) : (
+        ) : approval ? null : (
           <Button size="sm" variant="outline" disabled={a.busy} onClick={() => a.act(run, 'retry')}>
-            {tokenWait ? 'Start this step anyway' : w.kind === 'unchanged' ? 'Run it again' : 'Retry step'}
+            {outside ? 'Start it anyway' : tokenWait ? 'Start this step anyway' : w.kind === 'unchanged' ? 'Run it again' : 'Retry step'}
           </Button>
         )}
-        {!tokenWait && (
+        {!tokenWait && !outside && (
           <>
-            <Button size="sm" variant="outline" disabled={a.busy} onClick={() => a.act(run, 'continue', { outcome: 'fail' })}>
-              Continue on fail
+            <Button size="sm" variant="outline" disabled={a.busy} onClick={() => goOn('fail')}>
+              {approval ? 'Reject' : 'Continue on fail'}
             </Button>
             {!(command && !didRun) && (
-              <Button size="sm" variant="outline" disabled={a.busy} onClick={() => a.act(run, 'continue', { outcome: 'pass' })}>
-                Continue on pass
+              <Button size="sm" variant={approval ? 'default' : 'outline'} disabled={a.busy} onClick={() => goOn('pass')}>
+                {approval ? 'Approve' : 'Continue on pass'}
               </Button>
             )}
           </>
@@ -203,18 +235,97 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
   )
 }
 
-function HeldBox({ run }: { run: Run }) {
+function PauseBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
+  const [note, setNote] = useState('')
+  const w = run.waiting!
+  const p = run.steps?.[w.step]?.pause || {}
+  const yours = w.kind === 'your_step'
+  const goOn = (did: boolean) => a.act(run, 'go-on', { note, did })
+  return (
+    <div id={yours ? 'pl-need' : 'pl-paused'} className={cn('grid gap-2 rounded-lg border p-3', yours ? 'border-status-warning/50 bg-status-warning/8' : 'border-border bg-muted/40')}>
+      <p className="text-[13px]">
+        {yours ? (
+          <>
+            <b className="font-semibold">{nameOf(d, w.step)}</b> needs a step from you
+          </>
+        ) : (
+          <b className="font-semibold">{w.reason}</b>
+        )}
+      </p>
+      {yours && (
+        <ul className="list-disc pl-5 text-[13px] [overflow-wrap:anywhere]">
+          {p.steps?.map((s) => (
+            <li key={s}>{s}</li>
+          ))}
+        </ul>
+      )}
+      {Boolean(p.refs?.length) && (
+        <div className="flex flex-wrap gap-1.5">
+          {p.refs!.map((ref) => (
+            <a key={ref} href={refLink(run, ref)} target="_blank" rel="noopener noreferrer" className={chip}>
+              {p.done?.includes(ref) && <Check aria-label="Done" className="size-3" />} {refName(ref)} <ExternalLink className="size-3" />
+            </a>
+          ))}
+        </div>
+      )}
+      {!yours && <p className={help}>{pauseHelp(p)}</p>}
+      {p.then && <p className={help}>Then: {p.then}</p>}
+      {p.problem && <p className="text-xs text-status-warning-text">Yardbell could not look the last time. {p.problem}</p>}
+      {w.screen && <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap">{w.screen}</pre>}
+      <textarea
+        aria-label="A note for the agent"
+        rows={2}
+        value={note}
+        placeholder="A note for the agent, if you want"
+        onChange={(e) => setNote(e.target.value)}
+        className="resize-y rounded-md border border-input bg-background px-2 py-1.5 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      />
+      <div className="flex flex-wrap justify-end gap-1.5">
+        <Button size="sm" variant="ghost-destructive" disabled={a.busy} onClick={() => a.act(run, 'drop')}>
+          Drop
+        </Button>
+        <Button size="sm" variant="outline" disabled={a.busy} onClick={() => goOn(false)}>
+          Go on now
+        </Button>
+        {yours && (
+          <Button size="sm" disabled={a.busy} onClick={() => goOn(true)}>
+            I did it
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function HeldBox({ run, a }: { run: Run; a: RunActions }) {
   const h = run.held!
   if (h.kind === 'spacing') return <p className={help}>{h.reason}</p>
+  const next = heldHelp(h)
   return (
-    <div role="status" className="grid gap-1 rounded-lg border border-border bg-muted/40 p-3 text-[13px]">
+    <div role="status" id="pl-held" className="grid gap-2 rounded-lg border border-border bg-muted/40 p-3 text-[13px]">
       <p>
-        <b className="font-semibold">Held</b> · {h.reason}
+        <b className="font-semibold">{next ? h.reason : 'Held'}</b>
+        {!next && ` · ${h.reason}`}
       </p>
+      {next && <p className={help}>{next}</p>}
       {h.told && (
         <p className={help}>
           Held since {clock(h.since)}. It still starts by itself. To start it sooner, free memory on {h.machine} or raise the limit in the Pipelines settings, or stop this run.
         </p>
+      )}
+      {(canStartNext(h) || canStartAnyway(h)) && (
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {canStartNext(h) && (
+            <Button size="sm" variant="outline" disabled={a.busy} onClick={() => a.act(run, 'start-next')}>
+              Start next
+            </Button>
+          )}
+          {canStartAnyway(h) && (
+            <Button size="sm" variant="outline" disabled={a.busy} onClick={() => a.act(run, 'go-on')}>
+              Start it anyway
+            </Button>
+          )}
+        </div>
       )}
     </div>
   )
@@ -231,10 +342,12 @@ function Report({ text }: { text: string }) {
   )
 }
 
-function entryWord(run: Run, e: NonNullable<Run['history']>[number], last: boolean) {
-  if (e.outcome) return WORDS[e.outcome]
-  if (last && !ENDED.includes(run.state)) return run.state === 'waiting' ? 'waiting for you' : run.state
-  return 'ended without a result'
+function FirstLine({ text }: { text: string }) {
+  return (
+    <p title={text} className="truncate text-xs text-muted-foreground">
+      {text.trim().split('\n')[0]}
+    </p>
+  )
 }
 
 function RunHistory({ run, d, only }: { run: Run; d: Definition; only?: string }) {
@@ -243,19 +356,20 @@ function RunHistory({ run, d, only }: { run: Run; d: Definition; only?: string }
   return (
     <ol className="relative grid gap-0 before:absolute before:top-2 before:bottom-2 before:left-[calc(4rem+0.375rem+0.5rem-0.5px)] before:w-px before:bg-border">
       {rows.map(({ e, last }, i) => {
-        const tone = e.outcome === 'fail' ? 'bg-destructive' : e.outcome === 'needs_you' ? 'bg-amber-500' : e.outcome ? 'bg-emerald-500' : e.step ? 'bg-muted-foreground/50' : 'bg-foreground'
+        const asked = e.outcome === 'needs_you' && !e.paused
+        const tone = e.outcome === 'fail' ? 'bg-destructive' : e.paused ? 'bg-muted-foreground/50' : asked ? 'bg-amber-500' : e.outcome ? 'bg-emerald-500' : e.step ? 'bg-muted-foreground/50' : 'bg-foreground'
         return (
           <li key={i} className="relative grid grid-cols-[4rem_1rem_minmax(0,1fr)] items-baseline gap-x-1.5 py-1 text-xs">
             <time className="text-muted-foreground tabular-nums">{clock(e.at)}</time>
             <span className="relative z-10 grid size-4 place-items-center self-center">
               <span className={cn('size-2 rounded-full ring-[3px] ring-card', tone)} />
             </span>
-            <span className={cn('min-w-0', e.outcome === 'fail' && 'text-destructive', e.outcome === 'needs_you' && 'text-amber-700 dark:text-amber-400')}>
+            <span className={cn('min-w-0', e.outcome === 'fail' && 'text-destructive', asked && 'text-amber-700 dark:text-amber-400')}>
               {e.step ? (
                 <>
                   {!only && <b className="font-medium text-foreground">{nameOf(d, e.step)} </b>}
                   {entryWord(run, e, last)}
-                  {e.note && <span className="text-muted-foreground"> · {e.note}</span>}
+                  {e.note && !e.paused && <span className="text-muted-foreground"> · {e.note}</span>}
                 </>
               ) : (
                 <>
@@ -282,19 +396,38 @@ function Section({ title, note, children }: { title: string; note?: string; chil
   )
 }
 
-const RUN_TONE: Record<string, string> = {
+function Folded({ id, title, count, children }: { id: string; title: string; count?: number; children: React.ReactNode }) {
+  return (
+    <details id={id} className="group/folded">
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-xs font-semibold [&::-webkit-details-marker]:hidden">
+        <ChevronRight className="size-3.5 text-muted-foreground transition-transform group-open/folded:rotate-90 motion-reduce:transition-none" />
+        {title}
+        {count !== undefined && <span className="font-normal text-muted-foreground tabular-nums">{count}</span>}
+      </summary>
+      <div className="pt-2">{children}</div>
+    </details>
+  )
+}
+
+const RUN_TONE: Record<Tone, string> = {
   wait: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300',
   ok: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
   run: 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300',
+  later: 'border-border bg-muted/60 text-foreground',
   off: 'border-border bg-muted/60 text-muted-foreground'
 }
-const runTone = (run: Run) => (asksForYou(run) ? 'wait' : run.state === 'done' ? 'ok' : ENDED.includes(run.state) ? 'off' : 'run')
-const RUN_WORD: Record<string, string> = { wait: 'Waiting for you', ok: 'Done', run: 'Running', off: 'Ended' }
+
+function runWord(run: Run) {
+  const tone = runTone(run)
+  if (tone === 'later') return run.state === 'queued' ? 'Queued' : 'Paused'
+  return { wait: 'Waiting for you', ok: 'Done', run: 'Running', off: 'Ended' }[tone]
+}
 
 function StepMark({ mark, cls }: { mark: string; cls: string }) {
   if (mark === '✓') return <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
   if (mark === '✗') return <X className="size-3.5 text-destructive" />
   if (mark === '!') return <AlertCircle className="size-3.5 text-amber-600 dark:text-amber-400" />
+  if (cls === 'paused') return <Clock className="size-3.5 text-muted-foreground" />
   if (cls === 'now') return <Loader2 className="size-3.5 animate-spin text-sky-600 motion-reduce:animate-none dark:text-sky-400" />
   return <span className="size-1.5 rounded-full bg-muted-foreground/40" />
 }
@@ -302,15 +435,14 @@ function StepMark({ mark, cls }: { mark: string; cls: string }) {
 function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions; onPick: (id: string) => void }) {
   const s = run.subject || {}
   const ended = ENDED.includes(run.state)
-  const chip = 'inline-flex h-6 items-center gap-1 rounded-full border border-border px-2 text-[11px] text-muted-foreground hover:border-foreground/30 hover:text-foreground'
   const tone = runTone(run)
   const reached = d.steps.filter((st) => run.steps?.[st.id])
   return (
-    <div className="grid content-start gap-5 p-4">
+    <div id="pl-detail" className="grid content-start gap-5 p-4">
       <div className="grid gap-2">
         <div className="flex items-center gap-2">
           <span className={cn('inline-flex h-5 items-center gap-1.5 rounded-full border px-2 text-[11px] font-medium', RUN_TONE[tone])}>
-            <RunDot run={run} /> {RUN_WORD[tone]}
+            <RunDot run={run} /> {runWord(run)}
           </span>
           <span className="flex-1" />
           {(['queued', 'running'].includes(run.state) || ended) && (
@@ -338,6 +470,11 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
         <p className="text-xs text-muted-foreground">
           Started {clock(run.started)} by {run.started_by === 'you' ? 'you' : 'a trigger'} · {stateWord(run, d)}
         </p>
+        {run.runs_on && (
+          <p id="pl-runs-on" className="text-xs text-muted-foreground">
+            {run.runs_on}
+          </p>
+        )}
         <div className="flex flex-wrap gap-1.5">
           {s.ticket?.url && (
             <a href={s.ticket.url} target="_blank" rel="noopener noreferrer" className={chip}>
@@ -366,8 +503,24 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
           )}
         </div>
       </div>
-      {run.state === 'waiting' && <NeedBox run={run} d={d} a={a} />}
-      {run.state === 'queued' && run.held && <HeldBox run={run} />}
+      {run.state === 'waiting' && (PAUSES.includes(run.waiting?.kind || '') ? <PauseBox key={run.id} run={run} d={d} a={a} /> : <NeedBox key={`${run.id} ${run.step_since}`} run={run} d={d} a={a} />)}
+      {run.state !== 'waiting' && run.card && (
+        <div className="rounded-lg border border-border bg-card p-3 shadow-xs">
+          <RunCard card={run.card} reload={a.reload} />
+        </div>
+      )}
+      {run.state === 'queued' && run.held && <HeldBox run={run} a={a} />}
+      {run.report &&
+        (run.card && cardItems(run.card).length > 0 ? (
+          <Folded id="pl-run-report" title="Report">
+            <Markdown text={run.report} className="text-[13px] leading-relaxed" />
+          </Folded>
+        ) : (
+          <section id="pl-run-report" className="grid gap-2">
+            <h4 className="text-xs font-semibold">Report</h4>
+            <Markdown text={run.report} className="text-[13px] leading-relaxed" />
+          </section>
+        ))}
       <TokenUse run={run} />
       {run.teardown_problem && (
         <p role="alert" className="text-xs text-destructive">
@@ -376,10 +529,11 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
       )}
       {reached.length > 0 && (
         <Section title="Steps" note={`${reached.length} of ${d.steps.length}`}>
-          <ol className="relative grid before:absolute before:top-3 before:bottom-3 before:left-[10.5px] before:w-px before:bg-border">
+          <ol id="pl-steps" className="relative grid before:absolute before:top-3 before:bottom-3 before:left-[10.5px] before:w-px before:bg-border">
             {reached.map((st) => {
               const state = run.steps![st.id]
               const n = nodeState(run, st)
+              const short = n.cls === 'done' && passed(state)
               return (
                 <li key={st.id} className="relative flex gap-2.5 rounded-md py-1.5 pr-1.5">
                   <span className="relative z-10 mt-0.5 grid size-[22px] shrink-0 place-items-center rounded-full border border-border bg-card">
@@ -387,20 +541,14 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
                   </span>
                   <div className="grid min-w-0 flex-1 gap-0.5 pt-0.5">
                     <span className="flex flex-wrap items-baseline gap-x-1.5">
-                      <button type="button" onClick={() => onPick(st.id)} className="text-[13px] font-medium hover:underline">
+                      <button type="button" data-step={st.id} onClick={() => onPick(st.id)} className="pl-st-open text-[13px] font-medium hover:underline">
                         {st.name}
                       </button>
-                      <span className={cn('text-xs', n.cls === 'failed' ? 'text-destructive' : n.cls === 'waiting' ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground')}>{n.note}</span>
+                      <span className={cn('text-xs', n.cls === 'failed' ? 'text-destructive' : n.cls === 'waiting' ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground')}>{short ? passedNote(st, state) : n.note}</span>
                     </span>
                     {state.overridden && <small className="text-xs text-amber-700 dark:text-amber-400">Passed by a person after its command failed</small>}
                     {silentPass(st, state) && <small className="text-xs text-amber-700 dark:text-amber-400">Passed without a report. Check its transcript before trusting the next step.</small>}
-                    {state.pin?.head && (
-                      <small className="text-xs text-muted-foreground">
-                        Read <code title={state.pin.head}>{state.pin.head.slice(0, 7)}</code>
-                        {state.pin.changes ? ' with uncommitted changes' : ''}
-                      </small>
-                    )}
-                    {state.report && <Report text={state.report} />}
+                    {state.report && !run.report && (short ? <FirstLine text={state.report} /> : <Report text={state.report} />)}
                   </div>
                   <time className="shrink-0 pt-1 text-[11px] text-muted-foreground tabular-nums">{clock(state.ended || state.started)}</time>
                 </li>
@@ -409,15 +557,10 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
           </ol>
         </Section>
       )}
-      {run.report && (
-        <Section title="Report">
-          <pre className="overflow-auto rounded-lg border border-border/60 bg-muted/30 p-3 text-xs whitespace-pre-wrap">{run.report}</pre>
-        </Section>
-      )}
       {Boolean(run.history?.length) && (
-        <Section title="History" note="every step it entered, in order">
+        <Folded id="pl-history" title="History" count={run.history!.length}>
           <RunHistory run={run} d={d} />
-        </Section>
+        </Folded>
       )}
     </div>
   )
@@ -437,10 +580,11 @@ function StepPanel({ run, d, step, onBack }: { run: Run; d: Definition; step: St
   const st = run.steps?.[step.id]
   const n = nodeState(run, step)
   const last = (st?.runs || 0) > 1
+  const times = (run.history || []).filter((e) => e.step === step.id).length
   return (
-    <div className="grid content-start gap-3 p-4" aria-label={`${step.name} in this run`}>
+    <div id="pl-step" className="grid content-start gap-4 p-4" aria-label={`${step.name} in this run`}>
       <div className="grid gap-1">
-        <button type="button" onClick={onBack} className="inline-flex w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+        <button id="pl-step-back" type="button" onClick={onBack} className="inline-flex w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
           <ChevronLeft className="size-3.5" /> This run
         </button>
         <h3 className="text-[15px] font-semibold">{step.name}</h3>
@@ -450,23 +594,9 @@ function StepPanel({ run, d, step, onBack }: { run: Run; d: Definition; step: St
       </div>
       {st ? (
         <>
-          <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1.5 rounded-lg border border-border/60 bg-muted/20 p-3 text-xs">
-            <Fact name="Outcome">{st.outcome ? WORDS[st.outcome] : n.cls === 'now' || n.cls === 'waiting' ? n.note : 'No result'}</Fact>
-            <Fact name={last ? 'Last started' : 'Started'}>{clock(st.started)}</Fact>
-            <Fact name={last ? 'Last ended' : 'Ended'}>{clock(st.ended)}</Fact>
-            <Fact name="Took">{took(st.started, st.ended)}</Fact>
-            <Fact name="Ran">{st.runs === 1 ? 'Once' : st.runs ? `${st.runs} times` : ''}</Fact>
-            <Fact name="Machine">{st.machine}</Fact>
-            <Fact name="Folder">{st.path && <code className="font-mono text-[11px]">{st.path}</code>}</Fact>
-            <Fact name="Session">{st.session && <code className="font-mono text-[11px]">{st.session}</code>}</Fact>
-          </dl>
           {st.overridden && <p className="text-xs text-status-warning-text">Passed by a person after its command failed.</p>}
-          {st.report && (
-            <div className="grid gap-1.5">
-              <p className={head}>Report</p>
-              <p className="text-xs whitespace-pre-wrap">{st.report}</p>
-            </div>
-          )}
+          {st.report && <p className="text-[13px] leading-relaxed whitespace-pre-wrap">{st.report}</p>}
+          {st.sections && <RunCard card={stepCard(st.sections)} />}
           {Boolean(st.details?.length) && (
             <div className="grid gap-1.5">
               <p className={head}>Details</p>
@@ -488,144 +618,42 @@ function StepPanel({ run, d, step, onBack }: { run: Run; d: Definition; step: St
               Its command {st.ran.passed ? 'passed' : 'failed'}: <code className="font-mono">{st.ran.command}</code>
             </p>
           )}
-          <Section title="Each time it ran">
-            <RunHistory run={run} d={d} only={step.id} />
-          </Section>
+          <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1.5 rounded-lg border border-border/60 bg-muted/20 p-3 text-xs">
+            <Fact name="Outcome">{n.cls === 'paused' ? n.note : st.outcome ? WORDS[st.outcome] : n.cls === 'now' || n.cls === 'waiting' ? n.note : 'No result'}</Fact>
+            <Fact name={last ? 'Last started' : 'Started'}>{clock(st.started)}</Fact>
+            <Fact name={last ? 'Last ended' : 'Ended'}>{clock(st.ended)}</Fact>
+            <Fact name="Took">{took(st.started, st.ended)}</Fact>
+            <Fact name="Ran">{st.runs === 1 ? 'Once' : st.runs ? `${st.runs} times` : ''}</Fact>
+            <Fact name="Machine">{st.machine}</Fact>
+          </dl>
+          {(st.path || st.session || st.pin?.head) && (
+            <Folded id="pl-where" title="Where it ran">
+              <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1.5 text-xs">
+                <Fact name="Folder">{st.path && <code className="font-mono text-[11px]">{st.path}</code>}</Fact>
+                <Fact name="Session">{st.session && <code className="font-mono text-[11px]">{st.session}</code>}</Fact>
+                <Fact name="Commit">
+                  {st.pin?.head && (
+                    <>
+                      <code title={st.pin.head} className="font-mono text-[11px]">
+                        {st.pin.head.slice(0, 7)}
+                      </code>
+                      {st.pin.changes && ' with uncommitted changes'}
+                    </>
+                  )}
+                </Fact>
+              </dl>
+            </Folded>
+          )}
+          {times > 1 && (
+            <Folded id="pl-step-history" title="Each time it ran" count={times}>
+              <RunHistory run={run} d={d} only={step.id} />
+            </Folded>
+          )}
         </>
       ) : (
         <p className={help}>The run has not reached this step.</p>
       )}
     </div>
-  )
-}
-
-type Transcript = {
-  available?: boolean
-  why?: string
-  loading?: boolean
-  error?: string
-  path?: string
-  machine?: string
-  transcript?: {
-    dropped?: number
-    skipped?: number
-    cut?: boolean
-    files: string[]
-    items: { kind: 'prompt' | 'agent' | 'tool'; text?: string; at?: string; name?: string; input?: string; result?: string; failed?: boolean }[]
-  }
-}
-
-const transcripts = new Map<string, Transcript>()
-
-function StepLog({ run, step, open, onToggle }: { run: Run; step: Step; open: boolean; onToggle: () => void }) {
-  const st = run.steps?.[step.id]
-  const key = `${run.id}:${step.id}:${st?.runs}:${st?.ended}`
-  const [, redraw] = useState(0)
-  const read = () => {
-    transcripts.set(key, { loading: true })
-    redraw((n) => n + 1)
-    api<Transcript>('GET', `/api/runs/${encodeURIComponent(run.id)}/steps/${encodeURIComponent(step.id)}/transcript`)
-      .then(
-        (out) => transcripts.set(key, out),
-        (err) => transcripts.set(key, { error: err.message })
-      )
-      .finally(() => redraw((n) => n + 1))
-  }
-  useEffect(() => {
-    if (st && !transcripts.has(key)) read()
-  }, [key])
-  const got: Transcript | undefined = st ? transcripts.get(key) : { available: false, why: 'The run has not reached this step.' }
-  let body: React.ReactNode
-  if (!got || got.loading) body = <p className={help} role="status">Reading the transcript{st?.machine ? ` from ${st.machine}` : ''}…</p>
-  else if (got.error)
-    body = (
-      <p className="text-xs text-destructive" role="alert">
-        {got.error}
-      </p>
-    )
-  else if (!got.available)
-    body = (
-      <p className={help}>
-        {got.why}
-        {run.conversation && ['plan', 'report'].includes(step.kind) && (
-          <>
-            {' '}
-            <a href={`/dispatch?c=${encodeURIComponent(run.conversation)}`} className="underline">
-              Open the conversation
-            </a>
-          </>
-        )}
-      </p>
-    )
-  else {
-    const t = got.transcript!
-    const items: ({ kind: 'tools'; list: typeof t.items } | (typeof t.items)[number])[] = []
-    for (const item of t.items) {
-      const prev = items.at(-1)
-      if (item.kind === 'tool' && prev && 'list' in prev) prev.list.push(item)
-      else items.push(item.kind === 'tool' ? { kind: 'tools', list: [item] } : item)
-    }
-    body = (
-      <div className="grid gap-2">
-        {Boolean(t.dropped) && <p className={help}>The {t.dropped} oldest entries are left out.</p>}
-        {items.map((x, i) =>
-          'list' in x ? (
-            <div key={i} className="grid gap-1">
-              {x.list.map((c, j) => (
-                <details key={j} className="rounded-md border border-border text-xs">
-                  <summary className="flex cursor-pointer items-center gap-1.5 px-2 py-1">
-                    <span className={cn('size-1.5 rounded-full', c.failed ? 'bg-destructive' : c.result ? 'bg-status-success' : 'bg-muted-foreground/40')} />
-                    <span className="font-medium">{c.name}</span>
-                    {c.input && <code className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{c.input}</code>}
-                  </summary>
-                  {c.result ? <pre className="max-h-64 overflow-auto border-t border-border p-2 font-mono text-[11px] whitespace-pre-wrap">{c.result}</pre> : <p className={cn(help, 'border-t border-border p-2')}>No result was saved.</p>}
-                </details>
-              ))}
-            </div>
-          ) : x.kind === 'prompt' ? (
-            <div key={i} className="ml-8 grid gap-0.5 rounded-lg bg-muted px-3 py-2 text-[13px]">
-              <span className="text-[11px] text-muted-foreground">Sent by Yardbell{x.at ? ` · ${clock(x.at)}` : ''}</span>
-              {(x.text || '').length <= 280 ? (
-                <span className="whitespace-pre-wrap">{x.text}</span>
-              ) : (
-                <details>
-                  <summary className="cursor-pointer">{(x.text || '').slice(0, 120).trim()}…</summary>
-                  <span className="whitespace-pre-wrap">{x.text}</span>
-                </details>
-              )}
-            </div>
-          ) : (
-            <Markdown key={i} text={x.text || ''} />
-          )
-        )}
-        {Boolean(t.skipped) && (
-          <p className={help}>
-            {t.skipped} {t.skipped === 1 ? 'line was' : 'lines were'} too long to read, such as large tool output.
-          </p>
-        )}
-        {t.cut && <p className={help}>The transcript is over 16 MB, so its end is missing here.</p>}
-        <p className={help}>
-          Read only, from {t.files.join(', ')} in <code className="font-mono">{got.path}</code> on {got.machine}.
-        </p>
-      </div>
-    )
-  }
-  return (
-    <section className="flex min-h-0 flex-col border-t border-border">
-      <header className="flex h-9 shrink-0 items-center gap-2 px-3 text-xs">
-        <Button size="xs" variant="ghost" aria-expanded={open} onClick={onToggle}>
-          {open ? 'Hide transcript' : 'Show transcript'}
-        </Button>
-        <strong className="font-semibold">{step.name}</strong>
-        <span className="flex-1" />
-        {(got?.available || got?.error) && (
-          <Button size="xs" variant="ghost" onClick={read}>
-            Read again
-          </Button>
-        )}
-      </header>
-      {open && <div className="scrollbar-sleek min-h-0 flex-1 overflow-y-auto px-4 pb-4">{body}</div>}
-    </section>
   )
 }
 
@@ -703,7 +731,7 @@ export function RunsTab({
   a: RunActions
 }) {
   const [terminalOpen, setTerminalOpen] = useState(() => localStorage.getItem(TERMINAL_KEY) !== 'false')
-  const [logOpen, setLogOpen] = useState(true)
+  const [picked, setPicked] = useState<{ key: string; open: boolean } | null>(null)
   const chosen = runs.find((r) => r.id === query.get('run')) || runs[0]
   if (!runs.length)
     return (
@@ -717,16 +745,20 @@ export function RunsTab({
   const shape = chosen.definition || d
   const step = shape.steps.find((s) => s.id === query.get('step')) || null
   const ended = runs.filter((r) => ENDED.includes(r.state)).length
+  const st = step ? chosen.steps?.[step.id] : undefined
+  const key = `${chosen.id}:${step?.id}:${st?.runs}:${st?.outcome}`
+  const logOpen = picked?.key === key ? picked.open : !passed(st)
   const open = step ? logOpen : terminalOpen && Boolean(chosen.terminals?.length)
+  const live = !step || chosen.terminals?.some((t) => t.name === st?.session)
   const toggle = () => {
-    if (step) return setLogOpen((o) => !o)
+    if (step) return setPicked({ key, open: !logOpen })
     setTerminalOpen((o) => {
       localStorage.setItem(TERMINAL_KEY, String(!o))
       return !o
     })
   }
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-[16rem_minmax(0,1fr)_22rem] max-lg:grid-cols-[minmax(0,1fr)]">
+    <div className="grid min-h-0 flex-1 grid-cols-[16rem_minmax(0,1fr)_22rem] max-lg:grid-cols-[minmax(0,1fr)_20rem] max-md:grid-cols-[minmax(0,1fr)] max-md:grid-rows-[minmax(0,2fr)_minmax(0,3fr)]">
       <nav aria-label="Runs" className="scrollbar-sleek flex min-h-0 flex-col overflow-y-auto border-r border-border bg-card/40 max-lg:hidden">
         <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border/60 px-3">
           <span className="text-xs font-semibold">Runs</span>
@@ -763,11 +795,11 @@ export function RunsTab({
           })}
         </div>
       </nav>
-      <div className={cn('grid min-h-0 min-w-0', open ? 'grid-rows-[minmax(0,1fr)_minmax(0,45%)]' : 'grid-rows-[minmax(0,1fr)_auto]')}>
+      <div className={cn('grid min-h-0 min-w-0', !open ? 'grid-rows-[minmax(0,1fr)_auto]' : live ? 'grid-rows-[minmax(0,1fr)_minmax(0,45%)]' : 'grid-rows-[minmax(0,1fr)_fit-content(45%)]')}>
         <PipelineCanvas def={shape} run={chosen} selected={step?.id || null} on={{ select: (id) => setQuery({ step: id && id !== query.get('step') ? id : null }) }} viewKey={`${d.id}:${chosen.version}:${chosen.id}`} />
         <Terminal run={chosen} step={step} a={a} open={open} onToggle={toggle} />
       </div>
-      <aside className="scrollbar-sleek min-h-0 overflow-y-auto border-l border-border max-lg:hidden">
+      <aside className="scrollbar-sleek min-h-0 overflow-y-auto border-l border-border max-md:border-t max-md:border-l-0">
         {step ? <StepPanel run={chosen} d={shape} step={step} onBack={() => setQuery({ step: null })} /> : <Detail run={chosen} d={shape} a={a} onPick={(id) => setQuery({ step: id })} />}
       </aside>
     </div>

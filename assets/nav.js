@@ -57,6 +57,7 @@
   }
 
   function render(state, selected) {
+    window.YardbellShell.showStop?.(state.stop);
     const up = state.machines.filter((m) => m.up).length;
     const summary = document.getElementById("nav-summary");
     const counted = `${up} of ${state.machines.length} connected`;

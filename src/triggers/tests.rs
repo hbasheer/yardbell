@@ -108,9 +108,25 @@ fn launch<'a>(cfg: &'a Config, dispatch: &'a Dispatch) -> Launch<'a> {
         dispatch,
         port: 4000,
         settings: &cfg.dispatch,
-        extra: Ok(None),
+        integrations: None,
         linear_key: Ok("lin_api_test".into()),
+        hold_outside: Some(&cfg.pipelines.team_domains),
     }
+}
+
+#[test]
+fn a_run_knows_the_integrations_even_without_their_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let dispatch = Dispatch::new(
+        std::sync::Arc::new(FakeRunner::default()),
+        dir.path().into(),
+    );
+    let cfg: Config = serde_yaml::from_str(
+        "machines:\n  - {name: hp, local: true, root: /r}\n  - {name: mini, ssh: mini, root: /r}\nmcp_servers:\n  - {name: linear, url: 'https://mcp.linear.example/mcp', headers: {Authorization: 'Bearer ${secret:nowhere}'}}\n  - {name: notion, url: 'https://mcp.notion.example/mcp', machines: [mini]}\n",
+    )
+    .unwrap();
+    let launch = Launch::new(&cfg, Err("secrets.yml cannot be read".into()), &dispatch);
+    assert_eq!(launch.integrations.as_deref(), Some("linear"));
 }
 
 async fn settled(dispatch: &Dispatch) {
@@ -151,6 +167,7 @@ struct FakeFeeds {
     linear_down: Mutex<Option<String>>,
     github: Mutex<HashMap<GhList, Result<Vec<Ticket>, String>>>,
     asked: Mutex<Vec<String>>,
+    outside: Mutex<HashMap<String, String>>,
 }
 
 impl Feeds for FakeFeeds {
@@ -169,6 +186,16 @@ impl Feeds for FakeFeeds {
         _filter: &'a LinearFilter,
     ) -> BoxFuture<'a, Result<Vec<Ticket>, String>> {
         self.linear(key)
+    }
+
+    fn outside<'a>(
+        &'a self,
+        _key: &'a str,
+        linear_id: &'a str,
+        _domains: &'a [String],
+    ) -> BoxFuture<'a, Result<String, String>> {
+        let why = self.outside.lock().unwrap().get(linear_id).cloned();
+        Box::pin(async move { Ok(why.unwrap_or_default()) })
     }
 
     fn github(&self, list: GhList) -> BoxFuture<'_, Result<Vec<Ticket>, String>> {
@@ -197,7 +224,7 @@ fn linear(id: &str, ticket: &str, title: &str, state: &str) -> Ticket {
         title: title.into(),
         url: format!("https://linear.app/acme/issue/{ticket}"),
         state: state.into(),
-        repo: String::new(),
+        ..Ticket::default()
     }
 }
 
@@ -283,6 +310,47 @@ async fn missed_slots_run_once_after_a_restart() {
         last(&again, "Hourly status").last.unwrap().text,
         "Started a conversation"
     );
+}
+
+#[tokio::test]
+async fn a_trigger_that_fires_or_fails_is_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = dispatch(dir.path(), QUICK);
+    chat.save_task("T", "Look around", None).unwrap();
+    let cfg = config("  - {name: Hourly, task: T, schedule: every 1 hour}\n  - {name: Lost, task: Gone, schedule: every 1 hour}\n");
+    let journal = Journal::start(dir.path().join("activity"), Box::new(Vec::new));
+    let triggers = Triggers::new(
+        Arc::new(FakeFeeds::default()),
+        dir.path().join("triggers.json"),
+    )
+    .with_journal(journal.clone());
+    let go = launch(&cfg, &chat);
+    triggers.round(&cfg, &go, at("2026-06-01 09:00")).await;
+    triggers.round(&cfg, &go, at("2026-06-01 10:01")).await;
+    settled(&chat).await;
+    let by_hand = triggers.run_now(&cfg, "Hourly", &go, at("2026-06-01 10:05"));
+    crate::journal::acting(Who::You, by_hand).await.unwrap();
+    journal.flush();
+    let all = journal.since(Local::now() - Duration::days(1));
+    let told: Vec<(Who, &str)> = all.iter().map(|e| (e.who, e.what.as_str())).collect();
+    assert_eq!(
+        told,
+        [
+            (Who::Trigger, "trigger.fired"),
+            (Who::Trigger, "trigger.failed"),
+            (Who::You, "trigger.fired"),
+        ]
+    );
+    assert!(
+        all[0].text.starts_with("The trigger \"Hourly\": "),
+        "{}",
+        all[0].text
+    );
+    assert!(
+        !all[0].conversation.is_empty(),
+        "it links to the conversation"
+    );
+    assert!(all[1].outside.contains("Gone"), "{:?}", all[1]);
 }
 
 #[tokio::test]
@@ -529,6 +597,101 @@ async fn linear_tickets_start_once_each_even_across_restarts() {
     );
 }
 
+const EVE: &str = "It was made by Eve, who is not on your team.";
+
+async fn outside_round(
+    hold: bool,
+) -> (
+    Triggers,
+    Dispatch,
+    Arc<Mutex<Vec<String>>>,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dispatch(dir.path(), QUICK);
+    d.save_task("Start a ticket", "Start {ticket}", None)
+        .unwrap();
+    let cfg = config(LINEAR);
+    let feeds = Arc::new(FakeFeeds::default());
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let heard = told.clone();
+    let triggers = Triggers::new(feeds.clone(), dir.path().join("triggers.json")).with_notify(
+        Box::new(move |text: &str| heard.lock().unwrap().push(text.to_string())),
+    );
+    let t0 = at("2026-06-01 09:00");
+    let mut go = launch(&cfg, &d);
+    if !hold {
+        go.hold_outside = None;
+    }
+    triggers.round(&cfg, &go, t0).await;
+    *feeds.linear.lock().unwrap() = vec![linear("i-2", "ENG-2", "From the shop", "Todo")];
+    feeds
+        .outside
+        .lock()
+        .unwrap()
+        .insert("i-2".into(), EVE.into());
+    for minutes in [3, 6] {
+        triggers
+            .round(&cfg, &go, t0 + Duration::minutes(minutes))
+            .await;
+    }
+    settled(&d).await;
+    (triggers, d, told, dir)
+}
+
+#[tokio::test]
+async fn an_outside_ticket_is_skipped_and_told_once() {
+    let (triggers, d, told, _dir) = outside_round(true).await;
+    let kept = last(&triggers, "My tickets").last.unwrap();
+    assert_eq!(kept.outcome, "skipped");
+    assert_eq!(
+        kept.text, "Skipped ENG-2: It was made by Eve, who is not on your team",
+        "the page adds the full stop"
+    );
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec![format!("My tickets skipped ENG-2: {EVE}")]
+    );
+    assert!(conversations(&d).is_empty(), "nothing started");
+}
+
+#[tokio::test]
+async fn an_outside_ticket_starts_when_holding_is_off() {
+    let (triggers, d, told, _dir) = outside_round(false).await;
+    assert_eq!(
+        last(&triggers, "My tickets").last.unwrap().outcome,
+        "started"
+    );
+    assert!(told.lock().unwrap().is_empty());
+    assert_eq!(conversations(&d).len(), 1);
+}
+
+#[tokio::test]
+async fn a_stopped_round_asks_nothing_and_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dispatch(dir.path(), QUICK);
+    d.save_task("Start a ticket", "Start {ticket}", None)
+        .unwrap();
+    let cfg = config(LINEAR);
+    let feeds = Arc::new(FakeFeeds::default());
+    *feeds.linear.lock().unwrap() = vec![linear("i-1", "ENG-1", "One", "Todo")];
+    let stop = Arc::new(crate::stop::Stop::load(dir.path().join("stop.json")));
+    stop.set("", at("2026-06-01 08:00")).unwrap();
+    let triggers = Triggers::new(feeds.clone(), dir.path().join("t.json")).with_stop(stop.clone());
+    let go = launch(&cfg, &d);
+    assert_eq!(triggers.round(&cfg, &go, at("2026-06-01 09:00")).await, 0);
+    assert_eq!(feeds.asked(), 0);
+    assert_eq!(
+        triggers
+            .run_now(&cfg, "My tickets", &go, at("2026-06-01 09:01"))
+            .await
+            .unwrap_err(),
+        crate::stop::REFUSED
+    );
+    assert_eq!(feeds.asked(), 0);
+    assert!(conversations(&d).is_empty());
+}
+
 #[tokio::test]
 async fn new_tickets_wait_while_the_last_run_works() {
     let dir = tempfile::tempdir().unwrap();
@@ -667,6 +830,7 @@ async fn github_issues_and_review_requests_start_their_task() {
         url: "https://github.com/acme/api/pull/9".into(),
         state: "open".into(),
         repo: "acme/api".into(),
+        ..Ticket::default()
     };
     feeds
         .github

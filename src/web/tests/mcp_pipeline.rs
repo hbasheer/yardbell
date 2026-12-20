@@ -389,6 +389,85 @@ async fn run_pipeline_with_an_unknown_ticket_fails_on_the_card() {
 }
 
 #[tokio::test]
+async fn answer_run_ends_a_wait_for_something_else() {
+    use crate::pipeline::record::{Pause, WaitKind};
+    let r = rig();
+    let id = dispatch_conversation(&r).await;
+    set_rules(&r, "allow", json!([]));
+    let act = |run: &str, action: &str| {
+        let input = json!({ "id": run, "action": action, "text": "It is merged" });
+        dispatch_tool(&r, Some(&id), "answer_run", input)
+    };
+    let paused = |kind: WaitKind, pause: Pause| {
+        let id = waiting_run(&r, kind, "");
+        let mut run = r.app.pipelines.run(&id).unwrap();
+        run.state_of("implement").pause = Some(pause);
+        r.app.pipelines.put(run);
+        id
+    };
+    let asking = waiting_run(&r, WaitKind::Asking, "");
+    let result = act(&asking, "go_on").await;
+    assert!(
+        text(&result).contains("waits for nothing that can be passed"),
+        "{result}"
+    );
+
+    let ticket = paused(
+        WaitKind::WaitsFor,
+        Pause {
+            refs: vec!["COM-123".into()],
+            ..Pause::default()
+        },
+    );
+    let result = act(&ticket, "did_it").await;
+    assert!(
+        text(&result).contains("is not waiting for a step of the user"),
+        "{result}"
+    );
+    let result = act(&ticket, "go_on").await;
+    assert_eq!(answer(&result)["state"], "queued", "{result}");
+    let told = r.app.pipelines.run(&ticket).unwrap().steps["implement"]
+        .resumed
+        .clone();
+    assert!(told.contains("The person adds: It is merged"), "{told}");
+
+    let step = paused(
+        WaitKind::YourStep,
+        Pause {
+            steps: vec!["Make the key".into()],
+            ..Pause::default()
+        },
+    );
+    act(&step, "did_it").await;
+    let told = r.app.pipelines.run(&step).unwrap().steps["implement"]
+        .resumed
+        .clone();
+    assert!(
+        told.starts_with("The person did this:\n- Make the key"),
+        "{told}"
+    );
+}
+
+#[tokio::test]
+async fn answer_run_moves_a_queued_run_to_the_front() {
+    use crate::pipeline::record::{RunState, WaitKind};
+    let r = rig();
+    let id = dispatch_conversation(&r).await;
+    set_rules(&r, "allow", json!([]));
+    let run = waiting_run(&r, WaitKind::Asking, "");
+    let input = json!({ "id": run, "action": "start_next" });
+    let result = dispatch_tool(&r, Some(&id), "answer_run", input.clone()).await;
+    assert!(text(&result).contains("stands in no line"), "{result}");
+    let mut queued = r.app.pipelines.run(&run).unwrap();
+    queued.state = RunState::Queued;
+    queued.waiting = None;
+    r.app.pipelines.put(queued);
+    let result = dispatch_tool(&r, Some(&id), "answer_run", input).await;
+    assert_eq!(answer(&result)["state"], "queued", "{result}");
+    assert!(r.app.pipelines.run(&run).unwrap().front.is_some());
+}
+
+#[tokio::test]
 async fn answer_run_answers_a_waiting_run() {
     let r = rig();
     let id = dispatch_conversation(&r).await;

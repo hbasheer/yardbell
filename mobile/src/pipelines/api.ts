@@ -38,7 +38,7 @@ export type StepTranscript = {
   why?: string
   path?: string
   machine?: string
-  transcript?: { dropped?: number; skipped?: number; cut?: boolean; files: string[]; items: TranscriptItem[] }
+  transcript?: { summary?: string; dropped?: number; skipped?: number; cut?: boolean; files: string[]; items: TranscriptItem[] }
 }
 
 export type DiagramRef = { machine: string; folder: string; dir: string }
@@ -110,6 +110,14 @@ export function retryRun(server: PairedServer, id: string): Promise<Run> {
   return client(server).post(runPath(id, '/retry'), {})
 }
 
+export function goOnRun(server: PairedServer, id: string, note: string, did: boolean): Promise<Run> {
+  return client(server).post(runPath(id, '/go-on'), { note, did })
+}
+
+export function startNext(server: PairedServer, id: string): Promise<Run> {
+  return client(server).post(runPath(id, '/start-next'), {})
+}
+
 export function acceptTool(server: PairedServer, id: string): Promise<Run> {
   return client(server).post(runPath(id, '/accept-tool'), {})
 }
@@ -118,8 +126,11 @@ export function dropRun(server: PairedServer, id: string): Promise<Run> {
   return client(server).post(runPath(id, '/drop'), {})
 }
 
-export function continueRun(server: PairedServer, id: string, outcome: Exclude<Outcome, 'needs_you'>): Promise<Run> {
-  return client(server).post(runPath(id, '/continue'), { outcome })
+// What the card showed when it was decided: the commit on it and how many seconds it was open.
+export type Shown = { head?: string; read?: number }
+
+export function continueRun(server: PairedServer, id: string, outcome: Exclude<Outcome, 'needs_you'>, shown: Shown = {}): Promise<Run> {
+  return client(server).post(runPath(id, '/continue'), { outcome, ...shown })
 }
 
 export function setTokenLimit(server: PairedServer, id: string, limit: number): Promise<Run> {

@@ -4,6 +4,7 @@ import type {
   Finding,
   GroupChild,
   GroupEvent,
+  Progress,
   PullEvent,
   PullRef,
   ResultChild,
@@ -54,9 +55,9 @@ export function readable(screen: string): string {
     .replace(/^\n+|\n+$/g, '')
 }
 
-export function screenView(screen: string, open: boolean): { text: string; total: number; long: boolean } {
+export function screenView(screen: string, open: boolean, whole = false): { text: string; total: number; long: boolean } {
   const lines = readable(screen).split('\n')
-  const long = lines.length > SCREEN_TAIL
+  const long = !whole && lines.length > SCREEN_TAIL
   return { text: (long && !open ? lines.slice(-SCREEN_TAIL) : lines).join('\n'), total: lines.length, long }
 }
 
@@ -74,7 +75,7 @@ export function minutes(n: number): string {
 
 export function toolTarget(input: unknown): string {
   const data = (input ?? {}) as Record<string, unknown>
-  const where = [data.machine, data.folder || data.path, data.branch].filter((v): v is string => typeof v === 'string' && v !== '')
+  const where = [data.machine, data.folder || data.path, data.branch, data.server, data.tool].filter((v): v is string => typeof v === 'string' && v !== '')
   return where.length ? where.join(' · ') : ''
 }
 
@@ -87,7 +88,21 @@ const SESSION_STATES: Record<string, Badge> = {
   ended: { label: 'Ended', tone: 'muted' }
 }
 
-export function sessionBadge(e: SessionEvent): Badge {
+const STANDINGS: Record<Progress['state'], Badge> = {
+  blocked: { label: 'Waiting for you', tone: 'warn' },
+  failed: { label: 'Needs a look', tone: 'error' },
+  working: { label: 'Working', tone: 'muted' },
+  waiting: { label: 'Waiting', tone: 'muted' },
+  offline: { label: 'Offline', tone: 'muted' },
+  done: { label: 'Finished', tone: 'ok' },
+  ended: { label: 'Closed', tone: 'muted' }
+}
+
+export function sessionBadge(e: SessionEvent, line?: Progress): Badge {
+  if (line && !(e.answer && line.state === 'blocked')) {
+    const standing = STANDINGS[line.state]
+    return line.open && line.state !== 'blocked' ? { ...standing, label: line.now } : standing
+  }
   if (e.answer) return { label: 'Answered', tone: 'ok' }
   return SESSION_STATES[e.state] ?? { label: e.state, tone: 'muted' }
 }
@@ -112,11 +127,13 @@ export function pullKind(e: PullEvent): Badge {
   if (e.kind === 'ci') return { label: 'CI failed', tone: 'error' }
   if (e.kind === 'conflict') return { label: 'Merge conflicts', tone: 'warn' }
   if (e.kind === 'limit') return { label: 'Limit reset', tone: 'warn' }
+  if (e.kind === 'stuck') return { label: 'Stuck', tone: 'error' }
+  if (e.kind === 'merged') return e.merged ? { label: 'Merged by itself', tone: 'ok' } : { label: 'Not merged', tone: 'error' }
   return { label: (e.notes ?? []).some((n) => n.kind === 'changes_requested') ? 'Changes requested' : 'New comments', tone: 'warn' }
 }
 
 export function pullTitle(e: PullEvent): { ref: string; text: string } {
-  if (e.kind === 'limit') return { ref: '', text: e.folder || e.name }
+  if (e.kind === 'limit' || e.kind === 'stuck') return { ref: '', text: e.folder || e.name }
   return { ref: pullRef(e.pull), text: e.pull?.title ?? '' }
 }
 
@@ -147,17 +164,43 @@ export function limitLine(e: PullEvent): string {
   return `It stopped at its usage limit${e.error ? `: ${e.error}` : ''}. The limit reset${at ? ` at ${at}` : ''}, so it can go on.`
 }
 
+export function stuckLine(e: PullEvent): string {
+  const nudge = e.nudged ? ', also after Yardbell asked it to go on' : ''
+  const why = e.why ? ` Yardbell did not ask it to go on, because ${e.why}.` : ''
+  return `Nothing has moved on its screen for ${e.minutes} minutes${nudge}.${why}`
+}
+
+export function mergedLine(e: PullEvent): string {
+  if (!e.merged) return `It was ready to merge by itself, but did not merge: ${e.error}`
+  const base = e.pull?.base ? e.pull.base : 'its base branch'
+  return `It merged into ${base} without asking, as Settings allows: it is low risk, CI passed and Yardbell's review of that commit found nothing.`
+}
+
 export type SentNote = { text: string; again: boolean; tone: Tone }
+
+export const goesOn = (e: PullEvent) => e.repair?.state !== 'over'
+
+export function sendable(e: PullEvent, sent: SentNote | null): boolean {
+  return e.kind !== 'merged' && goesOn(e) && (!sent || sent.again)
+}
+
+// What Yardbell does about it by itself, in the server's words.
+export function repairNote(e: PullEvent): { text: string; tone: Tone } | null {
+  if (!e.repair?.text) return null
+  const needsYou = e.repair.state === 'needs_you' || e.repair.state === 'failed'
+  return { text: `${e.repair.text}.`, tone: needsYou ? 'warn' : 'muted' }
+}
 
 export function sentNote(e: PullEvent, step: ActionEvent | null | undefined, sending: boolean): SentNote | null {
   if (sending) return { text: 'Sending…', again: false, tone: 'muted' }
   if (!e.sent) return null
-  if (!step) return { text: 'Sent to the session.', again: false, tone: 'ok' }
+  const again = e.repair?.state === 'needs_you'
+  if (!step) return { text: 'Sent to the session.', again, tone: 'ok' }
   if (step.status === 'pending') return { text: 'Waiting for your approval below.', again: false, tone: 'warn' }
   if (step.status === 'rejected' || step.status === 'withdrawn') return { text: '', again: true, tone: 'muted' }
   if (step.result && step.result.ok === false) return { text: `Not sent: ${step.result.text}`, again: false, tone: 'error' }
   const at = step.result?.at || step.decided
-  return { text: `Sent${at ? ` at ${timeOf(at)}` : ''}.`, again: false, tone: 'ok' }
+  return { text: `Sent${at ? ` at ${timeOf(at)}` : ''}.`, again, tone: 'ok' }
 }
 
 export type LiveActivity = 'active' | 'blocked' | 'idle'
@@ -166,7 +209,7 @@ export type LiveLookup = (machine: string, name: string) => LiveActivity | null
 
 export type ChildKey = 'refused' | 'lost' | 'starting' | 'pending' | 'rejected' | 'withdrawn' | 'failed' | 'working' | 'blocked' | 'idle' | 'ended' | 'started'
 
-export type ChildState = { key: ChildKey; badge: Badge; step?: ActionEvent; session?: { machine: string; name: string } }
+export type ChildState = { key: ChildKey; badge: Badge; step?: ActionEvent; session?: { machine: string; name: string }; over?: boolean }
 
 export function childState(child: GroupChild, step: ActionEvent | undefined, deciding: boolean, live?: LiveLookup): ChildState {
   if (child.refused) return { key: 'refused', badge: { label: 'Refused', tone: 'error' } }
@@ -181,20 +224,39 @@ export function childState(child: GroupChild, step: ActionEvent | undefined, dec
   const session = step.result?.session
   const seen = session && live ? live(session.machine, session.name) : null
   const state = seen ? (seen === 'active' ? 'working' : seen) : child.state || 'started'
+  const stopped = state === 'ended' || (state === 'idle' && !child.waits)
+  const result = stopped && child.result ? RESULT[child.result.status] : undefined
+  const working: Badge = { label: 'Working', tone: 'muted' }
+  const quiet: Badge = child.worked ? { label: 'Done', tone: 'ok' } : { label: 'Idle', tone: 'muted' }
   const badges: Record<string, Badge> = {
-    working: { label: 'Working', tone: 'muted' },
+    working,
     blocked: { label: 'Needs you', tone: 'warn' },
-    idle: child.worked ? { label: 'Done', tone: 'ok' } : { label: 'Idle', tone: 'muted' },
+    idle: child.waits ? working : quiet,
     ended: { label: 'Ended', tone: 'muted' }
   }
-  return { key: state as ChildKey, badge: badges[state] ?? { label: 'Started', tone: 'muted' }, step, session }
+  const badge = result ?? badges[state] ?? { label: 'Started', tone: 'muted' }
+  return { key: state as ChildKey, badge, step, session, over: state === 'ended' || (stopped && child.worked) }
 }
 
 export function childNote(child: GroupChild, st: ChildState): { text: string; tone: Tone } | null {
   if (child.refused) return { text: `Not started: ${child.refused}.`, tone: 'error' }
   if (st.key === 'failed') return { text: st.step?.result?.text ?? 'It could not start.', tone: 'error' }
-  if (st.session) return { text: `${st.key === 'ended' ? 'Was' : 'Running as'} ${st.session.name} on ${st.session.machine}`, tone: 'muted' }
+  if (st.session) {
+    const waits = st.key === 'idle' && child.waits ? `, waiting for ${child.waits.join(' and ')}` : ''
+    return { text: `${st.key === 'ended' ? 'Was' : 'Running as'} ${st.session.name} on ${st.session.machine}${waits}`, tone: 'muted' }
+  }
   return null
+}
+
+const NOT_IN_BAR: ChildKey[] = ['lost', 'rejected', 'withdrawn']
+
+export function groupBar(children: readonly GroupChild[], states: readonly ChildState[]): { text: string; tone: Tone }[] {
+  if (!states.some((s) => s.session || s.key === 'starting' || s.key === 'failed')) return []
+  return children.flatMap(({ label }, at) => {
+    const { key, badge } = states[at]
+    if (NOT_IN_BAR.includes(key)) return []
+    return [{ text: `${label}: ${badge.label}`, tone: key === 'ended' && badge.tone === 'muted' ? ('ok' as const) : badge.tone }]
+  })
 }
 
 export function groupBadge(group: GroupEvent, states: ChildState[]): Badge {
@@ -202,9 +264,9 @@ export function groupBadge(group: GroupEvent, states: ChildState[]): Badge {
   if (waiting) return { label: waiting === states.length ? 'Waiting for you' : `${waiting} wait for you`, tone: 'warn' }
   if (group.status === 'gathered') return { label: 'Results below', tone: 'ok' }
   if (group.status === 'dropped') return { label: 'Nothing started', tone: 'muted' }
-  if (group.status === 'gathering') return { label: 'Gathering', tone: 'muted' }
+  if (group.status === 'gathering') return { label: 'Running', tone: 'muted' }
   const started = states.filter((s) => s.session)
-  const done = started.filter((s) => s.key === 'ended' || s.badge.tone === 'ok').length
+  const done = started.filter((s) => s.over).length
   if (!started.length) return { label: 'Starting', tone: 'muted' }
   return { label: `${done} of ${started.length} done`, tone: 'muted' }
 }
@@ -241,6 +303,17 @@ export function resultBadge(c: ResultChild): Badge {
   if (c.state === 'needs input') return { label: 'Needs you', tone: 'warn' }
   if (c.state === 'still working') return { label: 'Still working', tone: 'muted' }
   return { label: 'No result', tone: 'muted' }
+}
+
+export function resultWhere(c: ResultChild): string {
+  if (!c.started) return (c.note ?? '').replace(/^./, (first) => first.toUpperCase())
+  return [`${c.name} on ${c.machine}`, c.branch, c.updated && 'newer result'].filter(Boolean).join(' · ')
+}
+
+export function lastWords(c: ResultChild): { summary: string; text?: string } {
+  if (c.said && c.state !== 'needs input') return { summary: 'No result block. The last it said', text: c.said }
+  if (c.screen) return { summary: 'No result block. Where its screen ended', text: c.screen }
+  return { summary: 'No result block, and no screen to show' }
 }
 
 export function resultsHead(e: ResultsEvent): { title: string; summary: string; badge: Badge; timedOut: boolean } {

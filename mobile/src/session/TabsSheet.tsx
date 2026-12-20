@@ -1,9 +1,8 @@
 import { Check, Plus } from 'lucide-react-native'
 import { View } from 'react-native'
-import { STATE_WORD } from '@/home/AgentRow'
 import { previewParts } from '@/home/presentation'
 import { sessionTitle } from '@/machine/WorkspaceRow'
-import { statusOf, type ServerSession } from '@/state/views'
+import { stateWord, type ServerSession } from '@/state/views'
 import { AgentGlyph } from '@/ui/AgentGlyph'
 import { BottomDrawer } from '@/ui/BottomDrawer'
 import { ListGroup } from '@/ui/ListGroup'
@@ -47,8 +46,8 @@ export function TabsSheet({ visible, sessions, current, newDisabled, onSwitch, o
                   <ListRow
                     key={session.id}
                     title={sessionTitle(session)}
-                    subtitle={[STATE_WORD[statusOf(session)], rest].filter(Boolean).join(' · ')}
-                    accessibilityLabel={`${sessionTitle(session)}, ${STATE_WORD[statusOf(session)]}${isCurrent ? ', current' : ''}`}
+                    subtitle={[stateWord(session), rest].filter(Boolean).join(' · ')}
+                    accessibilityLabel={`${sessionTitle(session)}, ${stateWord(session)}${isCurrent ? ', current' : ''}`}
                     leading={<AgentGlyph activity={session.activity} stopped={session.stopped} />}
                     accessory={isCurrent ? <Check size={17} color={colors.accentBlue} strokeWidth={2.4} /> : undefined}
                     onPress={() => {

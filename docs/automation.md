@@ -361,8 +361,8 @@ conversations, which is what makes it safe to let a trigger fire while you are a
 Each rule names a step, and optionally a machine and a folder, and says **Allow** (run at once),
 **Ask me** (wait for you) or **Deny** (refuse). The steps are: **Start a session**, **Stop a
 session**, **Type into a session**, **Start a review**, **Start a scan**, **Remove a worktree**,
-**Integrate branches**, **Push a branch**, **Move a session**, **Change Dispatch's memory**, or
-**Any step**.
+**Integrate branches**, **Push a branch**, **Move a session**, **Call an MCP tool** (a change in one
+of your [integrations](usage.md#integrations)), **Change Dispatch's memory**, or **Any step**.
 
 When several rules match one step:
 
@@ -532,7 +532,7 @@ itself: everything but the current step's and the newest writer's. So a reviewer
 starts, and a Review run again starts a new one that reads the code afresh.
 
 **A review reached again with nothing new.** A read-only step notes the commit and uncommitted changes it
-read, and the run's page shows the commit. If the step is reached again and the code is exactly what its
+read, and the step shows the commit under **Where it ran**. If the step is reached again and the code is exactly what its
 last result was about, as when Fix made no new commit and changed no files, Yardbell does not start a
 reviewer and does not reuse the old verdict. A second read of the same code could only repeat itself, or
 pass by chance. The run waits and says so. **Run it again** reads the same code anyway, and **Continue on
@@ -548,22 +548,44 @@ never stop or type into a session someone else started under a name it remembers
 YARDBELL RESULT
 step: review-1-ab12cd
 status: pass
-summary: Reviewed the three commits. No blocking problems.
+summary: The order total counts refunds now.
 - 323 examples, 0 failures
+changes: People see the amount that they really paid.
+check: Open https://app.example.com/orders/12 and compare the total with the old page
+tested: bin/rspec, all pass. Nothing covers Safari.
+left: The phone app still shows the old total
 END RESULT
 ```
 
+The last four lines make [the card](#the-card) you decide from. An agent leaves out what does not fit its
+step, and writes `check: nothing` when there is nothing to look at. A result without them works as before.
+
 The `step:` line names the step, its run count and the run, so a result is matched to the exact try
-it answers, even in a shared session. Yardbell reads the block from the terminal's screen. For Claude
-Code it also reads the session's transcript in `~/.claude/projects`, because agents draw on tmux's
-alternate screen, where only what fits in the pane can be seen. A long result, a small terminal or a
-view scrolled up cannot hide it there.
+it answers, even in a shared session. Yardbell looks for it in what the agent itself reported, then in
+its result file, then on the terminal's screen, and for Claude Code also in the session's transcript in
+`~/.claude/projects`. The screen alone is not enough, because agents draw on tmux's alternate screen,
+where only what fits in the pane can be seen. A long result, a small terminal or a view scrolled up
+cannot hide it in the others.
+
+**What the agent itself reports.** A screen looks the same when an agent is done and when it only waits
+for a command it left running, such as a test suite. So in a session Yardbell starts, Claude Code and
+Codex also report each time they end a turn, with their whole last answer. Claude Code adds which
+commands it left running and whether it will wake itself up later. Nothing is installed for this:
+Yardbell adds an option to the command that starts the session, `--settings` with two hooks for Claude
+Code and `-c notify=...` for Codex, and the answer is kept on that machine in
+`~/.cache/yardbell/turns/<session>.json`, readable only by you. The next prompt to Claude Code removes
+it, a new session with the same name starts without it, and files older than 30 days are deleted.
+
+- A step ends when its result is there, not when the agent goes quiet.
+- An agent that waits for its own command or wakes itself is left alone for up to 20 minutes.
+- If your command for the agent already has `--settings`, or sets `notify`, Yardbell leaves it as it is.
+  The same goes for a `notify` line in Codex's own `config.toml`. Those sessions, the ones you start
+  yourself and all other agents are read as before, from the file, the screen and the transcript.
 
 **Result files.** So a result never has to fit on the screen, the task also asks the agent to save the
 same block with a shell command to the file that `git rev-parse --git-path yardbell-result/<step line>`
-prints. That is inside the worktree's git folder, so the branch does not change. When the agent goes
-quiet, Yardbell reads the file first, then the screen, then the transcript. The `step:` line must still
-match, so an old file or another try's file is never accepted. The file is read the same way as the
+prints. That is inside the worktree's git folder, so the branch does not change. The `step:` line must
+still match, so an old file or another try's file is never accepted. The file is read the same way as the
 screen and trusted no more: it is limited to 64 KB, a symbolic link is refused, and one that does not
 hold up is ignored. An agent that does not write it reports as it always did. When the run ends, its
 own files are removed, and the folder too once it is empty, whoever else works in that worktree.
@@ -573,17 +595,36 @@ or take an agent past its read-only limit:
 
 | Agent | Asked for the file? |
 |---|---|
-| Claude Code | Only when its command turns permissions off, with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`. In every other mode it prompts before any write to `.git`, whatever your allow rules say, and the transcript already has its result. A reviewer's `--disallowed-tools` does not block shell commands, so a reviewer can write it. |
-| Codex | Only when not read only and its command has `--sandbox danger-full-access`, `--yolo` or `--dangerously-bypass-approvals-and-sandbox`. Its result is otherwise read from the screen. `--sandbox read-only` blocks the write, so a read-only Codex is never asked. |
+| Claude Code | Only when its command turns permissions off, with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`. In every other mode it prompts before any write to `.git`, whatever your allow rules say, and its own report and the transcript already have its result. A reviewer's `--disallowed-tools` does not block shell commands, so a reviewer can write it. |
+| Codex | Only when not read only and its command has `--sandbox danger-full-access`, `--yolo` or `--dangerously-bypass-approvals-and-sandbox`. Its result is otherwise read from its own report or the screen. `--sandbox read-only` blocks the write, so a read-only Codex is never asked. |
 | Any other agent | Always, also when read only, since those are read only by instruction. An agent that asks before running a shell command will ask here too, and the run waits for you as it does for any other prompt. |
 
 A permission mode set in a settings file rather than in the command cannot be seen, so that agent is not
 asked and reports as before.
 
-If a step goes quiet with no result, it gets one more try after a 2 minute wait: a reviewer is asked to
-print its result again, and a writer gets its task again. After that the run waits and says **ended
-without a result**, and **Show terminal** shows what the agent did. Your **Retry step** starts a
-reviewer afresh.
+If a step goes quiet with no result and nothing left running, its agent is asked once, after a 2 minute
+wait, to finish what is still open and give its result. It does not get its task again. After that the
+run waits and says **ended without a result**, and **Show terminal** shows what the agent did. Your
+**Retry step** starts a reviewer afresh.
+
+### The card
+
+A run that waits for your approval shows what you need for the decision on one card, in this order:
+
+- **Your part**: what the agents say you should look at before you approve. When they say there is nothing,
+  it reads **Nothing to check.** When none of them said anything about it, it reads **The report does not
+  say what to check.**, so the two never look alike.
+- **What changes**, **Tested** and **Not done**.
+- **The pull or merge request** with its state, its CI and its risk, and the reasons for a medium or high
+  risk.
+
+**Approve** takes the pass line of the step, **Reject** its fail line, and **Drop** ends the run. The card
+gathers what the last try of each step said, so a point that a later round solved is gone. When more than
+one step spoke, each line names its step.
+
+A finished run keeps its card, with the final report folded under it. Once its pull request is merged or
+closed, the card leaves out what to check. A finished run with nothing to say and no open pull request has
+no card, only its reports.
 
 ### Steps
 
@@ -597,7 +638,7 @@ reviewer afresh.
 | Use a connected tool | Does one action in a [connection](#connectors): reads from or changes an outside tool. Its reply goes on the pass line and an error on the fail line. |
 | Run a command | Runs a saved shell command in the run's worktree, with no agent. Exit 0 goes on the pass line and anything else on the fail line. See [Run a command](#run-a-command). |
 | Report to me | Dispatch writes what the run did and found, and your phone gets the first line. |
-| Wait for me | Stops with your message until you continue it. |
+| Wait for me | Stops with your message and [the card](#the-card) until you approve or reject. |
 
 An agent step's instructions can use `{ticket}`, `{title}`, `{url}`, `{description}`, `{branch}`,
 `{pr}`, `{report}` (the report of the step that led here) and `{report:Step name}`. Reports from
@@ -605,7 +646,7 @@ other steps arrive quoted, so an agent reads them as data rather than as orders.
 
 A step runs at most `max_runs` times in one run (2 unless you change it, up to 10), and an agent
 step may run for its `minutes`, or the `minutes` setting, before it waits for you. At most
-`per_machine` agent steps run at once on each machine; the rest queue.
+`per_machine` agent steps run at once on each machine; the rest stand in [a line](#the-line).
 
 New agent steps can also wait while a machine is short of memory. This is off unless you set a
 `memory_limit`. With a limit set, from that percent of memory in use, steps on that machine are held, and
@@ -628,6 +669,40 @@ as a default in **Settings**. See [Token limits](#token-limits).
 Each run gets one Dispatch conversation, where every step shows as a card marked **Ran as part of
 the pipeline run started at 09:40**. Starting a run is the one approval: your Dispatch rules still
 refuse what they refuse, and a refused step waits for you with the rule's reason.
+
+### The line
+
+A queued run says in one line what it waits for, the same on every page and on the phone:
+
+| It says | It starts |
+|---|---|
+| **3rd in line on hp: 2 of 2 places are in use** | when the runs ahead of it have started and a place is free |
+| **Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00** | after the reset |
+| **hp is offline** | when the machine is back. After 30 minutes offline the run asks you what to do |
+| **Blocked by COM-12 in Linear** | when the blocker is completed or canceled, see [Start a run](#start-a-run) |
+
+Runs that an agent has worked on already go first, for a fix or for a later step. Then come new runs by the
+priority their ticket has in Linear: urgent, high, medium, low, and those without one. The oldest goes first
+among equals. The priority is the one the ticket had when the run was made. The line keeps its order over a
+restart.
+
+**Start next** on a queued run's page moves it to the front of its line. It passes no other hold, so a run at
+the front still waits for a free place.
+
+**When a plan is nearly full.** Yardbell reads how much of your Claude, Codex and Gemini plans is used, for
+the accounts that are signed in on the computer it runs on. From `usage_limit` percent of one of a plan's
+limits, 90 unless you change it, a new run whose first agent uses that plan waits for the reset and then
+starts by itself. Runs that have started go on, and so does the planning before the first agent. Only the
+limits of the whole plan count, the 5-hour and the weekly one, and not the weekly limit of a single model.
+Gemini has limits for each model only, so it counts as full once every one of them is. When the usage is not
+known, or was read more than 30 minutes ago, nothing is held. **Start it anyway** starts one run in spite of
+it.
+
+With `overflow` on, a new run does not wait for its plan. It uses the installed agent whose plan has the most
+room, for every step that names no agent, and stays on it to the end. Its page says so: **Runs on Codex because
+the Claude plan is 93% used**. The other agent has to be installed on each machine the run uses. One that cannot
+be kept from editing is not used when one of those steps is read only. A run with a token limit waits for its own
+plan, because only Claude Code reports its tokens.
 
 ### Run a command
 
@@ -783,6 +858,7 @@ it are still put to your rules, and this step never merges.
 A run waits under **Waiting for me**, with a phone notification, when:
 
 - a step's line goes to Wait for me, such as a step that says it needs you;
+- a step needs something only you can do outside of Yardbell, see [below](#when-a-run-waits-for-something-else);
 - Plan has questions, or an agent asks something or waits on a prompt (its screen is shown);
 - a step reached its `max_runs`, ran past its minutes, or ended without a result;
 - the run passed its token limit, or cannot tell what a step used;
@@ -802,6 +878,118 @@ branch). **Stop session** stops one session and makes its step wait. Once a run 
 
 When a run ends or is dropped, every session stops and [teardown](#teardown) runs. A pipeline can be
 deleted only once none of its runs is still going, so drop those first.
+
+### When a run waits for something else
+
+Sometimes an agent cannot go on, and no answer from you would help: another ticket has to be finished
+first, or a change has to be live for a day. The task tells the agent that it may then add these lines to a
+result with `status: needs you`:
+
+```
+YARDBELL RESULT
+step: implement-1-ab12cd
+status: needs you
+summary: The new screen needs the API of COM-123.
+waits for: COM-123
+END RESULT
+```
+
+| Line | What the run does |
+|---|---|
+| `waits for: COM-123` | Waits until the ticket is completed in Linear, or until the pull request about it is merged. Several tickets, and links to pull or merge requests, go in one line with commas between them. |
+| `continue on: 2026-12-24 09:00, then read the error rate` | Goes on at that time, read on the computer Yardbell runs on, and at 09:00 when the line gives no time. A time that has passed goes on at once. The words after it say what the agent does then. |
+| `your step: make an API key for the mail service` | Lists what you have to do outside of Yardbell, one line for each step. Press **I did it** once it is done. |
+
+With both a `waits for` and a `continue on` line, the run waits until both have come. A `your step` line
+goes before the other two: your steps come first, and the agent can ask for the other wait afterwards.
+
+A run that waits for a ticket or a date shows as **Paused**, with a line such as **Waits for COM-123** or
+**Goes on Thu 24 Dec, 09:00**. It does not show under **Waiting for me** and sends no notification. A run
+that needs a step from you does both.
+
+Going on runs the same step again and tells the agent what happened, such as "COM-123 is done. Go on where
+you stopped." If its session is still open, it is asked there. Such a wait does not count towards the step's
+`max_runs`. The run holds none of its machine's places while it waits, and its session stays open and idle.
+
+You can press **Go on now** at any time, with a note for the agent if you want, or **Drop**.
+
+- Yardbell looks at the tickets and pull requests every five minutes. When it cannot read one, the run keeps
+  waiting and its page says why.
+- A ticket that was canceled, or a pull request that was closed without a merge, asks you what to do. So
+  does a ticket that Linear does not have, or any ticket when no Linear key is saved.
+- A pull request counts as being about a ticket when Linear has it attached to the ticket, or when it belongs
+  to a branch on one of your machines and the branch or the title names the ticket. With several, one has to
+  be merged and none may still be open.
+- A line that cannot be read, such as `continue on: after the release`, is a normal question to you.
+- An agent that says three times in a row that it waits for something that was over already asks you, so a
+  step never goes round for good.
+
+While the [emergency stop](usage.md#emergency-stop) is on, nothing goes on and nothing is checked. What came
+due meanwhile goes on once you let the agents work again.
+
+### Follow-ups
+
+An agent often notices work that is not part of its task, such as a test that depends on another one
+or the same bug on a second page. It does not do that work. It lists it, and you decide about each
+one, so nothing gets lost and nothing creeps into the change.
+
+Every agent step is asked for them in its result block, as a `follow-up:` line for each. A session
+that Dispatch starts, also one in a group, is asked to end its last message with a **Follow-ups:**
+list when it has any. The word `urgent` at the start marks one that cannot wait.
+
+They are on the run's card, and on the session's newest card in Dispatch. Choose one or several, then:
+
+| Choice | What happens |
+|---|---|
+| **Do it now** | The agent does it as part of this change, and tests, commits and pushes as before. A run goes back to its step that writes the code, so the steps after it run again and you approve the new result. It is offered while a run waits for your approval, or while the session is still there and asks nothing. |
+| **Linear ticket** | Makes a ticket in the team of the ticket that the work is for, with links to that ticket and to the pull request. It has no assignee and no priority. |
+| **Later** | Keeps it in the list of things to decide. |
+| **Drop** | Takes it away. **Undo** brings it back. |
+
+The list is on the **Proposals** page, and in the **Inbox** on the phone. It also gets what you did not
+decide before the run or the session was over. An urgent one is there at once, and it is the only kind
+that counts on the badge.
+
+- What an agent lists last replaces what it listed before. The same follow-up stays one entry, and one
+  that it does not list any more goes, unless you decided about it.
+- Your team sees a new ticket, so only your click makes one. No agent, rule or Dispatch can.
+- A ticket needs your Linear API key, the secret `linear`. When the work has no Linear ticket, Yardbell
+  asks once which team gets it and remembers the team. **Linear tickets** under Settings, Integrations
+  shows the team and forgets it.
+- While the [emergency stop](usage.md#emergency-stop) is on, **Do it now** is refused for a session. A
+  run takes it, and starts after **Resume**.
+- Decided ones are kept for 90 days.
+
+### Linear tickets that move by themselves
+
+With **Move Linear tickets by itself** on, under Settings, Integrations, **Linear tickets**, you do not need
+a step for it. It is off until you turn it on, because your team sees the moves. No agent and no rule can
+turn it on.
+
+| When | State |
+|---|---|
+| **Work started:** a run begins to write code, or a session opens a draft pull request | `In Progress` |
+| **Pull request ready for review:** it is not a draft, or not any more | `Ready for Review` |
+| **Merged:** and no other pull request of the ticket is open | `Ready for deploy` |
+
+Change a name there when your team uses another one, or leave it empty to do nothing then. If the team has
+no state with that name, the ticket stays where it is and the page says so beside the switch.
+
+- **Which tickets:** the one that a run works on, and the one that the branch of a session's pull request
+  names, such as `com-12-fix-login`. A session's ticket moves only when it is assigned to you. A run that
+  only reviews moves nothing.
+- Yardbell knows the pull requests of sessions only while **Show them on sessions** is on, a little
+  further down under **Pull and merge requests**.
+- **Only forward**, in the order of the team's own workflow. A ticket that is done or canceled stays.
+- **People go first.** When someone moves a ticket after Yardbell did, Yardbell leaves it there until it
+  starts new work on that ticket.
+- Turning it on moves nothing by itself. It begins with what happens from then on.
+- **Update the ticket** in a pipeline still does exactly what it says, and counts as Yardbell's move.
+- Yardbell looks every half minute and moves up to 4 tickets each time. After an error a ticket waits 10
+  minutes. While the [emergency stop](usage.md#emergency-stop) is on nothing moves, and what was due is
+  done after **Resume**.
+- A merge is also noticed after the session is gone, as long as its folder is still there. Yardbell asks
+  once an hour, for 30 days.
 
 ### Set one up
 
@@ -827,6 +1015,11 @@ deleted only once none of its runs is still going, so drop those first.
   only notes what is already there, so switching a pipeline on does not start a run for every old
   ticket. A schedule with a state, such as `weekdays 02:00` with `Todo`, starts one run for each of
   your open tickets in that state; without a state it starts one run with no ticket.
+
+**Tickets that are blocked in Linear.** When the ticket of a new run has an open blocker in Linear (its
+**Blocked by** relation), the run waits with **Blocked by COM-12 in Linear** before its first agent starts. It
+starts by itself once every blocker is completed or canceled, and **Start it anyway** starts it now. Yardbell
+looks every five minutes. If Linear cannot say what blocks a ticket, the run starts, and its history notes it.
 
 A ticket or link that is already in a run of the same pipeline is not started twice. Pipelines are
 kept in `pipelines/` and runs in `runs.json` in the state folder, so a restart carries on where each
@@ -949,6 +1142,8 @@ The **Settings** button on the Pipelines page writes the `pipelines` section of 
 ```yaml
 pipelines:
   per_machine: 2      # agent steps at once on each machine, 1 to 6
+  usage_limit: 90     # percent of a plan in use that holds new runs, 10 to 100, or 0 for off
+  overflow: false     # true: a new run uses another agent with room instead of waiting for its plan
   minutes: 120        # an agent step or a wait for CI running longer waits for you, 10 to 1440
   memory_limit: 0     # off; or the percent of memory in use that holds new agent steps, 50 to 99
   token_limit: 500000 # optional: tokens one run may use, 0 for no limit; a pipeline can set its own
@@ -961,10 +1156,12 @@ pipelines:
 ### Limits
 
 - Plan can only pick a folder a machine already has; otherwise it says so and waits.
-- An agent step reports through its result block. One that ends without it gets one more try, then
-  waits for you. Only Claude Code's result is also read from its transcript. An agent that is not asked
-  for a result file, or does not write one, and has no transcript must fit its result on the terminal's
-  screen. **Result files** under [How a run works](#how-a-run-works) says which agents are asked.
+- An agent step reports through its result block. One that ends without it is asked for it once, then
+  waits for you. Claude Code and Codex report their whole last answer themselves. Any other agent that
+  does not write its result file must fit its result on the terminal's screen. **Results** and **Result
+  files** under [How a run works](#how-a-run-works) have the details.
+- An agent that waits longer than 20 minutes for its own command is asked for its result all the same,
+  because a server it left running never ends.
 
 ## Health checks
 
@@ -978,9 +1175,9 @@ memory at 95%, a pipeline run that starts waiting or finishes, and a proposal al
 
 | Check | Speaks when | Default |
 |---|---|---|
-| A run stays queued | A run has waited that long for a free slot on a machine that is up | 120 minutes |
-| A run stays waiting for you | A run has waited that long at the same step for the same reason. It was told once when it started waiting, and this is the one reminder | 240 minutes |
-| A step near its limit has an unchanged screen | An agent step's session has shown exactly the same screen that long, and the step is past three quarters of its minutes | 30 minutes |
+| A run stays queued | A run has waited that long for a free place on a machine that is up. A run that waits for a plan or for a blocked ticket does not count | 120 minutes |
+| A run stays waiting for you | A run has waited that long at the same step for the same reason. It was told once when it started waiting, and this is the one reminder. A run that goes on by itself counts only while Yardbell cannot read what it waits for | 240 minutes |
+| A step near its limit has an unchanged screen | An agent step's session has shown the same screen that long, apart from timers and spinners, and the step is past three quarters of its minutes | 30 minutes |
 | CI stays pending | The same commit of an open pull or merge request has been pending that long. Yardbell reads only branches with a live session | 120 minutes |
 | A trigger keeps failing | A trigger or a pipeline's trigger cannot read what it watches for that long, or a trigger's last start failed. A failure that stands until the next scheduled try, meaning a failed start or a failed read by a pipeline's schedule, stops counting 24 hours after it happened, or sooner if a later try works. The trigger's own row in Settings or on the Pipelines page still shows it | 60 minutes |
 | A machine stays short of memory | A machine has stayed at 90% memory or more that long | 60 minutes |
@@ -997,7 +1194,9 @@ another failure is a new problem. A schedule that fails at every try, such as ev
 at each try, so it stays one open problem. With this check's time set to 24 hours or more, one such failure
 never shows here.
 
-**Settings, Health checks** has an on or off and a time for each. `yardbell doctor` lists problems you have
+**Settings, Health checks** has an on or off and a time for each. It also has the nudge for
+[sessions that get stuck](usage.md#sessions-that-get-stuck), which is no check: it types one message into
+the session. `yardbell doctor` lists problems you have
 been told about that are still open.
 
 ## Connectors
@@ -1063,11 +1262,11 @@ shows a box. Copy the address of the page that did not load, paste it there, and
 in**.
 
 **Sign in again.** A sign-in can expire or be revoked on the tool's side. The row then says **Sign in
-again**, a trigger starts nothing, and a step that needs it waits and tells you once. No run ever opens
-a browser by itself. Sign in, then retry the run.
+again**, a trigger starts nothing, a step that needs it waits and tells you once, and Dispatch says
+which tool it is. No run ever opens a browser by itself. Sign in, then retry the run.
 
-**Agents sign in separately.** An agent session gets the connection's address, but not Yardbell's
-sign-in, and signs in by itself on its own machine.
+**Agents sign in separately.** Pipelines and Dispatch use the sign-in you make here. An agent session
+gets the connection's address, but not that sign-in, and signs in by itself on its own machine.
 
 ### Use a connected tool
 

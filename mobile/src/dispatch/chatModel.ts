@@ -11,7 +11,6 @@ import type {
   RunsOn,
   SavedPrompt,
   TaskMark,
-  TrackedSession,
   UserEvent
 } from './types'
 
@@ -93,6 +92,12 @@ export function hasNews(shown: { updated: string; count: number }, conversation:
   return conversation.updated !== shown.updated || conversation.events.length > shown.count
 }
 
+export type Phase = 'idle' | 'sending' | 'streaming' | 'following'
+
+// A turn that is followed asks the server by itself. One that is streamed does not, and what is in
+// progress moves on meanwhile.
+export const catchesUp = (phase: Phase, busy: boolean) => phase === 'streaming' || (phase === 'idle' && !busy)
+
 export function sentEvent(text: string, attachments: readonly AskAttachment[], task?: TaskMark, improve?: ImproveMark): UserEvent {
   const event: UserEvent = { role: 'user', text }
   if (task) event.task = task
@@ -152,23 +157,8 @@ export const introFooter = (runsOn: RunsOn | null | undefined) =>
 
 export const starters = (prompts: readonly SavedPrompt[]) => prompts.filter((p) => !p.hidden).slice(0, STARTER_LIMIT)
 
-export type TrackedTone = 'blocked' | 'active' | 'stopped' | 'idle' | 'ended'
-
-export type TrackedRow = TrackedSession & { word: string; tone: TrackedTone; live: boolean }
-
 const findSession = (state: StateView | undefined, machine: string, name: string) =>
   state?.sessions.find((s) => s.machine === machine && s.tmux === name && !s.stale)
-
-export function trackedRows(tracked: readonly TrackedSession[], state: StateView | undefined): TrackedRow[] {
-  return tracked.map((t) => {
-    const s = findSession(state, t.machine, t.name)
-    if (!s) return { ...t, word: 'ended', tone: 'ended', live: false }
-    if (s.activity === 'blocked') return { ...t, word: 'needs you', tone: 'blocked', live: true }
-    if (s.activity === 'active') return { ...t, word: 'working', tone: 'active', live: true }
-    if (s.stopped) return { ...t, word: 'stopped on an error', tone: 'stopped', live: true }
-    return { ...t, word: 'idle', tone: 'idle', live: true }
-  })
-}
 
 export function liveLookup(state: StateView | undefined): LiveLookup | undefined {
   if (!state) return undefined

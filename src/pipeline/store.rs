@@ -143,6 +143,7 @@ impl Store {
                 outcome: None,
                 at: now.to_string(),
                 note: format!("started by {started_by}"),
+                ..Default::default()
             }],
             ..Run::default()
         };
@@ -184,8 +185,7 @@ mod tests {
                 id: id.into(),
                 title: "Fix the webhook dedup".into(),
                 url: format!("https://linear.app/acme/issue/{id}"),
-                description: String::new(),
-                fields: Default::default(),
+                ..Default::default()
             }),
             pr: None,
         }

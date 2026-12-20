@@ -33,6 +33,8 @@ export type PullView = {
   mergeable?: string
   head?: string
   base?: string
+  risk?: { level: string; reasons?: string[] }
+  risk_why?: string
 }
 
 export type SessionView = {
@@ -48,6 +50,7 @@ export type SessionView = {
   tmux: string | null
   stale: boolean
   stopped?: string | null
+  finished?: boolean
   pull?: PullView | null
   path?: string
   cwd?: string
@@ -81,6 +84,8 @@ export type FolderView = {
   worktree?: boolean
 }
 
+export type StopView = { since: string; why?: string }
+
 export type StateView = {
   agents?: AgentView[]
   default_agent?: string
@@ -89,7 +94,9 @@ export type StateView = {
   ended?: EndedView[]
   folders?: FolderView[]
   proposals?: number
+  follow_ups?: number
   waiting?: number
   runs_waiting?: number
+  stop?: StopView | null
   server?: ServerView | null
 }

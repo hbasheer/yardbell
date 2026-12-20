@@ -82,16 +82,37 @@
     return Boolean(s?.tmux && s.pull?.state === "open" && !s.stale);
   }
 
+  // How risky the changed files are, from the rules in Settings.
+  function riskMark(p) {
+    if (!p || p.state !== "open") return null;
+    if (p.risk_why) return { word: "risk unknown", tone: "", title: `Yardbell could not read the changed files: ${p.risk_why}` };
+    if (!p.risk) return null;
+    const level = p.risk.level;
+    const reasons = p.risk.reasons || [];
+    return {
+      word: `${level} risk`,
+      tone: { high: "bad", medium: "warn", low: "" }[level] ?? "",
+      title: reasons.length ? reasons.join(". ") : "Nothing in the changed files is on the risky list.",
+    };
+  }
+
+  // A low-risk change nobody asked to change needs no approval on the forge: the tap is it.
+  function tapApproves(p) {
+    return p.review !== "approved" && p.review !== "changes_requested" && p.risk?.level === "low";
+  }
+
   // GitHub can take a moment to say whether a pull request merges cleanly, so only a known conflict
   // keeps an approved, green one out of Ready to merge.
   function ready(p) {
-    return !p.draft && p.review === "approved" && (p.ci === "passing" || p.ci === "none") && p.mergeable !== "conflicting";
+    return !p.draft && (p.review === "approved" || tapApproves(p)) && (p.ci === "passing" || p.ci === "none") && p.mergeable !== "conflicting";
   }
 
   function mergeText(p) {
+    const forge = p.forge === "gitlab" ? "GitLab" : "GitHub";
+    const tap = tapApproves(p) ? ` Nobody approved it on ${forge}. It is low risk, so your tap approves it.` : "";
     return {
       title: `Merge ${ref(p)}?`,
-      body: `${p.title ? `${p.title}. ` : ""}It merges into ${p.base || "its base branch"} on ${p.forge === "gitlab" ? "GitLab" : "GitHub"}, the way Settings says, and only if nothing was pushed to the ${noun(p).toLowerCase()} since this page showed it. The branch is kept.`,
+      body: `${p.title ? `${p.title}. ` : ""}It merges into ${p.base || "its base branch"} on ${forge}, the way Settings says, and only if nothing was pushed to the ${noun(p).toLowerCase()} since this page showed it. The branch is kept.${tap}`,
     };
   }
 
@@ -112,5 +133,5 @@
     return ref(s.pull);
   }
 
-  window.YardbellPull = { status, describe, details, ref, noun, review, reviewable, reviewMark, ready, mergeText, merge };
+  window.YardbellPull = { status, describe, details, ref, noun, review, reviewable, reviewMark, riskMark, ready, mergeText, merge };
 })();

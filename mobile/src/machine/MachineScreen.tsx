@@ -29,6 +29,7 @@ import { useStopSession } from '@/session/useStopSession'
 import { listServers, onServersChanged, type PairedServer } from '@/servers/store'
 import { useServerState } from '@/state/useServerState'
 import { machineExtras, machineSections, statusOf, type ServerSession, type ServerState } from '@/state/views'
+import { StopBanner } from '@/stop/StopBanner'
 import { ActionSheet, type ActionSheetAction } from '@/ui/ActionSheet'
 import { BottomSearchBar } from '@/ui/BottomSearchBar'
 import { ConfirmModal } from '@/ui/ConfirmModal'
@@ -319,6 +320,7 @@ function Machine({ server, machine, multipleServers }: { server: PairedServer; m
           </View>
         }
       />
+      <StopBanner server={server} stop={live.state?.stop} />
       <Animated.SectionList<Row, Section>
         ref={listRef as never}
         sections={listSections}

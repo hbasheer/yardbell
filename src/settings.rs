@@ -1,5 +1,6 @@
 use crate::agents::Agent;
 use crate::config::{Config, Inline, InlineKind, MeshProvider};
+use crate::journal::{self, Journal};
 use crate::onboarding::peers::Peer;
 use crate::onboarding::valid_host;
 use crate::secrets::{self, Secrets};
@@ -84,6 +85,8 @@ pub struct PhoneEdit {
     pub wait_minutes: u64,
     pub agent_waiting: bool,
     pub session_ended: bool,
+    #[serde(default = "on")]
+    pub session_stuck: bool,
     pub machines: bool,
     pub memory: bool,
     #[serde(default = "on")]
@@ -226,6 +229,7 @@ pub struct Settings {
     clock: Clock,
     last: Mutex<Option<Undo>>,
     secrets: Mutex<()>,
+    journal: Journal,
 }
 
 // An Authorization header keeps its scheme in yardbell.yml, so it reads Bearer ${secret:linear}.
@@ -265,7 +269,17 @@ impl Settings {
             clock,
             last: Mutex::new(None),
             secrets: Mutex::new(()),
+            journal: Journal::default(),
         }
+    }
+
+    pub fn with_journal(mut self, journal: Journal) -> Settings {
+        self.journal = journal;
+        self
+    }
+
+    pub fn log(&self, area: &str, text: &str) {
+        self.journal.record(journal::settings::note(area, text));
     }
 
     pub fn secrets_path(&self) -> PathBuf {
@@ -305,7 +319,9 @@ impl Settings {
         let _lock = self.secrets.lock().expect("secrets lock");
         let mut store = self.secrets()?;
         store.set(name, value, self.now_utc())?;
-        store.save().map_err(|e| e.to_string())
+        store.save().map_err(|e| e.to_string())?;
+        self.log("secrets", &format!("Saved the secret {name}"));
+        Ok(())
     }
 
     pub fn delete_secret(&self, name: &str) -> Result<(), String> {
@@ -319,7 +335,9 @@ impl Settings {
         if !store.remove(name) {
             return Err(format!("there is no secret called {name}"));
         }
-        store.save().map_err(|e| e.to_string())
+        store.save().map_err(|e| e.to_string())?;
+        self.log("secrets", &format!("Deleted the secret {name}"));
+        Ok(())
     }
 
     // The secrets are written and read back before yardbell.yml changes, so a failure at any
@@ -401,7 +419,12 @@ impl Settings {
         }
         cfg.save(&self.cfg_path).map_err(|e| e.to_string())?;
         *self.last.lock().expect("settings lock") = None;
-        Ok(items.iter().map(|i| i.label()).collect())
+        let moved: Vec<String> = items.iter().map(|i| i.label()).collect();
+        self.log(
+            "secrets",
+            &format!("Moved into the secrets: {}", moved.join(", ")),
+        );
+        Ok(moved)
     }
 
     fn store_own(&self, cfg: &mut Config, name: &str, value: Option<&str>) -> Result<(), String> {
@@ -471,6 +494,11 @@ impl Settings {
 
     fn save(&self, cfg: &Config, backup: PathBuf, ssh: Option<PathBuf>) -> Result<(), String> {
         cfg.save(&self.cfg_path).map_err(|e| e.to_string())?;
+        if let Ok(old) = Config::load(&backup) {
+            for entry in journal::settings::changed(&old, cfg) {
+                self.journal.record(entry);
+            }
+        }
         *self.last.lock().expect("settings lock") = Some(Undo {
             config: backup,
             ssh,
@@ -592,6 +620,7 @@ impl Settings {
         phone.wait_minutes = edit.wait_minutes;
         phone.agent_waiting = edit.agent_waiting;
         phone.session_ended = edit.session_ended;
+        phone.session_stuck = edit.session_stuck;
         phone.machines = edit.machines;
         phone.memory = edit.memory;
         phone.pipeline_waiting = edit.pipeline_waiting;
@@ -636,6 +665,7 @@ impl Settings {
         let hash = crate::auth::hash(new);
         cfg.passcode_hash = Some(hash.clone());
         cfg.save(&self.cfg_path).map_err(|e| e.to_string())?;
+        self.log("security", "Changed the passcode");
         Ok(hash)
     }
 
@@ -645,6 +675,7 @@ impl Settings {
         rand::thread_rng().fill_bytes(&mut key);
         let encoded = base64::engine::general_purpose::STANDARD.encode(key);
         self.store_own(&mut cfg, secrets::COOKIE_KEY, Some(&encoded))?;
+        self.log("security", "Signed out every device");
         Ok(encoded)
     }
 
@@ -731,7 +762,13 @@ impl Settings {
 
     pub fn set_mcp_token(&self, token: Option<String>) -> Result<(), String> {
         let mut cfg = self.load()?;
-        self.store_own(&mut cfg, secrets::MCP_TOKEN, token.as_deref())
+        self.store_own(&mut cfg, secrets::MCP_TOKEN, token.as_deref())?;
+        let text = match token {
+            Some(_) => "Made a new token for outside tools",
+            None => "Turned off the access of outside tools",
+        };
+        self.log("mcp", text);
+        Ok(())
     }
 
     pub fn undo(&self) -> Result<(), String> {
@@ -747,6 +784,7 @@ impl Settings {
             std::fs::copy(&ssh, &self.ssh_path)
                 .map_err(|e| format!("cannot restore ~/.ssh/config: {e}"))?;
         }
+        self.log("", "Undid the last change of the settings");
         Ok(())
     }
 }

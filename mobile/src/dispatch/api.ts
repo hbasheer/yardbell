@@ -255,6 +255,10 @@ export function sendToSession(
   return client(server).post(conversationPath(id, '/pulls'), text === undefined ? { card } : { card, text })
 }
 
+export function stopSession(server: PairedServer, machine: string, name: string): Promise<void> {
+  return client(server).post(`/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(name)}/stop`)
+}
+
 export function reviewTargets(server: PairedServer, id: string, card: number): Promise<{ sessions: ReviewTarget[]; from?: string }> {
   return client(server).get(conversationPath(id, `/reviews/${card}/sessions`))
 }
@@ -349,6 +353,6 @@ export function evidenceSource(server: PairedServer, id: string, card: number, f
   }
 }
 
-export function sessionInsights(server: PairedServer, machine: string, name: string): Promise<Insights> {
-  return client(server).get(`/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(name)}/insights`)
+export function sessionInsights(server: PairedServer, machine: string, name: string, all = false): Promise<Insights> {
+  return client(server).get(`/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(name)}/insights${all ? '?all=1' : ''}`)
 }

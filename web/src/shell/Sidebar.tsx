@@ -1,6 +1,6 @@
 // Sidebar chrome adapted from Orca's sidebar (MIT, Lovecast Inc.), see THIRD_PARTY_NOTICES.md
 import { useEffect, useState } from 'react'
-import { Check, ChevronDown, ChevronsDownUp, RotateCcw, SlidersHorizontal, ChevronsUpDown, FolderPlus, LogOut, Monitor, Moon, PanelLeft, Plus, Search, Settings, Sun } from 'lucide-react'
+import { Check, ChevronDown, ChevronsDownUp, RotateCcw, SlidersHorizontal, ChevronsUpDown, FolderPlus, LogOut, Monitor, Moon, OctagonX, PanelLeft, Plus, Search, Settings, Sun } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -22,6 +22,7 @@ import { foldAllProjects, SessionTree, useAnyProjectOpen, type TreeActions } fro
 import { THEME_WORD, type Theme } from './theme'
 import { filtersOn, setTreeOptions, useTreeOptions } from './tree-options'
 import { MODE_EVENT, setWorkspaceMode, workspaceMode, type Mode } from '@/workspace/layout'
+import { pressStop } from './EmergencyStop'
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform)
 const FOLDED_KEY = 'yardbell.side.projectsFolded'
@@ -234,6 +235,7 @@ function OptionsMenu({ state }: { state: YardbellState | null }) {
 
 export function Sidebar({ page, go, state, live, theme, cycleTheme, onSearch, onCollapse, tree, onNewSession, width, onWidth }: Props) {
   const proposals = state?.proposals ?? 0
+  const toDecide = proposals + (state?.follow_ups ?? 0)
   const runsWaiting = state?.runs_waiting ?? 0
   const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor
   const [folded, setFolded] = useState(() => localStorage.getItem(FOLDED_KEY) === '1')
@@ -284,7 +286,7 @@ export function Sidebar({ page, go, state, live, theme, cycleTheme, onSearch, on
           <KeyCaps keys={mac ? ['⌘', 'K'] : ['Ctrl', 'K']} />
         </button>
         <nav className="flex flex-col gap-0.5" aria-label="Pages">
-          {PAGES.filter((p) => p.nav || (p.id === 'proposals' && proposals > 0)).map((p) => {
+          {PAGES.filter((p) => p.nav || (p.id === 'proposals' && toDecide > 0)).map((p) => {
             const active = page === p.id
             return (
               <button
@@ -300,7 +302,7 @@ export function Sidebar({ page, go, state, live, theme, cycleTheme, onSearch, on
                 <p.icon className={cn('size-4 shrink-0', !active && dimmedIcon)} strokeWidth={active ? 2.25 : 1.75} />
                 <span className="flex-1">{p.name}</span>
                 {p.id === 'pipeline' && runsWaiting > 0 && <span className="rounded-full bg-status-warning px-1.5 text-3xs leading-4 font-semibold text-background">{runsWaiting}</span>}
-                {p.id === 'proposals' && <span className="rounded-full bg-status-warning px-1.5 text-3xs leading-4 font-semibold text-background">{proposals}</span>}
+                {p.id === 'proposals' && proposals > 0 && <span className="rounded-full bg-status-warning px-1.5 text-3xs leading-4 font-semibold text-background">{proposals}</span>}
               </button>
             )
           })}
@@ -383,6 +385,11 @@ export function Sidebar({ page, go, state, live, theme, cycleTheme, onSearch, on
             <Hint label="Log out" side="top">
               <Button variant="ghost" size="icon-xs" onClick={logout} aria-label="Log out" className="text-muted-foreground">
                 <LogOut className="size-3.5" />
+              </Button>
+            </Hint>
+            <Hint label="Stop all agents" side="top">
+              <Button variant="ghost-destructive" size="icon-xs" onClick={pressStop} aria-label="Stop all agents" className="text-destructive">
+                <OctagonX className="size-3.5" />
               </Button>
             </Hint>
           </div>

@@ -3,6 +3,8 @@ import * as steps from "/dispatch-review.js";
 import * as pulls from "/dispatch-pull.js";
 import * as scans from "/dispatch-scan.js";
 import * as groups from "/dispatch-group.js";
+import { lineKey, progressBar, progressLine, progressStrip, sessionKey, STANDINGS } from "/dispatch-progress.js";
+import * as noticed from "/followups.js";
 import { openHistory, proposedPrompt } from "/dispatch-tasks.js";
 import { repeat } from "/vendor/lit-html/directives/repeat.js";
 import { composer } from "/composer.js";
@@ -23,6 +25,9 @@ let events = [];
 let shownEvents = 0;
 let shownUpdated = "";
 let tracked = [];
+let progress = [];
+let allProgress = false;
+let followUps = [];
 let lastState = null;
 let savedTasks = [];
 let answers = new Map();
@@ -43,6 +48,7 @@ const SESSION_STATES = {
   idle: { badge: "", word: "Stopped", hint: "Finished, or waiting for the next step." },
   ended: { badge: "", word: "Ended", hint: "The session is gone." },
 };
+const PAST = { blocked: "Asked you something", idle: "Stopped", ended: "Closed" };
 
 const intro = () => html`<div class="dispatch-intro">
   <h2>What should your agents work on?</h2>
@@ -56,6 +62,9 @@ const LABELS = {
   list_sessions: "Checked sessions",
   list_folders: "Looked for the repository",
   read_session: "Read a session",
+  list_integrations: "Checked integrations",
+  list_integration_tools: "Looked at an integration's tools",
+  read_integration: "Read from an integration",
 };
 
 const ICONS = {
@@ -156,7 +165,7 @@ function scrollDown() {
 }
 
 function target(input) {
-  const where = [input?.machine, input?.folder || input?.path, input?.branch].filter(Boolean);
+  const where = [input?.machine, input?.folder || input?.path, input?.branch, input?.server, input?.tool].filter(Boolean);
   return where.length ? ` · ${where.join(" · ")}` : "";
 }
 
@@ -190,27 +199,73 @@ function readable(screen) {
   return lines.map((l) => l.slice(cut)).join("\n").replace(/^\n+|\n+$/g, "");
 }
 
-// The end of the screen is where an agent says what it did or asks, so a card shows only that
-// until it is opened.
+// The end of the screen is where an agent says what it did, so a card shows only that until it is
+// opened. A question is never cut.
 const SCREEN_TAIL = 4;
+const LONG_WORDS = 900;
 
-function screen(e, index) {
-  const lines = readable(e.screen).split("\n");
+function toggled(index) {
   const key = `${view}:${index}`;
   const open = screens.has(key);
-  const long = lines.length > SCREEN_TAIL;
-  const toggle = () => { open ? screens.delete(key) : screens.add(key); draw(); };
-  return html`${long ? html`<button class="link-btn session-screen-more" type="button" aria-expanded=${open ? "true" : "false"} @click=${toggle}>${open ? "Show the end only" : `Show all ${lines.length} lines`}</button>` : nothing}
-    <pre class="session-screen">${(long && !open ? lines.slice(-SCREEN_TAIL) : lines).join("\n")}</pre>`;
+  return { open, toggle: () => { open ? screens.delete(key) : screens.add(key); draw(); } };
 }
+
+function screen(e, index, whole) {
+  const lines = readable(e.screen).split("\n");
+  const { open, toggle } = toggled(index);
+  const long = !whole && lines.length > SCREEN_TAIL;
+  return html`<div class="session-screen-wrap">${long ? html`<button class="link-btn session-screen-more" type="button" aria-expanded=${open ? "true" : "false"} @click=${toggle}>${open ? "Show the end only" : `Show all ${lines.length} lines`}</button>` : nothing}
+    <pre class="session-screen ${whole ? "whole" : ""}">${(long && !open ? lines.slice(-SCREEN_TAIL) : lines).join("\n")}</pre></div>`;
+}
+
+function sessionWords(text, index) {
+  const { open, toggle } = toggled(index);
+  const long = text.length > LONG_WORDS;
+  return html`<div class="session-said"><div class="msg md ${long && !open ? "clamped" : ""}">${markdown(text)}</div>${long ? html`<button class="link-btn" type="button" aria-expanded=${open ? "true" : "false"} @click=${toggle}>${open ? "Show less" : "Show all of it"}</button>` : nothing}</div>`;
+}
+
+function earlierUpdates(updates) {
+  if (!updates?.length) return nothing;
+  return html`<details class="session-more"><summary>${updates.length} earlier ${updates.length === 1 ? "update" : "updates"}</summary>
+    <ul class="session-earlier">${updates.map((u) => html`<li><span>${[PAST[u.state] || u.state, u.at && ago(u.at)].filter(Boolean).join(" · ")}</span><span class="session-earlier-text">${u.answer ? `You answered ${optionLabel(u.answer.label)}` : u.said || readable(u.screen || "").split("\n").at(-1)}</span></li>`)}</ul>
+  </details>`;
+}
+
+const alive = (s) => Boolean(lastState?.sessions.some((x) => x.machine === s.machine && x.tmux === s.name && !x.stale));
+
+function lineUrl(l) {
+  if (l.run) return `/pipeline?p=${encodeURIComponent(l.pipeline || "")}&tab=runs&run=${encodeURIComponent(l.run)}`;
+  return alive(l) ? termUrl(l.machine, l.name) : null;
+}
+
+const drawLine = (l, more) => progressLine(l, { ...more, href: lineUrl(l), since: l.since && ago(l.since) });
+
+// What a step started: its runs always, its session only once that is over and left no card.
+function startedBy(step) {
+  if (!step.result?.ok) return [];
+  if (step.tool === "run_pipeline") return progress.filter((l) => l.run && String(step.result.text).includes(`"${l.run}"`));
+  const s = step.tool === "start_session" && step.result.session;
+  if (!s || events.some((e) => isUpdate(e) && sessionKey(e) === sessionKey(s))) return [];
+  return progress.filter((l) => !l.open && lineKey(l) === sessionKey(s));
+}
+
+function startedLines(step) {
+  const lines = startedBy(step);
+  return lines.length ? html`<div class="started-lines">${repeat(lines, lineKey, (l) => drawLine(l, { labels: true }))}</div>` : nothing;
+}
+
+const isUpdate = (e) => e.role === "session" || e.role === "review";
 
 // Tool calls in a row share one line of small chips, like an agent's tool calls in a terminal,
 // and each result lands on the first chip of its name still waiting for one. Steps that change
 // something are cards of their own, also the ones old conversations kept as plain tool calls.
+// A session has one card, at its newest update, with the earlier ones inside it.
 function blocks(list) {
   const out = [];
   const waiting = [];
   const legacy = [];
+  const newest = new Map(list.flatMap((e, i) => (isUpdate(e) ? [[sessionKey(e), i]] : [])));
+  const earlier = new Map();
   let group = null;
   list.forEach((e, i) => {
     if ((e.role === "tool" || e.role === "tool_result") && steps.CHANGING.has(e.name)) {
@@ -235,10 +290,19 @@ function blocks(list) {
       if (e.role === "tool_result") chip.result = e;
       return;
     }
+    if (e.role === "session" && newest.get(sessionKey(e)) !== i) {
+      earlier.set(sessionKey(e), [...(earlier.get(sessionKey(e)) || []), e]);
+      return;
+    }
     group = null;
     // A group's children are steps of their own, drawn inside the group's card.
     if (e.role === "action" && e.group) return;
-    out.push({ kind: e.role, key: i, event: e });
+    if (!isUpdate(e)) {
+      out.push({ kind: e.role, key: i, event: e });
+      return;
+    }
+    out.push({ kind: e.role, key: i, event: e, earlier: earlier.get(sessionKey(e)) });
+    earlier.delete(sessionKey(e));
   });
   return out;
 }
@@ -248,30 +312,47 @@ function chip(c) {
   return html`<details class="tool ${tone}"><summary><span class="mark"></span>${LABELS[c.name] || c.name}${target(c.input)}</summary>${c.result ? html`<pre>${c.result.text}</pre>` : nothing}</details>`;
 }
 
-function sessionCard(e, index) {
-  const state = e.answer
-    ? { badge: "", word: "Answered", hint: "You answered its question here." }
-    : SESSION_STATES[e.state] || { badge: "", word: e.state, hint: "" };
+function sessionBadge(e, line) {
+  if (line && !(e.answer && line.state === "blocked")) {
+    const { badge, word } = STANDINGS[line.state];
+    return { badge, word: line.open && line.state !== "blocked" ? line.now : word, hint: line.now };
+  }
+  if (e.answer) return { badge: "", word: "Answered", hint: "You answered its question here." };
+  return SESSION_STATES[e.state] || { badge: "", word: e.state, hint: "" };
+}
+
+function sessionCard(e, index, earlier = []) {
+  const line = progress.find((l) => lineKey(l) === sessionKey(e));
+  const asks = e.state === "blocked" && !e.answer && (!line || ["blocked", "offline"].includes(line.state));
+  const state = sessionBadge(e, line);
+  const said = asks ? "" : [e, ...earlier.slice().reverse()].map((u) => u.said).find(Boolean) || "";
   const answer = e.answer || answers.get(`${view}:${index}`);
-  const options = (e.options || []).map((o) => {
+  const options = (asks || e.answer ? e.options || [] : []).map((o) => {
     const label = optionLabel(o.label);
-    return html`<button class="btn ${o.key === "1" ? "primary" : ""} ${answer?.key === o.key ? "picked" : ""}" type="button" title=${label} ?disabled=${Boolean(answer)} @click=${() => pick(e, index, o.key, label)}><span class="btn-label">${label}</span></button>`;
+    return html`<button class="btn whole ${o.key === "1" ? "primary" : ""} ${answer?.key === o.key ? "picked" : ""}" type="button" ?disabled=${Boolean(answer)} @click=${() => pick(e, index, o.key, label)}>${label}</button>`;
   });
   const reviewable = (e.state === "idle" || e.state === "ended") && !e.review;
-  return html`<div class="session-card ${e.answer ? "answered" : e.state}">
+  const folder = e.path && !e.name.endsWith(folderOf(e.path)) ? html` · <code>${folderOf(e.path)}</code>` : nothing;
+  return html`<div class="session-card ${e.answer ? "answered" : asks ? "blocked" : line?.state === "failed" ? "failed" : ""}" data-session=${sessionKey(e)}>
     <header class="session-card-head">
       <div class="session-card-id">
-        <strong>${e.name}</strong>
-        <span class="session-card-where" title=${e.path ? short(e.path) : nothing}>on ${e.machine}${e.path ? html` · <code>${folderOf(e.path)}</code>` : nothing}</span>
+        <strong>${line?.title || e.name}</strong>
+        <span class="session-card-where" title=${e.path ? short(e.path) : nothing}>${line?.title ? `${e.name} ` : ""}on ${e.machine}${folder}</span>
       </div>
       <span class="badge ${state.badge}" title=${state.hint}>${state.word}</span>
     </header>
-    ${e.screen ? html`<div class="session-screen-wrap">${screen(e, index)}</div>` : nothing}
+    ${noticed.onCard(index, e)}
+    ${line ? progressBar(line.stages, { standing: line.state, labels: true }) : nothing}
+    ${e.lost ? html`<p class="session-lost">It ended without a result.</p>` : nothing}
+    ${said ? sessionWords(said, index) : nothing}
+    ${e.screen && said ? html`<details class="session-more"><summary>Where its screen ended</summary><pre class="session-screen">${readable(e.screen)}</pre></details>` : nothing}
+    ${e.screen && !said ? screen(e, index, asks) : nothing}
+    ${earlierUpdates(earlier)}
     <div class="session-card-actions">
       ${options}
       ${reviewable ? html`<button class="btn" type="button" title="Start a reviewer in the same folder that runs the tests and changes nothing" @click=${() => requestReview(index)}>Review branch</button>` : nothing}
       ${reviewable && e.path ? html`<button class="btn scan-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="Start a scanner in the same folder that reads all of its code and changes nothing" @click=${(ev) => scans.toggleMenu(ev.currentTarget, (kind) => requestScan({ card: index, kind }))}>Scan<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg></button>` : nothing}
-      <button class="btn quiet" type="button" title="When it worked, waited and idled, and the tools and tests it ran" @click=${() => insights(e.machine, e.name, true)}>Insights</button>
+      <button class="btn quiet" type="button" title="What you asked for and how each request ended" @click=${() => insights(e.machine, e.name, true)}>Insights</button>
       ${e.state === "ended" ? nothing : html`<a class="btn quiet" href=${termUrl(e.machine, e.name)} target="_blank" rel="noopener">Open</a>`}
       ${e.answer ? html`<span class="session-card-answer">You answered ${optionLabel(e.answer.label)}${e.answer.at ? ` at ${new Date(e.answer.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}</span>` : nothing}
     </div>
@@ -283,11 +364,11 @@ function block(b) {
     case "tools":
       return html`<div class="tool-group">${b.chips.map(chip)}</div>`;
     case "action":
-      return steps.stepCard(b.event);
+      return html`${steps.stepCard(b.event)}${startedLines(b.event)}`;
     case "review":
-      return steps.reviewCard(b.event, b.key);
+      return html`${steps.reviewCard(b.event, b.key)}${earlierUpdates(b.earlier)}`;
     case "session":
-      return sessionCard(b.event, b.key);
+      return sessionCard(b.event, b.key, b.earlier);
     case "pull":
       return pulls.pullCard(b.event, b.key);
     case "group":
@@ -505,7 +586,13 @@ function draw() {
   render(!current && !events.length
     ? intro()
     : html`${triggerHead()}${backendNote()}${repeat(blocks(events), (b) => `${view}:${b.key}`, block)}${steps.waitingBar(events)}`, log);
+  render(progressStrip(progress, { all: allProgress, toggle: toggleProgress, draw: (l, apart) => drawLine(l, { apart }) }), $("dispatch-progress"));
   steps.afterDraw();
+}
+
+function toggleProgress() {
+  allProgress = !allProgress;
+  draw();
 }
 
 async function loadRunsOn() {
@@ -670,6 +757,9 @@ async function open(id) {
   view++;
   setUrl();
   events = [];
+  tracked = [];
+  progress = [];
+  allProgress = false;
   trigger = null;
   backend = runsOn?.runs_on || "claude";
   loadRunsOn();
@@ -681,10 +771,9 @@ async function open(id) {
   setBusy(false);
   renderList();
   showTab("chat");
-  tracked = [];
+  followUps = [];
   shownEvents = 0;
   shownUpdated = "";
-  renderTracked();
   compose.show(id);
   if (!id) {
     if (document.hasFocus()) input.focus();
@@ -699,8 +788,8 @@ async function open(id) {
     backend = convo.backend || "claude";
     trigger = convo.trigger || null;
     if (trigger) loadTriggerInfo();
-    tracked = convo.sessions || [];
-    renderTracked();
+    follow(convo);
+    showFollowUps(convo);
     setBusy(convo.busy);
     scrollDown();
     if (convo.busy) watch(id);
@@ -723,6 +812,7 @@ async function watch(id) {
       open(id);
       return;
     }
+    showFollowUps(convo);
     if (convo.updated !== shownUpdated) {
       const grew = convo.events.length > shownEvents;
       if (grew) convo.events.slice(shownEvents).forEach(voiceOut);
@@ -792,12 +882,16 @@ async function ask(text, marks = {}, files = []) {
 }
 
 // Session cards and review results arrive between turns, as the sessions Dispatch started change,
-// and a step decided on another device changes in place.
+// and a step decided on another device changes in place. What is in progress also moves on while
+// Dispatch writes a reply.
 async function catchUp(showNew = true) {
-  if (!current || busy) return;
+  if (!current) return;
   const id = current;
   const convo = await api("GET", `/dispatch/conversations/${encodeURIComponent(id)}`).catch(() => null);
-  if (!convo || current !== id || busy) return;
+  if (!convo || current !== id) return;
+  follow(convo);
+  showFollowUps(convo);
+  if (busy) return;
   const grew = convo.events.length > shownEvents;
   if (convo.updated !== shownUpdated || grew) {
     if (grew) convo.events.slice(shownEvents).forEach(voiceOut);
@@ -807,8 +901,20 @@ async function catchUp(showNew = true) {
   }
   shownEvents = convo.events.length;
   shownUpdated = convo.updated;
-  tracked = convo.sessions || [];
-  renderTracked();
+}
+
+function showFollowUps(convo) {
+  const now = convo.followups || [];
+  if (JSON.stringify(now) === JSON.stringify(followUps)) return;
+  followUps = now;
+  draw();
+}
+
+// Dispatch may be answering when one is decided, and catchUp waits for that.
+async function loadFollowUps() {
+  const id = current;
+  const convo = await api("GET", `/dispatch/conversations/${encodeURIComponent(id)}`).catch(() => null);
+  if (convo && current === id) showFollowUps(convo);
 }
 
 function sessionWord(t, state) {
@@ -830,34 +936,36 @@ function speakTransitions(state) {
   }
 }
 
-function trackedItem(t, state) {
-  const { s, word } = sessionWord(t, state);
-  const tone = !s ? "" : s.activity === "blocked" ? "warn" : s.activity === "active" ? "ok" : s.stopped ? "bad" : "";
-  return html`<span class="dispatch-session"><span class="dot ${tone}"></span>${s
-    ? html`<a href=${termUrl(t.machine, t.name)} target="_blank" rel="noopener">${t.name}</a>`
-    : t.name}<span class="muted">${t.machine} · ${word}</span></span>`;
-}
-
 async function loadState() {
   lastState = await api("GET", "/state").catch(() => lastState);
   return lastState;
 }
 
-async function renderTracked() {
-  const box = $("dispatch-sessions");
-  box.hidden = !tracked.length;
-  if (!tracked.length) { render(nothing, box); return; }
+async function follow(convo) {
+  tracked = convo.sessions || [];
+  progress = convo.progress || [];
+  draw();
+  if (!tracked.length && !progress.length) return;
   const state = await loadState();
-  speakTransitions(state);
-  if (events.some((e) => e.role === "group")) draw();
-  render(html`<span class="dispatch-sessions-label">Sessions</span>${repeat(tracked, (t) => `${t.machine}/${t.name}`, (t) => trackedItem(t, state))}`, box);
+  if (!busy) speakTransitions(state);
+  draw();
 }
+
+noticed.setup({
+  api,
+  toast,
+  draw,
+  events: () => events,
+  followUps: () => followUps,
+  reload: loadFollowUps,
+});
 
 pulls.setup({
   api,
   toast,
   draw,
   termUrl,
+  confirm: Nav.confirm,
   conversation: () => current,
   events: () => events,
   reload: () => catchUp(false),

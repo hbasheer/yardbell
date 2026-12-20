@@ -61,6 +61,14 @@ async fn keep_tail(mut stderr: impl AsyncRead + Unpin, tail: Arc<Mutex<String>>)
     }
 }
 
+// A tail that was cut may begin with half of a secret, which no search for the whole one finds.
+fn without_cut_word(tail: &str) -> &str {
+    if tail.len() < STDERR_KEPT - 3 {
+        return tail;
+    }
+    tail.find(char::is_whitespace).map_or("", |at| &tail[at..])
+}
+
 impl StdioClient {
     pub fn new(options: StdioOptions) -> StdioClient {
         StdioClient {
@@ -133,7 +141,7 @@ impl StdioClient {
             said = running.stderr.lock().expect("stderr tail").clone();
         }
         self.running = None;
-        let last = said
+        let last = without_cut_word(&said)
             .lines()
             .rev()
             .find(|l| !l.trim().is_empty())

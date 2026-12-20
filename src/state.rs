@@ -1,6 +1,6 @@
 use crate::config::{Config, HostTerminal, Machine};
 use crate::probe::MachineStatus;
-use crate::snapshot::{Account, Activity, Health, Port, Session, Snapshot};
+use crate::snapshot::{Account, Activity, Health, Port, Seen, Session, Snapshot};
 use crate::worktrees::setup::SetupRun;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,9 @@ struct Inner {
     snapshots: HashMap<String, Snapshot>,
     ended: BTreeMap<String, Session>,
     ended_in: HashMap<String, Place>,
+    left: HashMap<String, Left>,
+    // When a person last typed into a session or closed it, on any page of Yardbell.
+    hands: HashMap<String, DateTime<Local>>,
     setups: HashMap<(String, String), SetupRun>,
     pulls: HashMap<crate::pulls::Key, crate::pulls::PullView>,
     pull_whys: HashMap<crate::pulls::Key, String>,
@@ -32,6 +35,19 @@ struct Place {
     path: String,
     branch: String,
     worktree: bool,
+}
+
+const BY_HAND_SECONDS: i64 = 120;
+const LEFT_HOURS: i64 = 24;
+
+// A session that is gone, as the last check before that saw it.
+#[derive(Clone)]
+pub struct Left {
+    pub agent: String,
+    pub folder: String,
+    pub activity: Activity,
+    pub seen: Seen,
+    pub at: DateTime<Local>,
 }
 
 #[derive(Clone)]
@@ -60,6 +76,13 @@ pub struct MachineView {
     #[serde(default)]
     pub accounts: Vec<Account>,
     pub mesh_on: Option<bool>,
+}
+
+impl MachineView {
+    // Yardbell has not asked it yet since it started, so nobody knows whether it is up.
+    pub fn is_unread(&self) -> bool {
+        !self.up && self.reason.is_none()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -198,7 +221,16 @@ impl State {
                 })
                 .unwrap_or_default();
             let prev = inner.snapshots.get(&st.name).cloned().unwrap_or_default();
+            let at = inner.last_seen.get(&st.name).copied();
             for s in gone.into_iter().filter(Session::attachable) {
+                let left = Left {
+                    agent: s.agent.clone(),
+                    folder: s.folder.clone(),
+                    activity: s.activity,
+                    seen: prev.seen.get(&s.id()).cloned().unwrap_or_default(),
+                    at: at.unwrap_or(st.checked_at),
+                };
+                inner.left.insert(s.id(), left);
                 inner
                     .ended
                     .retain(|_, e| !(e.machine == s.machine && e.folder == s.folder));
@@ -216,7 +248,11 @@ impl State {
             }
             for id in &live {
                 inner.ended.remove(id);
+                inner.left.remove(id);
             }
+            let oldest = st.checked_at - chrono::Duration::hours(LEFT_HOURS);
+            inner.left.retain(|_, left| left.at > oldest);
+            inner.hands.retain(|_, at| *at > oldest);
             let Inner {
                 ended, ended_in, ..
             } = &mut *inner;
@@ -227,6 +263,35 @@ impl State {
         inner.statuses.insert(st.name.clone(), st);
         drop(inner);
         self.touch();
+    }
+
+    pub fn left(&self, machine: &str, name: &str) -> Option<Left> {
+        let inner = self.inner.read().expect("state lock");
+        inner.left.get(&format!("{machine}:{name}")).cloned()
+    }
+
+    // Whoever types into a session or closes it knows that it ended.
+    pub fn hand_on(&self, machine: &str, name: &str) {
+        let mut inner = self.inner.write().expect("state lock");
+        inner
+            .hands
+            .insert(format!("{machine}:{name}"), Local::now());
+    }
+
+    // Closed on a page of Yardbell, or a person's keys were the last thing seen before its end.
+    pub fn closed_by_hand(&self, machine: &str, name: &str) -> bool {
+        let id = format!("{machine}:{name}");
+        let inner = self.inner.read().expect("state lock");
+        let hand = inner.hands.get(&id);
+        let Some(left) = inner.left.get(&id) else {
+            return hand.is_some();
+        };
+        let shortly_before = left.at - chrono::Duration::seconds(BY_HAND_SECONDS);
+        let typed = left
+            .seen
+            .key_age
+            .is_some_and(|age| age < BY_HAND_SECONDS as u64);
+        typed || hand.is_some_and(|at| *at >= shortly_before)
     }
 
     pub fn pull_of(
@@ -293,13 +358,11 @@ impl State {
         inner.pull_whys.keys().cloned().collect()
     }
 
+    // A fingerprint of each session's screen that a timer or a spinner does not change.
     pub fn screens(&self) -> BTreeMap<String, String> {
         let inner = self.inner.read().expect("state lock");
-        inner
-            .snapshots
-            .values()
-            .flat_map(|snap| snap.screens.clone())
-            .collect()
+        let seen = inner.snapshots.values().flat_map(|snap| &snap.seen);
+        seen.map(|(id, s)| (id.clone(), s.still.clone())).collect()
     }
 
     pub fn problems(&self) -> Vec<crate::health::Problem> {
@@ -778,6 +841,81 @@ mod tests {
         state.update(up("hp", vec![]));
         let ended: Vec<String> = state.ended().iter().map(|s| s.id()).collect();
         assert_eq!(ended, vec!["hp:hp-eng-1301"]);
+    }
+
+    #[test]
+    fn a_session_that_is_gone_is_remembered_as_it_was_last_seen() {
+        let state = State::default();
+        let seen = |key_age: Option<u64>| {
+            let mut st = up(
+                "hp",
+                vec![session("hp", "a", "slot2"), session("hp", "b", "slot2")],
+            );
+            let snap = st.snapshot.as_mut().unwrap();
+            for id in ["hp:a", "hp:b"] {
+                let screen = format!("the screen of {id}");
+                let seen = Seen {
+                    screen,
+                    key_age,
+                    ..Seen::default()
+                };
+                snap.seen.insert(id.into(), seen);
+            }
+            st
+        };
+        state.update(seen(None));
+        assert!(state.left("hp", "a").is_none(), "it is still there");
+        state.update(up("hp", vec![]));
+        assert_eq!(
+            state.left("hp", "a").unwrap().seen.screen,
+            "the screen of hp:a"
+        );
+        assert!(state.left("hp", "b").is_some(), "both were in one folder");
+        assert!(!state.closed_by_hand("hp", "a"));
+        state.hand_on("hp", "a");
+        assert!(state.closed_by_hand("hp", "a"));
+        assert!(!state.closed_by_hand("hp", "b"));
+
+        state.update(seen(Some(60)));
+        assert!(state.left("hp", "b").is_none(), "it is back");
+        state.update(up("hp", vec![]));
+        assert!(state.closed_by_hand("hp", "b"), "a key a minute before");
+        state.update(seen(Some(600)));
+        state.update(up("hp", vec![]));
+        assert!(!state.closed_by_hand("hp", "b"), "a key ten minutes before");
+    }
+
+    #[test]
+    fn a_screen_on_which_only_a_timer_moves_keeps_its_mark() {
+        let state = State::default();
+        let mark = |screen: &str| {
+            let mut st = up("hp", vec![session("hp", "a", "slot2")]);
+            let seen = Seen {
+                still: crate::snapshot::still(screen),
+                ..Seen::default()
+            };
+            let snap = st.snapshot.as_mut().unwrap();
+            snap.seen.insert("hp:a".into(), seen);
+            state.update(st);
+            state.screens()["hp:a"].clone()
+        };
+        let before = mark("✻ Baking… (59s · ↓ 1.2k tokens)");
+        assert_eq!(mark("✶ Baking… (1m 4s · ↓ 1.3k tokens)"), before);
+        assert_ne!(mark("● All tests pass."), before);
+    }
+
+    #[test]
+    fn a_hand_long_before_the_end_closed_nothing() {
+        let state = State::default();
+        state.hand_on("hp", "hp-a");
+        assert!(state.closed_by_hand("hp", "hp-a"), "it was never seen");
+        let mut st = up("hp", vec![session("hp", "hp-a", "slot2")]);
+        st.checked_at = Local::now() + chrono::Duration::minutes(10);
+        state.update(st);
+        let mut gone = up("hp", vec![]);
+        gone.checked_at = Local::now() + chrono::Duration::minutes(11);
+        state.update(gone);
+        assert!(!state.closed_by_hand("hp", "hp-a"));
     }
 
     #[test]

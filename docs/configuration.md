@@ -182,8 +182,8 @@ machine lists which ones it finds.
 
 ### `phone_notifications` (optional)
 
-Which notifications the Yardbell app for Android shows: an agent waiting for you, a session ended,
-a machine down or back, a machine's memory at 95%, pipelines, proposals, and what happens to your
+Which notifications the Yardbell app for Android shows: an agent waiting for you, a session ended or
+stuck, a machine down or back, a machine's memory at 95%, pipelines, proposals, and what happens to your
 sessions' pull and merge requests. The app gets them over its own connection
 to the server, so there is nothing to set up. The **Phone notifications** section of the Settings
 page edits these switches.
@@ -193,6 +193,7 @@ phone_notifications:
   wait_minutes: 2           # agent waiting; 0 = right away
   agent_waiting: true
   session_ended: true
+  session_stuck: true
   machines: true            # down and back
   memory: true
   pipeline_waiting: true
@@ -214,6 +215,7 @@ Every key is optional. The values above are the defaults. Older configs may stil
 | `wait_minutes` | `2` | How long an agent must stay waiting before the phone is told. If you answer it sooner, nothing is sent. `0` sends right away. From 0 to 60. |
 | `agent_waiting` | `true` | Notify when an agent is waiting for you. |
 | `session_ended` | `true` | Notify when a session ends. |
+| `session_stuck` | `true` | Notify when a session that Dispatch started is [stuck](usage.md#sessions-that-get-stuck), or ended without a result. |
 | `machines` | `true` | Notify when a machine has been down for a minute and when it comes back. |
 | `memory` | `true` | Notify when a machine's memory reaches 95%. |
 | `pipeline_waiting` | `true` | Notify when a pipeline run waits for you. |
@@ -221,7 +223,7 @@ Every key is optional. The values above are the defaults. Older configs may stil
 | `proposals` | `true` | Notify when a proposal waits in the Proposals inbox. |
 | `pull_ci_failed` | `true` | Notify when CI fails on a session's pull or merge request, once per commit. |
 | `pull_conflicts` | `true` | Notify when a session's pull or merge request gets merge conflicts with its base branch. |
-| `pull_ready` | `true` | Notify when it is approved, green and free of conflicts. |
+| `pull_ready` | `true` | Notify when it is approved or low risk, green and free of conflicts. |
 | `pull_merged` | `true` | Notify when it is merged. |
 | `pull_closed` | `true` | Notify when it is closed without merging. |
 | `limit_reset` | `true` | Notify when an agent that stopped at its usage limit can go on, because the reset time it printed has passed. |
@@ -234,6 +236,8 @@ these.
 
 ```yaml
 health_checks:
+  nudge: true          # type a short message into a session that stopped moving
+  nudge_minutes: 20    # after this long, from 5 to 240
   run_queued: true
   run_queued_minutes: 120
   run_waiting: true
@@ -248,7 +252,11 @@ health_checks:
   memory_short_minutes: 60
 ```
 
-Every key is optional. The values above are the defaults. Each time can be from 5 to 10080 minutes.
+Every key is optional. The values above are the defaults. Each time can be from 5 to 10080 minutes,
+and `nudge_minutes` up to 240. The nudge is for sessions that Dispatch started, see
+[Sessions that get stuck](usage.md#sessions-that-get-stuck). With `nudge: false` such a session gets
+its card after that time and nothing is typed. Who was nudged is kept in `automatic.json` in the
+state folder.
 
 ### `connectors` (optional)
 
@@ -299,8 +307,9 @@ connectors:
 
 ### `mcp_servers` (optional)
 
-Other MCP servers that Claude Code sessions started by Yardbell get, through `--mcp-config`. The
-**Connections** section of the Settings page edits this list.
+Other MCP servers for [Dispatch](usage.md#integrations), pipelines and the Claude Code sessions
+Yardbell starts. Yardbell calls them itself for Dispatch and pipelines, and sessions get them through
+`--mcp-config`. The **Connections** section of the Settings page edits this list.
 
 ```yaml
 mcp_servers:
@@ -313,6 +322,9 @@ mcp_servers:
     headers: {Authorization: 'Bearer ${secret:linear}'}
     machines: [mini]                                   # optional; empty means every machine
 ```
+
+`machines` limits the sessions that get a server. Dispatch uses one only when Yardbell's own machine
+is among them, or when the list is empty.
 
 Each server needs either `command` or `url`. Keep tokens out of `yardbell.yml`: store them as
 [secrets](#secrets) and write `${secret:NAME}` where they go, in a header, an `env` value or the
@@ -350,7 +362,8 @@ is no escape: `${secret:` always starts a reference, and one that is not closed 
 bad name stops `yardbell.yml` from loading, with a message that says where.
 
 A reference is filled in only when the value is used: while Yardbell writes a session's MCP config
-on its machine, or Dispatch's on the host, and when it checks the MCP token or the login cookie.
+on its machine, when it calls a server for Dispatch or a pipeline, and when it checks the MCP token
+or the login cookie.
 The filled-in value never goes back into `yardbell.yml`, the logs, `/state`, the Settings page or
 an error message. A session whose servers need a secret that is not set does not start, and the
 message names the server and the secret.
@@ -553,10 +566,20 @@ pull_requests:
   enabled: true        # false: no badges, no cards; only a pipeline's Push and Wait for CI steps ask gh and GitLab
   poll_seconds: 120    # how often each branch is asked, at least 30
   cards: true          # false: badges only, no cards in Dispatch
+  auto_repair: true    # false: a failed check or a conflict only gets a card, nothing is sent by itself
   use_github: true     # false: gh is never asked for badges and cards
   use_gitlab: true     # false: GitLab hosts are kept but never asked for badges and cards
   review_sessions: off # ask or auto: review a session's pull request when it opens or gets new commits
   merge_method: merge  # how Merge merges: merge, squash or rebase
+  auto_merge_low: false  # true: merge a low-risk, green pull request whose review found nothing
+  risk:                # optional; leave it out for the built-in list, shown in Settings
+    big_lines: 600     # more changed lines of code than this is medium risk
+    high:
+      - reason: migration
+        patterns: ["db/migrate/*", "*/migrations/*", "db/schema.rb"]
+      - reason: auth and secrets
+        patterns: ["*auth*", "*token*", "*secret*"]
+        except: ["*author*"]
   gitlab:              # optional
     - host: git.example.com               # the host as the remote URL names it
       token: '${secret:gitlab}'           # a personal access token with read_api
@@ -565,10 +588,15 @@ pull_requests:
       token: '${secret:gitlab-example}'
 ```
 
-Every key is optional. The values above, without `gitlab`, are the defaults. A branch is asked at
+Every key is optional. The values above, without `gitlab` and `risk`, are the defaults. A branch is asked at
 most once every `poll_seconds`, separately from the machine check every `poll_seconds` at the top
 level, and the branches of one machine are asked one after another. What has already been posted
 is kept in `pulls.json` in the state folder, so a restart never posts a card twice.
+
+`auto_repair` sends the instruction of a failed check or a conflict to a session that Dispatch
+started, once it is idle and at most twice in a row. It needs `cards`. What was sent is kept in
+`automatic.json` in the state folder, so a restart never sends it twice. See
+[Automatic repairs](usage.md#automatic-repairs).
 
 `review_sessions` starts a read-only reviewer on a session's pull or merge request when it opens or
 gets a new head commit, once the session's agents are idle and its folder has that commit checked
@@ -576,6 +604,14 @@ out: `ask` proposes it in Dispatch for you to approve, `auto` starts it. Each he
 remembered in `pulls.json`. Requests already open when it is turned on wait for their next push.
 Dispatch rules for `review_session` still apply. See
 [Reviewing your sessions' pull requests](usage.md#reviewing-your-sessions-pull-requests).
+
+`risk` decides each open pull request's level from the files it changes: a file matching a `high`
+rule's `patterns`, and none of its `except`, makes it high risk, with the rule's `reason` as why.
+Patterns match the whole path, `*` crosses folders, and case does not matter. More than `big_lines`
+changed lines of code, or diffs the forge will not show, make it medium. Leave `risk` out to use the
+built-in list; set it and only your rules count. A low-risk pull request merges with one tap
+without an approval, and `auto_merge_low` merges it without the tap once CI passed and Yardbell's
+review of that commit found nothing. Dispatch never changes either alone. See [Risk levels](usage.md#risk-levels).
 
 A GitLab token needs only the `read_api` scope to show badges and cards. Merging from Yardbell
 (**Merge** on a ready session, or Dispatch's `merge_pull`) needs the `api` scope, and so does a
@@ -602,6 +638,8 @@ this section.
 ```yaml
 pipelines:
   per_machine: 2      # agent steps at once on each machine, 1 to 6
+  usage_limit: 90     # percent of an agent's plan in use from which new runs wait for the reset, 10 to 100, or 0 for off
+  overflow: false     # true: a new run uses another installed agent whose plan has room, instead of waiting
   minutes: 120        # an agent step running longer waits for you, 10 to 1440; a step can set its own
   memory_limit: 0     # off; or the percent of memory in use that holds new agent steps and limits starts to one a minute, 50 to 99
   token_limit: 500000 # optional: tokens one run may use, 0 for no limit, or from 1000; a pipeline can set its own

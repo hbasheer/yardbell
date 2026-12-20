@@ -19,13 +19,15 @@ import { DiagramsPage } from '@/diagrams/DiagramsPage'
 import { SettingsPage } from '@/settings/SettingsPage'
 import { DispatchPage } from '@/dispatch/DispatchPage'
 import { DashboardPage } from '@/dashboard/DashboardPage'
+import { ActivityPage } from '@/activity/ActivityPage'
 import { applyDisplayPrefs } from '@/settings/General'
 
-const NATIVE: PageId[] = ['dashboard', 'workspace', 'pipeline', 'diagrams', 'settings', 'dispatch']
+const NATIVE: PageId[] = ['dashboard', 'workspace', 'pipeline', 'diagrams', 'settings', 'dispatch', 'activity']
 import { pageOfLegacy, useRoute, type PageId } from './pages'
 import { Sidebar, SIDEBAR_WIDTH } from './Sidebar'
 import { StatusBar } from './StatusBar'
 import { useTheme } from './theme'
+import { StopBanner } from './EmergencyStop'
 
 type FrameWindow = Window & Record<string, unknown>
 const COLLAPSED = 'yardbell.side'
@@ -189,71 +191,79 @@ export function App() {
             onWidth={resize}
           />
         )}
-        <main className="relative flex min-h-0 min-w-0">
-          {collapsed && page !== 'settings' && (
-            <button
-              type="button"
-              onClick={() => collapse(false)}
-              aria-label="Expand sidebar"
-              title="Expand sidebar"
-              className="absolute top-1.5 left-1.5 z-10 grid size-7 place-items-center rounded-md bg-background/80 text-muted-foreground hover:text-foreground"
-            >
-              <PanelLeft className="size-4" />
-            </button>
-          )}
-          <PageHost page={page} pending={pending} native={NATIVE} onFrames={(f) => (frames.current = f)}>
-            {page === 'dashboard' && (
-              <div className="absolute inset-0 flex flex-col">
-                <DashboardPage
-                  state={state}
-                  live={live}
-                  updated={updated}
-                  offline={offline}
-                  onOpenSession={(machine, name) => openKey(`${machine}/${name}`)}
-                  onNewSession={startSession}
-                />
-              </div>
+        <div className="flex min-h-0 min-w-0 flex-col">
+          <StopBanner stop={state?.stop} />
+          <main className="relative flex min-h-0 min-w-0 flex-1">
+            {collapsed && page !== 'settings' && (
+              <button
+                type="button"
+                onClick={() => collapse(false)}
+                aria-label="Expand sidebar"
+                title="Expand sidebar"
+                className="absolute top-1.5 left-1.5 z-10 grid size-7 place-items-center rounded-md bg-background/80 text-muted-foreground hover:text-foreground"
+              >
+                <PanelLeft className="size-4" />
+              </button>
             )}
-            {page === 'dispatch' && (
-              <div className="absolute inset-0 flex flex-col">
-                <DispatchPage onOpenSession={(machine, name) => openKey(`${machine}/${name}`)} />
-              </div>
-            )}
-            {page === 'settings' && (
-              <div className="absolute inset-0 flex flex-col">
-                <SettingsPage onBack={() => go(backFrom.current)} />
-              </div>
-            )}
-            {page === 'diagrams' && (
-              <div className="absolute inset-0 flex flex-col">
-                <DiagramsPage
-                  projects={state?.projects || []}
-                  onOpenSession={(machine, name) => openKey(`${machine}/${name}`)}
-                  onOpenPipeline={(id) => {
-                    go('pipeline')
-                    history.replaceState(null, '', `/ui/pipeline?p=${encodeURIComponent(id)}`)
-                    window.dispatchEvent(new PopStateEvent('popstate'))
-                  }}
-                />
-              </div>
-            )}
-            {page === 'pipeline' && (
-              <div className="absolute inset-0 flex flex-col">
-                <PipelinesPage
-                  onDispatch={(prompt) => {
-                    go('dispatch')
-                    history.replaceState(null, '', `/ui/dispatch?ask=${encodeURIComponent(prompt)}`)
-                  }}
-                />
-              </div>
-            )}
-            {seenWorkspace && (
-              <div className="absolute inset-0 flex" hidden={page !== 'workspace'}>
-                <Workspace store={workspace} state={state} visible={page === 'workspace'} onNewSessionDialog={startSession} />
-              </div>
-            )}
-          </PageHost>
-        </main>
+            <PageHost page={page} pending={pending} native={NATIVE} onFrames={(f) => (frames.current = f)}>
+              {page === 'dashboard' && (
+                <div className="absolute inset-0 flex flex-col">
+                  <DashboardPage
+                    state={state}
+                    live={live}
+                    updated={updated}
+                    offline={offline}
+                    onOpenSession={(machine, name) => openKey(`${machine}/${name}`)}
+                    onNewSession={startSession}
+                  />
+                </div>
+              )}
+              {page === 'dispatch' && (
+                <div className="absolute inset-0 flex flex-col">
+                  <DispatchPage onOpenSession={(machine, name) => openKey(`${machine}/${name}`)} />
+                </div>
+              )}
+              {page === 'activity' && (
+                <div className="absolute inset-0 flex flex-col">
+                  <ActivityPage sessions={state?.sessions || []} collapsed={collapsed} onOpenSession={(machine, name) => openKey(`${machine}/${name}`)} />
+                </div>
+              )}
+              {page === 'settings' && (
+                <div className="absolute inset-0 flex flex-col">
+                  <SettingsPage onBack={() => go(backFrom.current)} />
+                </div>
+              )}
+              {page === 'diagrams' && (
+                <div className="absolute inset-0 flex flex-col">
+                  <DiagramsPage
+                    projects={state?.projects || []}
+                    onOpenSession={(machine, name) => openKey(`${machine}/${name}`)}
+                    onOpenPipeline={(id) => {
+                      go('pipeline')
+                      history.replaceState(null, '', `/ui/pipeline?p=${encodeURIComponent(id)}`)
+                      window.dispatchEvent(new PopStateEvent('popstate'))
+                    }}
+                  />
+                </div>
+              )}
+              {page === 'pipeline' && (
+                <div className="absolute inset-0 flex flex-col">
+                  <PipelinesPage
+                    onDispatch={(prompt) => {
+                      go('dispatch')
+                      history.replaceState(null, '', `/ui/dispatch?ask=${encodeURIComponent(prompt)}`)
+                    }}
+                  />
+                </div>
+              )}
+              {seenWorkspace && (
+                <div className="absolute inset-0 flex" hidden={page !== 'workspace'}>
+                  <Workspace store={workspace} state={state} visible={page === 'workspace'} onNewSessionDialog={startSession} />
+                </div>
+              )}
+            </PageHost>
+          </main>
+        </div>
         <StatusBar state={state} />
       </div>
       <NewSession

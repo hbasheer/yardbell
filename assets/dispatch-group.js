@@ -1,5 +1,6 @@
 import { html, nothing } from "/vendor/lit-html/lit-html.js";
 import * as steps from "/dispatch-review.js";
+import { onCard } from "/followups.js";
 
 let ctx = null;
 const deciding = new Set();
@@ -58,13 +59,15 @@ function childState(child) {
   // A session started a moment ago may not be in the last /state yet, so until it is, the card
   // goes by what the server last saw.
   const state = s ? (s.activity === "active" ? "working" : s.activity) : child.state || "started";
-  const word = {
-    working: ["Working", "busy"],
-    blocked: ["Needs you", "blocked"],
-    idle: child.worked ? ["Done", "done"] : ["Idle", ""],
-    ended: ["Ended", ""],
-  }[state] || ["Started", "busy"];
-  return { key: state || "started", word: word[0], tone: word[1], step, session };
+  const waits = state === "idle" ? child.waits : undefined;
+  const stopped = state === "ended" || (state === "idle" && !waits);
+  const { word, tone } = (stopped && RESULT[child.result?.status]) || {
+    working: { word: "Working", tone: "busy" },
+    blocked: { word: "Needs you", tone: "blocked" },
+    idle: waits ? { word: "Working", tone: "busy" } : child.worked ? { word: "Done", tone: "done" } : { word: "Idle", tone: "" },
+    ended: { word: "Ended", tone: "" },
+  }[state] || { word: "Started", tone: "busy" };
+  return { key: state || "started", word, tone, step, session, waits, over: state === "ended" || (stopped && child.worked) };
 }
 
 function where(input) {
@@ -78,6 +81,11 @@ function task(key, text) {
   const open = opened.has(key);
   return html`<p class="step-card-text group-task ${long && !open ? "clamped" : ""}">${text}</p>
     ${long ? html`<button class="link-btn" type="button" @click=${() => { open ? opened.delete(key) : opened.add(key); ctx.draw(); }}>${open ? "Show less" : "Show all"}</button>` : nothing}`;
+}
+
+function waitingFor(commands) {
+  if (!commands) return nothing;
+  return html`, waiting for ${commands.map((c, i) => html`${i ? " and " : nothing}<code>${c}</code>`)}`;
 }
 
 function childActions(st) {
@@ -111,7 +119,7 @@ function childRow(group, child, i) {
   let note = nothing;
   if (child.refused) note = html`<p class="group-child-note bad">Not started: ${child.refused}.</p>`;
   else if (st.key === "failed") note = html`<p class="group-child-note bad">${st.step.result.text}</p>`;
-  else if (st.session) note = html`<p class="group-child-note">${st.key === "ended" ? "Was" : "Running as"} <strong>${st.session.name}</strong> on ${st.session.machine}</p>`;
+  else if (st.session) note = html`<p class="group-child-note">${st.key === "ended" ? "Was" : "Running as"} <strong>${st.session.name}</strong> on ${st.session.machine}${waitingFor(st.waits)}</p>`;
   const rule = st.step?.rule || child.rule;
   return html`<li class="group-child ${st.key}">
     <div class="group-child-head">
@@ -153,11 +161,24 @@ function groupBadge(group, states) {
   if (waiting) return { word: waiting === states.length ? "Waiting for you" : `${waiting} wait for you`, tone: "blocked", edge: "pending" };
   if (group.status === "gathered") return { word: "Results below", tone: "done", edge: "done" };
   if (group.status === "dropped") return { word: "Nothing started", tone: "", edge: "" };
-  if (group.status === "gathering") return { word: "Gathering", tone: "busy", edge: "running" };
+  if (group.status === "gathering") return { word: "Running", tone: "busy", edge: "running" };
   const started = states.filter((s) => s.session);
-  const done = started.filter((s) => s.key === "ended" || s.tone === "done").length;
+  const done = started.filter((s) => s.over).length;
   if (!started.length) return { word: "Starting", tone: "busy", edge: "running" };
   return { word: `${done} of ${started.length} done`, tone: "busy", edge: "running" };
+}
+
+const NOT_IN_BAR = ["lost", "rejected", "withdrawn"];
+const PART = { done: "done", failed: "failed", blocked: "now blocked", busy: "now working" };
+
+function groupBar(children, states) {
+  if (!states.some((s) => s.session || s.key === "starting" || s.key === "failed")) return nothing;
+  return html`<ol class="stages group-bar" aria-label="Sessions">${children.map((child, i) => {
+    const { key, word, tone } = states[i];
+    if (NOT_IN_BAR.includes(key)) return nothing;
+    const text = `${child.label}: ${word}`;
+    return html`<li class=${PART[tone] || (key === "ended" ? "done" : "now")} title=${text}><span class="visually-hidden">${text}</span></li>`;
+  })}</ol>`;
 }
 
 export function groupCard(group) {
@@ -183,6 +204,7 @@ export function groupCard(group) {
       </div>
       <span class="badge ${badge.tone}">${badge.word}</span>
     </header>
+    ${groupBar(children, states)}
     <ol class="group-children">${children.map((c, i) => childRow(group, c, i))}</ol>
     <p class="group-gather">${gather}.</p>
     <footer class="step-card-foot">
@@ -209,6 +231,12 @@ function resultBadge(c) {
   return { word: "No result", tone: "" };
 }
 
+function lastWords(c) {
+  if (c.said && c.state !== "needs input") return { summary: "No result block. The last it said", text: c.said };
+  if (c.screen) return { summary: "No result block. Where its screen ended", text: c.screen };
+  return { summary: "No result block, and no screen to show" };
+}
+
 async function review(index, i, c) {
   const key = `${index}:${i}`;
   reviewing.add(key);
@@ -228,23 +256,25 @@ async function review(index, i, c) {
 function resultRow(e, index, c, i) {
   const badge = resultBadge(c);
   const r = c.result;
+  const last = lastWords(c);
   const running = c.started && c.state !== "ended" && live({ machine: c.machine, name: c.name }) !== null;
   return html`<li class="group-child result">
     <div class="group-child-head">
       <div class="group-child-id">
         <strong>${c.label}</strong>
         <span class="step-card-where">${c.started
-          ? html`${c.name} on ${c.machine}${c.branch ? html` · <code>${c.branch}</code>` : nothing}`
+          ? html`${c.name} on ${c.machine}${c.branch ? html` · <code>${c.branch}</code>` : nothing}${c.updated ? " · newer result" : nothing}`
           : capital(c.note)}</span>
       </div>
       <span class="badge ${badge.tone}">${badge.word}</span>
     </div>
     ${r?.summary ? html`<p class="step-card-text">${r.summary}</p>` : nothing}
     ${r?.details?.length ? html`<ul class="group-details">${r.details.map((d) => html`<li>${d}</li>`)}</ul>` : nothing}
-    ${c.started && !r ? html`<details class="step-card-more" ?open=${!c.screen ? false : c.state === "needs input"}>
-      <summary>${c.screen ? "No result block. Where its screen ended" : "No result block, and no screen to show"}</summary>
-      ${c.screen ? html`<pre class="session-screen">${c.screen}</pre>` : nothing}
+    ${c.started && !r ? html`<details class="step-card-more" ?open=${Boolean(last.text) && c.state === "needs input"}>
+      <summary>${last.summary}</summary>
+      ${last.text ? html`<pre class="session-screen ${c.state === "needs input" ? "whole" : ""}">${last.text}</pre>` : nothing}
     </details>` : nothing}
+    ${c.started ? onCard(index, c) : nothing}
     ${c.started ? html`<div class="group-child-actions">
       ${running ? html`<a class="btn quiet" href=${ctx.termUrl(c.machine, c.name)} target="_blank" rel="noopener" title="Open ${c.name}">Open</a>` : nothing}
       <button class="btn" type="button" ?disabled=${reviewing.has(`${index}:${i}`)} title="Start a reviewer in the same folder that runs the tests and changes nothing" @click=${() => review(index, i, c)}>Review branch</button>

@@ -74,13 +74,13 @@ async fn a_problem_shows_on_state_and_notifies_once_across_a_restart() {
     assert_eq!(open[0]["check"], "run_queued");
     assert_eq!(notes(&r).len(), 1);
 
+    let calls = r.fake.calls().len();
     ledger.tick(&r.app, &cfg, chrono::Local::now());
     let mut restarted = Ledger::load(file);
     restarted.tick(&r.app, &cfg, chrono::Local::now());
+    assert_eq!(r.fake.calls().len(), calls, "a check runs no command");
     assert_eq!(notes(&r).len(), 1, "told once, also after a restart");
     assert_eq!(state_problems(&r, &c).await.len(), 1);
-
-    assert_eq!(r.fake.calls().len(), calls, "a check runs no command");
     assert_eq!(
         r.app.pipelines.runs(),
         before_runs,

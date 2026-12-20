@@ -10,6 +10,7 @@ export type Legacy = {
   pulls: Module
   scans: Module
   groups: Module
+  followups: Module
   tasks: Module
   voice: Module
   attach: Module
@@ -186,18 +187,19 @@ export function loadLegacy(): Promise<Legacy> {
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
     followTheme()
     await Promise.all(['/pull.js', '/voice-keys.js', '/insights.js'].map(script))
-    const [lit, repeat, steps, pulls, scans, groups, tasks, voice, attach] = await Promise.all([
+    const [lit, repeat, steps, pulls, scans, groups, followups, tasks, voice, attach] = await Promise.all([
       load('/vendor/lit-html/lit-html.js'),
       load('/vendor/lit-html/directives/repeat.js'),
       load('/dispatch-review.js'),
       load('/dispatch-pull.js'),
       load('/dispatch-scan.js'),
       load('/dispatch-group.js'),
+      load('/followups.js'),
       load('/dispatch-tasks.js'),
       load('/voice.js'),
       load('/attachments.js')
     ])
-    return { lit, repeat, steps, pulls, scans, groups, tasks, voice, attach }
+    return { lit, repeat, steps, pulls, scans, groups, followups, tasks, voice, attach }
   })()
   loading.catch(() => (loading = null))
   return loading

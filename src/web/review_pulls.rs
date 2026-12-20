@@ -1,6 +1,7 @@
 use super::{decide, AppState, Decision};
 use crate::config::{Approval, Config, ReviewSessions};
-use crate::dispatch::{decide_step, By, PullPlace};
+use crate::dispatch::{decide_step, By, PullPlace, ReviewMark};
+use crate::phone::Review;
 use crate::pulls::{Key, Pull, Pulls, Target};
 use crate::snapshot::Activity;
 use std::collections::HashMap;
@@ -15,11 +16,13 @@ const RECHECK: Duration = Duration::from_secs(60);
 pub fn start(app: Arc<AppState>, pulls: Arc<Pulls>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut checked = HashMap::new();
+        let mut tried = std::collections::HashSet::new();
         let mut every = tokio::time::interval(TICK);
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
             round(&app, &pulls, &mut checked, Instant::now()).await;
+            super::auto_merge::round(&app, &pulls, &mut tried).await;
         }
     })
 }
@@ -40,6 +43,10 @@ pub(super) async fn round(
     if !cfg.pull_requests.enabled || mode == ReviewSessions::Off {
         pulls.forget_reviews();
         checked.clear();
+        app.phone.set_reviews(None);
+        return;
+    }
+    if app.stop.is_on() {
         return;
     }
     checked.retain(|_, at| now.duration_since(*at) < RECHECK);
@@ -81,6 +88,51 @@ pub(super) async fn round(
             }
         }
         app.state.touch();
+    }
+    let starts_itself = mode == ReviewSessions::Auto;
+    app.phone
+        .set_reviews(starts_itself.then(|| reviews(app, &cfg, pulls)));
+}
+
+// What the phone waits for before it says that a pull request is ready to merge.
+pub(super) fn reviews(
+    app: &AppState,
+    cfg: &Config,
+    pulls: &Pulls,
+) -> HashMap<(String, String), Review> {
+    let mut found = HashMap::new();
+    let targets = crate::pulls::targets(cfg, &app.state);
+    let alive = |machine: &str, name: &str| {
+        let snap = app.state.snapshot(machine).unwrap_or_default();
+        snap.sessions
+            .iter()
+            .any(|s| s.tmux.as_deref() == Some(name))
+    };
+    let marks = app.dispatch.review_marks(&alive);
+    for t in targets {
+        let pull = pulls.pull(&t.key());
+        let Some(pull) = pull.filter(|p| p.state == "open" && !p.head.is_empty()) else {
+            continue;
+        };
+        let mark = crate::dispatch::review_mark_for(&marks, &t.machine, &t.path, &t.branch)
+            .filter(|m| m.commit == pull.head);
+        let review = match mark {
+            Some(m) if m.state == "reviewing" => Review::Coming,
+            Some(m) if matches!(m.state, "ready" | "changes") => Review::Done(said(m)),
+            _ if pulls.review_due(&pull.url, &pull.head) => Review::Coming,
+            _ => continue,
+        };
+        found.insert((pull.url, pull.head), review);
+    }
+    found
+}
+
+fn said(m: &ReviewMark) -> String {
+    match m.findings {
+        0 if m.state == "ready" => "Yardbell's review found nothing".into(),
+        0 => "Yardbell's review asks for changes".into(),
+        1 => "Yardbell's review has 1 finding".into(),
+        n => format!("Yardbell's review has {n} findings"),
     }
 }
 

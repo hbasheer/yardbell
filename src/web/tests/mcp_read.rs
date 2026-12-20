@@ -1,4 +1,5 @@
 use super::*;
+use crate::mcp_read::AREAS;
 
 fn answer(result: &serde_json::Value) -> serde_json::Value {
     let text = result["content"][0]["text"].as_str().unwrap_or_default();
@@ -11,20 +12,6 @@ fn edit_config(r: &Rig, change: impl FnOnce(&mut Config)) {
     change(&mut cfg);
     cfg.save(&path).unwrap();
 }
-
-const AREAS: [&str; 11] = [
-    "dispatch",
-    "triggers",
-    "worktree_setup",
-    "agents",
-    "session_mcp_servers",
-    "phone",
-    "machines",
-    "pipelines",
-    "pull_requests",
-    "security",
-    "about",
-];
 
 #[tokio::test]
 async fn read_settings_covers_every_area() {
@@ -284,7 +271,7 @@ async fn pipelines_and_their_versions() {
     assert_eq!(list[0]["steps"][1], "Build it");
     assert_eq!(
         list[0]["runs"],
-        json!({ "running": 0, "waiting": 0, "done": 0 })
+        json!({ "running": 0, "waiting": 0, "paused": 0, "done": 0 })
     );
     let one = answer(&tool_call(&r, "read_pipeline", json!({ "id": def.id })).await);
     assert_eq!(one["definition"]["steps"][1]["name"], "Build it");
@@ -436,6 +423,8 @@ async fn pulls_from_the_cards() {
                 head: String::new(),
                 base: String::new(),
                 mergeable: crate::pulls::Mergeable::Unknown,
+                risk: None,
+                risk_why: None,
             },
         )]
         .into(),
@@ -517,6 +506,70 @@ async fn a_conversation_read_stays_within_its_budget() {
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.len() < 40_000, "{} characters came back", text.len());
     assert!(answer(&result)["left_out"].as_u64().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn a_claude_sessions_commands_come_from_its_transcript() {
+    let r = rig();
+    mcp_on(&r);
+    let now = chrono::Local::now();
+    let ago = |minutes: i64| (now - chrono::Duration::minutes(minutes)).to_rfc3339();
+    let mut snap = r.app.state.snapshot("hp").unwrap();
+    for (minutes, screen) in [
+        (30, "⏺ Update(src/old.rs)\n"),
+        (10, "test result: FAILED. 1 passed; 1 failed\n"),
+    ] {
+        let runs = crate::insights::runs::runs(screen);
+        snap.runs.insert("hp:hp-eng-1301".into(), runs);
+        let at = now - chrono::Duration::minutes(minutes);
+        r.app.insights.observe("hp", &snap, at);
+    }
+    let step = |minutes: i64, name: &str, input: Value| {
+        json!({ "type": "assistant", "timestamp": ago(minutes), "message": { "content": [
+            { "type": "tool_use", "name": name, "input": input },
+        ] } })
+        .to_string()
+    };
+    let lines = [
+        "100 own".to_string(),
+        step(
+            20,
+            "Edit",
+            json!({ "file_path": "/r/slots/slot2/src/lib.rs" }),
+        ),
+        step(5, "Bash", json!({ "command": "cargo test" })),
+    ];
+    r.fake
+        .stub("/projects/", Output::ok_with(&lines.join("\n")));
+    let ask = json!({ "machine": "hp", "session": "hp-eng-1301" });
+    let one = answer(&tool_call(&r, "read_insights", ask.clone()).await);
+    let runs = |one: &Value| -> Vec<(String, String)> {
+        let runs = one["runs"].as_array().unwrap().iter();
+        runs.map(|r| {
+            (
+                r["kind"].as_str().unwrap().into(),
+                r["text"].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+    };
+    let pair = |kind: &str, text: &str| (kind.to_string(), text.to_string());
+    assert_eq!(
+        runs(&one),
+        [
+            pair("tool", "Edited src/lib.rs"),
+            pair("test", "test result: FAILED. 1 passed; 1 failed"),
+            pair("tool", "Ran cargo test"),
+        ],
+        "{one}"
+    );
+    r.fake.restub("/projects/", Output::failed(1, "no route"));
+    let one = answer(&tool_call(&r, "read_insights", ask).await);
+    assert_eq!(
+        runs(&one),
+        [pair("test", "test result: FAILED. 1 passed; 1 failed")],
+        "it still answers when the machine does not"
+    );
 }
 
 #[tokio::test]

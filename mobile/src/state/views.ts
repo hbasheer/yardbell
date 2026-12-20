@@ -74,6 +74,11 @@ export function statusOf(session: SessionView): SessionStatus {
   return 'idle'
 }
 
+export function stateWord(session: SessionView): string {
+  const status = statusOf(session)
+  return status === 'idle' && session.finished ? 'Finished' : STATUS_TITLE[status]
+}
+
 const base = (path: string) => path.split('/').filter(Boolean).pop() ?? path
 
 const absolute = (path: string | undefined) => (path && path.startsWith('/') ? path : '')

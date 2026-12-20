@@ -3,8 +3,10 @@ import { PAGES, type PageId } from './pages'
 
 type Frames = Map<PageId, HTMLIFrameElement>
 
-// Each page loads once and then stays alive behind the others, so switching never reloads it and a
-// Workspace keeps its terminals connected.
+const RELEASE_HIDDEN_MS = 5 * 60_000
+
+// A page loads once and stays alive behind the others, so switching back soon never reloads it.
+// One left hidden for minutes is let go, since each frame holds a whole page in memory.
 export function PageHost({
   page,
   pending,
@@ -24,6 +26,21 @@ export function PageHost({
   useEffect(() => {
     setVisited((v) => (v.has(page) ? v : new Map(v).set(page, '')))
   }, [page])
+
+  useEffect(() => {
+    const hidden = [...visited.keys()].filter((id) => id !== page && !native.includes(id))
+    if (!hidden.length) return
+    const release = setTimeout(
+      () =>
+        setVisited((v) => {
+          const next = new Map(v)
+          for (const id of hidden) next.delete(id)
+          return next
+        }),
+      RELEASE_HIDDEN_MS
+    )
+    return () => clearTimeout(release)
+  }, [page, visited, native])
 
   useEffect(() => {
     if (!pending) return

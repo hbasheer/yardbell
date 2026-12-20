@@ -51,6 +51,11 @@ describe('asksForYou', () => {
     expect(asksForYou({ state: 'queued', held: { kind: 'memory', told: true } })).toBe(true)
   })
 
+  it('leaves out a run that goes on by itself, but not one that waits for a step of the person', () => {
+    const waits = (kind: string) => asksForYou({ state: 'waiting', waiting: { kind, step: 'build' } })
+    expect(['waits_for', 'continue_on', 'your_step', 'needs_you'].map(waits)).toEqual([false, false, true, true])
+  })
+
   it('is false for the rest', () => {
     expect(asksForYou({ state: 'queued', held: { kind: 'memory' } })).toBe(false)
     expect(asksForYou({ state: 'queued' })).toBe(false)
@@ -104,6 +109,19 @@ describe('stateWord', () => {
     expect(stateWord(run({ state: 'dropped' }), def)).toBe('Dropped')
   })
 
+  it('says what a run waits for when it goes on by itself', () => {
+    const waiting = { kind: 'continue_on', step: 'build', reason: 'Goes on Thu 24 Dec, 09:00' }
+    expect(stateWord(run({ state: 'waiting', waiting }), def)).toBe('Goes on Thu 24 Dec, 09:00')
+    const held = { kind: 'blocked', reason: 'Blocked by COM-12 in Linear' }
+    expect(stateWord(run({ state: 'queued', held }), def)).toBe('Blocked by COM-12 in Linear')
+    for (const [kind, reason] of [
+      ['in_line', '3rd in line on hp: 2 of 2 places are in use'],
+      ['plan_limit', 'Waits for the Claude plan: 94% of the weekly limit is used. Resets Mon 09:00'],
+      ['offline', 'hp is offline']
+    ])
+      expect(stateWord(run({ state: 'queued', held: { kind, machine: 'hp', reason } }), def)).toBe(reason)
+  })
+
   it('names why a queued run is held', () => {
     expect(stateWord(run({ state: 'queued', held: { kind: 'memory', machine: 'hp' } }), def)).toBe('Build, held · hp is short of memory')
     expect(stateWord(run({ state: 'queued', held: { kind: 'settling', machine: 'hp' } }), def)).toBe(
@@ -138,9 +156,18 @@ describe('nodeState', () => {
     expect(nodeState(run({ step_since: stamp }), def.steps[1])).toEqual({ cls: 'now', mark: '', note: 'running · 2 min' })
     expect(nodeState(run({ state: 'queued' }), def.steps[1]).note).toBe('queued')
     expect(nodeState(run({ state: 'queued', held: { kind: 'memory' } }), def.steps[1]).note).toBe('held')
+    expect(nodeState(run({ state: 'queued', held: { kind: 'blocked' } }), def.steps[1])).toEqual({ cls: 'paused', mark: '', note: 'blocked' })
+    const notes = ['in_line', 'plan_limit', 'offline'].map((kind) => nodeState(run({ state: 'queued', held: { kind } }), def.steps[1]).note)
+    expect(notes).toEqual(['queued', 'waits for the plan', 'machine offline'])
     const checks = step('ci', 'CI', {}, { kind: 'checks' })
     const watching = run({ step: 'ci', step_since: stamp, steps: { ci: { watch: { status: 'pending' } } } })
     expect(nodeState(watching, checks)).toEqual({ cls: 'now', mark: '', note: 'pending · 2 min' })
+  })
+
+  it('shows a step that goes on by itself without calling for the person', () => {
+    const waiting = { kind: 'waits_for', step: 'build', reason: 'Waits for COM-123' }
+    const r = run({ state: 'waiting', waiting, steps: { build: { outcome: 'needs_you' } } })
+    expect(nodeState(r, def.steps[1])).toEqual({ cls: 'paused', mark: '', note: 'waits for COM-123' })
   })
 
   it('reports finished steps with their run count and a missing report', () => {
@@ -241,7 +268,7 @@ describe('describe', () => {
 
 describe('countsWord', () => {
   it('lists the non-zero counts', () => {
-    expect(countsWord({ running: 1, waiting: 2, held: 1, done: 9 })).toBe('1 running · 2 waiting · 1 held a long time · 9 done')
+    expect(countsWord({ running: 1, waiting: 2, paused: 3, held: 1, done: 9 })).toBe('1 running · 2 waiting · 3 paused · 1 held a long time · 9 done')
     expect(countsWord({})).toBe('No runs yet')
   })
 })

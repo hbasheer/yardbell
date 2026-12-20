@@ -11,21 +11,32 @@ use http_body_util::BodyExt;
 use std::path::Path;
 use tower::ServiceExt;
 
+mod activity;
+mod auto_merge;
 mod changes;
 mod connectors;
 mod diagrams;
+mod ended;
 mod files;
+mod followups;
 mod health;
 mod insights;
+mod integrations;
 mod mcp_auth;
 mod mcp_change;
 mod mcp_pipeline;
 mod mcp_read;
 mod memory;
 mod pipeline;
+mod progress;
 mod projects;
 mod proposals;
+mod repairs;
+mod shipped;
+mod stop;
+mod stuck;
 mod term;
+mod ticket_mover;
 mod transcript;
 mod worktrees;
 
@@ -147,11 +158,17 @@ fn rig() -> Rig {
         dir.path().join("id_ed25519"),
     ));
     let refreshes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stop = Arc::new(crate::stop::Stop::load(dir.path().join("stop.json")));
+    let journal = Journal::start(dir.path().join("activity"), Box::new(Vec::new));
     let releases_asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dispatch = Arc::new(
+        crate::dispatch::Dispatch::new(fake.clone(), dir.path().join("dispatch"))
+            .with_journal(journal.clone()),
+    );
     let services = Services {
         state,
         ports: Arc::new(FakePorts),
-        sessions: Sessions::new(fake.clone(), ssh),
+        sessions: Sessions::new(fake.clone(), ssh).with_journal(journal.clone()),
         onboarding,
         host_mesh: crate::mesh::HostMesh::new(fake.clone()),
         folders: crate::folders::Folders::new(fake.clone(), Ssh::new(dir.path().join("state2"))),
@@ -159,29 +176,36 @@ fn rig() -> Rig {
             fake.clone(),
             Ssh::new(dir.path().join("state3")),
         ),
-        settings: Arc::new(crate::settings::Settings::new(
-            cfg_path.clone(),
-            dir.path().join("ssh_config"),
-            Arc::new(chrono::Local::now),
-        )),
+        settings: Arc::new(
+            crate::settings::Settings::new(
+                cfg_path.clone(),
+                dir.path().join("ssh_config"),
+                Arc::new(chrono::Local::now),
+            )
+            .with_journal(journal.clone()),
+        ),
         phone: Arc::new(Phone::default()),
-        dispatch: Arc::new(crate::dispatch::Dispatch::new(
-            fake.clone(),
-            dir.path().join("dispatch"),
-        )),
+        dispatch: dispatch.clone(),
         usage: Arc::new(crate::usage::Usage::new(crate::usage::tests::config(
             &dir.path().join("agents"),
         ))),
-        triggers: Arc::new(crate::triggers::Triggers::new(
-            Arc::new(crate::triggers::Live::new(fake.clone())),
-            dir.path().join("triggers.json"),
-        )),
+        triggers: Arc::new(
+            crate::triggers::Triggers::new(
+                Arc::new(crate::triggers::Live::new(fake.clone())),
+                dir.path().join("triggers.json"),
+            )
+            .with_stop(stop.clone())
+            .with_journal(journal.clone()),
+        ),
         insights: Arc::new(crate::insights::Insights::load(
             dir.path().join("insights.json"),
         )),
-        pipelines: Arc::new(crate::pipeline::Pipelines::new(
-            dir.path().join("pipelines-state"),
-        )),
+        pipelines: Arc::new(
+            crate::pipeline::Pipelines::new(dir.path().join("pipelines-state"))
+                .with_stop(stop.clone())
+                .with_journal(journal.clone())
+                .with_follow_ups(dispatch.follow_ups().clone()),
+        ),
         proposals: Arc::new(crate::proposals::Proposals::load(
             dir.path().join("proposals.json"),
         )),
@@ -195,6 +219,11 @@ fn rig() -> Rig {
             dir.path().join("pulls.json"),
         )),
         awake: Arc::new(crate::awake::Awake::new(Box::new(crate::awake::Pretend))),
+        stop,
+        journal,
+        automatic: Arc::new(crate::automatic::Automatic::load(
+            dir.path().join("automatic.json"),
+        )),
         refresh: {
             let refreshes = refreshes.clone();
             Arc::new(move |machine: Option<String>| {
@@ -967,7 +996,7 @@ async fn new_session_defaults_to_claude_and_rejects_unknown_agents() {
     assert_eq!(status, StatusCode::OK);
     let call = r.fake.calls().pop().unwrap();
     assert!(
-        call.last().unwrap().contains(r"'\''claude'\'' || exit $?"),
+        call.last().unwrap().contains(r"'\''claude --settings "),
         "{call:?}"
     );
     let (status, body) =
@@ -1593,6 +1622,7 @@ async fn phone_settings_are_saved_and_validated() {
             "pull_merged": true,
             "pull_closed": true,
             "limit_reset": true,
+            "session_stuck": true,
         })
     );
     let (status, body) = save_phone(
@@ -1607,6 +1637,7 @@ async fn phone_settings_are_saved_and_validated() {
             "pull_ready": false,
             "pull_closed": false,
             "limit_reset": false,
+            "session_stuck": false,
         }),
     )
     .await;
@@ -1631,6 +1662,7 @@ async fn phone_settings_are_saved_and_validated() {
             "pull_merged": true,
             "pull_closed": false,
             "limit_reset": false,
+            "session_stuck": false,
         })
     );
 
@@ -1921,6 +1953,7 @@ async fn mcp_initialize_lists_tools_and_accepts_notifications() {
             "list_runs",
             "read_run",
             "read_insights",
+            "read_activity",
             "list_pulls",
             "read_usage"
         ]
@@ -2696,7 +2729,10 @@ async fn a_group_starts_each_child_as_the_rules_say() {
         .is_empty());
     let due = r.app.dispatch.due_at(&view, late);
     assert_eq!(due.len(), 1);
-    assert!(!r.app.dispatch.gathered(&due[0], &[None, None]));
+    assert!(!r
+        .app
+        .dispatch
+        .gathered(&due[0], &[Default::default(), Default::default()]));
     let results = last_event(&r, &id);
     assert_eq!(results["role"], "results");
     let card = event_count(&r, &id) - 1;
@@ -2789,6 +2825,7 @@ async fn a_review_is_requested_approved_and_its_findings_sent_back() {
                 path: "/r/slots/slot2".into(),
                 state: "idle",
                 review,
+                look: false,
             },
             screen,
         );
@@ -2927,6 +2964,7 @@ async fn a_review_card_shows_its_diff_and_screenshots() {
         path: "/r/slots/slot2".into(),
         state: "idle",
         review: Some(of),
+        look: false,
     };
     r.app
         .dispatch
@@ -3085,6 +3123,7 @@ async fn an_answer_to_a_waiting_session_is_kept_in_the_conversation() {
             path: "/r/slots/slot2".into(),
             state: "blocked",
             review: None,
+            look: false,
         },
         "Run the migration?\n ❯ 1. Yes\n   2. No",
     );
@@ -4153,6 +4192,34 @@ async fn merge_on_a_session_merges_its_pull_request_at_the_commit_shown() {
 }
 
 #[tokio::test]
+async fn a_tap_merges_a_low_risk_pull_request_and_dispatch_still_needs_an_approval() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let mut unapproved: serde_json::Value = serde_json::from_str(&ready_pull_json("abc")).unwrap();
+    unapproved["reviewDecision"] = json!("REVIEW_REQUIRED");
+    r.fake.stub(
+        "gh pr view 'eng-1301-inbox'",
+        Output::ok_with(&unapproved.to_string()),
+    );
+    r.fake
+        .stub("pulls/12/files", Output::ok_with("app/inbox.rb\t12\n"));
+    r.fake.stub("gh pr merge", Output::ok_with(""));
+
+    let asked = json!({ "machine": "hp", "name": "hp-eng-1301", "tap": true });
+    let refused = crate::web::worktrees_api::run_tool(&r.app, "merge_pull", asked)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.1, "The pull request #12 is not approved");
+    assert!(!ran(&r, "gh pr merge"));
+
+    let url = "/sessions/hp/hp-eng-1301/merge";
+    let (status, body) = step_post(&r, &c, url, json!({ "head": "abc" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pull"]["risk"]["level"], "low");
+    assert!(ran(&r, "gh pr merge 12"));
+}
+
+#[tokio::test]
 async fn dispatch_asks_before_merging_unless_a_rule_allows_it() {
     let r = rig();
     set_rules(&r, "ask", json!([]));
@@ -4400,6 +4467,7 @@ fn finished_scan(r: &Rig, id: &str, of: crate::dispatch::ReviewOf, screen: &str)
             path: of.path.clone(),
             state: "idle",
             review: Some(of),
+            look: false,
         },
         screen,
     );
@@ -4419,6 +4487,7 @@ async fn a_scan_starts_from_a_session_card_or_a_folder() {
             path: "/r/slots/slot2".into(),
             state: "idle",
             review: None,
+            look: false,
         },
         "Done.",
     );
@@ -4851,6 +4920,69 @@ async fn an_approved_review_stays_read_only_even_when_edited() {
 }
 
 #[tokio::test]
+async fn risk_rules_and_auto_merge_are_shown_and_saved_from_settings() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let (data, _) = get_settings(&r, &c).await;
+    let defaults = &data["pull_requests"]["risk_defaults"];
+    assert_eq!(defaults["big_lines"], 600);
+    assert_eq!(defaults["high"][0]["reason"], "migration");
+    let mut value = data["pull_requests"]["value"].clone();
+    value["auto_merge_low"] = json!(true);
+    value["risk"] =
+        json!({ "big_lines": 300, "high": [{ "reason": "payments", "patterns": ["lib/pay/*"] }] });
+    let (status, _, body) = post_json(
+        &r.app,
+        &c,
+        "/api/settings/pull-requests",
+        &value.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = r.app.config().unwrap().pull_requests;
+    assert!(saved.auto_merge_low);
+    assert_eq!(saved.risk.big_lines, 300);
+    assert_eq!(saved.risk.high[0].patterns, ["lib/pay/*"]);
+    let (data, _) = get_settings(&r, &c).await;
+    assert_eq!(
+        data["pull_requests"]["value"]["risk"]["high"][0]["reason"],
+        "payments"
+    );
+
+    value["risk"]["high"][0]["patterns"] = json!([]);
+    let (status, _, body) = post_json(
+        &r.app,
+        &c,
+        "/api/settings/pull-requests",
+        &value.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("needs at least one pattern"), "{body}");
+}
+
+#[tokio::test]
+async fn automatic_repairs_are_on_until_they_are_switched_off() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let file = || std::fs::read_to_string(&r.app.cfg_path).unwrap();
+    assert!(!file().contains("auto_repair"), "a config from before it");
+    assert!(r.app.config().unwrap().pull_requests.auto_repair);
+    let (data, _) = get_settings(&r, &c).await;
+    let mut value = data["pull_requests"]["value"].clone();
+    for on in [false, true] {
+        value["auto_repair"] = json!(on);
+        let url = "/api/settings/pull-requests";
+        let (status, _, body) = post_json(&r.app, &c, url, &value.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(r.app.config().unwrap().pull_requests.auto_repair, on);
+        assert_eq!(file().contains("auto_repair: false"), !on, "{}", file());
+    }
+    let (data, _) = get_settings(&r, &c).await;
+    assert_ne!(data["pull_requests"]["value"]["auto_repair"], false);
+}
+
+#[tokio::test]
 async fn pull_request_settings_are_saved_with_tokens_kept_hidden() {
     let r = rig();
     let c = cookie(&r.app).await;
@@ -4923,6 +5055,7 @@ fn finished_review(r: &Rig, id: &str, pin: Value) -> usize {
             path: "/r/slots/slot2".into(),
             state: "idle",
             review: Some(of),
+            look: false,
         },
         "YARDBELL REVIEW\nverdict: ready\nsummary: Fine.\n- none\nEND REVIEW",
     );
@@ -4942,6 +5075,7 @@ fn session_card(r: &Rig, id: &str) -> usize {
             path: "/r/slots/slot2".into(),
             state: "idle",
             review: None,
+            look: false,
         },
         "done",
     );
@@ -5113,6 +5247,7 @@ async fn a_review_card_says_when_the_branch_moved_on() {
                     serde_json::from_value(json!({ "machine": "hp", "name": "x", "path": "/r" }))
                         .unwrap(),
                 ),
+                look: false,
             },
             "YARDBELL REVIEW\nverdict: ready\nsummary: Old.\n- none\nEND REVIEW",
         );
@@ -5152,6 +5287,7 @@ async fn a_finished_review_notes_when_the_code_changed_while_it_ran() {
         path: "/r/slots/slot2".into(),
         state: "idle",
         review: Some(of),
+        look: false,
     };
     stub_pin(&r, PIN_B, "");
     r.app
@@ -5185,6 +5321,8 @@ fn merge_request(head: &str) -> crate::pulls::PullView {
         head: head.into(),
         base: "develop".into(),
         mergeable: crate::pulls::Mergeable::Clean,
+        risk: None,
+        risk_why: None,
     }
 }
 
@@ -5389,7 +5527,9 @@ impl Watch {
         let cfg = r.app.config().unwrap();
         let targets = crate::pulls::targets(&cfg, &r.app.state);
         self.pulls.poll(&cfg, &[], &targets, self.now).await;
-        r.app.state.set_pulls(self.pulls.views());
+        r.app
+            .state
+            .set_pulls(self.pulls.views(&cfg.pull_requests.risk));
     }
 
     async fn round(&mut self, r: &Rig) {
@@ -5493,6 +5633,50 @@ async fn a_session_s_pull_request_is_reviewed_once_per_new_head_when_the_session
         2,
         "a rule that refuses reviews wins"
     );
+}
+
+#[tokio::test]
+async fn ready_to_merge_waits_for_a_review_that_starts_by_itself() {
+    use crate::phone::Review;
+    use crate::pulls::{Ci, Mergeable};
+    let r = rig();
+    let id = dispatch_conversation(&r).await;
+    review_sessions(&r, "auto");
+    let mut w = Watch::new(&r, PIN_A);
+    stub_pin(&r, PIN_B, "");
+    w.push(&r, PIN_A).await;
+    let review = |r: &Rig, w: &Watch| {
+        let cfg = r.app.config().unwrap();
+        let mut all = super::review_pulls::reviews(&r.app, &cfg, &w.pulls);
+        all.remove(&("https://github.com/o/app/pull/7".into(), PIN_A.into()))
+    };
+    assert_eq!(review(&r, &w), Some(Review::Coming), "it is about to start");
+
+    r.app.phone.inbox.page(None, 0, std::time::Instant::now());
+    let rings = |r: &Rig, ready: bool, seconds: u64| {
+        let cfg = r.app.config().unwrap();
+        let mut view = r.app.state.view(&cfg, r.app.ports.as_ref(), "localhost");
+        for p in view.sessions.iter_mut().filter_map(|s| s.pull.as_mut()) {
+            p.ci = if ready { Ci::Passing } else { Ci::Pending };
+            p.mergeable = Mergeable::Clean;
+            p.review = "approved".into();
+        }
+        let at = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+        let on = &cfg.phone_notifications;
+        let ended = std::collections::HashSet::new();
+        r.app.phone.observe(on, &view, None, at, &ended).len()
+    };
+    w.round(&r).await;
+    assert_eq!(rings(&r, false, 0), 0);
+    assert_eq!(rings(&r, true, 1), 0);
+    assert_eq!(rings(&r, true, 600), 0, "the review is still to come");
+    review_sessions(&r, "ask");
+    w.round(&r).await;
+    assert_eq!(rings(&r, true, 601), 1, "no review starts by itself now");
+
+    finished_review(&r, &id, json!({ "head": PIN_A, "top": "/r/slots/slot2" }));
+    let nothing = "Yardbell's review found nothing".to_string();
+    assert_eq!(review(&r, &w), Some(Review::Done(nothing)));
 }
 
 #[tokio::test]

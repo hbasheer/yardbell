@@ -13,15 +13,17 @@ same care as an ssh key.
   every account on a shared machine can read them with `ps`. They travel over ssh's standard input
   into files only your account can read. Text typed into a session, by Dispatch, a review or the
   MCP `send_to_session` tool, travels the same way. When Dispatch runs on Codex, it gets its token
-  for Yardbell's MCP server, and the headers and environment of your MCP servers, from environment
-  variables and its message on standard input, never as arguments. A server whose URL carries a
-  query or a login is refused there, since Codex takes the URL as an argument.
+  for Yardbell's MCP server from an environment variable and its message on standard input, never as
+  arguments.
 - Dispatch can only act through Yardbell's MCP server, whose approval setting and rules decide
-  every step. On Claude Code it is allowed only Yardbell's tools and the MCP servers set in
-  Settings. On Codex the same holds: Codex's own shell, browser and other tools that act outside its
-  sandbox are turned off, it runs in a read-only sandbox, so its file edits and sub-agents cannot
-  write anything, and it never reads your `~/.codex/config.toml`, so servers and approval settings
-  there play no part.
+  every step. On Claude Code it is allowed only Yardbell's tools. On Codex the same holds: Codex's
+  own shell, browser and other tools that act outside its sandbox are turned off, it runs in a
+  read-only sandbox, so its file edits and sub-agents cannot write anything, and it never reads your
+  `~/.codex/config.toml`, so servers and approval settings there play no part.
+- Dispatch reaches your integrations, the MCP servers set in Settings, through Yardbell too. Its
+  agent never gets their sign-ins or secrets, and saved secrets are taken out of what they answer. A
+  tool runs without a step only when its server marks it as read-only and its name agrees. That mark
+  is the server's own claim, which Yardbell cannot check, so connect only servers you trust.
 - Tokens live in `secrets.yml`, mode 600 in a mode 700 folder, and `yardbell.yml` (also mode 600)
   refers to them by name as `${secret:NAME}`, so the config can be read or shared without them.
   Yardbell fills a reference in only where the value is used and never writes it back to the

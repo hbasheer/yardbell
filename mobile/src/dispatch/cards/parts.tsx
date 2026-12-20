@@ -79,6 +79,7 @@ export function CardButton({
   primary = false,
   picked = false,
   grow = false,
+  whole = false,
   disabled = false,
   busy = false
 }: {
@@ -88,6 +89,7 @@ export function CardButton({
   primary?: boolean
   picked?: boolean
   grow?: boolean
+  whole?: boolean
   disabled?: boolean
   busy?: boolean
 }) {
@@ -105,12 +107,13 @@ export function CardButton({
         primary ? styles.primary : styles.outline,
         picked && styles.picked,
         grow && styles.grow,
+        whole && styles.whole,
         (pressed || busy) && styles.pressed,
         disabled && !busy && !picked && styles.disabled
       ]}
     >
       {busy ? <ActivityIndicator size="small" color={tint} /> : Icon ? <Icon size={16} color={tint} strokeWidth={2.2} /> : null}
-      <Text style={[styles.buttonText, { color: tint }]} numberOfLines={1}>
+      <Text style={[styles.buttonText, { color: tint }]} numberOfLines={whole ? undefined : 1}>
         {label}
       </Text>
     </Pressable>
@@ -165,9 +168,21 @@ export function MonoBox({ text, maxHeight = 256 }: { text: string; maxHeight?: n
   )
 }
 
-export function Fold({ summary, children, mono = false }: { summary: string; children: ReactNode; mono?: boolean }) {
+export function ScreenBox({ text, children }: { text: string; children?: ReactNode }) {
   useColorScheme()
-  const [open, setOpen] = useState(false)
+  return (
+    <View style={styles.screen}>
+      {children}
+      <Text style={styles.boxText} selectable>
+        {text}
+      </Text>
+    </View>
+  )
+}
+
+export function Fold({ summary, children, mono = false, startsOpen = false }: { summary: string; children: ReactNode; mono?: boolean; startsOpen?: boolean }) {
+  useColorScheme()
+  const [open, setOpen] = useState(startsOpen)
   return (
     <View>
       <Pressable onPress={() => setOpen(!open)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={styles.foldHead}>
@@ -214,6 +229,7 @@ const styles = themedStyleSheet(() => ({
   outline: { borderWidth: 1, borderColor: colors.choiceBorder },
   picked: { borderColor: colors.statusGreen, borderWidth: 2 },
   grow: { flexGrow: 1, flexBasis: 0, minWidth: 110 },
+  whole: { paddingVertical: 10 },
   buttonText: { fontSize: 16, fontWeight: '700', flexShrink: 1 },
   pressed: { opacity: feedback.pressedOpacity },
   disabled: { opacity: feedback.disabledOpacity },
@@ -231,6 +247,14 @@ const styles = themedStyleSheet(() => ({
     backgroundColor: colors.bgPanel,
     paddingVertical: spacing.sm,
     paddingHorizontal: spacing.md
+  },
+  screen: {
+    borderRadius: radii.control,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.bgPanel,
+    padding: spacing.md,
+    gap: spacing.xs
   },
   boxText: { fontFamily: typography.monoFamily, fontSize: 12, lineHeight: 18, color: colors.textPrimary },
   foldHead: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 28 },

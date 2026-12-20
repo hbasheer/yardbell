@@ -222,8 +222,9 @@ function statusBadge(s) {
     const next = !resets ? "" : resets > Date.now() ? ` Its limit resets at ${when}, and Dispatch then offers to resume it.` : ` Its limit reset at ${when}.`;
     return html`<span class="badge failed" title="Its last turn ended on: ${s.stopped}.${next}">${resets && resets > Date.now() ? `Limit until ${when}` : "Error"}</span>`;
   }
-  return s.activity === "active"
-    ? html`<span class="badge busy">Working</span>`
+  if (s.activity === "active") return html`<span class="badge busy">Working</span>`;
+  return s.finished
+    ? html`<span class="badge" title="Its agent ended its turn without a question">Finished</span>`
     : html`<span class="badge">Idle</span>`;
 }
 
@@ -257,7 +258,7 @@ function actions(s) {
   return html`<div class="row-actions">
     <a class="btn" href=${termUrl(s)} target="_blank" rel="noopener">${ICONS.open}Open</a>${host}${mergeButton(s)}
     ${window.YardbellPull.reviewable(s) ? html`<button class="btn quiet" type="button" data-act="review-pull" data-machine=${s.machine} data-name=${s.tmux} title=${`Start a reviewer that reads ${window.YardbellPull.noun(s.pull).toLowerCase()} ${window.YardbellPull.ref(s.pull)} against ${s.pull.base || "its base"}, runs the tests and changes nothing`}>Review ${window.YardbellPull.ref(s.pull)}</button>` : ""}
-    <button class="btn quiet" type="button" data-act="insights" data-machine=${s.machine} data-name=${s.tmux} title="When it worked, waited and idled, and the tools and tests it ran">Insights</button>
+    <button class="btn quiet" type="button" data-act="insights" data-machine=${s.machine} data-name=${s.tmux} title="What you asked for and how each request ended">Insights</button>
     <button class="btn quiet" type="button" data-act="move-machine" data-id=${s.id} title="Move this session's branch, changes and task to another machine">Move</button>
     <button class="btn quiet danger stop" type="button" data-act="stop" data-machine=${s.machine} data-name=${s.tmux}>Stop</button>
   </div>`;
@@ -300,6 +301,12 @@ function reviewBadge(s) {
   return html`<a class="pr-badge review-mark ${m.tone}" href=${m.href} title=${m.title}>${m.word}</a>`;
 }
 
+function riskBadge(p) {
+  const m = window.YardbellPull.riskMark(p);
+  if (!m) return "";
+  return html`<span class="pr-badge risk-mark ${m.tone}" title=${m.title}>${m.word}</span>`;
+}
+
 function pullWhy(s) {
   if (s.pull || !s.pull_why) return "";
   return html`<a class="pr-why" href="/settings#pull-requests" title=${s.pull_why}>No PR info</a>`;
@@ -316,7 +323,7 @@ function identity(s, extra = "") {
   const branch = s.branch ? html`<span class="branch">${s.branch}</span>` : "";
   const agent = s.agent ? html`<span class="agent">${agentLabel(s.agent)}</span>` : "";
   return html`<div class="s-line"><span class="folder">${short(s.folder)}</span>${ticket}${extra}</div>
-    <div class="s-sub">${branch}${pullBadge(s.pull)}${reviewBadge(s)}${pullWhy(s)}${setupFlag(s)}${agent}</div>`;
+    <div class="s-sub">${branch}${pullBadge(s.pull)}${riskBadge(s.pull)}${reviewBadge(s)}${pullWhy(s)}${setupFlag(s)}${agent}</div>`;
 }
 
 function sessionRow(s) {
@@ -347,7 +354,7 @@ function endedRow(e) {
     <div class="row-actions">
       <button class="btn" type="button" data-act="resume" data-machine=${e.machine} data-folder=${e.folder} data-path=${e.path || ""} data-agent=${e.agent}>Resume</button>
       ${remove}
-      <button class="btn quiet" type="button" data-act="insights" data-machine=${e.machine} data-name=${e.id.slice(e.machine.length + 1)} title="When it worked, waited and idled, and the tools and tests it ran">Insights</button>
+      <button class="btn quiet" type="button" data-act="insights" data-machine=${e.machine} data-name=${e.id.slice(e.machine.length + 1)} title="What you asked for and how each request ended">Insights</button>
       <button class="btn quiet" type="button" data-act="forget" data-id=${e.id}>Forget</button>
     </div>
   </li>`;
@@ -416,7 +423,7 @@ function group(state, m) {
 
 function boardCard(s) {
   const ticket = s.ticket !== "-" ? html`<span class="ticket">${s.ticket}</span>` : "";
-  const marks = [pullBadge(s.pull), reviewBadge(s), pullWhy(s), setupFlag(s)].filter((m) => m !== "");
+  const marks = [pullBadge(s.pull), riskBadge(s.pull), reviewBadge(s), pullWhy(s), setupFlag(s)].filter((m) => m !== "");
   const where = [s.machine, s.agent ? agentLabel(s.agent) : ""].filter(Boolean).join(" · ");
   const body = html`<div class="s-line"><span class="folder">${short(s.folder)}</span>${ticket}</div>
     ${s.branch ? html`<div class="b-branch branch">${s.branch}</div>` : ""}
