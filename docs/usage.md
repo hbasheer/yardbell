@@ -1039,10 +1039,10 @@ reviewer is told its number, link and base branch, and compares the branch with 
 from the commit they share, so a merge request into `develop` is not read against `main`. It is
 also told the request's latest pushed commit, and the review card links the request and says when
 the folder held a different commit, such as work not pushed yet, so the review is not of exactly
-what is pushed. This is about the reviews that Dispatch starts, and the phone
-app's **Review branch**: each has a read-only session of its own, and its findings come back in
-Dispatch. A review you ask for on the dashboard, in the Workspace or on the [Reviews](#reviews) page
-runs in the session that works on the branch, and so do the ones below.
+what is pushed. This is about the reviews that Dispatch starts: each has a
+read-only session of its own, and its findings come back in Dispatch. A review you ask for on the
+dashboard, in the Workspace, in the phone app or on the [Reviews](#reviews) page runs in the session
+that works on the branch, and so do the ones below.
 
 **Settings, GitHub and GitLab, Review my sessions' pull requests** reviews them as they change:
 
@@ -1424,7 +1424,10 @@ and small notes are not. **Fix 2 findings** sends the chosen ones to the session
 there is none. **Review again** asks for a new review, and the earlier ones stay below. Yardbell keeps
 the last 20 reviews of a branch, for 90 days, in `reviews.json` in its state folder.
 
-The phone app does not have this page yet.
+In the phone app, **Reviews** is at the top of the Feed while a branch needs you, and always in the
+menu of Dispatch. **Review branch** in the menu of a session asks for a review and opens it there. Tap
+a branch to read its report, choose what to fix, or start, cancel or dismiss a review. The place of a
+finding opens the file at that line, and a notification about a review opens that branch.
 
 ### Activity
 

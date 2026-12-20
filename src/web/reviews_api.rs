@@ -16,7 +16,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -508,6 +508,49 @@ fn rows(app: &AppState, cfg: &Config) -> Vec<Row> {
         row.reviews.push(shown(r));
     }
     rows.into_values().collect()
+}
+
+// Branches whose newest review wants a decision. The Reviews pages put the same ones first.
+pub(super) fn waiting_for_person(app: &AppState) -> usize {
+    let mut seen = HashSet::new();
+    let all = app.reviews.all();
+    all.iter()
+        .rev()
+        .filter(|r| seen.insert((&r.machine, &r.path, &r.branch)))
+        .filter(|r| wants_a_decision(app, r))
+        .count()
+}
+
+fn wants_a_decision(app: &AppState, r: &Review) -> bool {
+    let decided = match r.stage {
+        Stage::Offered | Stage::Failed => false,
+        Stage::Waiting | Stage::Reading => true,
+        Stage::Done => {
+            let verdict = r.report.as_ref().and_then(|r| r["verdict"].as_str());
+            r.sent.is_some() || verdict == Some("ready")
+        }
+    };
+    let Some(snap) = app.state.snapshot(&r.machine).filter(|_| !decided) else {
+        return false;
+    };
+    let Some((folder, _)) = snap.folder_paths.iter().find(|(_, p)| **p == r.path) else {
+        return false;
+    };
+    if snap.folders.get(folder) != Some(&r.branch) {
+        return false;
+    }
+    let Some(pull) = app.state.pull_of(&r.machine, folder, &r.branch) else {
+        return snap.sessions.iter().any(|s| {
+            let named = |name: &String| takes_reviews(app, &r.machine, name);
+            works_there(&snap, s, &r.path, &r.branch) && s.tmux.as_ref().is_some_and(named)
+        });
+    };
+    let pushed = r.pull.as_ref().map(|p| p.head.as_str());
+    let pinned = r.pin.as_ref().map(|p| p.head.as_str());
+    let read = pushed.filter(|h| !h.is_empty()).or(pinned);
+    let older =
+        read.is_some_and(|read| !read.is_empty() && !pull.head.is_empty() && read != pull.head);
+    r.stage != Stage::Done || !older
 }
 
 async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {

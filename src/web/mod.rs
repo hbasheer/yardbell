@@ -1080,6 +1080,7 @@ async fn state_json(
     view.proposals = app.proposals.waiting() + noticed.urgent;
     view.waiting = app.dispatch.waiting();
     view.runs_waiting = app.pipelines.waiting_for_person();
+    view.reviews_waiting = reviews_api::waiting_for_person(&app);
     with_reviews(&app, &mut view);
     let lines = agent_mode_api::with_drivers(&app, &cfg, &mut view);
     let now = now_api::count(&app, &cfg, &view);

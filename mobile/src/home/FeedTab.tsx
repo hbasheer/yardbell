@@ -1,11 +1,12 @@
 import { PauseAiButton } from '@/mode/PauseAiButton'
-import { Bell, History, Inbox, Plus, Settings, Workflow } from 'lucide-react-native'
+import { Bell, Eye, History, Inbox, Plus, Settings, Workflow } from 'lucide-react-native'
 import { RefreshControl, ScrollView, Text, View } from 'react-native'
 import { ChatRow } from '@/dispatch/ChatRow'
 import type { ConversationRow } from '@/dispatch/listModel'
 import { inboxRows, inboxRowSubtitle } from '@/inbox/model'
 import { nowRows, nowRowSubtitle } from '@/now/model'
 import { pipelineFeedRows, pipelineFeedSubtitle } from '@/pipelines/screenModel'
+import { reviewFeedRows, reviewFeedSubtitle } from '@/reviews/model'
 import { feedSections, machineRows, type MachineRow, type ServerSession, type ServerState } from '@/state/views'
 import { LIST_LEADING_INSET, ListGroup } from '@/ui/ListGroup'
 import { ListRow } from '@/ui/ListRow'
@@ -28,6 +29,7 @@ type Props = {
   onOpenNow: (serverId: string) => void
   onOpenInbox: (serverId: string) => void
   onOpenPipelines: (serverId: string) => void
+  onOpenReviews: (serverId: string) => void
   dispatchRows: ConversationRow[]
   dispatchActive: number
   onOpenChat: (row: ConversationRow) => void
@@ -43,7 +45,8 @@ export function FeedTab(props: Props) {
   const now = nowRows(props.servers)
   const inbox = inboxRows(props.servers)
   const pipelines = pipelineFeedRows(props.servers)
-  const topCount = now.length + inbox.length + pipelines.length
+  const reviews = reviewFeedRows(props.servers)
+  const topCount = now.length + inbox.length + pipelines.length + reviews.length
   const isLocal = (row: MachineRow) =>
     props.servers.find((s) => s.server.id === row.serverId)?.state?.machines.find((m) => m.name === row.machine)?.local ?? false
 
@@ -121,6 +124,23 @@ export function FeedTab(props: Props) {
                   navigates
                   accessibilityLabel={`Pipelines, ${pipelineFeedSubtitle(row, props.servers.length)}`}
                   onPress={() => props.onOpenPipelines(row.serverId)}
+                />
+              ))}
+              {reviews.map((row) => (
+                <ListRow
+                  key={`reviews:${row.serverId}`}
+                  title="Reviews"
+                  subtitle={reviewFeedSubtitle(row, props.servers.length)}
+                  subtitleLines={1}
+                  leading={<Eye size={18} color={colors.textSecondary} strokeWidth={2} />}
+                  accessory={
+                    <View style={styles.count}>
+                      <Text style={styles.countText}>{row.waiting > 99 ? '99+' : row.waiting}</Text>
+                    </View>
+                  }
+                  navigates
+                  accessibilityLabel={`Reviews, ${reviewFeedSubtitle(row, props.servers.length)}`}
+                  onPress={() => props.onOpenReviews(row.serverId)}
                 />
               ))}
             </ListGroup>

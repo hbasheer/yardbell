@@ -5,6 +5,10 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Reviews in the phone app.** **Review branch** asks the session that works on the branch, as on the
+  computer, and no longer opens a Dispatch chat. A new **Reviews** screen lists each branch with its
+  newest review, shows the report, and sends the findings you choose back to the session. The Feed says
+  how many branches need you, and a notification about a review opens it.
 - **Automatic reviews run in the working session too.** **Review my sessions' pull requests** asks the
   session that works on the branch, or offers the review on the **Reviews** page when it is set to ask
   you first. They no longer open a Dispatch conversation. A request that could merge by itself is still

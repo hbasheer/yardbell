@@ -208,6 +208,7 @@ pub struct StateView {
     // Pipeline runs asking for the person, for the sidebar's badge.
     #[serde(default)]
     pub runs_waiting: usize,
+    pub reviews_waiting: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -574,6 +575,7 @@ impl State {
             proposals: 0,
             waiting: 0,
             runs_waiting: 0,
+            reviews_waiting: 0,
         };
         for m in &cfg.machines {
             let status = inner.statuses.get(&m.name);

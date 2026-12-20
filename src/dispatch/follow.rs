@@ -411,6 +411,7 @@ mod tests {
             proposals: 0,
             waiting: 0,
             runs_waiting: 0,
+            reviews_waiting: 0,
         }
     }
 

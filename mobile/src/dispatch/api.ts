@@ -264,14 +264,6 @@ export function reviewTargets(server: PairedServer, id: string, card: number): P
   return client(server).get(conversationPath(id, `/reviews/${card}/sessions`))
 }
 
-export function reviewSession(
-  server: PairedServer,
-  machine: string,
-  name: string
-): Promise<{ conversation: string; step: ActionEvent }> {
-  return client(server).post('/dispatch/reviews', { machine, name })
-}
-
 export type ScanRequest = {
   conversation?: string
   card?: number

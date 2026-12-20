@@ -1,3 +1,4 @@
+import { reviewsHref } from '../reviews/model'
 import type { PairedServer } from '../servers/store'
 
 function sessionPath(rest: string): [string, string] | null {
@@ -25,6 +26,10 @@ function pipelineRoute(server: PairedServer, query: string): string {
   return pipeline ? `${base}/${encodeURIComponent(pipeline)}` : base
 }
 
+function reviewsRoute(server: PairedServer, query: string): string {
+  return reviewsHref(server.id, new URLSearchParams(query).get('r') ?? undefined)
+}
+
 const atBoundary = (next: string) => next === '' || next === '/' || next === '?' || next === '#'
 
 export function routeForLink(link: string, servers: PairedServer[]): string {
@@ -37,6 +42,7 @@ export function routeForLink(link: string, servers: PairedServer[]): string {
     if (path === '/ui/now' || path === '/ui/now/') return `/now/${encodeURIComponent(server.id)}`
     if (path === '/dispatch' || path === '/dispatch/') return dispatchRoute(server, query)
     if (path === '/pipeline' || path === '/pipeline/') return pipelineRoute(server, query)
+    if (path === '/ui/reviews' || path === '/ui/reviews/') return reviewsRoute(server, query)
     if (!rest.startsWith('/term/')) continue
     const session = sessionPath(rest.slice('/term/'.length))
     if (!session) return '/'

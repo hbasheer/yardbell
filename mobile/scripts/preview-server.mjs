@@ -5,6 +5,7 @@ import { activityApi } from './preview-activity.mjs'
 import { counts, dispatchApi, dispatchFixtures } from './preview-dispatch.mjs'
 import { followUpCounts, followUpsApi } from './preview-followups.mjs'
 import { addReviewChat, reviewApi } from './preview-review.mjs'
+import { reviewsApi, reviewsWaiting } from './preview-reviews.mjs'
 import { runsWaiting, step3Api, step3Fixtures } from './preview-step3.mjs'
 
 const WEB_PORT = Number(process.env.PREVIEW_WEB_PORT ?? 8099)
@@ -171,7 +172,8 @@ function stateFor(server) {
     proposals: proposals + urgent,
     follow_ups,
     waiting,
-    runs_waiting: runsWaiting(server.step3)
+    runs_waiting: runsWaiting(server.step3),
+    reviews_waiting: server.name === 'hp' ? reviewsWaiting() : 0
   }
 }
 
@@ -313,6 +315,7 @@ function handler(server) {
     if (path === '/sessions' && req.method === 'POST') return startSession(req, res, server)
     if (path === '/dispatch/usage' || path === '/dispatch/usage/refresh') return json(res, 200, usage)
     if (activityApi(req, res, { json })) return
+    if (path.startsWith('/api/reviews') && server.name === 'hp') return reviewsApi(req, res, path, { json })
     if (path.startsWith('/api/follow-ups') && server.name === 'hp') return followUpsApi(req, res, path, { json })
     if (await step3Api(req, res, server.step3, { json })) return
     if (await reviewApi(req, res, { json, cors })) return

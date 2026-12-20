@@ -33,7 +33,6 @@ export function ReviewCard({ event, view, onSettle, loadTargets }: ReviewCardPro
   const outcome = event.outcome
   const head = reviewHead(event)
   const [chosen, setChosen] = useState<number[] | undefined>(undefined)
-  const [lowOpen, setLowOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [already, setAlready] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -41,8 +40,6 @@ export function ReviewCard({ event, view, onSettle, loadTargets }: ReviewCardPro
   const [targets, setTargets] = useState<ReviewTarget[] | null>(scan && !outcome && findings.length && loadTargets ? null : [])
   const [target, setTarget] = useState(NEW_SESSION)
   const picked = pickedOf(event, chosen)
-  const groups = useMemo(() => findingGroups(findings), [findings])
-  const onlyLow = groups.every((g) => g.severity === 'low')
 
   useEffect(() => {
     if (!scan || outcome || !findings.length || !loadTargets) return
@@ -88,10 +85,8 @@ export function ReviewCard({ event, view, onSettle, loadTargets }: ReviewCardPro
       <CardHead icon={scan ? ScanLine : Search} title={head.title} where={head.where} badge={head.badge} whereLines={2} />
       {scan ? event.summary ? <ClampedText text={event.summary} chars={240} /> : null : <Verdict event={event} />}
       {view ? <CommitStanding event={event} view={view} /> : null}
-      {scan && groups.length === 0 ? <Text style={styles.none}>No issues found.</Text> : null}
-      {groups.map((group) => (
-        <Group key={group.severity || 'other'} group={group} picked={picked} decided={Boolean(outcome)} busy={busy} folds={group.severity === 'low' && !onlyLow} open={!(group.severity === 'low' && !onlyLow) || lowOpen || group.items.some(({ index }) => picked.includes(index))} onOpen={() => setLowOpen(!lowOpen)} onToggle={toggle} event={event} view={view} onShot={setViewing} />
-      ))}
+      {scan && findings.length === 0 ? <Text style={styles.none}>No issues found.</Text> : null}
+      <Findings event={event} view={view} serverId={view?.server.id} picked={picked} decided={Boolean(outcome)} busy={busy} onToggle={toggle} onShot={setViewing} />
       {view ? <PanelRow event={event} view={view} scan={scan} onOpen={(href) => router.push(href as never)} /> : null}
       {outcome ? (
         <Text style={styles.trail}>{decidedWords(event, outcome)}</Text>
@@ -131,7 +126,7 @@ export function ReviewCard({ event, view, onSettle, loadTargets }: ReviewCardPro
   )
 }
 
-function Verdict({ event }: { event: ReviewEvent }) {
+export function Verdict({ event }: { event: ReviewEvent }) {
   useColorScheme()
   const box = verdictBox(event)
   const rows = changeRows(event.change)
@@ -200,31 +195,37 @@ function PanelRow({ event, view, scan, onOpen }: { event: ReviewEvent; view: Rev
   )
 }
 
-function Group({
-  group,
-  picked,
-  decided,
-  busy,
-  folds,
-  open,
-  onOpen,
-  onToggle,
-  event,
-  view,
-  onShot
-}: {
-  group: FindingGroup
+type FindingsProps = {
+  event: ReviewEvent
+  view?: ReviewView
+  serverId?: string
   picked: number[]
   decided: boolean
   busy: boolean
-  folds: boolean
-  open: boolean
-  onOpen: () => void
+  readOnly?: boolean
   onToggle: (index: number) => void
-  event: ReviewEvent
-  view?: ReviewView
-  onShot: (image: EvidenceImage) => void
-}) {
+  onShot?: (image: EvidenceImage) => void
+}
+
+export function Findings(props: FindingsProps) {
+  useColorScheme()
+  const [lowOpen, setLowOpen] = useState(false)
+  const groups = useMemo(() => findingGroups(props.event.findings ?? []), [props.event.findings])
+  const onlyLow = groups.every((g) => g.severity === 'low')
+  return (
+    <>
+      {groups.map((group) => {
+        const folds = group.severity === 'low' && !onlyLow
+        const chosen = !props.readOnly && group.items.some(({ index }) => props.picked.includes(index))
+        return <Group key={group.severity || 'other'} {...props} group={group} folds={folds} open={!folds || lowOpen || chosen} onOpen={() => setLowOpen(!lowOpen)} />
+      })}
+    </>
+  )
+}
+
+type GroupProps = FindingsProps & { group: FindingGroup; folds: boolean; open: boolean; onOpen: () => void }
+
+function Group({ group, folds, open, onOpen, picked, decided, busy, readOnly, onToggle, event, view, serverId, onShot }: GroupProps) {
   const tone = group.severity === 'high' ? 'error' : group.severity === 'medium' ? 'warn' : 'muted'
   const word = `${group.label} · ${group.items.length}`
   return (
@@ -243,7 +244,7 @@ function Group({
       )}
       {open
         ? group.items.map(({ finding, index }) => (
-            <FindingRow key={index} finding={finding} index={index} event={event} view={view} onShot={onShot} checked={picked.includes(index)} decided={decided} disabled={busy} onPress={() => onToggle(index)} />
+            <FindingRow key={index} finding={finding} index={index} event={event} view={view} serverId={serverId} readOnly={readOnly} onShot={onShot} checked={picked.includes(index)} decided={decided} disabled={busy} onPress={() => onToggle(index)} />
           ))
         : null}
     </View>
@@ -255,26 +256,28 @@ type FindingRowProps = {
   index: number
   event: ReviewEvent
   view?: ReviewView
-  onShot: (image: EvidenceImage) => void
+  serverId?: string
+  readOnly?: boolean
+  onShot?: (image: EvidenceImage) => void
   checked: boolean
   decided: boolean
   disabled: boolean
   onPress: () => void
 }
 
-function FindingRow({ finding, index, event, view, onShot, checked, decided, disabled, onPress }: FindingRowProps) {
+function FindingRow({ finding, index, event, view, serverId, readOnly, onShot, checked, decided, disabled, onPress }: FindingRowProps) {
   const router = useRouter()
-  const href = view ? placeLink(event, view.server.id, finding) : null
+  const href = serverId ? placeLink(event, serverId, finding) : null
   const { kept, lost } = shotsOf(event, index)
   return (
     <Pressable
       onPress={onPress}
-      disabled={decided || disabled}
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked, disabled: decided || disabled }}
+      disabled={readOnly || decided || disabled}
+      accessibilityRole={readOnly ? undefined : 'checkbox'}
+      accessibilityState={readOnly ? undefined : { checked, disabled: decided || disabled }}
       style={({ pressed }) => [styles.finding, pressed && styles.pressed, decided && !checked && styles.leftOut]}
     >
-      <View style={[styles.box, checked && styles.boxOn]}>{checked ? <Check size={13} color={colors.bgBase} strokeWidth={3} /> : null}</View>
+      {readOnly ? null : <View style={[styles.box, checked && styles.boxOn]}>{checked ? <Check size={13} color={colors.bgBase} strokeWidth={3} /> : null}</View>}
       <View style={styles.findingBody}>
         {finding.title || finding.fix ? (
           <>
@@ -300,7 +303,7 @@ function FindingRow({ finding, index, event, view, onShot, checked, decided, dis
             </Text>
           )
         ) : null}
-        {view && kept.length ? (
+        {view && onShot && kept.length ? (
           <View style={styles.shots}>
             {kept.map((shot) => (
               <Shot key={shot.file} shot={shot} view={view} onOpen={onShot} />

@@ -306,3 +306,37 @@ async fn only_a_review_that_nobody_asked_for_rings_when_there_is_something_to_fi
         assert_eq!(told, rang);
     }
 }
+
+#[tokio::test]
+async fn the_state_counts_the_branches_whose_review_wants_a_decision() {
+    let d = desk().await;
+    let waiting = || crate::web::reviews_api::waiting_for_person(&d.r.app);
+    let set = |id: &str, change: fn(&mut Review)| {
+        d.r.app.reviews.edit(id, change).unwrap();
+    };
+    d.is(Activity::Idle);
+    let id = d.ask_session().await;
+    assert_eq!(waiting(), 0, "it waits for the session, not for the person");
+    set(&id, |r| r.stage = Stage::Offered);
+    assert_eq!(waiting(), 1);
+    set(&id, |r| {
+        r.stage = Stage::Done;
+        r.report = Some(json!({ "verdict": "changes", "findings": [] }));
+    });
+    assert_eq!(waiting(), 1);
+
+    let (status, state) = get_json(&d.r, "/state".into(), d.c.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["reviews_waiting"], 1);
+
+    set(&id, |r| r.report = Some(json!({ "verdict": "ready" })));
+    assert_eq!(waiting(), 0);
+    set(&id, |r| r.stage = Stage::Failed);
+    assert_eq!(waiting(), 1);
+    d.session(|snap| {
+        for branch in snap.folders.values_mut() {
+            *branch = "main".into();
+        }
+    });
+    assert_eq!(waiting(), 0, "the folder moved on");
+}
