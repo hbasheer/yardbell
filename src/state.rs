@@ -208,6 +208,8 @@ pub struct StateView {
     // Pipeline runs asking for the person, for the sidebar's badge.
     #[serde(default)]
     pub runs_waiting: usize,
+    // Branches whose newest review wants a decision, for the badge of Reviews.
+    #[serde(default)]
     pub reviews_waiting: usize,
 }
 
@@ -812,6 +814,17 @@ mod tests {
             snapshot: Some(snap),
             checked_at: chrono::Local::now(),
         }
+    }
+
+    #[test]
+    fn the_desktop_app_reads_the_state_of_an_older_server() {
+        let state = State::default();
+        let mut view = serde_json::to_value(state.view(&cfg(), &FakePorts, "localhost")).unwrap();
+        let fields = view.as_object_mut().unwrap();
+        fields.remove("runs_waiting");
+        fields.remove("reviews_waiting");
+        let read: StateView = serde_json::from_value(view).unwrap();
+        assert_eq!((read.runs_waiting, read.reviews_waiting), (0, 0));
     }
 
     #[test]
