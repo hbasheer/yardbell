@@ -3309,11 +3309,17 @@ class Suite:
                 raise Failure("the bar should start under the rail")
             b.click("#status-bar .status-usage")
             b.wait("!document.getElementById('usage-sheet').hidden", "the sheet from the bar")
+            new_figures = "window.YardbellUsage.machines(window.YardbellStrip.machines()); "
+            if not b.js(new_figures + "document.activeElement.matches('#usage-sheet [data-usage-close]')"):
+                raise Failure("new figures took the focus out of the sheet")
             left = b.js("Math.round(document.getElementById('usage-sheet').getBoundingClientRect().left) === Math.round(document.getElementById('rail').getBoundingClientRect().right)")
             if not left:
                 raise Failure("the sheet should open from the rail's edge")
             b.key("Escape")
             b.wait("document.getElementById('usage-sheet').hidden && document.activeElement?.classList.contains('status-usage')", "focus back on the bar")
+            provider = b.js("document.activeElement.dataset.provider")
+            if b.js(new_figures + "document.activeElement.dataset.provider") != provider:
+                raise Failure("new figures took the focus off the bar")
         finally:
             b.js("window.YardbellShell.collapse(false)")
         b.viewport(390, 844, 3)

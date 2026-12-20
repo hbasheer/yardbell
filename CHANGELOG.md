@@ -157,6 +157,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **A sign-in renewed during a pipeline step stays out of the step's answer and errors.** Saved
   secrets already did, but a token that new was missed.
 - **An expired sign-in that cannot renew itself says Sign in again** in Settings, not Signed in.
+- **The usage bar and its panel keep the keyboard focus on the classic pages** when new figures
+  arrive. It was lost every few seconds.
 - **`read_settings` reads `connectors`**, an area it listed but refused.
 - **The phone needs a new build for these cards.** An older one shows only `call_tool`, not what it
   would send, so update the app before you approve one there.
