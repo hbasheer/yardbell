@@ -407,11 +407,7 @@ fn reviewing(doing: &Doing, told: &Told) -> Line {
 }
 
 fn verdict(report: &Value) -> String {
-    let found = match report["findings"].as_array().map_or(0, Vec::len) {
-        0 => String::new(),
-        1 => "1 finding".into(),
-        n => format!("{n} findings"),
-    };
+    let found = super::review::counted(report["findings"].as_array().map_or(&[], Vec::as_slice));
     let word = match text(report, "verdict") {
         "ready" => "Ready",
         "clean" => "Clean",
@@ -1368,10 +1364,11 @@ mod tests {
             assert!(t.review.is_some());
             t
         };
-        let report = |verdict: &str, findings: usize| {
+        let report = |verdict: &str, findings: &[&str]| {
+            let findings: Vec<Value> = findings.iter().map(|f| json!({ "severity": f })).collect();
             json!({
                 "role": "review", "machine": "hp", "name": "hp-app",
-                "verdict": verdict, "summary": "s", "findings": vec![json!({}); findings],
+                "verdict": verdict, "summary": "s", "findings": findings,
             })
         };
         // The reviewer sits in the reviewed folder, so the branch's pull request shows on it too.
@@ -1389,11 +1386,12 @@ mod tests {
         assert_eq!(p.title, "Review of login");
         let all = "✓Started ✓Reading ✓Report";
         for (verdict, findings, now) in [
-            ("ready", 0, "Ready"),
-            ("ready", 1, "Ready, 1 finding"),
-            ("changes", 3, "3 findings"),
-            ("clean", 0, "Clean"),
-            ("issues", 2, "2 findings"),
+            ("ready", &[][..], "Ready"),
+            ("ready", &["low"], "Ready, 1 low"),
+            ("changes", &["medium", "high", "medium"], "1 high, 2 medium"),
+            ("changes", &[], "Changes needed"),
+            ("clean", &[], "Clean"),
+            ("issues", &["high", "low"], "1 high, 1 low"),
         ] {
             for v in [see(Activity::Idle), view(vec![], true)] {
                 let events = [report(verdict, findings)];

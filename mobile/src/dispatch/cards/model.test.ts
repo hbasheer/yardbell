@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ActionEvent, GroupEvent, Progress, PullEvent, ResultsEvent, ReviewEvent, SessionEvent } from '../types'
 import {
+  changeRows,
   childNote,
   childState,
   decidedWords,
@@ -23,6 +24,7 @@ import {
   resultBadge,
   resultsHead,
   resultWhere,
+  reviewHead,
   screenView,
   sendable,
   sentNote,
@@ -32,7 +34,8 @@ import {
   stuckLine,
   toolTarget,
   triggerLine,
-  triggerStanding
+  triggerStanding,
+  verdictBox
 } from './model'
 
 const step = (fields: Partial<ActionEvent> = {}): ActionEvent => ({ role: 'action', id: 's1', tool: 'start_session', input: {}, status: 'pending', ...fields })
@@ -311,6 +314,23 @@ describe('review cards', () => {
     expect(pickedOf(review, undefined)).toEqual([1, 2, 3])
     expect(pickedOf(review, [0])).toEqual([0])
     expect(pickedOf({ ...review, outcome: { decision: 'sent', findings: [2] } }, [0])).toEqual([2])
+  })
+
+  it('says what the findings come to', () => {
+    const box = (verdict: string, ...severities: string[]) => verdictBox({ ...review, verdict, findings: severities.map((severity) => ({ severity, text: 'x' })) })
+    expect(box('changes', 'low', 'high', 'medium', 'medium')).toEqual({ tone: 'error', head: '3 to fix: 1 high, 2 medium', notes: '1 small note' })
+    expect(box('changes', 'medium')).toEqual({ tone: 'warn', head: '1 to fix: 1 medium', notes: '' })
+    expect(box('ready', 'medium')).toMatchObject({ tone: 'warn', head: '1 to look at: 1 medium' })
+    expect(box('ready', 'low', 'low')).toEqual({ tone: 'ok', head: 'Nothing to fix', notes: '2 small notes' })
+    expect(box('ready')).toEqual({ tone: 'ok', head: 'No problems found', notes: '' })
+    expect(box('changes')).toMatchObject({ tone: 'warn', head: 'The reviewer asks for changes' })
+    expect(reviewHead({ ...review, findings: [{ severity: 'high', text: 'x' }] }).badge).toEqual({ label: 'Changes needed', tone: 'error' })
+    expect(reviewHead({ ...review, findings: [{ severity: 'medium', text: 'x' }] }).badge).toEqual({ label: 'Changes needed', tone: 'warn' })
+  })
+
+  it('shows only the parts of the change that were told', () => {
+    expect(changeRows({ problem: 'It broke.', how: 'A guard.' }).map((r) => r.word)).toEqual(['Problem', 'How'])
+    expect(changeRows(undefined)).toEqual([])
   })
 
   it('sends a review to its own session and a scan to the picked session or a new one', () => {

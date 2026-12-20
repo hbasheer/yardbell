@@ -22,6 +22,11 @@ const START: &str = "YARDBELL REVIEW";
 const END: &str = "END REVIEW";
 pub(crate) const MAX_FINDINGS: usize = 30;
 const MAX_TEXT: usize = 600;
+const LEVELS: [&str; 3] = ["high", "medium", "low"];
+pub(crate) const FINDING_LINES: &str = "\
+- high: path/to/file:line: A short title. Problem: what goes wrong, and when. Fix: what to change.
+- medium: ...
+- low: ...";
 const SHOT_TAG: &str = "[screenshot";
 
 // The session a reviewer looks at, so its findings can go back to it.
@@ -148,9 +153,19 @@ dots, dashes and underscores, and at most {} screenshots of up to {} MB each.",
     text.push_str(&format!(
         "\n\nWhen you are done, end your reply with this report and nothing after it:\n\n{START}\n\
 verdict: ready, or changes needed\nbase: the branch or commit you compared against\n\
-summary: one or two sentences\n\
-- high: path/to/file:line: what is wrong and how to fix it\n- medium: ...\n- low: ...\n{END}\n\n\
-List only real problems, most serious first, one line each. Write \"- none\" when there are none."
+summary: one or two sentences: whether it does what it should, and what the tests and linters said\n\
+problem: one sentence: what was wrong or missing before this change, and for whom\n\
+now: one sentence: what people see or can do after it\n\
+how: one sentence: how the change does that\n{FINDING_LINES}\n{END}\n\n\
+Write problem, now and how for a person who decides about the change without reading its code: plain \
+words and no code names. When nobody sees a difference, begin now with \"No visible change:\" and the \
+reason.\n\n\
+high breaks the feature or production, or someone can misuse it now. medium is a real fault in a \
+less common case, a missing test for what changed, or a broken rule of the repository's CLAUDE.md or \
+AGENTS.md. low is a small improvement. The verdict is changes needed when there is a high or a medium \
+finding, and ready when there are only low ones or none.\n\n\
+List only real problems of this change, each with a concrete failure, most serious first, one line \
+each. Leave out matters of style and theory. Write \"- none\" when there are none."
     ));
     text
 }
@@ -159,8 +174,20 @@ List only real problems, most serious first, one line each. Write \"- none\" whe
 pub struct Finding {
     pub severity: &'static str,
     pub place: String,
+    // The whole finding as it was written, which a phone app from before its parts shows.
     pub text: String,
+    pub title: String,
+    pub problem: String,
+    pub fix: String,
     pub shots: Vec<String>,
+}
+
+// What the reviewed change is about, in plain words.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Explained {
+    pub problem: String,
+    pub now: String,
+    pub how: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -168,7 +195,17 @@ pub struct Report {
     pub ready: bool,
     pub summary: String,
     pub base: String,
+    pub change: Explained,
     pub findings: Vec<Finding>,
+}
+
+fn filled(parts: &[(&str, &String)]) -> Value {
+    parts
+        .iter()
+        .filter(|(_, text)| !text.is_empty())
+        .map(|(key, text)| (key.to_string(), json!(text)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 impl Report {
@@ -177,6 +214,7 @@ impl Report {
         report["verdict"] = json!(if self.ready { "clean" } else { "issues" });
         if let Some(o) = report.as_object_mut() {
             o.remove("base");
+            o.remove("change");
         }
         report
     }
@@ -186,11 +224,11 @@ impl Report {
             "verdict": if self.ready { "ready" } else { "changes" },
             "summary": self.summary,
             "findings": self.findings.iter().map(|f| {
-                let mut finding = json!({
-                    "severity": f.severity,
-                    "place": f.place,
-                    "text": f.text,
-                });
+                let mut finding =
+                    filled(&[("title", &f.title), ("problem", &f.problem), ("fix", &f.fix)]);
+                finding["severity"] = json!(f.severity);
+                finding["place"] = json!(f.place);
+                finding["text"] = json!(f.text);
                 if !f.shots.is_empty() {
                     finding["shots"] = json!(f.shots);
                 }
@@ -199,6 +237,11 @@ impl Report {
         });
         if valid_base(&self.base) {
             report["base"] = json!(self.base);
+        }
+        let Explained { problem, now, how } = &self.change;
+        let change = filled(&[("problem", problem), ("now", now), ("how", how)]);
+        if change != json!({}) {
+            report["change"] = change;
         }
         report
     }
@@ -250,13 +293,64 @@ fn severity(word: &str) -> Option<&'static str> {
     }
 }
 
+fn rank(level: &str) -> usize {
+    LEVELS
+        .iter()
+        .position(|l| *l == level)
+        .unwrap_or(LEVELS.len())
+}
+
+// How many findings there are of each priority, worst first: "1 high, 2 medium".
+pub(crate) fn counted(findings: &[Value]) -> String {
+    LEVELS
+        .iter()
+        .map(|level| (level, findings.iter().filter(|f| f["severity"] == *level)))
+        .map(|(level, of)| (level, of.count()))
+        .filter(|(_, n)| *n > 0)
+        .map(|(level, n)| format!("{n} {level}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub(crate) fn clip(text: &str) -> String {
-    if text.chars().count() <= MAX_TEXT {
+    clip_at(text, MAX_TEXT)
+}
+
+fn clip_at(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
         return text.to_string();
     }
-    let mut cut: String = text.chars().take(MAX_TEXT).collect();
+    let mut cut: String = text.chars().take(max).collect();
     cut.push('…');
     cut
+}
+
+// Splits at "Problem:" or "Fix:", written as its own word with a capital.
+fn cut<'a>(text: &'a str, label: &str) -> Option<(&'a str, &'a str)> {
+    let (at, _) = text.match_indices(label).find(|(at, _)| {
+        text[..*at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || c == '*')
+    })?;
+    let trim = |part: &'a str| part.trim_matches(|c: char| c == '*' || c.is_whitespace());
+    Some((trim(&text[..at]), trim(&text[at + label.len()..])))
+}
+
+// "A title. Problem: what goes wrong. Fix: what to change." A finding written another way keeps
+// only its text, or its text and a fix.
+fn take_parts(finding: &mut Finding) {
+    let text = finding.text.clone();
+    let (title, rest) = cut(&text, "Problem:").unwrap_or(("", &text));
+    let (problem, fix) = cut(rest, "Fix:").unwrap_or((rest, ""));
+    if title.is_empty() && fix.is_empty() {
+        finding.text = clip(&text);
+        return;
+    }
+    finding.title = clip(title.trim_end_matches('.'));
+    finding.problem = clip(problem);
+    finding.fix = clip(fix);
+    finding.text = clip_at(&text, 3 * MAX_TEXT);
 }
 
 fn finding(item: &str) -> Finding {
@@ -281,6 +375,9 @@ fn finding(item: &str) -> Finding {
         severity: level,
         place,
         text: text.to_string(),
+        title: String::new(),
+        problem: String::new(),
+        fix: String::new(),
         shots: Vec::new(),
     }
 }
@@ -302,12 +399,7 @@ fn take_shots(finding: &mut Finding) {
         }
         text.replace_range(at..at + len + 1, "");
     }
-    finding.text = clip(
-        text.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .as_str(),
-    );
+    finding.text = text.split_whitespace().collect::<Vec<_>>().join(" ");
 }
 
 pub(crate) fn is_marker(line: &str, marker: &str) -> bool {
@@ -339,7 +431,10 @@ const REVIEW: Block = Block {
 // The report the review prompt asks for, the last one on the screen. A screen that only shows the
 // prompt (the template's verdict is not a verdict) or a report still being written gives None.
 pub fn parse(screen: &str) -> Option<Report> {
-    parse_block(screen, &REVIEW)
+    let mut report = parse_block(screen, &REVIEW)?;
+    // A reviewer that lists something to fix and still says ready contradicts itself.
+    report.ready &= report.findings.iter().all(|f| f.severity == "low");
+    Some(report)
 }
 
 pub fn parse_scan(screen: &str) -> Option<Report> {
@@ -354,42 +449,52 @@ fn parse_block(screen: &str, block: &Block) -> Option<Report> {
             .iter()
             .position(|l| is_marker(l, block.end))?;
     let mut ready = None;
-    let mut summary = String::new();
     let mut base = String::new();
+    let mut said: [(&str, String); 4] =
+        ["summary", "problem", "now", "how"].map(|key| (key, String::new()));
+    let mut open: Option<usize> = None;
     let mut findings: Vec<Finding> = Vec::new();
-    let mut in_summary = false;
     for line in lines[start + 1..end].iter().filter(|l| !l.is_empty()) {
+        let told = said.iter().enumerate().find_map(|(i, (key, _))| {
+            let text = value_of(line, key)?;
+            (i == 0 || findings.is_empty()).then(|| (i, text.to_string()))
+        });
         if let Some(verdict) = value_of(line, "verdict") {
             ready = Some((block.verdict)(verdict)?);
-            in_summary = false;
-        } else if let Some(text) = value_of(line, "summary") {
-            summary = text.to_string();
-            in_summary = true;
+            open = None;
+        } else if let Some((i, text)) = told {
+            said[i].1 = text;
+            open = Some(i);
         } else if let Some(text) = value_of(line, "base") {
             base = text.trim_matches('`').to_string();
-            in_summary = false;
+            open = None;
         } else if let Some(item) = bullet(line) {
-            in_summary = false;
+            open = None;
             if bare(item)
                 .trim_end_matches('.')
                 .eq_ignore_ascii_case("none")
             {
                 continue;
             }
-            if findings.len() < MAX_FINDINGS {
-                findings.push(finding(item));
-            }
-        } else if in_summary {
-            summary = format!("{summary} {line}");
+            findings.push(finding(item));
+        } else if let Some(i) = open {
+            said[i].1 = format!("{} {line}", said[i].1);
         } else if let Some(last) = findings.last_mut() {
             last.text = format!("{} {line}", last.text);
         }
     }
-    findings.iter_mut().for_each(take_shots);
+    findings.sort_by_key(|f| rank(f.severity));
+    findings.truncate(MAX_FINDINGS);
+    for f in &mut findings {
+        take_shots(f);
+        take_parts(f);
+    }
+    let [summary, problem, now, how] = said.map(|(_, text)| clip(text.trim()));
     Some(Report {
         ready: ready?,
-        summary: clip(summary.trim()),
+        summary,
         base,
+        change: Explained { problem, now, how },
         findings,
     })
 }
@@ -429,6 +534,8 @@ pub fn found_by(of: &Value) -> String {
 
 // One line, so an agent that sends on Enter gets the whole request at once.
 pub fn fix_request(source: &str, findings: &[Value]) -> String {
+    let mut findings: Vec<&Value> = findings.iter().collect();
+    findings.sort_by_key(|f| rank(f["severity"].as_str().unwrap_or("medium")));
     let items: Vec<String> = findings
         .iter()
         .enumerate()
@@ -511,6 +618,9 @@ mod tests {
                 severity: "high",
                 place: "src/checkout.rs:88".into(),
                 text: "The retry loop has no limit, so a payment provider that is down hangs the request forever. Stop after 3 tries.".into(),
+                title: String::new(),
+                problem: String::new(),
+                fix: String::new(),
                 shots: vec![],
             }
         );
@@ -524,6 +634,100 @@ mod tests {
                 report.findings[2].place.as_str()
             ),
             ("low", "README.md")
+        );
+    }
+
+    const EXPLAINED_SCREEN: &str = "\
+⏺ YARDBELL REVIEW
+  verdict: ready
+  base: main
+  summary: It works, but an old link still
+  opens the account.
+  problem: A sign-in link opened an empty page on a phone.
+  now: The link opens the page they were on,
+  on any device.
+  how: The address is kept with the link.
+  - low: docs/login.md:3: The note names the old setting. Problem: It was
+    renamed here. Fix: Write LOGIN_LINK_TTL.
+  - high: src/login.rs:42: An expired link signs the person in. Problem: The
+    expiry is read after the session is made. Fix: Read it first.
+    [screenshot: login.png]
+  - medium: src/login.rs:60: The token is compared as it was typed. **Fix:** Trim it.
+  - medium: src/login.rs:70: The quick fix: drop it.
+  END REVIEW";
+
+    #[test]
+    fn a_report_explains_the_change_and_each_finding() {
+        let report = parse(EXPLAINED_SCREEN).unwrap();
+        assert_eq!(
+            report.summary,
+            "It works, but an old link still opens the account."
+        );
+        assert_eq!(
+            report.change,
+            Explained {
+                problem: "A sign-in link opened an empty page on a phone.".into(),
+                now: "The link opens the page they were on, on any device.".into(),
+                how: "The address is kept with the link.".into(),
+            }
+        );
+        let json = report.to_json();
+        assert_eq!(
+            json["findings"][0],
+            json!({
+                "severity": "high",
+                "place": "src/login.rs:42",
+                "title": "An expired link signs the person in",
+                "problem": "The expiry is read after the session is made.",
+                "fix": "Read it first.",
+                "text": "An expired link signs the person in. Problem: The expiry is read after the session is made. Fix: Read it first.",
+                "shots": ["login.png"],
+            })
+        );
+        assert_eq!(
+            json["findings"][1],
+            json!({
+                "severity": "medium",
+                "place": "src/login.rs:60",
+                "problem": "The token is compared as it was typed.",
+                "fix": "Trim it.",
+                "text": "The token is compared as it was typed. **Fix:** Trim it.",
+            })
+        );
+        assert_eq!(
+            json["findings"][2],
+            json!({ "severity": "medium", "place": "src/login.rs:70", "text": "The quick fix: drop it." })
+        );
+        assert_eq!(json["change"]["how"], "The address is kept with the link.");
+        assert!(report.to_scan_json().get("change").is_none());
+        assert!(parse(CLAUDE_SCREEN)
+            .unwrap()
+            .to_json()
+            .get("change")
+            .is_none());
+    }
+
+    #[test]
+    fn findings_come_worst_first_and_decide_about_ready() {
+        let report = parse(EXPLAINED_SCREEN).unwrap();
+        let levels: Vec<&str> = report.findings.iter().map(|f| f.severity).collect();
+        assert_eq!(levels, ["high", "medium", "medium", "low"]);
+        assert!(!report.ready, "it said ready with a high finding");
+        let findings = report.to_json()["findings"].as_array().unwrap().clone();
+        assert_eq!(counted(&findings), "1 high, 2 medium, 1 low");
+        assert_eq!(counted(&[]), "");
+
+        let many: String = (0..MAX_FINDINGS)
+            .map(|i| format!("- low: a.rs:{i}: Small.\n"))
+            .collect();
+        let long = format!(
+            "YARDBELL REVIEW\nverdict: changes needed\nsummary: Long.\n{many}- high: b.rs:1: Big.\nEND REVIEW"
+        );
+        let long = parse(&long).unwrap();
+        assert_eq!(long.findings.len(), MAX_FINDINGS);
+        assert_eq!(
+            long.findings[0].place, "b.rs:1",
+            "the worst is never left out"
         );
     }
 
@@ -554,12 +758,18 @@ mod tests {
                     severity: "low",
                     place: "src/a.rs:3".into(),
                     text: "Rename x.".into(),
+                    title: String::new(),
+                    problem: String::new(),
+                    fix: String::new(),
                     shots: vec![],
                 },
                 Finding {
                     severity: "low",
                     place: String::new(),
                     text: "spelling in docs".into(),
+                    title: String::new(),
+                    problem: String::new(),
+                    fix: String::new(),
                     shots: vec![],
                 },
             ]
@@ -577,6 +787,10 @@ mod tests {
         assert!(text.contains("\n\nYARDBELL REVIEW\nverdict: ready, or changes needed\n"));
         assert!(prompt("", None, "", None).starts_with("Review the work on the current branch"));
         assert!(text.contains("\nbase: the branch or commit you compared against\n"));
+        assert!(text.contains("\nnow: one sentence: what people see or can do after it\n"));
+        assert!(text.contains(FINDING_LINES));
+        assert!(text.contains("high breaks the feature or production"));
+        assert!(text.contains("ready when there are only low ones or none"));
         assert!(!text.contains("screenshot"), "no app, no screenshots");
         let shots = Screenshots {
             folder: "abcdef123456".into(),
@@ -660,6 +874,9 @@ origin/develop (or develop when there is no origin/develop), counted from their 
         assert!(text.contains("1) high src/checkout.rs:88: The retry loop"));
         assert!(fix_request("A review of this branch", &all[2..])
             .contains("found this problem. Fix it,"));
+        let mixed = [all[2].clone(), all[0].clone()];
+        let text = fix_request("A review of this branch", &mixed);
+        assert!(text.contains("1) high src/checkout.rs:88:") && text.contains("2) low README.md:"));
         let of = json!({ "path": "/r/app", "scan": "security" });
         assert_eq!(found_by(&of), "A security scan of /r/app");
         assert!(fix_request(&found_by(&of), &all[..1])
