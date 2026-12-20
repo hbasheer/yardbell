@@ -1,3 +1,4 @@
+use super::counted;
 use chrono::{DateTime, FixedOffset};
 use serde::Serialize;
 use serde_json::Value;
@@ -15,6 +16,9 @@ pub struct Mark {
     pub findings: usize,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub top: String,
+    // The findings by priority, such as "1 high, 2 medium".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub counted: String,
     // What the review was about: the pull request's head when it was asked for, or else the
     // commit it read. A pull request whose head is something else has moved on since.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -74,6 +78,7 @@ fn mark(of: &Value, state: &'static str, conversation: &str, at: &str) -> Option
         state,
         findings: 0,
         top: String::new(),
+        counted: String::new(),
         commit: commit_of(of),
         read: String::new(),
         conversation: conversation.to_string(),
@@ -116,6 +121,7 @@ fn from_card(e: &Value, conversation: &str) -> Option<Mark> {
     )?;
     m.findings = findings.len();
     m.top = top_severity(&findings);
+    m.counted = counted(&findings);
     let pin = &e["of"]["pin"];
     if e["read_changed"] == "same" && text(pin, "changes").is_empty() {
         m.read = text(pin, "head").to_string();
@@ -236,7 +242,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(m).unwrap(),
-            json!({ "state": "changes", "findings": 2, "top": "high", "commit": A, "conversation": "c2", "at": "2026-11-09T12:00:00+02:00" })
+            json!({ "state": "changes", "findings": 2, "top": "high", "counted": "1 high, 1 low", "commit": A, "conversation": "c2", "at": "2026-11-09T12:00:00+02:00" })
         );
     }
 

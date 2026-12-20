@@ -53,7 +53,7 @@ and a session you stop leaves the list at once.
   (or **Review !12**) among its buttons. It starts a read-only reviewer on that request in the
   Dispatch conversation that follows the session, and opens it. Beside the badge, the newest review
   of the branch shows as **review waiting** (for your approval), **reviewing**, **review: ready**,
-  **3 review findings** (red when one is high, amber when the worst is medium), or **reviewed an
+  **review: 1 high, 2 medium** (red when one is high, amber when the worst is medium), or **reviewed an
   older commit** once the pull request has moved past what was reviewed. Click it to open the
   conversation. See [Reviewing your sessions' pull requests](#reviewing-your-sessions-pull-requests).
 - **Risk:** beside an open pull request's badge, **low risk**, **medium risk** (amber) or **high
@@ -1047,8 +1047,23 @@ picked. A finished or ended one has **Review branch**, which prepares a reviewer
 the same folder that reviews the branch against the one it was made from (or its pull request's
 base, see [Reviewing your sessions' pull requests](#reviewing-your-sessions-pull-requests)), runs the
 tests and changes no files. Start it as it is, or edit its agent or instructions first. When the reviewer
-finishes, its findings come back as a review card with a verdict (ready, or changes needed), a
-summary, and its findings under **High**, **Medium** and **Low**, each with its file and line.
+finishes, its findings come back as a review card. The card opens with the change in plain words:
+the **Problem** it is about, what people see **Now**, and **How** it was done. Under that a box says
+what the review comes to, such as **3 to fix: 2 high, 1 medium** with **2 small notes**, and the
+reviewer's summary. It is red when a finding is high, amber when the worst is medium, and green when
+there is nothing to fix. Then come the findings under **High**, **Medium** and **Low**, each with a
+title, what goes wrong, the fix, and its file and line.
+
+| Priority | What the reviewer is told it means |
+|---|---|
+| **High** | It breaks the feature or production, or someone can misuse it now. |
+| **Medium** | A real fault in a less common case, a missing test for what changed, or a broken rule of the repository's `CLAUDE.md` or `AGENTS.md`. |
+| **Low** | A small improvement. It does not stop the change. |
+
+The verdict follows the priorities: a review with a high or a medium finding says **Changes needed**,
+also when its reviewer wrote ready. Reviews saved by an older Yardbell keep the verdict they had and
+show each finding as the one text it was written as.
+
 High and medium findings start ticked; low ones start folded and unticked. Tick the ones that matter
 and **Send** them to the session that did the work, which gets them as one request to fix them and run the tests, or
 **Dismiss** the review. Asking Dispatch to review a session proposes the same reviewer.

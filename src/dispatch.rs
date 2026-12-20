@@ -852,6 +852,9 @@ impl Dispatch {
         for key in ["verdict", "summary", "findings"] {
             event[key] = report[key].clone();
         }
+        if report["change"].is_object() {
+            event["change"] = report["change"].clone();
+        }
         Some(event)
     }
 
@@ -1382,7 +1385,7 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             dispatch.get(&id).unwrap()["sessions"][0]["review"]["name"],
             "hp-app"
         );
-        let screen = "⏺ YARDBELL REVIEW\n  verdict: changes needed\n  summary: One bug.\n  - high: src/a.rs:3: Off by one.\n  END REVIEW";
+        let screen = "⏺ YARDBELL REVIEW\n  verdict: changes needed\n  summary: One bug.\n  now: Totals add up.\n  - high: src/a.rs:3: Off by one.\n  END REVIEW";
         let finish = |activity: Activity| {
             assert!(dispatch
                 .observe(&view(Some(activity), "hp-app-2"))
@@ -1404,6 +1407,7 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
         assert_eq!(review["of"]["branch"], "eng-1");
         assert_eq!(review["verdict"], "changes");
         assert_eq!(review["findings"][0]["place"], "src/a.rs:3");
+        assert_eq!(review["change"], json!({ "now": "Totals add up." }));
         let again = finish(Activity::Active);
         assert_eq!(
             again["role"], "session",

@@ -856,6 +856,6 @@ mod of_steps {
         assert_eq!((e.commit.as_str(), e.branch.as_str()), ("cafe42", "eng-1"));
         assert_eq!(e.pull.unwrap().number, 7);
         assert_eq!(e.outside, "One thing is off.");
-        assert!(e.text.ends_with("changes needed"), "{}", e.text);
+        assert!(e.text.ends_with("changes needed, 1 high"), "{}", e.text);
     }
 }

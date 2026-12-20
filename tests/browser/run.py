@@ -266,8 +266,11 @@ def review_card(repo, anchor):
         "verdict": "changes",
         "base": "main",
         "summary": "The login button is hidden on a phone, and one step is off by one.",
+        "change": {"problem": "Nobody could log in on a phone.", "now": "The button is there at every width."},
         "findings": [
-            {"severity": "high", "place": "src/login.js:42", "text": "step42 should be 41.", "shots": ["login.png"]},
+            {"severity": "high", "place": "src/login.js:42", "shots": ["login.png"],
+             "text": "One step is off by one. Problem: step42 is 42. Fix: Make it 41.",
+             "title": "One step is off by one", "problem": "step42 is 42.", "fix": "Make it 41."},
             {"severity": "medium", "place": "docs/missing.md:3", "text": "This file is not in the change.", "shots": ["gone.png"]},
             {"severity": "low", "place": "", "text": "Mention passkeys in the changelog."},
         ],
@@ -5552,6 +5555,15 @@ class Suite:
         groups = b.js(f"[...document.querySelectorAll('{card} .finding-group-head')].map((h) => h.textContent.trim().replace(/\\s+/g, ' '))")
         if groups != ["High · 1", "Medium · 1", "Low · 1"]:
             raise Failure(f"the findings are not grouped by severity: {groups}")
+        told = b.js(f"""(() => {{
+          const all = (s) => [...document.querySelectorAll('{card} ' + s)].map((x) => x.textContent.trim().replace(/\\s+/g, ' '));
+          return {{change: all('.review-change > div'), box: all('.review-verdict.bad .review-verdict-head > *'), badge: all('.badge.failed'), findings: all('.finding-text > :is(strong, span:not(.finding-shots, .finding-shot-error))')}};
+        }})()""")
+        want = {"change": ["ProblemNobody could log in on a phone.", "NowThe button is there at every width."],
+                "box": ["2 to fix: 1 high, 1 medium", "1 small note"], "badge": ["Changes needed"],
+                "findings": ["One step is off by one", "step42 is 42.", "Fix: Make it 41.", "This file is not in the change."]}
+        if told != want:
+            raise Failure(f"the card does not explain the change and its findings: {told}")
         if b.js(f"document.querySelector('{card}').textContent.includes('Mention passkeys')"):
             raise Failure("the low finding is not folded")
         if b.js(f"document.querySelector('{card} .step-card-foot .btn.primary').textContent.trim()") != "Send 2 findings":

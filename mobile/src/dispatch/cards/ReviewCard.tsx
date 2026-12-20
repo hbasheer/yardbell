@@ -10,7 +10,7 @@ import { fileWord, placeLink, scanFileCount, shotSize, shotsOf, standingLines, s
 import type { Finding, ReviewEvent, ReviewShot, ReviewTarget } from '../types'
 import { colors, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../../ui/theme'
 import { clock } from '../../steps/model'
-import { decidedWords, findingGroups, isScan, pickedOf, reviewHead, settleAction, toastWords, type FindingGroup } from './model'
+import { changeRows, decidedWords, findingGroups, isScan, pickedOf, reviewHead, settleAction, toastWords, verdictBox, type FindingGroup } from './model'
 import { Buttons, CardButton, CardFrame, CardHead, ClampedText, NoteLine, toneColor } from './parts'
 
 export type ReviewView = { server: PairedServer; conversation: string; card: number }
@@ -84,11 +84,11 @@ export function ReviewCard({ event, view, onSettle, loadTargets }: ReviewCardPro
   const list = targets ?? []
 
   return (
-    <CardFrame accent={outcome ? undefined : head.badge.tone === 'warn' ? 'warn' : undefined}>
+    <CardFrame accent={outcome || head.badge.tone === 'ok' ? undefined : 'warn'}>
       <CardHead icon={scan ? ScanLine : Search} title={head.title} where={head.where} badge={head.badge} whereLines={2} />
-      {event.summary ? <ClampedText text={event.summary} chars={240} /> : null}
+      {scan ? event.summary ? <ClampedText text={event.summary} chars={240} /> : null : <Verdict event={event} />}
       {view ? <CommitStanding event={event} view={view} /> : null}
-      {groups.length === 0 ? <Text style={styles.none}>{scan ? 'No issues found.' : 'No problems found.'}</Text> : null}
+      {scan && groups.length === 0 ? <Text style={styles.none}>No issues found.</Text> : null}
       {groups.map((group) => (
         <Group key={group.severity || 'other'} group={group} picked={picked} decided={Boolean(outcome)} busy={busy} folds={group.severity === 'low' && !onlyLow} open={!(group.severity === 'low' && !onlyLow) || lowOpen || group.items.some(({ index }) => picked.includes(index))} onOpen={() => setLowOpen(!lowOpen)} onToggle={toggle} event={event} view={view} onShot={setViewing} />
       ))}
@@ -128,6 +128,34 @@ export function ReviewCard({ event, view, onSettle, loadTargets }: ReviewCardPro
       )}
       <EvidenceViewer image={viewing} onClose={() => setViewing(null)} />
     </CardFrame>
+  )
+}
+
+function Verdict({ event }: { event: ReviewEvent }) {
+  useColorScheme()
+  const box = verdictBox(event)
+  const rows = changeRows(event.change)
+  const color = toneColor(box.tone)
+  return (
+    <>
+      {rows.length ? (
+        <View style={styles.change}>
+          {rows.map((row) => (
+            <View key={row.word} style={styles.changeRow}>
+              <Text style={styles.changeWord}>{row.word}</Text>
+              <Text style={styles.changeText}>{row.text}</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+      <View style={[styles.verdict, { borderColor: `${color}59`, backgroundColor: `${color}14` }]}>
+        <Text style={styles.verdictHead}>
+          {box.head}
+          {box.notes ? <Text style={styles.verdictNotes}>{`   ${box.notes}`}</Text> : null}
+        </Text>
+        {event.summary ? <ClampedText text={event.summary} chars={240} /> : null}
+      </View>
+    </>
   )
 }
 
@@ -248,7 +276,19 @@ function FindingRow({ finding, index, event, view, onShot, checked, decided, dis
     >
       <View style={[styles.box, checked && styles.boxOn]}>{checked ? <Check size={13} color={colors.bgBase} strokeWidth={3} /> : null}</View>
       <View style={styles.findingBody}>
-        <Text style={styles.findingText}>{finding.text}</Text>
+        {finding.title || finding.fix ? (
+          <>
+            {finding.title ? <Text style={styles.findingTitle}>{finding.title}</Text> : null}
+            {finding.problem ? <Text style={styles.findingText}>{finding.problem}</Text> : null}
+            {finding.fix ? (
+              <Text style={styles.findingText}>
+                <Text style={styles.findingFix}>Fix:</Text> {finding.fix}
+              </Text>
+            ) : null}
+          </>
+        ) : (
+          <Text style={styles.findingText}>{finding.text}</Text>
+        )}
         {finding.place ? (
           href ? (
             <Text style={[styles.place, styles.placeLink]} numberOfLines={2} suppressHighlighting onPress={() => router.push(href as never)} accessibilityRole="link" accessibilityHint="Opens the file at this line">
@@ -328,6 +368,15 @@ const styles = themedStyleSheet(() => ({
   boxOn: { backgroundColor: colors.textPrimary, borderColor: colors.textPrimary },
   findingBody: { flex: 1, minWidth: 0, gap: 2 },
   findingText: { fontSize: 14, lineHeight: 20, color: colors.textPrimary },
+  findingTitle: { fontSize: 14, lineHeight: 20, fontWeight: '700', color: colors.textPrimary },
+  findingFix: { fontWeight: '700', color: colors.textSecondary },
+  change: { gap: spacing.xs },
+  changeRow: { flexDirection: 'row', gap: spacing.sm },
+  changeWord: { width: 60, fontSize: 13, lineHeight: 20, fontWeight: '600', color: colors.textMuted },
+  changeText: { flex: 1, fontSize: 14, lineHeight: 20, color: colors.textPrimary },
+  verdict: { gap: spacing.xs, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderWidth: 1, borderRadius: radii.mark },
+  verdictHead: { fontSize: 14, lineHeight: 20, fontWeight: '700', color: colors.textPrimary },
+  verdictNotes: { fontSize: 13, fontWeight: '400', color: colors.textSecondary },
   place: { fontFamily: typography.monoFamily, fontSize: 12, lineHeight: 17, color: colors.textMuted },
   placeLink: { color: colors.accentBlue, textDecorationLine: 'underline' },
   shots: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, paddingTop: spacing.xs },

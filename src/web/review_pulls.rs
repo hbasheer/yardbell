@@ -131,8 +131,8 @@ fn said(m: &ReviewMark) -> String {
     match m.findings {
         0 if m.state == "ready" => "Yardbell's review found nothing".into(),
         0 => "Yardbell's review asks for changes".into(),
-        1 => "Yardbell's review has 1 finding".into(),
-        n => format!("Yardbell's review has {n} findings"),
+        1 => format!("Yardbell's review has 1 {} finding", m.top),
+        _ => format!("Yardbell's review has {} findings", m.counted),
     }
 }
 
@@ -223,4 +223,38 @@ async fn propose(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_to_merge_names_the_priorities_of_the_findings() {
+        let mark = |state, findings, top: &str, counted: &str| ReviewMark {
+            machine: String::new(),
+            path: String::new(),
+            branch: String::new(),
+            state,
+            findings,
+            top: top.into(),
+            counted: counted.into(),
+            commit: String::new(),
+            read: String::new(),
+            conversation: String::new(),
+            at: String::new(),
+        };
+        for (mark, words) in [
+            (mark("ready", 0, "", ""), "found nothing"),
+            (mark("changes", 0, "", ""), "asks for changes"),
+            (mark("changes", 1, "high", "1 high"), "has 1 high finding"),
+            (mark("ready", 2, "low", "2 low"), "has 2 low findings"),
+            (
+                mark("changes", 3, "high", "1 high, 2 medium"),
+                "has 1 high, 2 medium findings",
+            ),
+        ] {
+            assert_eq!(said(&mark), format!("Yardbell's review {words}"));
+        }
+    }
 }

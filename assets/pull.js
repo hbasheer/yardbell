@@ -70,8 +70,7 @@
       case "reviewing": return { word: "reviewing", tone: "pending", href, title: "A reviewer is reading this branch and running its tests." };
       case "ready": return { word: "review: ready", tone: "ok", href, title: "The newest review found nothing that needs changing." };
       default: {
-        const n = r.findings || 0;
-        const word = n ? `${n} review ${n === 1 ? "finding" : "findings"}` : "review: changes needed";
+        const word = r.counted ? `review: ${r.counted}` : "review: changes needed";
         const tone = { high: "bad", medium: "warn", low: "" }[r.top] ?? "warn";
         return { word, tone, href, title: `The newest review asks for changes${r.top ? `; the most serious is ${r.top}` : ""}.` };
       }

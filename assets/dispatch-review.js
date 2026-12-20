@@ -1072,15 +1072,46 @@ function finding(e, index, f, i, chosen) {
   };
   return html`<li><label class="finding ${decided && !chosen.has(i) ? "left-out" : ""}">
     <input type="checkbox" .checked=${chosen.has(i)} ?disabled=${decided || sending.has(index)} @change=${toggle}>
-    <span class="finding-text"><span>${f.text}</span>${place(e, index, f)}${shots(e, index, i)}</span>
+    <span class="finding-text">${told(f)}${place(e, index, f)}${shots(e, index, i)}</span>
   </label></li>`;
+}
+
+// Findings saved before they had parts, or written without them, have only their text.
+function told(f) {
+  if (!f.title && !f.fix) return html`<span>${f.text}</span>`;
+  return html`${f.title ? html`<strong class="finding-title">${f.title}</strong>` : nothing}
+    ${f.problem ? html`<span>${f.problem}</span>` : nothing}
+    ${f.fix ? html`<span><span class="finding-fix">Fix:</span> ${f.fix}</span>` : nothing}`;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// What the findings come to: high and medium ones are to fix, low ones are small notes.
+function verdictBox(e) {
+  const of = (sev) => (e.findings || []).filter((f) => f.severity === sev).length;
+  const [high, low, all] = [of("high"), of("low"), (e.findings || []).length];
+  const toFix = all - low;
+  const notes = low ? plural(low, "small note", "small notes") : "";
+  const ready = e.verdict === "ready";
+  if (toFix) {
+    const counts = SEVERITY_ORDER.slice(0, 2).filter(of).map((sev) => `${of(sev)} ${sev}`).join(", ");
+    return { tone: high ? "bad" : "warn", head: `${toFix} to ${ready ? "look at" : "fix"}${counts ? `: ${counts}` : ""}`, notes };
+  }
+  if (!ready) return { tone: "warn", head: "The reviewer asks for changes", notes };
+  return { tone: "ok", head: low ? "Nothing to fix" : "No problems found", notes };
+}
+
+function changeBlock(change) {
+  const rows = [["Problem", change?.problem], ["Now", change?.now], ["How", change?.how]].filter(([, text]) => text);
+  if (!rows.length) return nothing;
+  return html`<dl class="review-change">${rows.map(([word, text]) => html`<div><dt>${word}</dt><dd>${text}</dd></div>`)}</dl>`;
 }
 
 // Findings under one heading per severity, worst first. Low ones start folded, unless they are all
 // there is or one of them is chosen.
 function findingList(e, index, chosen, none) {
   const all = (e.findings || []).map((f, i) => ({ f, i }));
-  if (!all.length) return html`<p class="step-card-text muted">${none}</p>`;
+  if (!all.length) return none ? html`<p class="step-card-text muted">${none}</p>` : nothing;
   const groups = [...SEVERITY_ORDER, ""]
     .map((sev) => ({ sev, items: all.filter(({ f }) => (sev ? f.severity === sev : !SEVERITY_ORDER.includes(f.severity))) }))
     .filter((g) => g.items.length);
@@ -1230,6 +1261,7 @@ export function reviewCard(e, index) {
   const busy = sending.has(index);
   const done = e.outcome;
   const count = chosen.size;
+  const box = verdictBox(e);
   const decided = done
     ? html`<span class="step-card-trail">${done.decision === "sent"
       ? `Sent ${done.findings.length} ${done.findings.length === 1 ? "finding" : "findings"} to ${done.to} ${clock(done.at)}`
@@ -1246,12 +1278,16 @@ export function reviewCard(e, index) {
         <strong>Review of ${of.pull ? html`<a href=${of.pull.url} target="_blank" rel="noopener">${pullRef(of.pull)}</a> · ` : nothing}${of.branch ? html`<code>${of.branch}</code>` : of.name}</strong>
         <span class="step-card-where" title=${of.path ? ctx.short(of.path) : nothing}>by <a href=${ctx.termUrl(e.machine, e.name)} target="_blank" rel="noopener">${e.name}</a> on ${e.machine}${of.path ? html` · <code>${ctx.folderOf(of.path)}</code>` : nothing}</span>
       </div>
-      <span class="badge ${ready ? "done" : "blocked"}">${ready ? "Ready" : "Changes needed"}</span>
+      <span class="badge ${ready ? "done" : box.tone === "bad" ? "failed" : "blocked"}">${ready ? "Ready" : "Changes needed"}</span>
     </header>
     <div class="step-card-body">
-      ${e.summary ? longText(`summary:${index}`, e.summary, true) : nothing}
+      ${changeBlock(e.change)}
+      <div class="review-verdict ${box.tone}">
+        <p class="review-verdict-head"><strong>${box.head}</strong>${box.notes ? html`<span>${box.notes}</span>` : nothing}</p>
+        ${e.summary ? longText(`summary:${index}`, e.summary, true) : nothing}
+      </div>
       ${commitLine(e, index)}
-      ${findingList(e, index, chosen, "No problems found.")}
+      ${findingList(e, index, chosen)}
       ${diffPanel(e, index)}
     </div>
     <footer class="step-card-foot">${decided}</footer>
