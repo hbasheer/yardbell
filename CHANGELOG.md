@@ -15,6 +15,12 @@ and the project uses [Semantic Versioning](https://semver.org).
   the **Ready to merge** notice and the Activity log name the priorities too, as in **review: 1 high,
   2 medium**. Reviews saved before this look as they did, with the new box on top.
 
+## [0.11.115] - 2026-12-20
+
+- **Claude's limits on a Mac come from the right account when `CLAUDE_CONFIG_DIR` is set.** Yardbell
+  always read the Keychain entry of the default folder, so the usage card could show another account's
+  limits. It now reads the entry that Claude Code keeps for that folder.
+
 ## [0.11.114] - 2026-12-20
 
 - **Agents list work that they noticed but did not do, and you decide about it.** Pipeline steps and
