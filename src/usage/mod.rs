@@ -410,7 +410,7 @@ pub(crate) mod tests {
             claude: ClaudeAccount {
                 url: "http://127.0.0.1:1/usage".into(),
                 dir: Some(dir.join("claude")),
-                keychain: false,
+                keychain: None,
             },
             claude_cli: false,
             codex_home: Some(dir.join("codex")),
