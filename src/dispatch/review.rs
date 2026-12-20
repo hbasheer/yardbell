@@ -12,7 +12,7 @@ pub use evidence::{gather, valid_file as valid_evidence_file};
 pub use files::{file_view, places};
 pub use mark::{mark_for, marks, Mark};
 pub(in crate::dispatch) use pin::earlier_in;
-pub use pin::{read as read_pin, standing as pin_standing, Pin};
+pub use pin::{read as read_pin, standing as pin_standing, Earlier, Pin};
 pub use scan::{prompt as scan_prompt, Kind as ScanKind};
 
 use serde::{Deserialize, Serialize};
@@ -172,7 +172,12 @@ each. Leave out matters of style and theory. Write \"- none\" when there are non
 
 // For the session that works on the branch, which knows why the code is as it is and so reads it
 // with less care than someone new to it.
-pub fn own_prompt(branch: &str, pull: Option<&ReviewedPull>) -> String {
+pub fn own_prompt(
+    branch: &str,
+    pull: Option<&ReviewedPull>,
+    focus: &str,
+    shots: Option<&Screenshots>,
+) -> String {
     format!(
         "{}\n\nYou may have written this code yourself, so do not trust what you remember of it. If \
 you can start a helper agent with a fresh context, let it do this review: give it this whole \
@@ -180,7 +185,7 @@ request and nothing about how or why the code was written, wait for it, and chec
 findings against the code before you report it. If you cannot, read the whole diff again as if \
 someone else wrote it. Do not fix anything yet: the person reads the report first and chooses what \
 to fix.",
-        prompt(branch, pull, "", None)
+        prompt(branch, pull, focus, shots)
     )
 }
 
@@ -805,7 +810,7 @@ mod tests {
         assert!(text.contains(FINDING_LINES));
         assert!(text.contains("high breaks the feature or production"));
         assert!(text.contains("ready when there are only low ones or none"));
-        let own = own_prompt("eng-1", None);
+        let own = own_prompt("eng-1", None, "", None);
         assert!(own.starts_with(&prompt("eng-1", None, "", None)));
         assert!(own.contains("helper agent with a fresh context"));
         assert!(parse(&own).is_none(), "the request itself is no report");

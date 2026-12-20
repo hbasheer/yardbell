@@ -340,3 +340,183 @@ async fn the_state_counts_the_branches_whose_review_wants_a_decision() {
     });
     assert_eq!(waiting(), 0, "the folder moved on");
 }
+
+// A conversation that asked for a review of the branch, as the person approved it.
+async fn asked_by_dispatch(d: &Desk, more: Value) -> (String, String) {
+    let conversation = dispatch_conversation(&d.r).await;
+    let mut args = json!({ "machine": "hp", "name": "hp-eng-1301" });
+    for (key, value) in more.as_object().unwrap() {
+        args[key] = value.clone();
+    }
+    let told = dispatch_tool(&d.r, Some(&conversation), "review_session", args).await;
+    assert_eq!(told["isError"], false, "{told}");
+    let step = last_event(&d.r, &conversation);
+    let url = format!(
+        "/dispatch/conversations/{conversation}/actions/{}",
+        step["id"].as_str().unwrap()
+    );
+    let (status, done) = d.post(&url, json!({ "decision": "approve" })).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let review = done["result"]["review"].as_str().unwrap().to_string();
+    (conversation, review)
+}
+
+async fn reported(d: &Desk) {
+    d.is(Activity::Idle);
+    d.round_after(0).await;
+    d.is(Activity::Active);
+    d.round_after(2).await;
+    d.is(Activity::Idle);
+    d.says(REPORT);
+    d.round_after(4).await;
+}
+
+fn step_of(d: &Desk, conversation: &str) -> Value {
+    let all = d.r.app.dispatch.get(conversation).unwrap()["events"].clone();
+    let mut steps = all.as_array().unwrap().iter().rev();
+    steps.find(|e| e["role"] == "action").unwrap().clone()
+}
+
+#[tokio::test]
+async fn what_dispatch_asks_for_is_read_by_the_session_and_told_in_the_conversation() {
+    let d = desk().await;
+    let (c, id) = asked_by_dispatch(&d, json!({ "focus": "the unread count" })).await;
+    reported(&d).await;
+    let asked = typed(&d.r);
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("Pay special attention to this: the unread count"));
+    assert!(asked[0].contains("helper agent with a fresh context"));
+    let shots = d.review(&id).evidence;
+    assert_eq!(shots.len(), 12, "slot2 has a running app to look at");
+    assert!(asked[0].contains(&format!("yardbell-review/{shots}")));
+
+    let card = last_event(&d.r, &c);
+    assert_eq!(
+        (&card["role"], &card["review"]),
+        (&json!("review"), &json!(id))
+    );
+    assert_eq!(
+        (&card["name"], &card["of"]["name"]),
+        (&json!("hp-eng-1301"), &json!("hp-eng-1301"))
+    );
+    assert_eq!(card["findings"][0]["fix"], "Read it first.");
+    assert_eq!(
+        (&card["base"], &card["read_changed"]),
+        (&json!("origin/main"), &json!("same"))
+    );
+    assert!(
+        d.r.app.dispatch.review_marks(&|_, _| false).is_empty(),
+        "the Reviews page knows that it read its own work"
+    );
+
+    let at = event_count(&d.r, &c) - 1;
+    let url = format!("/dispatch/conversations/{c}/reviews/{at}");
+    let (status, sent) = d
+        .post(&url, json!({ "decision": "send", "findings": [0] }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(sent["outcome"]["to"], "hp-eng-1301");
+    assert_eq!(d.review(&id).sent.unwrap().findings, [0]);
+    assert!(typed(&d.r).pop().unwrap().contains("src/login.rs:42"));
+    let (status, _) = d.post(&url, json!({ "decision": "dismiss" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_decision_on_one_page_is_the_decision_on_the_other() {
+    let waiting = |d: &Desk| crate::web::reviews_api::waiting_for_person(&d.r.app);
+    let d = desk().await;
+    let (c, id) = asked_by_dispatch(&d, json!({})).await;
+    reported(&d).await;
+    assert_eq!(waiting(&d), 1);
+    let fix = format!("/api/reviews/{id}/fix");
+    let (status, _) = d.post(&fix, json!({ "findings": [1] })).await;
+    assert_eq!(status, StatusCode::OK);
+    let outcome = &last_event(&d.r, &c)["outcome"];
+    assert_eq!(
+        (&outcome["decision"], &outcome["findings"]),
+        (&json!("sent"), &json!([1]))
+    );
+
+    let d = desk().await;
+    let (c, id) = asked_by_dispatch(&d, json!({})).await;
+    reported(&d).await;
+    let at = event_count(&d.r, &c) - 1;
+    let url = format!("/dispatch/conversations/{c}/reviews/{at}");
+    let (status, card) = d.post(&url, json!({ "decision": "dismiss" })).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(card["outcome"]["decision"], "dismissed");
+    assert!(d.review(&id).dismissed);
+    assert_eq!(waiting(&d), 0);
+}
+
+#[tokio::test]
+async fn a_review_that_does_not_come_fails_the_step_that_asked() {
+    let d = desk().await;
+    let (c, _) = asked_by_dispatch(&d, json!({})).await;
+    d.is(Activity::Idle);
+    d.round_after(0).await;
+    d.session(|snap| snap.sessions.clear());
+    d.round_after(3).await;
+    let step = step_of(&d, &c);
+    assert_eq!(step["result"]["ok"], false);
+    assert_eq!(
+        step["result"]["text"],
+        "no review came: the session ended before its report"
+    );
+
+    let d = desk().await;
+    let (c, id) = asked_by_dispatch(&d, json!({})).await;
+    let (status, _) = d
+        .post(&format!("/api/reviews/{id}/cancel"), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let why = step_of(&d, &c)["result"]["text"].clone();
+    assert_eq!(why, "no review came: you cancelled it on the Reviews page");
+}
+
+#[tokio::test]
+async fn a_named_agent_reads_it_in_a_session_of_its_own() {
+    let d = desk().await;
+    let codex = |cmd: &str| cmd.contains("tmux new") && cmd.contains("--sandbox read-only");
+    let (c, id) = asked_by_dispatch(&d, json!({ "agent": "codex" })).await;
+    d.r.fake.stub("tmux new", Output::ok_with("hp-x\n"));
+    d.is(Activity::Idle);
+    d.round_after(0).await;
+    let r = d.review(&id);
+    assert_eq!((r.stage, r.fresh), (Stage::Reading, true));
+    assert!(typed(&d.r).is_empty(), "the session at work is left alone");
+    assert!(d.r.fake.calls().iter().any(|c| codex(&c.join(" "))));
+    assert_eq!(step_of(&d, &c)["input"]["agent"], "codex");
+
+    let args = json!({ "machine": "hp", "name": "hp-eng-1301", "agent": "nobody" });
+    let refused = dispatch_tool(&d.r, Some(&c), "review_session", args).await;
+    assert_eq!(refused["content"][0]["text"], "no agent named nobody");
+}
+
+#[tokio::test]
+async fn who_reviews_and_what_to_look_at_can_be_changed_before_it_is_asked() {
+    let d = desk().await;
+    let c = dispatch_conversation(&d.r).await;
+    let args = json!({ "machine": "hp", "name": "hp-eng-1301" });
+    dispatch_tool(&d.r, Some(&c), "review_session", args).await;
+    let step = last_event(&d.r, &c);
+    let url = format!(
+        "/dispatch/conversations/{c}/actions/{}",
+        step["id"].as_str().unwrap()
+    );
+    let mut input = step["input"].clone();
+    input["agent"] = json!("nobody");
+    let edited = json!({ "decision": "approve", "input": input });
+    let (status, refused) = d.post(&url, edited).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    input["agent"] = json!("codex");
+    input["focus"] = json!("the login");
+    let edited = json!({ "decision": "approve", "input": input });
+    let (status, done) = d.post(&url, edited).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["status"], "edited");
+    let r = d.review(done["result"]["review"].as_str().unwrap());
+    assert_eq!((r.agent.as_str(), r.focus.as_str()), ("codex", "the login"));
+    assert!(r.separate);
+}

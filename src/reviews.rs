@@ -1,7 +1,9 @@
-// Reviews that run in the session that works on a branch, outside any Dispatch conversation. What
-// happens to one is written down before anything is typed, so a restart never asks twice.
+// Reviews that run in the session that works on a branch. What happens to one is written down
+// before anything is typed, so a restart never asks twice.
 
-use crate::dispatch::{review_counted, write_private, ReviewMark, ReviewPin, ReviewedPull};
+use crate::dispatch::{
+    review_counted, write_private, EarlierReview, ReviewMark, ReviewPin, ReviewedPull,
+};
 use chrono::{DateTime, Duration, Local};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -49,6 +51,17 @@ pub struct Review {
     pub separate: bool,
     // Yardbell asked, because of new commits.
     pub by_itself: bool,
+    // The agent of a separate session, or empty for Dispatch's own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub focus: String,
+    // The Dispatch conversations that asked for it and get its result.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conversations: Vec<String>,
+    // The folder under the repository's git dir where it may save screenshots.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub evidence: String,
     pub asked: String,
     pub started: String,
     pub done: String,
@@ -69,6 +82,9 @@ pub struct Review {
     pub standing: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent: Option<Sent>,
+    // The person wants nothing done about it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dismissed: bool,
 }
 
 impl Review {
@@ -87,17 +103,39 @@ impl Review {
             .map_or(&[], Vec::as_slice)
     }
 
+    pub fn ready(&self) -> bool {
+        self.report
+            .as_ref()
+            .is_some_and(|r| r["verdict"] == "ready")
+    }
+
+    // What was asked of this one, taken over by the one that is open already.
+    fn joined_by(&mut self, other: &Review) {
+        for id in &other.conversations {
+            if !self.conversations.contains(id) {
+                self.conversations.push(id.clone());
+            }
+        }
+        if self.stage == Stage::Reading {
+            return;
+        }
+        self.separate |= other.separate;
+        for (mine, theirs) in [
+            (&mut self.agent, &other.agent),
+            (&mut self.focus, &other.focus),
+        ] {
+            if !theirs.is_empty() {
+                *mine = theirs.clone();
+            }
+        }
+    }
+
     fn mark(&self) -> Option<ReviewMark> {
-        let ready = || {
-            self.report
-                .as_ref()
-                .is_some_and(|r| r["verdict"] == "ready")
-        };
         let (state, at) = match self.stage {
             Stage::Offered => ("asking", &self.asked),
             Stage::Waiting => ("queued", &self.asked),
             Stage::Reading => ("reviewing", &self.started),
-            Stage::Done if ready() => ("ready", &self.done),
+            Stage::Done if self.ready() => ("ready", &self.done),
             Stage::Done => ("changes", &self.done),
             Stage::Failed => return None,
         };
@@ -149,6 +187,8 @@ pub struct Reviews {
     all: Mutex<Vec<Review>>,
     // Held while reviews are asked for and read, so two rounds never type into one session.
     pub round: tokio::sync::Mutex<()>,
+    // Someone asked for one, so the next round need not wait for its time.
+    pub asked: tokio::sync::Notify,
 }
 
 impl Reviews {
@@ -165,6 +205,7 @@ impl Reviews {
             file,
             all: Mutex::new(all),
             round: tokio::sync::Mutex::new(()),
+            asked: tokio::sync::Notify::new(),
         }
     }
 
@@ -203,8 +244,8 @@ impl Reviews {
                     open.asked = review.asked.clone();
                     open.pull = review.pull.clone();
                     open.by_itself = review.by_itself;
-                    open.separate |= review.separate;
                 }
+                open.joined_by(&review);
                 return open.clone();
             }
             let oldest = now - Duration::days(KEEP_DAYS);
@@ -239,6 +280,33 @@ impl Reviews {
         let all = self.all.lock().expect("reviews lock");
         all.iter()
             .any(|r| r.fresh && r.machine == machine && !name.is_empty() && r.name == name)
+    }
+
+    // A finished review of exactly this code.
+    pub fn earlier(&self, machine: &str, pin: &ReviewPin) -> Option<EarlierReview> {
+        let all = self.all.lock().expect("reviews lock");
+        let read = all.iter().rev().find(|r| {
+            let same = r.pin.as_ref().is_some_and(|p| p.same_code(pin));
+            r.stage == Stage::Done && r.machine == machine && r.standing == "same" && same
+        })?;
+        Some(EarlierReview {
+            review: read.id.clone(),
+            ready: read.ready(),
+            by: read.name.clone(),
+            at: read.done.clone(),
+        })
+    }
+
+    // Whether a session's last words belong to a review, which tells them itself.
+    pub fn told_by(&self, machine: &str, name: &str, report: Option<&Value>) -> bool {
+        let all = self.all.lock().expect("reviews lock");
+        all.iter()
+            .filter(|r| r.machine == machine && r.name == name)
+            .any(|r| match r.stage {
+                Stage::Reading => true,
+                Stage::Done => report.is_some() && r.report.as_ref() == report,
+                _ => false,
+            })
     }
 
     pub fn marks(&self) -> Vec<ReviewMark> {
@@ -320,6 +388,54 @@ mod tests {
         assert_eq!(r.mark().unwrap().read, "abc");
         r.stage = Stage::Failed;
         assert!(r.mark().is_none(), "the review before it still shows");
+    }
+
+    #[test]
+    fn asking_for_an_open_one_joins_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let reviews = Reviews::load(dir.path().join("reviews.json"));
+        let now = Local::now();
+        let first = reviews.ask(of("eng-1"), now).unwrap();
+        let from = |conversation: &str, focus: &str| Review {
+            conversations: vec![conversation.into()],
+            focus: focus.into(),
+            ..of("eng-1")
+        };
+        reviews.ask(from("a", "the login"), now).unwrap();
+        let joined = reviews.ask(from("a", ""), now).unwrap();
+        assert_eq!(
+            (joined.id.as_str(), joined.focus.as_str()),
+            (first.id.as_str(), "the login")
+        );
+        reviews
+            .edit(&first.id, |r| r.stage = Stage::Reading)
+            .unwrap();
+        let late = reviews.ask(from("b", "the logout"), now).unwrap();
+        assert_eq!(late.conversations, ["a", "b"]);
+        assert_eq!(late.focus, "the login", "it was asked already");
+    }
+
+    #[test]
+    fn a_session_s_report_is_told_by_its_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let reviews = Reviews::load(dir.path().join("reviews.json"));
+        let told = |report: Option<&Value>| reviews.told_by("hp", "hp-app", report);
+        let (its, other) = (report("ready", &[]), report("changes", &["low"]));
+        let id = reviews.ask(of("eng-1"), Local::now()).unwrap().id;
+        assert!(!told(None), "it was not asked yet");
+        reviews.edit(&id, |r| r.stage = Stage::Reading).unwrap();
+        assert!(told(None));
+        reviews
+            .edit(&id, |r| {
+                r.stage = Stage::Done;
+                r.report = its.clone();
+            })
+            .unwrap();
+        assert!(told(its.as_ref()));
+        assert!(
+            !told(other.as_ref()) && !told(None),
+            "it did something else since"
+        );
     }
 
     #[test]

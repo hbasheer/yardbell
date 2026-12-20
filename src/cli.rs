@@ -162,6 +162,8 @@ pub async fn serve(
             usage_check.refresh(&usage_dispatch).await;
         }
     });
+    let reviews = Arc::new(crate::reviews::Reviews::load(dir.join("reviews.json")));
+    let after_reviews = reviews.clone();
     let after_dispatch = dispatch.clone();
     let after_sessions = Arc::new(Sessions::new(runner.clone(), ssh.clone()));
     let after_folders = Arc::new(crate::folders::Folders::new(runner.clone(), ssh.clone()));
@@ -238,8 +240,14 @@ pub async fn serve(
                 });
                 continue;
             }
+            let reviews = after_reviews.clone();
             tokio::spawn(async move {
                 let heard = Heard::of(&sessions, &m, &change.name, lines).await;
+                let report = heard.review();
+                let idle = change.state == "idle" && change.review.is_none();
+                if idle && reviews.told_by(&m.name, &change.name, report.as_ref()) {
+                    return;
+                }
                 dispatch.report_from(&change, heard, &folders, &m).await;
                 // The session card lands after the check that found the change, so open
                 // Dispatch pages are told again.
@@ -294,7 +302,6 @@ pub async fn serve(
             .with_follow_ups(dispatch.follow_ups().clone()),
     );
     let _ = runs_later.set(pipelines.clone());
-    let reviews = Arc::new(crate::reviews::Reviews::load(dir.join("reviews.json")));
     let (runs, asked, own) = (pipelines.clone(), dispatch.clone(), reviews.clone());
     insights.log_to(
         journal.clone(),

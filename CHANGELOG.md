@@ -5,6 +5,11 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Reviews that Dispatch asks for run in the working session too.** Dispatch and **Review branch** on a
+  session's card ask the session that works on the branch, once it is idle, and no longer open a
+  second session beside it. You can still ask for a separate read-only session, or name its agent. The
+  result comes back to the conversation and is on the **Reviews** page, and what you send or dismiss
+  in one place counts in the other.
 - **Reviews in the phone app.** **Review branch** asks the session that works on the branch, as on the
   computer, and no longer opens a Dispatch chat. A new **Reviews** screen lists each branch with its
   newest review, shows the report, and sends the findings you choose back to the session. The Feed says
@@ -24,7 +29,7 @@ and the project uses [Semantic Versioning](https://semver.org).
   stands. **Review** asks the branch's own session once it is idle, and starts a read-only session only
   when there is none. **Fix** sends the findings you choose back to it, and earlier reviews stay with
   the branch. **Review #12** on the dashboard and in the Workspace opens this page now, and not a
-  Dispatch conversation. Reviews that Dispatch starts work as before.
+  Dispatch conversation.
 
 ## [0.11.118] - 2026-12-22
 

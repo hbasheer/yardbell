@@ -112,8 +112,10 @@ fn from_step(e: &Value, conversation: &str, alive: &dyn Fn(&str, &str) -> bool) 
     }
 }
 
+// A card of a review that the Reviews page keeps too has its mark from there, which knows whether
+// the session read its own work.
 fn from_card(e: &Value, conversation: &str) -> Option<Mark> {
-    if e["role"] != "review" {
+    if e["role"] != "review" || e["review"].is_string() {
         return None;
     }
     let ready = e["verdict"] == "ready";

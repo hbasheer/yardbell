@@ -67,6 +67,12 @@ impl Heard {
         own.or_else(|| parse(&self.screen))
     }
 
+    // The review its agent reported last, not one that is only still on its screen.
+    pub fn review(&self) -> Option<Value> {
+        let text = &self.turn.as_ref()?.text;
+        super::review::parse(text).map(|report| report.to_json())
+    }
+
     pub(super) fn said(&self) -> Option<String> {
         let text = self.turn.as_ref()?.text.trim();
         (!text.is_empty()).then(|| crate::pulls::clip(text, SAID_CHARS))

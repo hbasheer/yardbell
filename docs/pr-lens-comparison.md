@@ -63,7 +63,7 @@ comment per pull request, and how it avoids posting something stale.
 
 ## What Yardbell already has
 
-- **Review branch** (`review_session`): a read-only agent in the session's own folder that reads
+- **Review branch** (`review_session`): the session that works on the branch, or a read-only agent in its folder, reads
   the commits not on the branch it was made from plus uncommitted changes, runs the tests and
   linters, and ends with a `YARDBELL REVIEW` block: verdict, base, summary, and findings with
   severity and `file:line`. Optional screenshots when the folder runs an app.

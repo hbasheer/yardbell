@@ -181,6 +181,15 @@ function badge(e, state) {
   }
 }
 
+// A review that the Reviews page keeps: the session at work reads the branch, or a new one does.
+const asksFor = (e) => e.tool === "review_session" && Boolean(e.review);
+const readsAlone = (i) => Boolean(i?.separate || i?.agent);
+const readerOf = (e) => {
+  if (!readsAlone(e.input)) return "the session at work";
+  return e.input.agent ? `a new ${agentLabel(e.input.agent)} session` : "a new session";
+};
+const reviewsLink = (id) => `/ui/reviews?r=${encodeURIComponent(id)}`;
+
 function where(e) {
   const i = e.input || {};
   if (scanOf(e.review)) {
@@ -188,6 +197,7 @@ function where(e) {
   }
   if (e.review) {
     const of = e.review;
+    if (asksFor(e)) return html`of <strong>${of.name}</strong> on ${of.machine}${of.branch ? html` · <code>${of.branch}</code>` : nothing} · ${readerOf(e)}`;
     return html`of <strong>${of.name}</strong> on ${i.machine}${of.branch ? html` · <code>${of.branch}</code>` : nothing} · ${agentLabel(i.agent)}`;
   }
   if (e.tool === "remove_worktree") return html`<code>${i.folder || ctx.short(i.path)}</code> on ${i.machine}`;
@@ -231,6 +241,15 @@ function longText(id, text, brief = false) {
     ${long ? html`<button class="link-btn" type="button" @click=${() => { open ? expanded.delete(id) : expanded.add(id); ctx.draw(); }}>${open ? "Show less" : "Show all"}</button>` : nothing}`;
 }
 
+function alreadyNote(e) {
+  if (!e.already || e.status !== "pending") return nothing;
+  const { text, conversation, review } = e.already;
+  const link = conversation && conversation !== ctx.conversation()
+    ? html` <a href=${`/dispatch?c=${encodeURIComponent(conversation)}`}>Open that conversation</a>`
+    : review ? html` <a href=${reviewsLink(review)}>Open that review</a>` : nothing;
+  return html`<p class="step-card-text review-commit warn" role="status"><strong>${text}</strong> Nothing has changed since, so a new review would read the same code.${link}</p>`;
+}
+
 function body(e) {
   const i = e.input || {};
   const scan = scanOf(e.review);
@@ -241,10 +260,18 @@ function body(e) {
       <details class="step-card-more"><summary>Instructions for the scanner</summary><p class="step-card-text step-card-mono">${i.prompt}</p></details>
     </div>`;
   }
+  if (asksFor(e)) {
+    const target = e.review.pull ? html`${e.review.pull.forge === "gitlab" ? "merge request" : "pull request"} <a href=${e.review.pull.url} target="_blank" rel="noopener">${pullRef(e.review.pull)}</a> against <code>${e.review.pull.base || "its base"}</code>` : "its branch";
+    return html`<div class="step-card-body">
+      <p class="step-card-text">${readsAlone(i) ? html`A new read-only session in <code>${ctx.short(i.path)}</code> reviews ${target} and runs the tests.` : html`The session that works on the branch reviews ${target} as soon as it is idle, and runs the tests. When none works on it, a new read-only session does.`} Its findings come back here and to <a href="/ui/reviews">Reviews</a>.</p>
+      ${i.focus ? html`<p class="step-card-label">Looks closely at</p>${longText(`focus:${e.id}`, i.focus)}` : nothing}
+      ${alreadyNote(e)}
+    </div>`;
+  }
   if (e.review) {
     return html`<div class="step-card-body">
       <p class="step-card-text">A new session in <code>${ctx.short(i.path)}</code> reviews ${e.review.pull ? html`${e.review.pull.forge === "gitlab" ? "merge request" : "pull request"} <a href=${e.review.pull.url} target="_blank" rel="noopener">${pullRef(e.review.pull)}</a> against <code>${e.review.pull.base || "its base"}</code>` : "this branch"}, runs the tests and changes no files. Its findings come back here.</p>
-      ${e.already && e.status === "pending" ? html`<p class="step-card-text review-commit warn" role="status"><strong>${e.already.text}</strong> Nothing has changed since, so a new review would read the same code.${e.already.conversation && e.already.conversation !== ctx.conversation() ? html` <a href=${`/dispatch?c=${encodeURIComponent(e.already.conversation)}`}>Open that conversation</a>` : nothing}</p>` : nothing}
+      ${alreadyNote(e)}
       ${readOnlyNote(i)}
       <details class="step-card-more"><summary>Instructions for the reviewer</summary><p class="step-card-text step-card-mono">${i.prompt}</p></details>
     </div>`;
@@ -428,6 +455,22 @@ function editor(e) {
       <label>${draft.change === "replace" ? "Becomes" : "Entry"}<textarea rows="3" maxlength="500" .value=${draft.entry ?? ""} @input=${(ev) => { draft.entry = ev.target.value; }}></textarea></label>
     </div>`;
   }
+  if (asksFor(e)) {
+    const pick = (ev) => {
+      const v = ev.target.value;
+      draft.separate = v !== "";
+      draft.agent = v === "default" ? "" : v;
+    };
+    const chosen = draft.agent || (draft.separate ? "default" : "");
+    return html`<div class="step-card-form">
+      <label>Who reviews<select @change=${pick}>
+        <option value="" ?selected=${!chosen}>The session that works on the branch</option>
+        <option value="default" ?selected=${chosen === "default"}>A new read-only session</option>
+        ${(state?.agents || []).map((a) => html`<option value=${a.name} ?selected=${a.name === chosen}>A new read-only session with ${a.label}</option>`)}
+      </select></label>
+      <label>Look closely at<textarea rows="3" placeholder="Nothing in particular" .value=${draft.focus ?? ""} @input=${(ev) => { draft.focus = ev.target.value; }}></textarea></label>
+    </div>`;
+  }
   const machines = state?.machines?.map((m) => m.name) || [draft.machine];
   const agents = state?.agents || [];
   const inFolder = draft.path === undefined || draft.folder;
@@ -570,6 +613,9 @@ function outcome(e, state) {
   if (e.tool === "remember") {
     return html`<p class="step-card-outcome">${ICONS.check}<span>${e.input.change === "forget" ? "Forgotten" : "Saved to memory"}</span><a class="btn" href="/settings#dispatch-memory"><span class="btn-label">See memory</span></a></p>`;
   }
+  if (asksFor(e) && r.review) {
+    return html`<p class="step-card-outcome">${ICONS.check}<span>Asked for</span><a class="btn" href=${reviewsLink(r.review)}><span class="btn-label">Open in Reviews</span></a></p>`;
+  }
   const word = { send_to_session: "Sent", stop_session: "Stopped" }[e.tool] || "Done";
   return html`<p class="step-card-outcome">${ICONS.check}<span>${word}</span></p>`;
 }
@@ -641,7 +687,7 @@ function actions(e, state) {
       <button class="btn primary" type="button" ?disabled=${busy} @click=${() => decide(e, "approve")}>${ICONS.check}${e.already ? "Review again" : mine ? mineWords(e).go : "Approve with changes"}</button>
     </div>`;
   }
-  const editable = ["start_session", "send_to_session", "change_settings", "save_task"].includes(e.tool) || (e.tool === "remember" && e.input?.change !== "forget");
+  const editable = ["start_session", "send_to_session", "change_settings", "save_task"].includes(e.tool) || asksFor(e) || (e.tool === "remember" && e.input?.change !== "forget");
   return html`<div class="step-card-actions">
     <button class="btn quiet danger" type="button" ?disabled=${busy} @click=${() => decide(e, "reject")}>${mine ? "Cancel" : "Reject"}</button>
     ${e.tool === "change_settings" ? html`<a class="btn quiet" href=${areaLink(e.input?.area)}>Open in Settings</a>` : nothing}
@@ -714,6 +760,8 @@ function changes(e) {
   if (was("folder") !== (e.input.folder || "") || was("path") !== (e.input.path || "")) fields.push(`folder (was ${was("folder") || ctx.short(was("path")) || "none"})`);
   if (was("branch") !== (e.input.branch || "") || Boolean(e.original.new_branch) !== Boolean(e.input.new_branch)) fields.push(`branch (was ${was("branch") || "the current one"})`);
   if (was("agent") !== (e.input.agent || "")) fields.push(`agent (was ${agentLabel(was("agent"))})`);
+  if (was("focus") !== (e.input.focus || "")) fields.push("focus");
+  if (Boolean(e.original.separate) !== Boolean(e.input.separate)) fields.push("reviewer");
   if (was("prompt") !== (e.input.prompt || "")) fields.push(e.review ? "instructions" : "task");
   if (was("text") !== (e.input.text || "")) fields.push("text");
   if (was("entry") !== (e.input.entry || "")) fields.push("entry");
@@ -765,7 +813,7 @@ async function settle(e, index, decision, to) {
       ctx.toast(`A new session for ${words} waits below for you to start it`, "ok");
     } else {
       ctx.replaceAt(index, answer);
-      if (decision === "send") ctx.toast(`Sent ${words} to ${to || e.of.name}`, "ok");
+      if (decision === "send") ctx.toast(`Sent ${words} to ${answer.outcome?.to || to || e.of.name}`, "ok");
     }
   } catch (err) {
     ctx.toast(err.message);
@@ -1269,7 +1317,7 @@ export function reviewCard(e, index) {
     : html`<span class="step-card-trail">Finished ${clock(e.at)}</span>
       <div class="step-card-actions">
         <button class="btn" type="button" ?disabled=${busy} @click=${() => settle(e, index, "dismiss")}>Dismiss</button>
-        ${findings.length ? html`<button class="btn primary" type="button" ?disabled=${busy || !count} title=${`Type the chosen findings into ${of.name} so it fixes them`} @click=${() => settle(e, index, "send")}><span class="btn-label">Send ${findingWords(count)}</span></button>` : nothing}
+        ${findings.length ? html`<button class="btn primary" type="button" ?disabled=${busy || !count} title=${of.name ? `Type the chosen findings into ${of.name} so it fixes them` : "Start a session that fixes the chosen findings"} @click=${() => settle(e, index, "send")}><span class="btn-label">Send ${findingWords(count)}</span></button>` : nothing}
       </div>`;
   return html`<article class="step-card review ${done ? "done" : ready ? "ready" : "pending"}" aria-label="Review of ${of.branch || of.name}">
     <header class="step-card-head">

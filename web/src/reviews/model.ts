@@ -23,6 +23,7 @@ export type Review = {
   pin?: { head?: string; changes?: string }
   report?: Report
   sent?: { at: string; to: string; findings: number[] }
+  dismissed?: boolean
 }
 export type Worker = { name: string; agent: string; activity: 'active' | 'blocked' | 'idle' }
 export type Row = {
@@ -66,6 +67,7 @@ export function standing(row: Row): Standing {
   if (r.stage === 'failed') return { word: 'No report', tone: 'warn', help: sentence(r.note), rank: 0 }
   if (outdated(row, r)) return { word: 'Reviewed an older commit', tone: '', help: `${row.pull!.head!.slice(0, 7)} was pushed after the review of ${commitOf(r).slice(0, 7)}.`, rank: 2 }
   if (r.sent) return { word: `${r.sent.findings.length} sent to fix`, tone: 'pending', help: '', rank: 3 }
+  if (r.dismissed) return { word: 'Dismissed', tone: '', help: 'You dismissed its findings in Dispatch.', rank: 3 }
   const findings = r.report?.findings || []
   if (r.report?.verdict === 'ready') return { word: findings.length ? `Ready, ${counted(findings)}` : 'Ready', tone: 'ok', help: '', rank: 4 }
   return { word: counted(findings) || 'Changes needed', tone: findings.some((f) => f.severity === 'high') ? 'bad' : 'warn', help: '', rank: 0 }

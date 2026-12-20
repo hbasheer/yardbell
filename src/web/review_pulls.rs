@@ -7,6 +7,7 @@ use crate::pulls::risk::Level;
 use crate::pulls::{Key, Pull, Pulls, Target};
 use crate::reviews::Stage;
 use crate::snapshot::Activity;
+use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -219,8 +220,7 @@ fn propose(
     separate: bool,
 ) -> Result<(), String> {
     let mode = cfg.pull_requests.review_sessions;
-    let (input, _) =
-        crate::mcp::review_plan(app, cfg, &t.machine, session, &t.path, "", "").map_err(|e| e.1)?;
+    let input = json!({ "machine": t.machine, "name": session, "path": t.path });
     let step = crate::mcp::step_of(app, "review_session", &input);
     let default = match mode {
         ReviewSessions::Auto => Approval::Allow,

@@ -2876,21 +2876,15 @@ async fn a_review_is_requested_approved_and_its_findings_sent_back() {
         (&step["by"], &step["status"]),
         (&json!("you"), &json!("pending"))
     );
-    let folder = step["review"]["evidence"].as_str().unwrap().to_string();
-    assert_eq!(
-        folder.len(),
-        12,
-        "slot2 has a running app, so screenshots are offered"
-    );
     assert_eq!(
         step["review"],
-        json!({ "machine": "hp", "name": "hp-eng-1301", "path": "/r/slots/slot2", "branch": "eng-1301-inbox", "evidence": folder })
+        json!({ "machine": "hp", "name": "hp-eng-1301", "path": "/r/slots/slot2", "branch": "eng-1301-inbox" })
     );
-    assert_eq!(step["input"]["path"], "/r/slots/slot2");
-    let prompt = step["input"]["prompt"].as_str().unwrap();
-    assert!(prompt.starts_with("Review the work on branch eng-1301-inbox in this folder"));
-    assert!(prompt.contains("The app is running at http://localhost:3020 (rails)."));
-    assert!(prompt.contains(&format!("yardbell-review/{folder}")));
+    assert_eq!(step["tool"], "review_session");
+    assert_eq!(
+        step["input"],
+        json!({ "machine": "hp", "name": "hp-eng-1301", "path": "/r/slots/slot2" })
+    );
     let (status, _) = step_post(
         &r,
         &c,
@@ -2904,9 +2898,7 @@ async fn a_review_is_requested_approved_and_its_findings_sent_back() {
         "the first event is a message"
     );
 
-    r.fake.stub("tmux new", Output::ok_with("hp-eng-1301-2\n"));
-    r.fake.stub("yardbell/tasks", Output::ok_with(""));
-    let (status, started) = step_post(
+    let (status, asked) = step_post(
         &r,
         &c,
         &format!(
@@ -2916,11 +2908,12 @@ async fn a_review_is_requested_approved_and_its_findings_sent_back() {
         json!({ "decision": "approve" }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{started}");
-    let tracked = r.app.dispatch.get(&id).unwrap()["sessions"].clone();
-    assert_eq!(tracked[0]["name"], "hp-eng-1301-2");
-    assert_eq!(tracked[0]["review"]["name"], "hp-eng-1301");
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let open = r.app.reviews.all();
+    assert_eq!(asked["result"]["review"], json!(open[0].id));
+    assert_eq!(open[0].conversations, std::slice::from_ref(&id));
 
+    // A card from before the Reviews page kept them.
     let of: crate::dispatch::ReviewOf = serde_json::from_value(step["review"].clone()).unwrap();
     let screen = "⏺ YARDBELL REVIEW\n  verdict: changes needed\n  summary: Two problems.\n  - high: src/inbox.rs:40: The unread count can go negative.\n  - low: README.md: Mention the new flag.\n  END REVIEW";
     let review = finished("hp-eng-1301-2", Some(of), screen);
@@ -3120,12 +3113,10 @@ async fn dispatch_can_ask_for_a_review_of_a_running_session() {
     .await;
     assert_eq!(result["isError"], false, "{result}");
     let step = last_event(&r, &id);
-    assert_eq!(step["tool"], "start_session");
+    assert_eq!(step["tool"], "review_session");
     assert_eq!(step["review"]["branch"], "eng-1301-inbox");
-    assert!(step["input"]["prompt"]
-        .as_str()
-        .unwrap()
-        .contains("Pay special attention to this: the unread count"));
+    assert_eq!(step["input"]["focus"], "the unread count");
+    assert!(step["input"].get("separate").is_none(), "{step}");
     let missing = dispatch_tool(
         &r,
         Some(&id),
@@ -4873,10 +4864,22 @@ async fn reviewers_and_scanners_start_unable_to_edit_files() {
         &r,
         Some(&id),
         "review_session",
-        json!({ "machine": "hp", "name": "hp-eng-1301" }),
+        json!({ "machine": "hp", "name": "hp-eng-1301", "separate": true }),
     )
     .await;
     assert_eq!(review["isError"], false, "{review}");
+    let mut snap = r.app.state.snapshot("hp").unwrap();
+    for s in &mut snap.sessions {
+        s.activity = crate::snapshot::Activity::Idle;
+    }
+    r.app.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: chrono::Local::now(),
+    });
+    super::reviews_api::round(&r.app, chrono::Local::now()).await;
     let cmd = last_start(&r);
     assert!(claude_off(&cmd), "{cmd}");
     assert!(!last_task(&r).contains("read-only by instruction"));
@@ -5166,12 +5169,10 @@ fn session_card(r: &Rig, id: &str) -> usize {
 }
 
 #[tokio::test]
-async fn an_approved_review_notes_its_commit_and_a_second_is_refused_while_it_runs() {
+async fn a_second_review_joins_the_open_one_and_the_same_code_is_not_read_twice() {
     let r = rig();
     let c = cookie(&r.app).await;
     let id = dispatch_conversation(&r).await;
-    r.fake.stub("tmux new", Output::ok_with("hp-x\n"));
-    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     stub_pin(&r, PIN_A, "");
     let args = json!({ "machine": "hp", "name": "hp-eng-1301" });
     let first = dispatch_tool(&r, Some(&id), "review_session", args.clone()).await;
@@ -5188,13 +5189,39 @@ async fn an_approved_review_notes_its_commit_and_a_second_is_refused_while_it_ru
         done["review"]["pin"]["head"], PIN_B,
         "the commit when it started, not when it was proposed"
     );
-    let convo = r.app.dispatch.get(&id).unwrap();
-    assert_eq!(convo["sessions"][0]["review"]["pin"]["head"], PIN_B);
+    let kept = done["result"]["review"].as_str().unwrap().to_string();
 
+    let other = dispatch_conversation(&r).await;
+    let joins = dispatch_tool(&r, Some(&other), "review_session", args.clone()).await;
+    assert_eq!(joins["isError"], false, "{joins}");
+    let step = last_event(&r, &other);
+    let url = format!(
+        "/dispatch/conversations/{other}/actions/{}",
+        step["id"].as_str().unwrap()
+    );
+    let (_, joined) = step_post(&r, &c, &url, json!({ "decision": "approve" })).await;
+    assert_eq!(joined["result"]["review"], json!(kept), "{joined}");
+    let open = r.app.reviews.all();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].conversations, [id.clone(), other]);
+
+    let finish = |r: &mut crate::reviews::Review| {
+        r.stage = crate::reviews::Stage::Done;
+        r.standing = "same".into();
+        r.name = "hp-eng-1301".into();
+        r.report = Some(json!({ "verdict": "ready" }));
+        r.pin = Some(crate::dispatch::ReviewPin {
+            head: PIN_B.into(),
+            top: "/r/slots/slot2".into(),
+            ..Default::default()
+        });
+    };
+    r.app.reviews.edit(&kept, finish).unwrap();
     let again = dispatch_tool(&r, Some(&id), "review_session", args.clone()).await;
     assert_eq!(again["isError"], true, "{again}");
     let said = again["content"][0]["text"].as_str().unwrap();
-    assert!(said.contains("already has a review running"), "{said}");
+    assert!(said.contains("already has a finished review"), "{said}");
+    assert!(said.contains("ready, by hp-eng-1301"), "{said}");
     assert!(said.contains("again set to true"), "{said}");
 
     stub_pin(&r, PIN_B, "edited");
@@ -5222,8 +5249,6 @@ async fn review_branch_on_reviewed_code_waits_until_the_person_asks_again() {
     let r = rig();
     let c = cookie(&r.app).await;
     let id = dispatch_conversation(&r).await;
-    r.fake.stub("tmux new", Output::ok_with("hp-x\n"));
-    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     stub_pin(&r, PIN_A, "hash");
     finished_review(
         &r,
@@ -5245,13 +5270,7 @@ async fn review_branch_on_reviewed_code_waits_until_the_person_asks_again() {
         "/dispatch/conversations/{id}/actions/{}",
         step["id"].as_str().unwrap()
     );
-    let starts = |r: &Rig| {
-        r.fake
-            .calls()
-            .iter()
-            .filter(|c| c.join(" ").contains("tmux new"))
-            .count()
-    };
+    let starts = |r: &Rig| r.app.reviews.all().len();
     let before = starts(&r);
     let (status, held) = step_post(&r, &c, &url, json!({ "decision": "approve" })).await;
     assert_eq!(status, StatusCode::OK, "{held}");
@@ -5424,14 +5443,13 @@ async fn review_pull_request_starts_against_its_base_in_the_conversation_that_fo
     let r = rig();
     let c = cookie(&r.app).await;
     with_merge_request(&r, PIN_A);
-    r.fake.stub("tmux new", Output::ok_with("hp-eng-1301-2\n"));
-    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     stub_pin(&r, PIN_B, "");
     let ask = json!({ "machine": "hp", "name": "hp-eng-1301" });
     let (status, body) = step_post(&r, &c, "/dispatch/reviews", ask.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let id = body["conversation"].as_str().unwrap().to_string();
     let step = &body["step"];
+    let kept = r.app.reviews.all();
     assert_eq!(
         (&step["by"], &step["status"]),
         (&json!("you"), &json!("approved"))
@@ -5441,12 +5459,9 @@ async fn review_pull_request_starts_against_its_base_in_the_conversation_that_fo
         json!({ "forge": "gitlab", "number": 7, "url": "https://git.example.com/app/-/merge_requests/7", "base": "develop", "head": PIN_A })
     );
     assert_eq!(step["review"]["pin"]["head"], PIN_B);
-    let prompt = step["input"]["prompt"].as_str().unwrap();
-    assert!(
-        prompt.contains("which is merge request !7 (https://git.example.com/app/-/merge_requests/7) into develop: the commits that are not on origin/develop"),
-        "{prompt}"
-    );
-    assert!(prompt.contains("Its latest pushed commit is aaaaaaa;"));
+    assert_eq!(step["result"]["review"], json!(kept[0].id));
+    assert_eq!(kept[0].conversations, std::slice::from_ref(&id));
+    assert_eq!(kept[0].pull.as_ref().unwrap().base, "develop");
     let convo = r.app.dispatch.get(&id).unwrap();
     assert_eq!(convo["title"], "Review of merge request !7");
     let names: Vec<&str> = convo["sessions"]
@@ -5455,16 +5470,13 @@ async fn review_pull_request_starts_against_its_base_in_the_conversation_that_fo
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["hp-eng-1301", "hp-eng-1301-2"]);
+    assert_eq!(names, ["hp-eng-1301"]);
 
     let (status, again) = step_post(&r, &c, "/dispatch/reviews", ask).await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again["conversation"], json!(id), "it follows the session");
-    assert_eq!(again["step"]["status"], "pending", "the same code waits");
-    assert!(again["step"]["already"]["text"]
-        .as_str()
-        .unwrap()
-        .contains("already has a review running"));
+    assert_eq!(again["step"]["result"]["review"], json!(kept[0].id));
+    assert_eq!(r.app.reviews.all().len(), 1, "a branch has one open review");
 
     let (status, body) = step_post(
         &r,

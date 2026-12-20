@@ -1,6 +1,6 @@
 use super::{detached, find_machine, start_session, ApiError, AppState, NewSession};
 use crate::config::{Config, Machine};
-use crate::dispatch::{own_review_prompt, review_prompt, ReviewedPull};
+use crate::dispatch::{own_review_prompt, review_prompt, ReviewOf, ReviewedPull, Screenshots};
 use crate::journal::tickets::TRUNKS;
 use crate::journal::{Entry, Who};
 use crate::moment::Hold;
@@ -40,7 +40,10 @@ pub fn start(app: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         let mut every = tokio::time::interval(TICK);
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            every.tick().await;
+            tokio::select! {
+                _ = every.tick() => {}
+                _ = app.reviews.asked.notified() => {}
+            }
             round(&app, Local::now()).await;
         }
     })
@@ -185,6 +188,9 @@ impl Case<'_> {
             let text = format!("No review of {} came: {why}", about(&r));
             let entry = Entry::by(Who::Yardbell, "review.failed", text.clone());
             self.app.journal.record(entry_of(&r, entry));
+            for id in &r.conversations {
+                self.app.dispatch.review_failed(id, &r.id, why);
+            }
             ring(self.app, &r, text);
             self.app.state.touch();
         }
@@ -217,10 +223,17 @@ impl Case<'_> {
             _ => {}
         }
         match branch_of(snap, &self.r.path) {
-            Some(branch) if branch == self.r.branch => self.start_reader().await,
+            Some(branch) if branch == self.r.branch => self.start_reader(snap).await,
             Some(branch) => self.fail(&format!("its folder is on {branch} now")),
             None => self.fail("its folder is gone"),
         }
+    }
+
+    // Only a card in a conversation shows screenshots.
+    fn shots(&self, snap: &Snapshot) -> Option<Screenshots> {
+        let told = !self.r.conversations.is_empty();
+        told.then(|| crate::mcp::screenshots(snap, &self.r.path))
+            .flatten()
     }
 
     async fn ask_session(&self, snap: &Snapshot, s: &Session) {
@@ -249,6 +262,7 @@ impl Case<'_> {
         }
         let pin = crate::dispatch::read_pin(&self.app.folders, self.m, &self.r.path).await;
         let before = crate::dispatch::parse_review(&look.last_words()).map(|r| r.to_json());
+        let shots = self.shots(snap);
         let claimed = self.edit(|r| {
             r.stage = Stage::Reading;
             r.name = name.clone();
@@ -256,11 +270,17 @@ impl Case<'_> {
             r.note.clear();
             r.pin = Some(pin);
             r.before = before;
+            r.evidence = folder_of(&shots);
         });
         if claimed.is_none() || self.app.automatic.typing(&id, self.now).is_err() {
             return self.wait_again();
         }
-        let words = own_review_prompt(&self.r.branch, self.r.pull.as_ref());
+        let words = own_review_prompt(
+            &self.r.branch,
+            self.r.pull.as_ref(),
+            &self.r.focus,
+            shots.as_ref(),
+        );
         let sent = self
             .app
             .sessions
@@ -279,7 +299,8 @@ impl Case<'_> {
         self.edit(|r| r.stage = Stage::Waiting);
     }
 
-    async fn start_reader(&self) {
+    async fn start_reader(&self, snap: &Snapshot) {
+        let shots = self.shots(snap);
         let pin = crate::dispatch::read_pin(&self.app.folders, self.m, &self.r.path).await;
         let claimed = self.edit(|r| {
             r.stage = Stage::Reading;
@@ -288,12 +309,21 @@ impl Case<'_> {
             r.started = self.now.to_rfc3339();
             r.note.clear();
             r.pin = Some(pin);
+            r.evidence = folder_of(&shots);
         });
         if claimed.is_none() {
             return;
         }
-        let agent = self.cfg.dispatch.agent.clone();
-        let words = review_prompt(&self.r.branch, self.r.pull.as_ref(), "", None);
+        let agent = match self.r.agent.as_str() {
+            "" => self.cfg.dispatch.agent.clone(),
+            agent => agent.to_string(),
+        };
+        let words = review_prompt(
+            &self.r.branch,
+            self.r.pull.as_ref(),
+            &self.r.focus,
+            shots.as_ref(),
+        );
         let req = serde_json::from_value::<NewSession>(json!({
             "machine": self.m.name,
             "path": self.r.path,
@@ -397,6 +427,11 @@ impl Case<'_> {
             let entry = Entry::by(Who::Yardbell, "review.finished", text)
                 .outside(report["summary"].as_str().unwrap_or_default());
             self.app.journal.record(entry_of(&r, entry));
+            for id in &r.conversations {
+                let card = self.card(&r);
+                let (dispatch, folders) = (&self.app.dispatch, &self.app.folders);
+                dispatch.post_review(id, card, folders, self.m).await;
+            }
             if to_fix(&r) {
                 let counted = crate::dispatch::review_counted(r.findings());
                 let found = match counted.is_empty() {
@@ -408,6 +443,43 @@ impl Case<'_> {
             self.app.state.touch();
         }
     }
+
+    // As Dispatch shows one. Its findings go to the session at work, not to one that only read.
+    fn card(&self, r: &Review) -> Value {
+        let snap = self.app.state.snapshot(&self.m.name).unwrap_or_default();
+        let at_work = worker(self.app, &snap, r).and_then(|s| s.tmux);
+        let of = ReviewOf {
+            machine: r.machine.clone(),
+            name: at_work.unwrap_or_default(),
+            path: r.path.clone(),
+            branch: r.branch.clone(),
+            evidence: r.evidence.clone(),
+            scan: String::new(),
+            pin: r.pin.clone(),
+            again: false,
+            pull: r.pull.clone(),
+        };
+        let mut card = json!({
+            "role": "review",
+            "review": r.id,
+            "machine": r.machine,
+            "name": r.name,
+            "path": r.path,
+            "of": of,
+            "read_changed": r.standing,
+            "at": r.done,
+        });
+        for (key, part) in r.report.iter().filter_map(Value::as_object).flatten() {
+            if !part.is_null() {
+                card[key] = part.clone();
+            }
+        }
+        card
+    }
+}
+
+fn folder_of(shots: &Option<Screenshots>) -> String {
+    shots.as_ref().map_or(String::new(), |s| s.folder.clone())
 }
 
 fn shown(r: &Review) -> Value {
@@ -527,7 +599,7 @@ fn wants_a_decision(app: &AppState, r: &Review) -> bool {
         Stage::Waiting | Stage::Reading => true,
         Stage::Done => {
             let verdict = r.report.as_ref().and_then(|r| r["verdict"].as_str());
-            r.sent.is_some() || verdict == Some("ready")
+            r.sent.is_some() || r.dismissed || verdict == Some("ready")
         }
     };
     let Some(snap) = app.state.snapshot(&r.machine).filter(|_| !decided) else {
@@ -621,8 +693,7 @@ pub(super) fn by_itself(
         );
         let entry = Entry::by(Who::Yardbell, "review.started", text);
         app.journal.record(entry_of(&stored, entry));
-        let soon = app.clone();
-        tokio::spawn(async move { round(&soon, Local::now()).await });
+        app.reviews.asked.notify_one();
     } else if !offered_before {
         let text = format!("A review of {} waits for you", about(&stored));
         ring(app, &stored, text);
@@ -656,24 +727,44 @@ pub(super) struct ByItself {
     pub separate: bool,
 }
 
-async fn ask(
-    AxState(app): AxState<Arc<AppState>>,
-    Json(req): Json<Asked>,
-) -> Result<Response, ApiError> {
-    not_while_stopped(&app)?;
-    let cfg = app.config()?;
-    let m = find_machine(&cfg, &req.machine)?;
+// What a person or Dispatch asks for.
+#[derive(Debug, Default)]
+pub(crate) struct Wanted {
+    pub machine: String,
+    // A session, or the folder of a branch that has none.
+    pub name: String,
+    pub path: String,
+    pub separate: bool,
+    pub agent: String,
+    pub focus: String,
+    pub conversation: String,
+}
+
+pub(crate) fn review_of(app: &AppState, cfg: &Config, w: Wanted) -> Result<Review, ApiError> {
+    let m = find_machine(cfg, &w.machine)?;
     let snap = app.state.snapshot(&m.name).unwrap_or_default();
     let missing = |what: String| ApiError(StatusCode::NOT_FOUND, what);
-    let path = match req.name.as_str() {
-        "" => req.path.clone(),
-        name => snap
-            .sessions
-            .iter()
-            .find(|s| s.tmux.as_deref() == Some(name))
-            .and_then(|s| snap.folder_paths.get(&s.folder).cloned())
-            .ok_or_else(|| missing(format!("no session named {name} on {}", m.name)))?,
-    };
+    if !w.agent.is_empty() && cfg.agent(&w.agent).is_none() {
+        return Err(missing(format!("no agent named {}", w.agent)));
+    }
+    let session = snap
+        .sessions
+        .iter()
+        .find(|s| !w.name.is_empty() && s.tmux.as_deref() == Some(w.name.as_str()));
+    let path = session
+        .and_then(|s| {
+            let folder = snap.folder_paths.get(&s.folder);
+            folder.or_else(|| root_of(&snap, &s.cwd))
+        })
+        .or_else(|| root_of(&snap, &w.path))
+        .cloned()
+        .ok_or_else(|| {
+            missing(match (session, w.name.as_str()) {
+                (Some(s), name) => format!("{name} works in {}, which is no checkout", s.cwd),
+                (None, "") => format!("{} has no branch in {}", m.name, w.path),
+                (None, name) => format!("no session named {name} on {}", m.name),
+            })
+        })?;
     let branch = branch_of(&snap, &path)
         .filter(|b| !b.is_empty())
         .ok_or_else(|| missing(format!("{} has no branch in {path}", m.name)))?;
@@ -688,15 +779,36 @@ async fn ask(
             base: p.base,
             head: p.head,
         });
-    let review = Review {
-        machine: m.name.clone(),
-        name: req.name,
+    Ok(Review {
+        machine: m.name,
+        name: w.name,
         path,
         ticket: crate::snapshot::ticket(&branch, cfg.ticket_regex().as_ref()),
         branch,
         pull,
+        separate: w.separate || !w.agent.is_empty(),
+        agent: w.agent,
+        focus: w.focus.trim().to_string(),
+        conversations: Some(w.conversation)
+            .filter(|id| !id.is_empty())
+            .into_iter()
+            .collect(),
         ..Review::default()
-    };
+    })
+}
+
+// A session can end in a folder inside the checkout it worked on.
+fn root_of<'a>(snap: &'a Snapshot, path: &str) -> Option<&'a String> {
+    snap.folder_paths
+        .values()
+        .filter(|root| {
+            path.strip_prefix(root.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+        .max_by_key(|root| root.len())
+}
+
+pub(crate) fn ask_for(app: &AppState, review: Review) -> Result<Review, ApiError> {
     let now = Local::now();
     let stored = app.reviews.ask(review, now).map_err(ApiError::internal)?;
     if stored.asked == now.to_rfc3339() {
@@ -705,9 +817,23 @@ async fn ask(
         app.journal.record(entry_of(&stored, entry));
     }
     app.state.touch();
-    let soon = app.clone();
-    tokio::spawn(async move { round(&soon, Local::now()).await });
-    Ok(Json(shown(&stored)).into_response())
+    app.reviews.asked.notify_one();
+    Ok(stored)
+}
+
+async fn ask(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<Asked>,
+) -> Result<Response, ApiError> {
+    not_while_stopped(&app)?;
+    let wanted = Wanted {
+        machine: req.machine,
+        name: req.name,
+        path: req.path,
+        ..Wanted::default()
+    };
+    let review = review_of(&app, &app.config()?, wanted)?;
+    Ok(Json(shown(&ask_for(&app, review)?)).into_response())
 }
 
 async fn cancel(
@@ -735,6 +861,10 @@ async fn cancel(
         }
     }
     .map_err(ApiError::internal)?;
+    for conversation in &review.conversations {
+        let dispatch = &app.dispatch;
+        dispatch.review_failed(conversation, &id, "you cancelled it on the Reviews page");
+    }
     app.state.touch();
     Ok(Json(json!({ "ok": true })).into_response())
 }
@@ -755,9 +885,17 @@ async fn fix(
     UrlPath(id): UrlPath<String>,
     Json(req): Json<Fix>,
 ) -> Result<Response, ApiError> {
-    not_while_stopped(&app)?;
-    let review = found(&app, &id)?;
-    let mut picked = req.findings;
+    Ok(Json(shown(&send_findings(&app, &id, req.findings).await?)).into_response())
+}
+
+// Types the picked findings into the session at work on the branch, or starts one for them.
+pub(super) async fn send_findings(
+    app: &Arc<AppState>,
+    id: &str,
+    mut picked: Vec<usize>,
+) -> Result<Review, ApiError> {
+    not_while_stopped(app)?;
+    let review = found(app, id)?;
     picked.sort_unstable();
     picked.dedup();
     let all = review.findings();
@@ -772,7 +910,7 @@ async fn fix(
     let cfg = app.config()?;
     let m = find_machine(&cfg, &review.machine)?;
     let snap = app.state.snapshot(&m.name).unwrap_or_default();
-    let session = worker(&app, &snap, &review);
+    let session = worker(app, &snap, &review);
     if session.is_none() && branch_of(&snap, &review.path).as_ref() != Some(&review.branch) {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -795,7 +933,7 @@ async fn fix(
     };
     let mut taken = false;
     app.reviews
-        .edit(&id, |r| {
+        .edit(id, |r| {
             taken = r.sent.is_some();
             r.sent.get_or_insert(claim);
         })
@@ -806,7 +944,8 @@ async fn fix(
             "these findings were sent already".into(),
         ));
     }
-    let sent = detached(async move {
+    let (app, id) = (app.clone(), id.to_string());
+    detached(async move {
         let to = match session.and_then(|s| s.tmux) {
             Some(name) => {
                 let sent = app.sessions.send(&m, &name, &words).await;
@@ -841,8 +980,24 @@ async fn fix(
         let text = format!("Sent {findings} of a review to {to}");
         let entry = entry_of(&r, Entry::acted("message.sent", text)).session(&m.name, &to);
         app.journal.record(entry);
-        Ok(shown(&r))
+        let sent = r.sent.clone().unwrap_or_default();
+        let outcome = json!({ "decision": "sent", "findings": sent.findings, "to": sent.to });
+        for conversation in &r.conversations {
+            app.dispatch.review_settled(conversation, &id, &outcome);
+        }
+        app.state.touch();
+        Ok(r)
     })
-    .await?;
-    Ok(Json(sent).into_response())
+    .await
+}
+
+// Dismissed in a conversation, so the Reviews pages ask for no decision either.
+pub(super) fn dismiss(app: &AppState, id: &str) -> Result<(), ApiError> {
+    let dismissed = app.reviews.edit(id, |r| r.dismissed = true);
+    let review = dismissed.map_err(ApiError::internal)?;
+    for conversation in review.iter().flat_map(|r| &r.conversations) {
+        let outcome = json!({ "decision": "dismissed" });
+        app.dispatch.review_settled(conversation, id, &outcome);
+    }
+    Ok(())
 }

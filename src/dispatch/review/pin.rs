@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 const MAX_UNTRACKED: usize = 2000;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const UNSURE: &str = "unsure";
+const CHANGES: &str = "changes needed";
 
 // The code a reviewer reads: the commit, and a hash of what differs from it, because a reviewer
 // also sees changes not yet committed. `changes` is empty on a clean tree. A pin that failed, or
@@ -125,7 +126,7 @@ fn verdict_word(card: &Value) -> &'static str {
     if card["verdict"] == "ready" {
         "ready"
     } else {
-        "changes needed"
+        CHANGES
     }
 }
 
@@ -137,6 +138,27 @@ fn already(pin: &Pin, doing: String, conversation: &str, at: &Value) -> Value {
         "conversation": conversation,
         "at": at,
     })
+}
+
+// A review outside any conversation that read the code it is asked about.
+pub struct Earlier {
+    pub review: String,
+    pub ready: bool,
+    pub by: String,
+    pub at: String,
+}
+
+impl Earlier {
+    pub fn told(&self, pin: &Pin) -> Value {
+        let verdict = if self.ready { "ready" } else { CHANGES };
+        let mut told = already(pin, finished(verdict, &self.by), "", &json!(self.at));
+        told["review"] = json!(self.review);
+        told
+    }
+}
+
+fn finished(verdict: &str, by: &str) -> String {
+    format!("already has a finished review, which said {verdict}, by {by}")
 }
 
 fn capital(text: &str) -> String {
@@ -172,17 +194,16 @@ pub(in crate::dispatch) fn earlier_in(
         let doing = "already has a review starting".to_string();
         return Some(already(pin, doing, conversation, &Value::Null));
     }
-    let finished = events.iter().rev().find(|e| {
+    let card = events.iter().rev().find(|e| {
         e["role"] == "review"
             && is_review(&e["of"], machine, pin)
             && (e["read_changed"].is_null() || e["read_changed"] == "same")
     })?;
-    let doing = format!(
-        "already has a finished review, which said {}, by {}",
-        verdict_word(finished),
-        finished["name"].as_str().unwrap_or("a reviewer")
+    let doing = finished(
+        verdict_word(card),
+        card["name"].as_str().unwrap_or("a reviewer"),
     );
-    Some(already(pin, doing, conversation, &finished["at"]))
+    Some(already(pin, doing, conversation, &card["at"]))
 }
 
 #[cfg(test)]

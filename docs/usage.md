@@ -1039,10 +1039,10 @@ reviewer is told its number, link and base branch, and compares the branch with 
 from the commit they share, so a merge request into `develop` is not read against `main`. It is
 also told the request's latest pushed commit, and the review card links the request and says when
 the folder held a different commit, such as work not pushed yet, so the review is not of exactly
-what is pushed. This is about the reviews that Dispatch starts: each has a
-read-only session of its own, and its findings come back in Dispatch. A review you ask for on the
-dashboard, in the Workspace, in the phone app or on the [Reviews](#reviews) page runs in the session
-that works on the branch, and so do the ones below.
+what is pushed. Every review runs in the session that works on the branch and shows on the
+[Reviews](#reviews) page, whether you ask for it on the dashboard, in the Workspace, in the phone app
+or in Dispatch, or Yardbell asks for it as below. One that Dispatch asked for also comes back in its
+conversation.
 
 **Settings, GitHub and GitLab, Review my sessions' pull requests** reviews them as they change:
 
@@ -1163,11 +1163,15 @@ same bar and the agent's own last words, and **Where its screen ended** opens th
 session has one card, at its newest update, with the older ones folded inside it as **3 earlier
 updates**. A question that waits for your answer is always shown whole. A waiting agent's choices, such
 as Yes and No on a permission prompt, become buttons that answer it, and the card keeps the answer you
-picked. A finished or ended one has **Review branch**, which prepares a reviewer: a new session in
-the same folder that reviews the branch against the one it was made from (or its pull request's
-base, see [Reviewing your sessions' pull requests](#reviewing-your-sessions-pull-requests)), runs the
-tests and changes no files. Start it as it is, or edit its agent or instructions first. When the reviewer
-finishes, its findings come back as a review card. The card opens with the change in plain words:
+picked. A finished or ended one has **Review branch**, which prepares a review of the branch against
+the one it was made from (or its pull request's base, see
+[Reviewing your sessions' pull requests](#reviewing-your-sessions-pull-requests)). The session that
+works on the branch does it once it is idle, runs the tests and changes no files; a new read-only
+session does it when none works there. Start it as it is, or press **Edit** to say what to look at
+closely, or to have a new read-only session with an agent you choose review it instead. The step says
+**Failed**, and why, when no review came. When the review is done, its findings come back as a review
+card, and it is on the [Reviews](#reviews) page too: what you send or dismiss in one place counts in
+the other. The card opens with the change in plain words:
 the **Problem** it is about, what people see **Now**, and **How** it was done. Under that a box says
 what the review comes to, such as **3 to fix: 2 high, 1 medium** with **2 small notes**, and the
 reviewer's summary. It is red when a finding is high, amber when the worst is medium, and green when
@@ -1186,7 +1190,9 @@ show each finding as the one text it was written as.
 
 High and medium findings start ticked; low ones start folded and unticked. Tick the ones that matter
 and **Send** them to the session that did the work, which gets them as one request to fix them and run the tests, or
-**Dismiss** the review. Asking Dispatch to review a session proposes the same reviewer.
+**Dismiss** the review. Asking Dispatch to review a session proposes the same review, and you can name
+an agent, or ask for a separate session, in the same sentence. A branch has one open review at a time,
+so asking for another one joins it, and each conversation that asked gets the result.
 
 Each review is tied to the code it read. When it starts, Yardbell reads the branch's commit and a hash
 of its uncommitted changes and new files with `git` on the session's machine, which changes nothing
@@ -1197,7 +1203,7 @@ changes, because the verdict may not hold then. It also says if the code changed
 A reviewer that runs the tests and leaves new files that are not ignored counts as such a change.
 
 The same commit with the same uncommitted changes in the same folder is not reviewed twice. Pressing
-**Review branch** on code that has a finished review, or one still running, prepares the card as usual
+**Review branch** on code that has a finished review prepares the card as usual
 but says so, and its button becomes **Review again**, which is how you ask for a second read. Dispatch
 is told the same thing when it proposes such a review, and passes `again` only when you ask it to. A
 review that ended without a report, a review during which the code changed, and a review whose code
@@ -1301,7 +1307,7 @@ turns.
 The **Tasks** list in Dispatch sends a task in one click. Eight come with Yardbell:
 **What's going on?** summarises every machine and session, **Who needs me?** lists the sessions
 waiting for an answer, **Plan my Linear tickets** plans your open tickets, **Review finished
-branches** proposes a reviewer for each branch of an idle or ended session, **Tidy up
+branches** proposes a review of each branch of an idle or ended session, **Tidy up
 sessions** suggests which sessions to stop, and **Security scan**, **Dead code scan** and **Test
 gap scan** propose a scan of each repository, once per repository. Name folders in the same message
 to scan only those. **New task** adds one of your own, which you can edit, rename or delete;
@@ -1422,7 +1428,8 @@ Open a row to read the report: the change in plain words, what the findings come
 with its priority, as in Dispatch. High and medium ones are chosen for you,
 and small notes are not. **Fix 2 findings** sends the chosen ones to the session, or starts one when
 there is none. **Review again** asks for a new review, and the earlier ones stay below. Yardbell keeps
-the last 20 reviews of a branch, for 90 days, in `reviews.json` in its state folder.
+the last 20 reviews of a branch, for 90 days, in `reviews.json` in its state folder. A review that a
+Dispatch conversation asked for comes back there as a card as well.
 
 In the phone app, **Reviews** is at the top of the Feed while a branch needs you, and always in the
 menu of Dispatch. **Review branch** in the menu of a session asks for a review and opens it there. Tap

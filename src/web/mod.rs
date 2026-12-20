@@ -1881,9 +1881,11 @@ async fn decide(
                     let text = |k: &str| of[k].as_str().unwrap_or_default();
                     let m = find_machine(&app.config()?, text("machine"))?;
                     let pin = crate::dispatch::read_pin(&app.folders, &m, text("path")).await;
+                    let outside = app.reviews.earlier(&m.name, &pin);
+                    let outside = outside.as_ref();
                     match app
                         .dispatch
-                        .approve_review(id, action, req.input.clone(), &pin, req.again)
+                        .approve_review(id, action, req.input.clone(), &pin, outside, req.again)
                         .map_err(refused)?
                     {
                         Ok(claimed) => claimed,
@@ -1904,6 +1906,7 @@ async fn decide(
                 input["read_only"] = json!(true);
             }
             let input = app.dispatch.run_input(id, action, input);
+            let input = crate::mcp::for_conversation(&tool, input, id);
             let (app, id, action) = (app.clone(), id.to_string(), action.to_string());
             detached(async move {
                 let outcome = crate::mcp::perform(&app, &tool, input)
@@ -2033,21 +2036,27 @@ async fn propose_review(
     path: &str,
 ) -> Result<Value, ApiError> {
     let cfg = app.config()?;
-    let (input, of) = crate::mcp::review_plan(app, &cfg, machine, name, path, "", "")?;
+    let asked = crate::mcp::ReviewArgs {
+        machine: machine.to_string(),
+        name: name.to_string(),
+        path: path.to_string(),
+        ..Default::default()
+    };
+    let (input, of) = crate::mcp::review_step(app, &cfg, asked)?;
     let m = find_machine(&cfg, &of.machine)?;
     let pin = crate::dispatch::read_pin(&app.folders, &m, &of.path).await;
     let event = app
         .dispatch
         .propose(
             id,
-            "start_session",
+            "review_session",
             input,
             crate::dispatch::By::You,
             Some(of),
             None,
         )
         .map_err(refused)?;
-    match app.dispatch.earlier_review(&m.name, &pin) {
+    match crate::mcp::earlier_review(app, &m.name, &pin) {
         Some(earlier) => app
             .dispatch
             .note_already(id, event["id"].as_str().unwrap_or_default(), earlier)
@@ -2137,6 +2146,9 @@ async fn dispatch_review_outcome(
         ));
     }
     let scan = review["of"]["scan"].is_string();
+    // The Reviews page keeps it too, so a decision here is one there.
+    let kept = review["review"].as_str();
+    let kept = kept.filter(|kept| app.reviews.get(kept).is_some());
     let outcome = match req.decision.as_str() {
         "dismiss" => json!({ "decision": "dismissed" }),
         "send" | "start" if scan || req.decision == "send" => {
@@ -2155,6 +2167,10 @@ async fn dispatch_review_outcome(
                     scan_api::settle(&app, id, card, &review, &req.decision, picked, req.to)
                         .await?;
                 return Ok(Json(settled).into_response());
+            }
+            if let Some(kept) = kept {
+                reviews_api::send_findings(&app, kept, picked).await?;
+                return Ok(Json(card_of(&app, id, card, "review")?).into_response());
             }
             let chosen = crate::dispatch::review_picked(&review, &picked);
             let of = &review["of"];
@@ -2191,6 +2207,13 @@ async fn dispatch_review_outcome(
             ))
         }
     };
+    if let Some(kept) = kept {
+        reviews_api::dismiss(&app, kept)?;
+        let card = card_of(&app, id, card, "review")?;
+        if card["outcome"].is_object() {
+            return Ok(Json(card).into_response());
+        }
+    }
     let event = app
         .dispatch
         .review_outcome(id, card, outcome)

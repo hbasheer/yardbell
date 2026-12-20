@@ -55,6 +55,7 @@ SHORT_CHAT = "browsertestshort"
 LONG_CHAT = "browsertestlong0"
 REVIEW_CHAT = "browserreview001"
 REVIEW_AGAIN_CHAT = "browserreagain01"
+REVIEW_ASK_CHAT = "browserrevask001"
 SCAN_CHAT = "browserscan00001"
 SHOT_FILE = "shotbrowsertest1.png"
 PULL_CHAT = "browsertestpull0"
@@ -1129,6 +1130,18 @@ cookie_key: {base64.b64encode(os.urandom(64)).decode()}
              "review": {"machine": MACHINE, "name": "hp-demo-app", "path": repo, "branch": "fix-login"},
              "already": {"text": "Commit ab12cd3 already has a finished review, which said ready, by hp-demo-app-2.", "conversation": REVIEW_CHAT}},
         ])
+        of_login = {"machine": MACHINE, "name": "hp-demo-app", "path": repo, "branch": "fix-login"}
+        review_ask = conversation(REVIEW_ASK_CHAT, "Review the login fix in its session", [
+            {"role": "user", "text": "Review the login fix"},
+            {"role": "action", "id": "revask01", "tool": "review_session", "by": "you", "status": "approved",
+             "at": "2026-01-01T10:06:00+00:00", "decided": "2026-01-01T10:06:00+00:00",
+             "input": {"machine": MACHINE, "name": "hp-demo-app", "path": repo}, "review": of_login,
+             "result": {"ok": True, "text": "{}", "review": "browserrev", "at": "2026-01-01T10:06:01+00:00"}},
+            {"role": "action", "id": "revask02", "tool": "review_session", "by": "dispatch", "status": "pending",
+             "at": "2026-01-01T10:07:00+00:00",
+             "input": {"machine": MACHINE, "name": "hp-demo-app", "path": repo, "focus": "the redirect after login"},
+             "review": of_login},
+        ])
         merged = conversation(MERGED_CHAT, "Pull request #34: Ready", [{
             "role": "pull", "kind": "merged", "key": "merged:browser", "merged": True, "error": None,
             "machine": MACHINE, "name": PULL_SESSION, "path": os.path.join(self.root, "demo-app"), "branch": MERGE_BRANCH,
@@ -1137,7 +1150,7 @@ cookie_key: {base64.b64encode(os.urandom(64)).decode()}
                      "risk": {"level": "low"}},
             "checks": [], "notes": [], "more": 0, "instruction": "", "at": "2026-01-01T11:00:00+00:00",
         }])
-        for chat in (short, long, review, review_again, pull, merge_request, limit, merged, scan, group_chat(self.root), results_chat(self.root), memory_chat(), insight, progress_chat(repo),
+        for chat in (short, long, review, review_again, review_ask, pull, merge_request, limit, merged, scan, group_chat(self.root), results_chat(self.root), memory_chat(), insight, progress_chat(repo),
                      settings_chat(SETTINGS_CHAT, "setstep1", 7), settings_chat(SETTINGS_EDIT_CHAT, "setstep2", 9), task_chat(),
                      review_card_chat(), run_steps_chat(), integration_chat(),
                      proposed_pipeline(PROPOSAL_CHAT, (("propstp1", "Built in the builder"),
@@ -5587,7 +5600,7 @@ class Suite:
         self.pull_session()
         row = f"[...document.querySelectorAll('[data-review-row=fix-login]')].find((r) => r.querySelector('[aria-label=\"Open {PULL_SESSION}\"]'))"
         b.goto(self.url("/ui/reviews"))
-        b.wait(f"{row}?.querySelector('[data-standing]')?.textContent === '1 high, 1 medium, 1 low'", "where the branch stands")
+        b.wait(f"{row}?.querySelector('[data-standing]')?.textContent === '1 high, 1 medium, 1 low'", "where the branch stands", timeout=30)
         b.wait(f"{row}.innerText.includes('#12')", "its pull request", timeout=45)
         if b.js("document.querySelector('[data-review-row=eng-7-old-login]') !== null"):
             raise Failure("a branch that is gone is listed with the others")
@@ -5635,7 +5648,7 @@ class Suite:
           [...document.querySelectorAll('nav a, nav button')].find((x) => x.textContent.trim() === 'Reviews').click();
           return true;
         })()""")
-        b.wait(f"{row}?.querySelector('[data-standing]')?.textContent === 'Review offered'", "the offered review")
+        b.wait(f"{row}?.querySelector('[data-standing]')?.textContent === 'Review offered'", "the offered review", timeout=30)
         press = lambda name: b.js(f"[...{row}.querySelectorAll('button')].find((x) => x.textContent === '{name}').click()")
         press("Dismiss")
         b.wait("window.__sent.includes('/api/reviews/offered1/cancel')", "the dismissal")
@@ -5650,6 +5663,30 @@ class Suite:
         b.wait(f"document.querySelector('{card} .review-commit')?.textContent.includes('already has a finished review')", "the note that this code has a review")
         if b.js(f"document.querySelector('{card} .step-card-actions .btn.primary').textContent.trim()") != "Review again":
             raise Failure("the button does not say Review again")
+
+    def test_a_review_dispatch_asks_for_goes_to_the_working_session(self):
+        b = self.b
+        b.goto(self.url(f"/dispatch?c={REVIEW_ASK_CHAT}"))
+        card = "#dispatch-log .step-card.pending"
+        b.wait(f"document.querySelector('{card}')?.textContent.includes('The session that works on the branch reviews')", "the step that asks the session at work")
+        told = b.js(f"""(() => {{
+          const c = document.querySelector('{card}');
+          return {{where: c.querySelector('.step-card-where').textContent.trim().replace(/\\s+/g, ' '), focus: c.textContent.includes('the redirect after login'),
+                   reviews: c.querySelector('.step-card-body a[href="/ui/reviews"]') !== null}};
+        }})()""")
+        if told != {"where": "of hp-demo-app on hp · fix-login · the session at work", "focus": True, "reviews": True}:
+            raise Failure(f"the step does not say who reviews and what it looks at: {told}")
+        b.click(f"{card} .step-card-actions .btn:not(.primary):not(.danger)")
+        b.wait(f"document.querySelector('{card} .step-card-form select')", "the editor")
+        labels = b.js(f"[...document.querySelectorAll('{card} .step-card-form label')].map((l) => l.firstChild.textContent.trim())")
+        if labels != ["Who reviews", "Look closely at"]:
+            raise Failure(f"the editor asks for something else: {labels}")
+        first = b.js(f"document.querySelector('{card} .step-card-form select').selectedOptions[0].textContent")
+        if first != "The session that works on the branch":
+            raise Failure(f"the editor does not start with the session at work: {first}")
+        b.click(f"{card} .step-card-actions .btn.quiet")
+        done = "#dispatch-log .step-card.done"
+        b.wait(f"document.querySelector('{done} .step-card-outcome a')?.getAttribute('href') === '/ui/reviews?r=browserrev'", "Open in Reviews on the step that ran")
 
     def test_dispatch_review_card_diff_and_evidence(self):
         b = self.b

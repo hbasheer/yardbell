@@ -98,6 +98,9 @@ pub fn result(outcome: &Result<Value, String>, at: &str) -> Value {
                     "path": value["path"],
                 });
             }
+            if value["review"].is_string() {
+                result["review"] = value["review"].clone();
+            }
             result
         }
         Err(message) => json!({ "ok": false, "text": message, "at": at }),
@@ -144,6 +147,7 @@ pub fn interrupted(events: &mut [Value]) {
                 "Look in {} to see whether it ran.",
                 text(&e["input"], "server")
             ),
+            "review_session" => "Check the Reviews page to see whether it ran.".to_string(),
             _ => "Check the session list to see whether it ran.".to_string(),
         };
         e["result"] = json!({
@@ -173,7 +177,7 @@ fn what(action: &Value) -> String {
                 text(action, "label")
             )
         }
-        "start_session" if action["review"].is_object() => {
+        "start_session" | "review_session" if action["review"].is_object() => {
             format!("starting {} on {machine}", work(&action["review"], "a"))
         }
         "start_session" => {
@@ -343,6 +347,7 @@ fn ran(action: &Value) -> Option<String> {
             text(&result["session"], "name"),
             text(&result["session"], "machine")
         ),
+        "review_session" => ", and it was asked for".into(),
         "send_to_session" => ", and it was sent".into(),
         "stop_session" => ", and the session stopped".into(),
         "remember" => ", and your memory was updated".into(),
@@ -399,6 +404,13 @@ fn action_outcome(action: &Value) -> Option<String> {
 Propose it again only if it still fits.",
             what(action)
         )),
+        "auto" if text(action, "tool") == "review_session" && action["result"]["ok"] == false => {
+            Some(format!(
+                "{} that you asked for failed: {}.",
+                capital(&work(&action["review"], "the")),
+                text(&action["result"], "text")
+            ))
+        }
         _ => None,
     }
 }

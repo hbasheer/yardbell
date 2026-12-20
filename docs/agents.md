@@ -87,7 +87,7 @@ server to `~/.claude.json` by hand.
 | `read_session` | what the session's terminal shows, with scrollback |
 | `send_to_session` | type a reply and press Enter; the text goes over standard input, never on a command line |
 | `stop_session` | end the session |
-| `review_session` | start a read-only reviewer for a session's branch |
+| `review_session` | have a session's branch reviewed, by the session that works on it or by a new read-only one |
 | `scan_folder` | start a read-only scan of a folder for dead code, test gaps or security problems |
 | `remove_worktree` | remove a worktree that would lose nothing; never a main checkout, never forced |
 | `integrate_branches` | merge or rebase several branches, in order, onto a new branch in its own worktree; stops at the first conflict |
