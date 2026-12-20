@@ -5798,19 +5798,30 @@ class Suite:
         finally:
             self.api("POST", "/api/settings/voice", {"input": "off"})
 
+    def can_record(self):
+        # Without an audio server Web Audio has no clock and nothing can capture. With a server but
+        # no sound card, as on a CI runner, the clock takes a second or two to start.
+        b = self.b
+        b.js("window.__clock = new AudioContext(); window.__clock.resume().catch(() => {}); 0")
+        deadline = time.time() + 5
+        while not (runs := b.js("window.__clock.currentTime > 0")) and time.time() < deadline:
+            b.pump(0.1)
+        b.js("window.__clock.close().catch(() => {}); delete window.__clock; 0")
+        return runs
+
+    def wait_heard(self):
+        self.b.wait(
+            "Number(document.querySelector('#dictation-pill .dict-grape')?.style.transform.match(/scale\\(([\\d.]+)/)?.[1]) > 0.7",
+            "the dots of the dictation pill to move with the microphone",
+        )
+
     def test_dictation_falls_back_without_mediarecorder(self):
         # WebKitGTK's MediaRecorder accepts a mime type and then refuses to start, so the
         # desktop app records through the Web Audio fallback. Taking MediaRecorder away
         # entirely walks the same path.
         b = self.b
         b.goto(self.url("/dispatch"))
-        b.js("window.__clock = new AudioContext(); window.__clock.resume().catch(() => {}); 0")
-        b.pump(0.5)
-        able = b.js("window.__clock.state === 'running'")
-        b.js("window.__clock.close().catch(() => {}); delete window.__clock; 0")
-        if not able:
-            # Without an audio server, as on a CI runner, Web Audio has no clock
-            # and nothing can capture; the speak test skips the same way.
+        if not self.can_record():
             return
         self.api(
             "POST",
@@ -5823,7 +5834,8 @@ class Suite:
             b.js("window.MediaRecorder = undefined")
             b.click("#mic")
             b.wait("document.getElementById('mic').classList.contains('recording')", "the fallback recorder to start")
-            b.pump(1.0)
+            self.wait_heard()
+            b.pump(0.5)
             b.click("#mic")
             b.wait(
                 f"document.querySelector('#dispatch-input').value.includes({json.dumps(FAKE_DICTATION)})",
@@ -5904,11 +5916,7 @@ class Suite:
         # transcription answers from a list, so the test speaks two phrases with a pause between.
         b = self.b
         b.goto(self.url("/dispatch"))
-        b.js("window.__clock = new AudioContext(); window.__clock.resume().catch(() => {}); 0")
-        b.pump(0.5)
-        able = b.js("window.__clock.state === 'running'")
-        b.js("window.__clock.close().catch(() => {}); delete window.__clock; 0")
-        if not able:
+        if not self.can_record():
             return
         self.api("POST", "/api/settings/voice", {"input": "local", "whisper_model": self.y.config})
         try:
@@ -5920,6 +5928,7 @@ class Suite:
             b.click("#mic")
             b.wait("document.getElementById('mic').classList.contains('recording')", "recording to start")
             b.js("window.__speak(true)")
+            self.wait_heard()
             b.pump(0.8)
             b.js("window.__speak(false)")
             b.wait("document.querySelector('#dispatch-input').value.includes('Fix the login test.')",
@@ -5944,11 +5953,7 @@ class Suite:
     def test_dictation_stops_on_quiet_only_in_auto(self):
         b = self.b
         b.goto(self.url("/dispatch"))
-        b.js("window.__clock = new AudioContext(); window.__clock.resume().catch(() => {}); 0")
-        b.pump(0.5)
-        able = b.js("window.__clock.state === 'running'")
-        b.js("window.__clock.close().catch(() => {}); delete window.__clock; 0")
-        if not able:
+        if not self.can_record():
             return
         recording = "document.getElementById('mic').classList.contains('recording')"
         press = "document.getElementById('mic').dispatchEvent(new PointerEvent('%s', { bubbles: true, button: 0, pointerId: 1, isPrimary: true })); 0"
@@ -5964,6 +5969,7 @@ class Suite:
                     b.js(press % "pointerup")
                 b.wait(recording, f"recording to start in {mode}")
                 b.js("window.__speak(true)")
+                self.wait_heard()
                 b.pump(0.6)
                 b.js("window.__speak(false)")
                 b.pump(3.8)
