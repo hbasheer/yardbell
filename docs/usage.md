@@ -1130,9 +1130,10 @@ sidebar folded, a small ring in the rail shows the tightest percentage; on a pho
 
 - **Claude**: the same figures Claude Code's `/usage` shows, using the Claude Code sign-in
   (`~/.claude/.credentials.json`, or the Keychain on macOS), with the plan (for example **Max 20x**), the
-  5-hour and weekly limits, any weekly limit for one model and extra usage when it is turned on. It only
-  reads the sign-in and never renews it; when the check fails the figures from Dispatch's last reply stay,
-  with what went wrong.
+  5-hour and weekly limits, any weekly limit for one model and extra usage when it is turned on. When
+  Yardbell runs with `CLAUDE_CONFIG_DIR`, it uses the sign-in of that folder. It only reads the sign-in
+  and never renews it; when the check fails the figures from Dispatch's last reply stay, with what went
+  wrong.
 - **Codex**: ChatGPT's usage figures for the account in `~/.codex/auth.json`, with the plan, the 5-hour
   and weekly limits, any limit for one model and any credits. When the saved sign-in has expired,
   Yardbell asks `codex app-server` (read-only) instead, which lets Codex renew its own sign-in; Yardbell

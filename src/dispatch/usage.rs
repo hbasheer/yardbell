@@ -1,7 +1,9 @@
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::Dispatch;
 use crate::config::RunsOn;
@@ -49,24 +51,35 @@ const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 pub struct ClaudeAccount {
     pub url: String,
     pub dir: Option<PathBuf>,
-    pub keychain: bool,
+    pub keychain: Option<String>,
+}
+
+// Claude Code keeps one sign-in for each CLAUDE_CONFIG_DIR, named after the folder as it was given.
+fn keychain_service(custom: Option<&OsStr>) -> String {
+    let Some(dir) = custom else {
+        return KEYCHAIN_SERVICE.to_string();
+    };
+    let hash = format!("{:x}", Sha256::digest(dir.as_encoded_bytes()));
+    format!("{KEYCHAIN_SERVICE}-{}", &hash[..8])
 }
 
 impl ClaudeAccount {
     pub fn system() -> ClaudeAccount {
-        let dir = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        let custom = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
+        let keychain = cfg!(target_os = "macos").then(|| keychain_service(custom.as_deref()));
+        let dir = match custom {
             Some(dir) => Some(PathBuf::from(dir)),
             None => std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")),
         };
         ClaudeAccount {
             url: std::env::var("YARDBELL_CLAUDE_USAGE_URL").unwrap_or_else(|_| USAGE_URL.into()),
             dir,
-            keychain: cfg!(target_os = "macos"),
+            keychain,
         }
     }
 
     pub fn signed_in(&self) -> bool {
-        self.keychain
+        self.keychain.is_some()
             || self
                 .dir
                 .as_ref()
@@ -74,9 +87,9 @@ impl ClaudeAccount {
     }
 
     async fn credentials(&self) -> Option<String> {
-        if self.keychain {
+        if let Some(service) = &self.keychain {
             let out = tokio::process::Command::new("security")
-                .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"])
+                .args(["find-generic-password", "-s", service, "-w"])
                 .output()
                 .await
                 .ok()?;
@@ -340,6 +353,21 @@ mod tests {
         assert_eq!(token_from("not json", 0), None);
     }
 
+    // The names Claude Code 2.1.353 asked the Keychain for with these folders.
+    #[test]
+    fn a_custom_config_folder_has_its_own_keychain_entry() {
+        let service = |dir: &str| keychain_service(Some(OsStr::new(dir)));
+        assert_eq!(keychain_service(None), "Claude Code-credentials");
+        assert_eq!(
+            service("/tmp/yb-keychain.dU0Q/cfg"),
+            "Claude Code-credentials-b42bab56"
+        );
+        assert_eq!(
+            service("/tmp/yb-keychain.dU0Q/cfg/"),
+            "Claude Code-credentials-8c471c39"
+        );
+    }
+
     #[test]
     fn model_weekly_limits_and_the_plan_are_read() {
         let body = json!({
@@ -402,7 +430,7 @@ mod tests {
         let account = ClaudeAccount {
             url: format!("{}/api/oauth/usage", fake.url),
             dir: Some(dir.path().to_path_buf()),
-            keychain: false,
+            keychain: None,
         };
         assert!(account.signed_in());
         let usage = from_account(&reqwest::Client::new(), &account)

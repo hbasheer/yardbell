@@ -577,7 +577,7 @@ async fn plans_and_agents_come_from_what_yardbell_reads() {
     let account = crate::dispatch::ClaudeAccount {
         url: stand_in.url.clone(),
         dir: Some(account),
-        keychain: false,
+        keychain: None,
     };
     let http = reqwest::Client::new();
     r.app.dispatch.refresh_usage(&http, &account).await.unwrap();
