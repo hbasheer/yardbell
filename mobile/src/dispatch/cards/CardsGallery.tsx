@@ -4,7 +4,7 @@ import { ServerError } from '../../api/client'
 import { Markdown } from '../../markdown'
 import { colors, spacing, themedStyleSheet, useColorScheme } from '../../ui/theme'
 import { blocks } from '../blocks'
-import type { ActionEvent, DispatchEvent, GroupEvent, Progress, PullEvent, ResultsEvent, ReviewEvent, SessionEvent, Trigger } from '../types'
+import type { ActionEvent, DispatchEvent, Finding, GroupEvent, Progress, PullEvent, ResultsEvent, ReviewEvent, SessionEvent, Trigger } from '../types'
 import { ErrorCard } from './ErrorCard'
 import { GroupCard } from './GroupCard'
 import { ProgressStrip, StartedLines } from './ProgressStrip'
@@ -215,15 +215,23 @@ const resultsLate: ResultsEvent = {
   ]
 }
 
+const told = (severity: string, place: string, title: string, problem: string, fix: string): Finding => ({ severity, place, title, problem, fix, text: `${title}. Problem: ${problem} Fix: ${fix}` })
 const findings = [
-  { severity: 'high', place: 'src/dispatch/group.rs:88', text: 'A group decided twice starts its sessions twice. The second call should return the first decision.' },
-  { severity: 'high', place: 'src/web/mod.rs:2036', text: 'The outcome is written after the step runs, so a crash in between loses it.' },
-  { severity: 'medium', text: 'The retry loop never backs off.' },
-  { severity: 'low', place: 'README.md:12', text: 'The example names the old flag.' },
-  { severity: 'low', text: 'Two functions share a name in different modules.' }
+  told('high', 'src/dispatch/group.rs:88', 'A group decided twice starts its sessions twice', 'Two taps at the same moment both read the group as open, so each starts all three sessions.', 'Return the first decision on the second call, and test two calls at once.'),
+  told('high', 'src/web/mod.rs:2036', 'A crash loses what was decided', 'The outcome is written after the step runs, so a restart in between shows the card as open again.', 'Write the outcome before the step runs.'),
+  told('medium', 'src/web/retry.rs:14', 'The retry loop never backs off', 'A server that is down gets 50 requests a second.', 'Wait twice as long after each try, up to a minute.'),
+  told('low', 'README.md:12', 'The example names the old flag', 'It was renamed in this branch.', 'Write --dedup-window.'),
+  told('low', '', 'Two functions share a name', 'They sit in different modules, so only a reader is confused.', 'Rename one of them.')
 ]
-const review: ReviewEvent = { role: 'review', machine: 'hp', name: 'yardbell-rev-1', of: { name: 'yardbell-3', branch: 'fix-webhook-dedup', path: '/home/dev/Projects/yardbell', pull: { number: 412, url: 'https://github.com/acme/yardbell/pull/412' } }, verdict: 'changes', summary: 'The fix is right for the case it targets. Two things can still go wrong when a delivery arrives twice at the same moment, and the retry loop needs a back off.', findings, at: ago(2) }
-const reviewReady: ReviewEvent = { ...review, name: 'yardbell-rev-2', verdict: 'ready', summary: 'Nothing needs changing.', findings: [] }
+const savedFindings: Finding[] = [
+  { severity: 'medium', text: 'The retry loop never backs off.' },
+  { severity: 'high', place: 'src/dispatch/group.rs:88', text: 'A group decided twice starts its sessions twice. The second call should return the first decision.' },
+  { severity: 'low', place: 'README.md:12', text: 'The example names the old flag.' }
+]
+const review: ReviewEvent = { role: 'review', machine: 'hp', name: 'yardbell-rev-1', of: { name: 'yardbell-3', branch: 'fix-webhook-dedup', path: '/home/dev/Projects/yardbell', pull: { number: 412, url: 'https://github.com/acme/yardbell/pull/412' } }, verdict: 'changes', summary: 'The fix is right for the case it targets. Two things can still go wrong when a delivery arrives twice at the same moment, and the retry loop needs a back off.', change: { problem: 'A delivery that came twice started the same work twice.', now: 'The second one is ignored, and the card says so.', how: 'Each delivery keeps its number, and a number that was seen is skipped.' }, findings, at: ago(2) }
+const reviewReady: ReviewEvent = { ...review, name: 'yardbell-rev-2', verdict: 'ready', summary: 'It does what the ticket asks. The tests and the linter pass.', findings: [] }
+const reviewSmall: ReviewEvent = { ...reviewReady, name: 'yardbell-rev-4', findings: findings.slice(3) }
+const reviewSaved: ReviewEvent = { ...review, name: 'yardbell-rev-5', change: undefined, findings: savedFindings }
 const reviewDone: ReviewEvent = { ...review, name: 'yardbell-rev-3', outcome: { decision: 'sent', findings: [0, 2], to: 'yardbell-3', at: ago(1) } }
 const scan: ReviewEvent = { role: 'review', machine: 'hp', name: 'yardbell-scan-1', of: { scan: 'dead_code', name: 'yardbell-3', path: '/home/dev/Projects/yardbell', branch: 'main' }, verdict: 'issues', summary: 'Three items look unused.', findings: findings.slice(1, 4), at: ago(2) }
 
@@ -401,12 +409,18 @@ export function CardsGallery({ group: which }: { group: CardGroup }) {
   if (which === 'review') {
     const targets = () => later(300)().then(() => [{ machine: 'hp', name: 'yardbell-3' }, { machine: 'hp', name: 'yardbell-4' }])
     return (
-      <Group title="Review summaries: findings (tick or untick, tap Low), ready, sent, dead code scan with targets">
+      <Group title="Review summaries: findings (tick or untick, tap Low), ready, small notes, saved before findings had parts, sent, dead code scan with targets">
         <Slot>
           <ReviewCard event={review} onSettle={later(700)} />
         </Slot>
         <Slot>
           <ReviewCard event={reviewReady} onSettle={later(1)} />
+        </Slot>
+        <Slot>
+          <ReviewCard event={reviewSmall} onSettle={later(1)} />
+        </Slot>
+        <Slot>
+          <ReviewCard event={reviewSaved} onSettle={later(1)} />
         </Slot>
         <Slot>
           <ReviewCard event={reviewDone} onSettle={later(1)} />

@@ -147,7 +147,10 @@ export type Progress = {
 
 export type PullRef = { number: number; url?: string; title?: string; base?: string; forge?: string; head?: string }
 
-export type Finding = { severity: string; place?: string; text: string }
+// Findings saved by an older Yardbell, or written without its parts, have only their text.
+export type Finding = { severity: string; place?: string; text: string; title?: string; problem?: string; fix?: string }
+
+export type ReviewedChange = { problem?: string; now?: string; how?: string }
 
 export type ReviewOf = {
   name?: string
@@ -173,6 +176,7 @@ export type ReviewEvent = {
   of?: ReviewOf
   verdict?: string
   summary?: string
+  change?: ReviewedChange
   findings?: Finding[]
   outcome?: ReviewOutcome
   path?: string

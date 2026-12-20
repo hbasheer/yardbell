@@ -10,6 +10,7 @@ import type {
   ResultChild,
   ResultsEvent,
   ReviewEvent,
+  ReviewedChange,
   ReviewOutcome,
   SessionEvent,
   Trigger
@@ -352,6 +353,32 @@ export function findingGroups(findings: Finding[]): FindingGroup[] {
     .filter((group) => group.items.length)
 }
 
+export type VerdictBox = { tone: 'ok' | 'warn' | 'error'; head: string; notes: string }
+
+// What the findings come to: high and medium ones are to fix, low ones are small notes.
+export function verdictBox(e: ReviewEvent): VerdictBox {
+  const findings = e.findings ?? []
+  const of = (severity: string) => findings.filter((f) => f.severity === severity).length
+  const low = of('low')
+  const toFix = findings.length - low
+  const notes = low ? plural(low, 'small note', 'small notes') : ''
+  const ready = e.verdict === 'ready'
+  if (toFix) {
+    const counts = ['high', 'medium'].filter(of).map((severity) => `${of(severity)} ${severity}`).join(', ')
+    return { tone: of('high') ? 'error' : 'warn', head: `${toFix} to ${ready ? 'look at' : 'fix'}${counts ? `: ${counts}` : ''}`, notes }
+  }
+  if (!ready) return { tone: 'warn', head: 'The reviewer asks for changes', notes }
+  return { tone: 'ok', head: low ? 'Nothing to fix' : 'No problems found', notes }
+}
+
+export function changeRows(change: ReviewedChange | undefined): { word: string; text: string }[] {
+  return [
+    { word: 'Problem', text: change?.problem ?? '' },
+    { word: 'Now', text: change?.now ?? '' },
+    { word: 'How', text: change?.how ?? '' }
+  ].filter((row) => row.text)
+}
+
 export function defaultPicked(findings: Finding[]): number[] {
   return findings.flatMap((f, i) => (f.severity === 'low' ? [] : [i]))
 }
@@ -378,7 +405,7 @@ export function reviewHead(e: ReviewEvent): { title: string; where: string; badg
   return {
     title: `Review of ${of.pull ? `${pullRef(of.pull)} · ` : ''}${of.branch || of.name || e.name}`,
     where: `by ${e.name} on ${e.machine}${of.path ? ` · ${folderOf(of.path)}` : ''}`,
-    badge: ready ? { label: 'Ready', tone: 'ok' } : { label: 'Changes needed', tone: 'warn' }
+    badge: ready ? { label: 'Ready', tone: 'ok' } : { label: 'Changes needed', tone: verdictBox(e).tone === 'error' ? 'error' : 'warn' }
   }
 }
 

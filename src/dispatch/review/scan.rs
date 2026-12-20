@@ -1,4 +1,4 @@
-use super::{Block, MAX_FINDINGS};
+use super::{Block, FINDING_LINES, MAX_FINDINGS};
 
 pub(super) const BLOCK: Block = Block {
     start: "YARDBELL SCAN",
@@ -101,8 +101,7 @@ fine, and so is build output or a cache that git ignores.",
     );
     text.push_str(&format!(
         "\n\nWhen you are done, end your reply with this report and nothing after it:\n\n{}\n\
-verdict: clean, or issues found\nsummary: one or two sentences\n\
-- high: path/to/file:line: what is wrong and how to fix it\n- medium: ...\n- low: ...\n{}\n\n\
+verdict: clean, or issues found\nsummary: one or two sentences\n{FINDING_LINES}\n{}\n\n\
 Give each path relative to this folder. List only real problems, most serious first, one line \
 each, at most {MAX_FINDINGS}. Write \"- none\" when there are none.",
         BLOCK.start, BLOCK.end

@@ -1278,6 +1278,15 @@ a.progress-line-title:focus-visible::after { box-shadow: inset 0 0 0 2px var(--f
 .steps-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px 10px 14px; border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line)); border-radius: var(--radius); background: color-mix(in srgb, var(--warn) 7%, var(--surface)); color: var(--ink-2); font-size: 13px; }
 .steps-bar > span:first-child { flex: 1 1 260px; }
 .steps-bar strong { color: var(--ink); }
+.review-change { display: grid; gap: 4px; min-width: 0; margin: 0 0 4px; font-size: 13.5px; line-height: 1.5; }
+.review-change > div { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 8px; }
+.review-change dt { color: var(--muted); font-size: 12.5px; font-weight: 600; line-height: 1.62; }
+.review-change dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.review-verdict { --tone: var(--warn); --tone-text: var(--warn-text); display: grid; gap: 2px; min-width: 0; padding: 8px 12px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--tone) 8%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 28%, transparent); }
+.review-verdict.bad { --tone: var(--bad); --tone-text: var(--bad-text); }
+.review-verdict.ok { --tone: var(--ok); --tone-text: var(--ok-text); }
+.review-verdict-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 0; color: var(--ink-2); font-size: 12.5px; }
+.review-verdict-head strong { color: var(--tone-text); font-size: 13.5px; font-weight: 600; }
 .finding-group { display: grid; gap: 2px; min-width: 0; margin-top: 6px; }
 .finding-group-head { display: flex; align-items: center; gap: 7px; justify-self: start; margin: 0; padding: 0; border: 0; background: none; color: var(--ink-2); font: 600 12px var(--sans); letter-spacing: 0.01em; }
 button.finding-group-head { height: 26px; margin-left: -8px; padding: 0 8px; border-radius: var(--radius-sm); cursor: pointer; }
@@ -1295,6 +1304,9 @@ button.finding-group-head:hover { background: var(--hover); color: var(--ink); }
 .finding:has(input:disabled):hover { background: none; }
 .finding.left-out { color: var(--muted); }
 .finding-text { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.finding-title { font-weight: 600; }
+.finding-fix { font-weight: 600; color: var(--ink-2); }
+.finding.left-out .finding-fix { color: inherit; }
 .finding-place { color: var(--muted); font: 11.5px/1.5 var(--mono); }
 .finding-place.link { justify-self: start; padding: 0; border: 0; background: none; color: var(--accent-text); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .finding-place.link:hover { text-decoration: underline; }

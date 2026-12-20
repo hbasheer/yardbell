@@ -196,8 +196,7 @@ export function reviewMark(s: Sess): Mark | null {
     case 'ready':
       return { word: 'review: ready', tone: 'ok', href, title: 'The newest review found nothing that needs changing.' }
     default: {
-      const n = r.findings || 0
-      const word = n ? `${n} review ${n === 1 ? 'finding' : 'findings'}` : 'review: changes needed'
+      const word = r.counted ? `review: ${r.counted}` : 'review: changes needed'
       const t = ({ high: 'bad', medium: 'warn', low: '' } as Record<string, string>)[r.top] ?? 'warn'
       return { word, tone: t, href, title: `The newest review asks for changes${r.top ? `; the most serious is ${r.top}` : ''}.` }
     }

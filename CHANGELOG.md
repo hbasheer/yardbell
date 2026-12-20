@@ -5,6 +5,15 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **The review card says what matters first.** It opens with the change in plain words (the problem,
+  what people see now, and how it was done), then a red, amber or green box with what the review comes
+  to, such as **3 to fix: 2 high, 1 medium**. Each finding has a title, what goes wrong and the fix,
+  in the browser and in the phone app. Scan cards show their findings the same way.
+- **High, medium and low have a fixed meaning.** The reviewer is told what each one is, findings come
+  worst first on the card and in the request to the session that fixes them, and a review with a high
+  or a medium finding always says **Changes needed**. The mark beside a pull request, the progress bar,
+  the **Ready to merge** notice and the Activity log name the priorities too, as in **review: 1 high,
+  2 medium**. Reviews saved before this look as they did, with the new box on top.
 - **The Dispatch page no longer goes blank when the connection breaks while it loads.** Half an answer
   passed for an empty one, and the page crashed on it. The web app now says that the connection broke
   and keeps what it had.

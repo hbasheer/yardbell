@@ -447,10 +447,15 @@ fn verdict(review: &Value) -> String {
     }
 }
 
-// "The review of branch eng-1 finished: clean", for where the findings are not shown.
+// "The review of branch eng-1 finished: changes needed, 1 high, 2 medium", for where the findings
+// are not shown.
 pub(crate) fn review_told(review: &Value) -> String {
     let work = capital(&work(&review["of"], "the"));
-    format!("{work} finished: {}", verdict(review))
+    let found = review["findings"].as_array().map_or(&[][..], Vec::as_slice);
+    match super::review::counted(found) {
+        counts if counts.is_empty() => format!("{work} finished: {}", verdict(review)),
+        counts => format!("{work} finished: {}, {counts}", verdict(review)),
+    }
 }
 
 fn review_finished(review: &Value) -> String {
@@ -677,6 +682,17 @@ mod tests {
         assert_eq!(
             review_finished(&review),
             "The review of branch eng-1 by hp-app-2 on hp finished: ready. It read commit abcdef1 with uncommitted changes. Fine. No findings."
+        );
+        assert_eq!(
+            review_told(&review),
+            "The review of branch eng-1 finished: ready"
+        );
+        let mut found = review.clone();
+        found["verdict"] = json!("changes");
+        found["findings"] = json!([{ "severity": "medium" }, { "severity": "high" }]);
+        assert_eq!(
+            review_told(&found),
+            "The review of branch eng-1 finished: changes needed, 1 high, 1 medium"
         );
         let mut of_mr = review.clone();
         of_mr["of"]["pull"] = json!({ "forge": "gitlab", "number": 12, "url": "https://g/x/-/merge_requests/12", "base": "develop" });
