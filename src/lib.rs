@@ -43,6 +43,7 @@ pub mod probe;
 pub mod projects;
 pub mod proposals;
 pub mod pulls;
+pub mod reviews;
 pub mod secrets;
 pub mod service;
 pub mod sessions;

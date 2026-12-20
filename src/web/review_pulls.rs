@@ -108,7 +108,8 @@ pub(super) fn reviews(
             .iter()
             .any(|s| s.tmux.as_deref() == Some(name))
     };
-    let marks = app.dispatch.review_marks(&alive);
+    let mut marks = app.dispatch.review_marks(&alive);
+    marks.extend(app.reviews.marks());
     for t in targets {
         let pull = pulls.pull(&t.key());
         let Some(pull) = pull.filter(|p| p.state == "open" && !p.head.is_empty()) else {
@@ -117,7 +118,7 @@ pub(super) fn reviews(
         let mark = crate::dispatch::review_mark_for(&marks, &t.machine, &t.path, &t.branch)
             .filter(|m| m.commit == pull.head);
         let review = match mark {
-            Some(m) if m.state == "reviewing" => Review::Coming,
+            Some(m) if matches!(m.state, "queued" | "reviewing") => Review::Coming,
             Some(m) if matches!(m.state, "ready" | "changes") => Review::Done(said(m)),
             _ if pulls.review_due(&pull.url, &pull.head) => Review::Coming,
             _ => continue,
@@ -143,10 +144,10 @@ fn done_with_it(app: &AppState, t: &Target) -> Option<String> {
     let mut workers = snap.sessions.iter().filter(|s| {
         s.branch == t.branch
             && snap.folder_paths.get(&s.folder) == Some(&t.path)
-            && !s
-                .tmux
-                .as_deref()
-                .is_some_and(|name| app.dispatch.is_reviewer(&t.machine, name))
+            && !s.tmux.as_deref().is_some_and(|name| {
+                app.dispatch.is_reviewer(&t.machine, name)
+                    || app.reviews.is_reviewer(&t.machine, name)
+            })
     });
     let mut first = None;
     for s in workers.by_ref() {
@@ -242,6 +243,7 @@ mod tests {
             commit: String::new(),
             read: String::new(),
             conversation: String::new(),
+            review: String::new(),
             at: String::new(),
         };
         for (mark, words) in [

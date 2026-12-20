@@ -170,6 +170,20 @@ each. Leave out matters of style and theory. Write \"- none\" when there are non
     text
 }
 
+// For the session that works on the branch, which knows why the code is as it is and so reads it
+// with less care than someone new to it.
+pub fn own_prompt(branch: &str, pull: Option<&ReviewedPull>) -> String {
+    format!(
+        "{}\n\nYou may have written this code yourself, so do not trust what you remember of it. If \
+you can start a helper agent with a fresh context, let it do this review: give it this whole \
+request and nothing about how or why the code was written, wait for it, and check each of its \
+findings against the code before you report it. If you cannot, read the whole diff again as if \
+someone else wrote it. Do not fix anything yet: the person reads the report first and chooses what \
+to fix.",
+        prompt(branch, pull, "", None)
+    )
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
     pub severity: &'static str,
@@ -791,6 +805,10 @@ mod tests {
         assert!(text.contains(FINDING_LINES));
         assert!(text.contains("high breaks the feature or production"));
         assert!(text.contains("ready when there are only low ones or none"));
+        let own = own_prompt("eng-1", None);
+        assert!(own.starts_with(&prompt("eng-1", None, "", None)));
+        assert!(own.contains("helper agent with a fresh context"));
+        assert!(parse(&own).is_none(), "the request itself is no report");
         assert!(!text.contains("screenshot"), "no app, no screenshots");
         let shots = Screenshots {
             folder: "abcdef123456".into(),

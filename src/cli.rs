@@ -294,11 +294,14 @@ pub async fn serve(
             .with_follow_ups(dispatch.follow_ups().clone()),
     );
     let _ = runs_later.set(pipelines.clone());
-    let (runs, reviews) = (pipelines.clone(), dispatch.clone());
+    let reviews = Arc::new(crate::reviews::Reviews::load(dir.join("reviews.json")));
+    let (runs, asked, own) = (pipelines.clone(), dispatch.clone(), reviews.clone());
     insights.log_to(
         journal.clone(),
         Box::new(move |machine, name| {
-            runs.has_session(machine, name) || reviews.is_reviewer(machine, name)
+            runs.has_session(machine, name)
+                || asked.is_reviewer(machine, name)
+                || own.is_reviewer(machine, name)
         }),
     );
     let owners = pipelines.clone();
@@ -405,6 +408,7 @@ pub async fn serve(
         journal: journal.clone(),
         automatic,
         now,
+        reviews: reviews.clone(),
         releases: crate::about::github(),
         refresh: Arc::new(move |machine: Option<String>| {
             let poller = poller.clone();
@@ -422,6 +426,7 @@ pub async fn serve(
     crate::health::Ledger::load(dir.join("health.json")).start_loop(app.clone());
     crate::web::review_pulls::start(app.clone(), pulls);
     crate::web::repairs::start(app.clone());
+    crate::web::reviews_api::start(app.clone());
     crate::web::stuck::start(app.clone());
     crate::web::limits::start_loop(app.clone());
     crate::web::now_api::start_loop(app.clone());

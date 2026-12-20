@@ -97,6 +97,7 @@ const SECTIONS: Record<string, string> = {
 export function linkOf(e: Entry): string {
   if (e.run) return `/pipeline?${new URLSearchParams({ p: e.pipeline || '', run: e.run })}`
   if (e.conversation) return `/dispatch?c=${encodeURIComponent(e.conversation)}`
+  if (e.what.startsWith('review.')) return '/ui/reviews'
   if (e.area === 'pipelines') return e.pipeline ? `/pipeline?p=${encodeURIComponent(e.pipeline)}` : '/pipeline'
   if (e.area && SECTIONS[e.area]) return `/settings#${SECTIONS[e.area]}`
   return ''

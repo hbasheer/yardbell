@@ -94,13 +94,13 @@ and a session you stop leaves the list at once.
   and GitLab**, where you switch each one on or off, add GitLab hosts and see which service each of
   your folders uses. See
   [`pull_requests`](configuration.md#pull_requests-optional).
-- **Reviews of pull requests:** a session with an open pull or merge request has **Review #12**
-  (or **Review !12**) among its buttons. It starts a read-only reviewer on that request in the
-  Dispatch conversation that follows the session, and opens it. Beside the badge, the newest review
-  of the branch shows as **review waiting** (for your approval), **reviewing**, **review: ready**,
-  **review: 1 high, 2 medium** (red when one is high, amber when the worst is medium), or **reviewed an
-  older commit** once the pull request has moved past what was reviewed. Click it to open the
-  conversation. See [Reviewing your sessions' pull requests](#reviewing-your-sessions-pull-requests).
+- **Reviews:** a session with an open pull or merge request has **Review #12** (or **Review !12**)
+  among its buttons. It asks that same session for a review and opens the
+  [Reviews](#reviews) page. Beside the badge, the newest review of the branch shows as **review
+  queued**, **reviewing**, **review: ready**, **review: 1 high, 2 medium** (red when one is high, amber
+  when the worst is medium), or **reviewed an older commit** once the pull request has moved past what
+  was reviewed. A review that Dispatch prepared shows as **review waiting** until you approve it. Click
+  it to open the review.
 - **Risk:** beside an open pull request's badge, **low risk**, **medium risk** (amber) or **high
   risk** (red), from the files it changes. Hover it for why. See [Risk levels](#risk-levels).
 
@@ -255,8 +255,8 @@ are kept in Yardbell's config (`projects:` in `yardbell.yml`), so every device s
 
 A session with a pull request shows its number, colored by its state, and
 the full state on hover, followed by its newest review as on the dashboard. A pane's **⋯** menu has
-**Review pull request #12** for a session with an open one, which opens the review in the Dispatch
-panel. Click a checkout's line
+**Review pull request #12** for a session with an open one, which asks
+it for a review and opens the [Reviews](#reviews) page. Click a checkout's line
 to switch to it as the workspace and a session to open it in the focused pane. Each workspace has tabs: **+** opens the New
 session dialog in that folder and the new session in a tab of its own, and closing a tab with
 sessions in it asks whether to stop them or keep them running. Double-click a tab to rename it, or
@@ -1039,8 +1039,10 @@ reviewer is told its number, link and base branch, and compares the branch with 
 from the commit they share, so a merge request into `develop` is not read against `main`. It is
 also told the request's latest pushed commit, and the review card links the request and says when
 the folder held a different commit, such as work not pushed yet, so the review is not of exactly
-what is pushed. Dispatch's own **Review branch**, **Review #12** on the dashboard and the Workspace
-menu all start the same reviewer.
+what is pushed. This is about the reviews that Dispatch and Yardbell start by themselves, and the
+phone app's **Review branch**: each has a read-only session of its own, and its findings come back
+in Dispatch. A review you ask for on the dashboard, in the Workspace or on the [Reviews](#reviews)
+page runs in the session that works on the branch.
 
 **Settings, GitHub and GitLab, Review my sessions' pull requests** reviews them as they change:
 
@@ -1093,7 +1095,8 @@ needs a review, so it goes with **Review my sessions' pull requests** or a revie
 review counts only when it read the pushed commit as it is: with changes not committed or not pushed
 in the folder, or when the folder changed while it read, the pull request waits for your tap. Each
 commit is tried once, and a card in Dispatch says it merged, or why it could not. It skips a pull
-request a pipeline run is waiting on, and the emergency stop pauses it. It does not look at who
+request a pipeline run is waiting on, and the emergency stop pauses it. A review in the session that
+wrote the code does not count here, because nobody else has looked at it. It does not look at who
 opened the pull request, so one from a teammate whose branch you review here can merge too.
 
 Dispatch can propose a change to the risk rules or to this switch, and it always waits for you,
@@ -1396,6 +1399,28 @@ In the phone app a session's row starts with its mark, as in "AI · claude · hp
 session offers **Take over** or **Hand to the AI…**. **Pause the AI** is at the top of the Feed,
 Sessions and Usage tabs, and the amber banner with **Resume the AI** shows where the stop banner does.
 The mode itself is switched in Settings on the web.
+
+### Reviews
+
+**Reviews** in the sidebar has one row for each branch that a session works on, that has an open pull
+or merge request, or that was reviewed before. A row shows the ticket, the request, where its newest
+review stands, and **Review**. Branches with neither a session nor a request are folded under
+**Without a session**. A session that belongs to a pipeline run is left to its run.
+
+**Review** asks the session that works on the branch. Yardbell types the request once the session is
+idle and its input box is empty, so it never lands on top of your words. Until then the row says
+**Review queued**, and why when it takes long, and **Cancel** takes it back. The agent is told not to
+trust its memory of the code, to let a helper agent with a fresh context do the review when it has
+one, and to change nothing yet. When no session works on the branch, Yardbell starts a read-only one
+in its folder.
+
+Open a row to read the report: the change in plain words, what the findings come to, and each finding
+with its priority, as in Dispatch. High and medium ones are chosen for you,
+and small notes are not. **Fix 2 findings** sends the chosen ones to the session, or starts one when
+there is none. **Review again** asks for a new review, and the earlier ones stay below. Yardbell keeps
+the last 20 reviews of a branch, for 90 days, in `reviews.json` in its state folder.
+
+The phone app does not have this page yet.
 
 ### Activity
 

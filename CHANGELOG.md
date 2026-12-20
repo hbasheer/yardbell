@@ -5,6 +5,13 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Reviews run in the session that works on the ticket, and have a page of their own.** **Reviews** in
+  the sidebar lists each branch with its ticket, its pull or merge request and where its newest review
+  stands. **Review** asks the branch's own session once it is idle, and starts a read-only session only
+  when there is none. **Fix** sends the findings you choose back to it, and earlier reviews stay with
+  the branch. **Review #12** on the dashboard and in the Workspace opens this page now, and not a
+  Dispatch conversation. Reviews that Dispatch or the automatic setting start work as before.
+
 ## [0.11.118] - 2026-12-22
 
 - **Follow-ups can be deleted.** **Delete** under a follow-up's card on the Proposals page and in the

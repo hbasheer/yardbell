@@ -35,6 +35,7 @@ mod progress;
 mod projects;
 mod proposals;
 mod repairs;
+mod reviews;
 mod shipped;
 mod stop;
 mod stuck;
@@ -239,6 +240,9 @@ fn rig() -> Rig {
             dir.path().join("automatic.json"),
         )),
         now: Arc::new(crate::now::kept::Kept::load(dir.path().join("now.json"))),
+        reviews: Arc::new(crate::reviews::Reviews::load(
+            dir.path().join("reviews.json"),
+        )),
         refresh: {
             let refreshes = refreshes.clone();
             Arc::new(move |machine: Option<String>| {

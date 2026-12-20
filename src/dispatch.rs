@@ -37,13 +37,16 @@ pub use mcp_config::CONVERSATION_HEADER;
 pub use memory::{Memory, MemoryChange};
 pub(crate) use progress::trouble;
 pub use repair::Own;
-pub(crate) use review::{bare, bullet, clip, is_marker, unframed, value_of};
+pub(crate) use review::{
+    bare, bullet, clip, counted as review_counted, is_marker, parse as parse_review, unframed,
+    value_of,
+};
 pub use review::{
     changed_file as review_file, changed_files as review_files, evidence_folder, file_view,
-    fix_request, found_by, mark_for as review_mark_for, picked as review_picked, pin_standing,
-    places as finding_files, prompt as review_prompt, read_pin, scan_prompt,
-    valid_path as valid_review_path, Anchor as ReviewAnchor, Mark as ReviewMark, Pin as ReviewPin,
-    ReviewOf, ReviewedPull, ScanKind, Screenshots,
+    fix_request, found_by, mark_for as review_mark_for, own_prompt as own_review_prompt,
+    picked as review_picked, pin_standing, places as finding_files, prompt as review_prompt,
+    read_pin, scan_prompt, valid_path as valid_review_path, Anchor as ReviewAnchor,
+    Mark as ReviewMark, Pin as ReviewPin, ReviewOf, ReviewedPull, ScanKind, Screenshots,
 };
 pub(crate) use review::{
     parse_diff as parse_git_diff, Line as DiffLine, DIFF as GIT_DIFF, DIFF_BYTES as GIT_DIFF_BYTES,

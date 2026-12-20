@@ -186,7 +186,7 @@ export type Mark = { word: string; tone: string; href: string; title: string }
 export function reviewMark(s: Sess): Mark | null {
   const r = s.review
   if (!r) return null
-  const href = `/dispatch?c=${encodeURIComponent(r.conversation)}`
+  const href = r.review ? `/ui/reviews?r=${encodeURIComponent(r.review)}` : `/dispatch?c=${encodeURIComponent(r.conversation)}`
   const head = s.pull?.head
   if (['ready', 'changes'].includes(r.state) && head && r.commit && r.commit !== head) {
     return { word: 'reviewed an older commit', tone: '', href, title: `The newest review was of ${r.commit.slice(0, 7)}. ${noun(s.pull!)} ${ref(s.pull!)} is now at ${head.slice(0, 7)}.` }
@@ -194,8 +194,10 @@ export function reviewMark(s: Sess): Mark | null {
   switch (r.state) {
     case 'asking':
       return { word: 'review waiting', tone: 'pending', href, title: 'A review of this branch waits for you in Dispatch.' }
+    case 'queued':
+      return { word: 'review queued', tone: 'pending', href, title: 'Yardbell asks the session for a review as soon as it is idle.' }
     case 'reviewing':
-      return { word: 'reviewing', tone: 'pending', href, title: 'A reviewer is reading this branch and running its tests.' }
+      return { word: 'reviewing', tone: 'pending', href, title: 'This branch is being read and its tests are run.' }
     case 'ready':
       return { word: 'review: ready', tone: 'ok', href, title: 'The newest review found nothing that needs changing.' }
     default: {

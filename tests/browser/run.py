@@ -263,6 +263,28 @@ def review_branch(repo):
     return {"base": "main", "merge_base": out("merge-base", "HEAD", "main"), "head": out("rev-parse", "HEAD")}
 
 
+# Reviews outside Dispatch: an earlier and a later one of fix-login, and one of a branch that is gone.
+def own_reviews(repo):
+    def one(id, day, branch, path, report, **more):
+        at = f"2025-12-{day:02d}T10:00:00+00:00"
+        return {"id": id, "machine": MACHINE, "name": PULL_SESSION, "path": path, "branch": branch, "ticket": "-", "stage": "done", "asked": at,
+                "started": at, "done": at, "standing": "same", "pin": {"head": "abc1230", "top": path}, "report": report, **more}
+
+    pull = {"forge": "github", "number": 12, "url": FAKE_PR["url"], "base": "main", "head": FAKE_PR["headRefOid"]}
+    found = [
+        {"severity": "high", "place": "src/login.js:42", "title": "An old link signs in", "problem": "The expiry is read too late.",
+         "fix": "Read it first.", "text": "An old link signs in. Problem: The expiry is read too late. Fix: Read it first."},
+        {"severity": "medium", "place": "src/login.js:50", "text": "Nothing tests a link with capitals."},
+        {"severity": "low", "place": "docs/new-name.md:1", "text": "The note names the old setting."},
+    ]
+    change = {"problem": "Nobody could log in on a phone.", "now": "The link works on a phone.", "how": "The address is kept with the link."}
+    return [
+        one("reviewgone", 1, "eng-7-old-login", "/gone/app", {"verdict": "ready", "summary": "It does what it should.", "findings": []}, ticket="ENG-7"),
+        one("reviewfirst", 2, "fix-login", repo, {"verdict": "ready", "summary": "Reads well.", "findings": []}),
+        one("reviewlast", 3, "fix-login", repo, {"verdict": "changes", "summary": "It works, but an old link still opens the account.", "change": change, "findings": found}, pull=pull),
+    ]
+
+
 def review_card(repo, anchor):
     return {
         "role": "review",
@@ -1005,6 +1027,8 @@ cookie_key: {base64.b64encode(os.urandom(64)).decode()}
     def seed_dispatch(self):
         folder = os.path.join(self.state, "dispatch", "conversations")
         os.makedirs(folder)
+        with open(os.path.join(self.state, "reviews.json"), "w") as f:
+            json.dump(own_reviews(os.path.join(self.root, "demo-app")), f)
         short = conversation(
             SHORT_CHAT,
             "Fix the login redirect",
@@ -5557,6 +5581,39 @@ class Suite:
         b.wait("document.querySelector('#dispatch-log .msg.error')?.textContent.includes('could not read notes.log')", "the read failure")
         b.wait(kept, "the file and the text back in the composer after a failed read")
         b.js("localStorage.removeItem('yardbell.dispatch.drafts')")
+
+    def test_reviews_page_shows_a_branch_and_sends_what_to_fix(self):
+        b = self.b
+        self.pull_session()
+        row = "document.querySelector('[data-review-row=fix-login]')"
+        b.goto(self.url("/ui/reviews"))
+        b.wait(f"{row}?.querySelector('[data-standing]')?.textContent === '1 high, 1 medium, 1 low'", "where the branch stands")
+        b.wait(f"{row}.innerText.includes('#12')", "its pull request", timeout=45)
+        if b.js("document.querySelector('[data-review-row=eng-7-old-login]') !== null"):
+            raise Failure("a branch that is gone is listed with the others")
+        b.click("section[aria-label='Without a session'] > button")
+        b.wait("document.querySelector('[data-review-row=eng-7-old-login] button[disabled]')?.textContent === 'Review again'", "a branch that cannot be reviewed now")
+        b.js(f"{row}.querySelector('button[aria-expanded]').click()")
+        text = b.wait(f"{row}.querySelector('[data-verdict=bad]') && {row}.innerText", "the newest report")
+        for part in ("Nobody could log in on a phone.", "2 to fix: 1 high, 1 medium", "1 small note", "An old link signs in", "Fix: Read it first.", "src/login.js:42", "Earlier reviews", "No problems found"):
+            if part not in text:
+                raise Failure(f"the report does not show {part!r}:\n{text}")
+        picked = b.js(f"[...{row}.querySelectorAll('input[type=checkbox]')].map((c) => c.checked)")
+        if picked != [True, True, False]:
+            raise Failure(f"what needs a fix is not chosen at first: {picked}")
+        for width in (390, 1280):
+            b.viewport(width, 900)
+            if b.js("document.documentElement.scrollWidth > innerWidth"):
+                raise Failure(f"the page scrolls sideways at {width}")
+        b.js(f"[...{row}.querySelectorAll('button')].find((x) => x.textContent === 'Fix 2 findings').click()")
+        b.wait(f"{row}.querySelector('[data-standing]').textContent === '2 sent to fix'", "the findings sent", timeout=20)
+        screen = self.y.tmux("capture-pane", "-p", "-J", "-t", f"={PULL_SESSION}:").stdout
+        if "An old link signs in" not in screen or "names the old setting" in screen:
+            raise Failure(f"the session did not get just the chosen findings:\n{screen}")
+        b.js(f"[...{row}.querySelectorAll('button')].find((x) => x.textContent === 'Review again').click()")
+        b.wait(f"{row}.querySelector('[data-standing]').textContent === 'Review queued'", "the next review in line")
+        b.js(f"[...{row}.querySelectorAll('button')].find((x) => x.textContent === 'Cancel').click()")
+        b.wait(f"{row}.querySelector('[data-standing]').textContent !== 'Review queued'", "the review taken back")
 
     def test_a_review_of_reviewed_code_offers_review_again(self):
         b = self.b

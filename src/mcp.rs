@@ -1290,7 +1290,7 @@ pub fn scan_plan(
 
 // Claude Code and Codex start unable to edit files; any other agent is only asked not to, and is
 // told so.
-fn read_only_prompt(cfg: &Config, agent: &str, mut prompt: String) -> String {
+pub(crate) fn read_only_prompt(cfg: &Config, agent: &str, mut prompt: String) -> String {
     let name = if agent.is_empty() {
         cfg.default_agent()
     } else {

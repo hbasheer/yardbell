@@ -134,6 +134,14 @@ pub fn asks(said: &str) -> bool {
 }
 
 impl Look {
+    // What the agent said last, or else all that its screen shows.
+    pub fn last_words(&self) -> String {
+        match &self.turn {
+            Some(turn) if !turn.text.trim().is_empty() => turn.text.clone(),
+            _ => self.plain(),
+        }
+    }
+
     pub fn plain(&self) -> String {
         detect::plain(&self.screen)
     }
@@ -171,18 +179,24 @@ impl Look {
 
     // Its turn has ended and it waits for the next message, from anyone.
     pub fn takes_a_task(&self, agent: &str) -> Result<(), Hold> {
-        if self.doing(agent)? == ScreenState::Working {
-            return Err(Hold::Working);
-        }
-        self.empty_box(agent)?;
+        self.takes_what_was_asked(agent)?;
         let turn = self.turn.as_ref().ok_or(Hold::TurnUnknown)?;
-        if turn.paused() {
-            return Err(Hold::Running(turn.waits_for()));
-        }
         if asks(&turn.text) {
             return Err(Hold::Asks);
         }
         Ok(())
+    }
+
+    // The same for a message that a person asked for, who can see how the session ended its turn.
+    pub fn takes_what_was_asked(&self, agent: &str) -> Result<(), Hold> {
+        if self.doing(agent)? == ScreenState::Working {
+            return Err(Hold::Working);
+        }
+        self.empty_box(agent)?;
+        match &self.turn {
+            Some(turn) if turn.paused() => Err(Hold::Running(turn.waits_for())),
+            _ => Ok(()),
+        }
     }
 
     // It is in the middle of a turn. Claude Code removes its report of the last turn when a new

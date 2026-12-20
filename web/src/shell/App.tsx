@@ -21,9 +21,10 @@ import { DispatchPage } from '@/dispatch/DispatchPage'
 import { DashboardPage } from '@/dashboard/DashboardPage'
 import { ActivityPage } from '@/activity/ActivityPage'
 import { NowPage } from '@/now/NowPage'
+import { ReviewsPage } from '@/reviews/ReviewsPage'
 import { applyDisplayPrefs } from '@/settings/General'
 
-const NATIVE: PageId[] = ['now', 'dashboard', 'workspace', 'pipeline', 'diagrams', 'settings', 'dispatch', 'activity']
+const NATIVE: PageId[] = ['now', 'dashboard', 'workspace', 'pipeline', 'diagrams', 'settings', 'dispatch', 'reviews', 'activity']
 import { pageOfLegacy, useRoute, type PageId } from './pages'
 import { Sidebar, SIDEBAR_WIDTH } from './Sidebar'
 import { StatusBar } from './StatusBar'
@@ -229,6 +230,11 @@ export function App() {
               {page === 'dispatch' && (
                 <div className="absolute inset-0 flex flex-col">
                   <DispatchPage onOpenSession={(machine, name) => openKey(`${machine}/${name}`)} />
+                </div>
+              )}
+              {page === 'reviews' && (
+                <div className="absolute inset-0 flex flex-col">
+                  <ReviewsPage collapsed={collapsed} onOpenSession={(machine, name) => openKey(`${machine}/${name}`)} />
                 </div>
               )}
               {page === 'activity' && (

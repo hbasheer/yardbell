@@ -97,6 +97,7 @@ pub struct AppState {
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
+    pub reviews: Arc<crate::reviews::Reviews>,
     tasks: std::sync::Mutex<HashMap<(String, String), String>>,
     installed: std::sync::Mutex<HashMap<String, (Instant, Vec<String>)>>,
     models: std::sync::Mutex<HashMap<(String, String), ListedModels>>,
@@ -136,6 +137,7 @@ pub struct Services {
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
+    pub reviews: Arc<crate::reviews::Reviews>,
     pub refresh: Refresh,
     pub releases: crate::about::Fetch,
 }
@@ -201,6 +203,7 @@ impl AppState {
             journal,
             automatic,
             now,
+            reviews,
             refresh,
             releases,
         } = services;
@@ -246,6 +249,7 @@ impl AppState {
             journal,
             automatic,
             now,
+            reviews,
             tasks: std::sync::Mutex::new(HashMap::new()),
             installed: std::sync::Mutex::new(HashMap::new()),
             models: std::sync::Mutex::new(HashMap::new()),
@@ -852,6 +856,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(proposals_api::routes())
         .merge(followups_api::routes())
         .merge(now_api::routes())
+        .merge(reviews_api::routes())
         .merge(projects_api::routes())
         .merge(agent_mode_api::routes())
         .merge(ai_pause_api::routes())
@@ -1115,7 +1120,8 @@ fn with_reviews(app: &AppState, view: &mut crate::state::StateView) {
         .collect();
     let alive =
         |machine: &str, name: &str| running.contains(&(machine.to_string(), name.to_string()));
-    let marks = app.dispatch.review_marks(&alive);
+    let mut marks = app.dispatch.review_marks(&alive);
+    marks.extend(app.reviews.marks());
     for s in &mut view.sessions {
         s.review = crate::dispatch::review_mark_for(&marks, &s.machine, &s.path, &s.branch)
             .and_then(|m| serde_json::to_value(m).ok());
@@ -3131,6 +3137,7 @@ mod pulls_api;
 pub mod repairs;
 mod review_api;
 pub mod review_pulls;
+pub(crate) mod reviews_api;
 mod scan_api;
 mod settings_api;
 mod stop_api;
