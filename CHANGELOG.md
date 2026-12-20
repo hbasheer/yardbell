@@ -5,6 +5,12 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **The Dispatch page no longer goes blank when the connection breaks while it loads.** Half an answer
+  passed for an empty one, and the page crashed on it. The web app now says that the connection broke
+  and keeps what it had.
+- **The Pipelines settings on the classic page show what you saved right away.** Opened again within a
+  moment of saving, they showed the old values, and saving those undid the change.
+
 ## [0.11.115] - 2026-12-20
 
 - **Claude's limits on a Mac come from the right account when `CLAUDE_CONFIG_DIR` is set.** Yardbell

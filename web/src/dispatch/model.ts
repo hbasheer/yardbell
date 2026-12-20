@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { FollowUpGroup } from '@/followups/model'
+import { readReply } from '@/lib/reply'
 
 export type Convo = { id: string; title: string; updated: string; busy?: boolean; waiting?: number; trigger?: string }
 export type Task = { name: string; text: string; version: number; builtin?: boolean; customised?: boolean; hidden?: boolean }
@@ -44,7 +45,7 @@ export async function api<T = any>(method: string, url: string, body?: unknown):
     location.href = '/login'
     throw new Error('logged out')
   }
-  const out = await res.json().catch(() => ({}))
+  const out = await readReply(res)
   if (!res.ok) throw new Error(out.error || `Request failed (${res.status})`)
   return out as T
 }

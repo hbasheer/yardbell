@@ -1,3 +1,5 @@
+import { readReply } from '@/lib/reply'
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type PullInfo = {
   number: number
@@ -268,7 +270,7 @@ export async function api<T = any>(method: string, url: string, body?: unknown):
     location.href = '/login'
     throw new Error('logged out')
   }
-  const out = await res.json().catch(() => ({}))
+  const out = await readReply(res)
   if (!res.ok) throw new Error(out.error || `Request failed (${res.status})`)
   return out as T
 }
