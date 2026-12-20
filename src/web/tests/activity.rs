@@ -618,3 +618,56 @@ async fn dispatch_reads_the_log_and_is_told_what_is_quoted() {
     let wrong = tool_call(&r, "read_activity", json!({ "from": "yesterday" })).await;
     assert_eq!(wrong["isError"], true, "{wrong}");
 }
+
+#[tokio::test]
+async fn the_log_by_ticket_follows_the_setting_until_a_kind_is_picked() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let started = Entry::by(Who::Yardbell, "session.started", "Started it");
+    r.app
+        .journal
+        .record(started.session("hp", "hp-a").branch("eng-1301-inbox"));
+    r.app
+        .journal
+        .record(Entry::by(Who::You, "settings.changed", "Changed it").area("phone"));
+    let by_ticket = |query: &'static str| {
+        let url = format!("/api/activity/tickets?{query}");
+        get_json(&r, url, c.clone())
+    };
+    let names = |body: &Value| -> Vec<String> {
+        let groups = body["groups"].as_array().unwrap();
+        let mut names: Vec<String> = groups
+            .iter()
+            .map(|g| g["name"].as_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        names
+    };
+    let (status, body) = by_ticket("days=7").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(names(&body), ["", "ENG-1301"]);
+    assert_eq!(body["hidden"], json!([]));
+
+    let (status, _) = step_post(
+        &r,
+        &c,
+        "/api/settings/activity-log",
+        json!({ "settings": false }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!r.app.config().unwrap().activity_log.settings);
+    let (_, body) = by_ticket("days=7").await;
+    assert_eq!(names(&body), ["ENG-1301"]);
+    assert_eq!(body["hidden"], json!(["settings"]));
+    let day = get_log(&r, &c, "").await;
+    assert_eq!(day["hidden"], json!(["settings"]));
+    assert_eq!(day["entries"].as_array().unwrap().len(), 1, "{day}");
+
+    let (_, body) = by_ticket("days=7&kind=settings").await;
+    assert_eq!(names(&body), [""]);
+    let (_, body) = by_ticket("days=7&all=1").await;
+    assert_eq!(names(&body), ["", "ENG-1301"]);
+    let (status, _) = by_ticket("days=8").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

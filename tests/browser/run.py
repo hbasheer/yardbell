@@ -10112,7 +10112,7 @@ class Suite:
                  "run": "run-c", "pipeline": "review"}),
         )
         try:
-            b.goto(self.url("/ui/activity?tab=log&q=quokka"))
+            b.goto(self.url("/ui/activity?tab=log&by=day&q=quokka"))
             b.wait("document.querySelector('li[data-what=\"pull.merged\"]')", "the log")
             lines = self.log_lines()
             if [what for what, _ in lines[:3]] != ["run.finished", "trigger.fired", "pull.merged"]:
@@ -10141,15 +10141,62 @@ class Suite:
             b.wait("document.querySelector('li[data-what=\"session.idle\"]') && location.search.includes('all=1')", "what says little")
             b.js("[...document.querySelectorAll('[aria-label=Kind] button')].find((x) => x.textContent === 'Pull requests').click()")
             b.wait("location.search.includes('kind=pulls') && document.querySelectorAll('main li[data-what]').length === 1", "only pull requests")
-            b.goto(self.url("/ui/activity?tab=log&q=quokka&kind=runs"))
+            b.goto(self.url("/ui/activity?tab=log&by=day&q=quokka&kind=runs"))
             b.wait("document.querySelector('li[data-what=\"run.finished\"] a')", "the run's line")
             b.click("li[data-what='run.finished'] a")
             b.wait("location.pathname === '/ui/pipeline' && new URLSearchParams(location.search).get('run') === 'run-c'", "the run's page")
-            b.goto(self.url("/ui/activity?tab=log&q=quokka&who=you&kind=runs"))
+            b.goto(self.url("/ui/activity?tab=log&by=day&q=quokka&who=you&kind=runs"))
             b.wait("document.querySelector('main').innerText.includes('Nothing matches')", "what an empty filter says")
         finally:
             shutil.rmtree(os.path.join(self.y.state, "activity"))
         self.check_errors("the activity log")
+
+    def test_activity_log_by_ticket_and_its_setting(self):
+        b = self.b
+        of = lambda branch, what, text, **more: {"who": "yardbell", "what": what, "text": text, "machine": MACHINE, "branch": branch, **more}
+        pull = {"forge": "gitlab", "number": 88, "url": "https://git.example.com/acme/quokka/-/merge_requests/88", "title": "Collect invites", "repo": "acme/quokka"}
+        self.seed_log(
+            (20 * 24 * 60, of("eng-9-quokka-old", "session.started", "Started the quokka long ago")),
+            (9, of("eng-7-quokka-invites", "session.started", "Started on the quokka invites")),
+            (8, of("eng-8-quokka-inbox", "session.started", "Started on the quokka inbox")),
+            (6, of("eng-7-quokka-invites", "review.finished", "Reviewed the quokka invites: 1 high")),
+            (5, of("eng-7-quokka-invites", "pull.ready", "Merge request !88 in acme/quokka is ready for your approval", pull=pull)),
+            (4, of("eng-7-quokka-invites", "session.idle", "quokka went idle")),
+            (3, {"who": "you", "what": "settings.changed", "text": "Changed notifications for the quokka", "area": "phone"}),
+        )
+        rows = "[...document.querySelectorAll('main li[data-group]')].map((x) => [x.dataset.group, x.innerText.replace(/\\s+/g, ' ').trim()])"
+        before = self.api("GET", "/api/settings")["activity_log"]
+        try:
+            b.goto(self.url("/ui/activity?tab=log&q=quokka"))
+            b.wait("document.querySelectorAll('main li[data-group]').length === 3", "a row for each ticket")
+            shown = b.js(rows)
+            if [name for name, _ in shown] != ["", "eng-7-quokka-invites", "eng-8-quokka-inbox"]:
+                raise Failure(f"the rows are {shown}")
+            for want in ("Ready for you", "Collect invites", "!88", "Reviewed the quokka invites"):
+                if want not in shown[1][1]:
+                    raise Failure(f"the ticket does not say {want!r}: {shown[1]}")
+            b.click("li[data-group='eng-7-quokka-invites'] button[aria-expanded]")
+            b.wait("document.querySelectorAll(\"li[data-group='eng-7-quokka-invites'] li[data-what]\").length === 2", "its steps")
+            if [what for what, _ in self.log_lines()] != ["session.started", "review.finished"]:
+                raise Failure(f"the steps are {self.log_lines()}")
+            b.js("[...document.querySelectorAll('main button')].find((x) => x.textContent === 'Show the last 30 days').click()")
+            b.wait("document.querySelector(\"li[data-group='eng-9-quokka-old']\")", "older tickets")
+            b.js("[...document.querySelectorAll('[aria-label=\"Show the log\"] button')].find((x) => x.textContent === 'By day').click()")
+            b.wait("location.search.includes('by=day') && document.querySelector('main section h2')", "the log by day")
+
+            b.goto(self.url("/ui/settings#activity"))
+            b.wait("document.querySelector('[role=switch][aria-label=Settings]')", "the setting")
+            b.click("[role=switch][aria-label=Settings]")
+            b.js("[...document.querySelectorAll('main button')].find((x) => x.textContent === 'Save').click()")
+            b.wait("document.querySelector('main').innerText.includes('Activity log updated.')", "the saved setting")
+            b.goto(self.url("/ui/activity?tab=log&q=quokka"))
+            b.wait("document.querySelector('main').innerText.includes('Left out: Settings.')", "what is left out")
+            if "" in [name for name, _ in b.js(rows)]:
+                raise Failure("changed settings are still shown")
+        finally:
+            self.api("POST", "/api/settings/activity-log", before)
+            shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.check_errors("the log by ticket")
 
     def test_activity_shows_what_shipped_and_copies_it(self):
         b = self.b

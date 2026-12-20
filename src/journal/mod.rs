@@ -24,6 +24,7 @@ pub mod shipped;
 pub mod steps;
 #[cfg(test)]
 mod tests;
+pub mod tickets;
 
 pub use read::{Cursor, Filter, Kind, Line, Page};
 

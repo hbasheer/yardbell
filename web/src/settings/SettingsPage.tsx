@@ -9,6 +9,8 @@ import {
   Boxes,
   Cable,
   GitBranch,
+  Globe,
+  History,
   Info,
   Mic,
   Network,
@@ -20,7 +22,6 @@ import {
   Shield,
   Smartphone,
   SquareTerminal,
-  Globe,
   Workflow,
   UserCog,
   Zap,
@@ -30,7 +31,7 @@ import { cn } from '@/lib/class-names'
 import { api } from '@/pipelines/model'
 import { AboutSection, Appearance, Power, Security } from './General'
 import { Integrations, type SettingsData } from './Integrations'
-import { DiagramsSection, DispatchSection, HealthSection, McpSection, MeshSection, PairSection, PhoneSection, SetupSection } from './Sections'
+import { ActivityLogSection, DiagramsSection, DispatchSection, HealthSection, McpSection, MeshSection, PairSection, PhoneSection, SetupSection } from './Sections'
 import { setSavedNote, useSavedNote } from './saved'
 import { StatsSection, TriggersSection } from './More'
 import { VoiceSection } from './Voice'
@@ -75,7 +76,8 @@ const GROUPS: { title: string; items: Entry[] }[] = [
       { id: 'triggers', title: 'Triggers', icon: Zap, words: 'schedule cron task', native: true },
       { id: 'worktree-setup', title: 'Worktree setup', icon: GitBranch, words: 'setup command install', native: true },
       { id: 'diagrams', title: 'Diagrams', icon: Workflow, words: 'archify', native: true },
-      { id: 'health', title: 'Health checks', icon: Activity, words: 'ci memory queued waiting nudge stuck', native: true }
+      { id: 'health', title: 'Health checks', icon: Activity, words: 'ci memory queued waiting nudge stuck', native: true },
+      { id: 'activity', title: 'Activity log', icon: History, words: 'log entries kinds show hide', native: true }
     ]
   },
   {
@@ -240,6 +242,7 @@ export function SettingsPage({ onBack }: { onBack: () => void }) {
               {section === 'agent-mode' && <AgentModeSection />}
               {section === 'worktree-setup' && (data ? <SetupSection data={data} /> : <Loading error={error} />)}
               {section === 'diagrams' && <DiagramsSection />}
+              {section === 'activity' && (data ? <ActivityLogSection data={data} reload={load} /> : <Loading error={error} />)}
               {section === 'health' && (data ? <HealthSection data={data} reload={load} /> : <Loading error={error} />)}
               {section === 'stats-usage' && <StatsSection />}
               {section === 'voice' && (data ? <VoiceSection data={data} reload={load} /> : <Loading error={error} />)}

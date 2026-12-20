@@ -859,3 +859,173 @@ mod of_steps {
         assert!(e.text.ends_with("changes needed, 1 high"), "{}", e.text);
     }
 }
+
+mod by_ticket {
+    use super::*;
+    use crate::journal::tickets::{Group, Sort, Stands, Tickets};
+
+    fn pattern() -> regex::Regex {
+        regex::RegexBuilder::new(r"com-\d+")
+            .case_insensitive(true)
+            .build()
+            .unwrap()
+    }
+
+    fn by(what: &str, branch: &str, minute: u32) -> Entry {
+        Entry::by(Who::Yardbell, what, format!("{what} {branch}"))
+            .at(at(7, 1, 10, minute))
+            .session("devbox1", "devbox1-a")
+            .branch(branch)
+    }
+
+    fn read(r: &Rig, filter: &Filter) -> Tickets {
+        r.journal.tickets(filter, at(6, 24, 0, 0), Some(&pattern()))
+    }
+
+    fn named<'a>(t: &'a Tickets, name: &str) -> &'a Group {
+        let found = t.groups.iter().find(|g| g.name == name);
+        found.unwrap_or_else(|| panic!("no {name} in {t:?}"))
+    }
+
+    fn whats(g: &Group) -> Vec<&str> {
+        g.steps.iter().map(|s| s.entry.what.as_str()).collect()
+    }
+
+    #[test]
+    fn a_ticket_has_its_steps_in_order_and_the_newest_ticket_is_first() {
+        let r = rig();
+        r.put(by("session.started", "com-8042-invites", 0));
+        r.put(by("session.started", "com-8039-inbox", 1));
+        r.put(by("review.started", "com-8042-invites", 2).ticket("COM-8042"));
+        r.put(by("review.finished", "com-8042-invites", 3));
+        let t = read(&r, &Filter::default());
+        let names: Vec<&str> = t.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["COM-8042", "COM-8039"]);
+        assert_eq!(t.groups[0].sort, Sort::Ticket);
+        assert_eq!(
+            whats(&t.groups[0]),
+            ["session.started", "review.started", "review.finished"]
+        );
+        assert_eq!(t.groups[0].stands, Some(Stands::Reviewed));
+        assert_eq!(t.groups[1].stands, Some(Stands::Working));
+        assert!(!t.older);
+    }
+
+    #[test]
+    fn where_it_stands_also_comes_from_what_the_log_leaves_out() {
+        let r = rig();
+        let pull = PullNote::from(&view(8));
+        let ready = Entry {
+            pull: Some(pull),
+            ..by("pull.ready", "com-8042-invites", 1)
+        };
+        r.put(by("session.started", "com-8042-invites", 0));
+        r.put(ready);
+        r.put(by("session.idle", "com-8042-invites", 2));
+        r.put(by("session.finished", "com-8042-invites", 3));
+        r.put(by("session.idle", "com-8039-inbox", 4));
+        let t = read(&r, &Filter::default());
+        assert_eq!(t.groups.len(), 1, "only idle is nothing to show: {t:?}");
+        assert_eq!(whats(&t.groups[0]), ["session.started", "session.finished"]);
+        assert_eq!(t.groups[0].stands, Some(Stands::Ready));
+        assert_eq!(t.groups[0].pull.as_ref().unwrap().number, 8);
+    }
+
+    #[test]
+    fn a_session_that_moved_again_is_not_stuck() {
+        let r = rig();
+        r.put(by("session.stuck", "com-1-a", 0));
+        r.put(by("session.stuck", "com-2-b", 1));
+        r.put(by("session.idle", "com-2-b", 2));
+        let t = read(&r, &Filter::default());
+        assert_eq!(named(&t, "COM-1").stands, Some(Stands::Stuck));
+        assert_eq!(named(&t, "COM-2").stands, None);
+    }
+
+    #[test]
+    fn an_entry_without_a_branch_goes_with_its_run_pull_request_or_session() {
+        let r = rig();
+        let bare = |what: &str, minute| {
+            Entry::by(Who::You, what, what.to_string()).at(at(7, 1, 10, minute))
+        };
+        r.put(by("run.started", "com-7-x", 0).run("run-1", "fix"));
+        r.put(by("session.started", "com-8-y", 1).pull(&view(9)));
+        r.put(bare("run.answered", 2).run("run-1", "fix"));
+        r.put(bare("pull.merged", 3).pull(&view(9)));
+        r.put(bare("message.sent", 4).session("devbox1", "devbox1-a"));
+        r.put(bare("settings.changed", 5).area("phone"));
+        let t = read(&r, &Filter::default());
+        assert_eq!(whats(named(&t, "COM-7")), ["run.started", "run.answered"]);
+        assert_eq!(
+            whats(named(&t, "COM-8")),
+            ["session.started", "pull.merged", "message.sent"]
+        );
+        assert_eq!(named(&t, "COM-8").stands, Some(Stands::Merged));
+        assert_eq!(whats(named(&t, "")), ["settings.changed"]);
+        assert_eq!(named(&t, "").sort, Sort::Other);
+    }
+
+    #[test]
+    fn a_branch_without_a_ticket_and_work_on_main_have_their_own_groups() {
+        let r = rig();
+        r.put(by("session.started", "fix-login", 0).folder("web"));
+        r.put(by("session.started", "main", 1).folder("web"));
+        r.put(by("session.started", "main", 2).folder("api"));
+        let t = read(&r, &Filter::default());
+        assert_eq!(named(&t, "fix-login").sort, Sort::Branch);
+        assert_eq!(named(&t, "web").sort, Sort::Folder);
+        assert_eq!(named(&t, "api").sort, Sort::Folder);
+        assert_eq!(t.groups.len(), 3);
+    }
+
+    #[test]
+    fn equal_steps_are_one_and_only_the_newest_hundred_are_sent() {
+        let r = rig();
+        for minute in 0..3 {
+            r.put(Entry {
+                text: "Asked again".into(),
+                ..by("message.sent", "com-5-z", minute)
+            });
+        }
+        for n in 0..105 {
+            let mut e = by("message.sent", "com-6-z", 10);
+            e.text = format!("Message {n}");
+            r.put(e);
+        }
+        let t = read(&r, &Filter::default());
+        assert_eq!(named(&t, "COM-5").steps.len(), 1);
+        assert_eq!(named(&t, "COM-5").steps[0].count, 3);
+        let long = named(&t, "COM-6");
+        assert_eq!((long.steps.len(), long.left_out), (100, 5));
+        assert_eq!(long.steps[99].entry.text, "Message 104");
+    }
+
+    #[test]
+    fn what_is_older_is_not_read_but_said() {
+        let r = rig();
+        r.put(note("long ago", at(5, 1, 9, 0)).branch("com-3-old"));
+        r.put(by("session.started", "com-4-new", 0));
+        let t = read(&r, &Filter::default());
+        assert_eq!(t.groups.len(), 1);
+        assert!(t.older);
+    }
+
+    #[test]
+    fn a_kind_turned_off_is_left_out_unless_the_entry_is_of_another_kind_too() {
+        let r = rig();
+        r.put(by("session.started", "com-1-a", 0));
+        r.put(by("pull.merged", "com-1-a", 1));
+        let merged_by_you = Entry {
+            who: Who::You,
+            ..by("pull.merged", "com-1-a", 2)
+        };
+        r.put(merged_by_you);
+        let filter = Filter {
+            without: vec![Kind::Sessions, Kind::Pulls],
+            ..Filter::default()
+        };
+        let t = read(&r, &filter);
+        assert_eq!(whats(&t.groups[0]), ["pull.merged"]);
+        assert_eq!(t.groups[0].steps[0].entry.who, Who::You);
+    }
+}

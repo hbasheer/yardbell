@@ -228,6 +228,50 @@ impl HealthChecks {
     }
 }
 
+// Which kinds of entries the log in Activity shows before somebody picks one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActivityLog {
+    pub pulls: bool,
+    pub runs: bool,
+    pub sessions: bool,
+    pub decisions: bool,
+    pub settings: bool,
+    pub small: bool,
+}
+
+impl Default for ActivityLog {
+    fn default() -> Self {
+        ActivityLog {
+            pulls: true,
+            runs: true,
+            sessions: true,
+            decisions: true,
+            settings: true,
+            small: false,
+        }
+    }
+}
+
+impl ActivityLog {
+    pub fn is_default(&self) -> bool {
+        *self == ActivityLog::default()
+    }
+
+    pub fn hidden(&self) -> Vec<crate::journal::Kind> {
+        use crate::journal::Kind;
+        let all = [
+            (self.pulls, Kind::Pulls),
+            (self.runs, Kind::Runs),
+            (self.sessions, Kind::Sessions),
+            (self.decisions, Kind::Decisions),
+            (self.settings, Kind::Settings),
+        ];
+        let off = all.into_iter().filter(|(shown, _)| !shown);
+        off.map(|(_, kind)| kind).collect()
+    }
+}
+
 pub const PULL_POLL_MIN: u64 = 30;
 
 fn is_on(on: &bool) -> bool {
@@ -869,6 +913,8 @@ pub struct Config {
     pub phone_notifications: PhoneNotifications,
     #[serde(default, skip_serializing_if = "HealthChecks::is_default")]
     pub health_checks: HealthChecks,
+    #[serde(default, skip_serializing_if = "ActivityLog::is_default")]
+    pub activity_log: ActivityLog,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServer>,
     #[serde(default, skip_serializing_if = "DispatchSettings::is_default")]

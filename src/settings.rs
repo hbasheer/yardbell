@@ -646,6 +646,13 @@ impl Settings {
         self.save(&cfg, backup, None)
     }
 
+    pub fn set_activity_log(&self, log: &crate::config::ActivityLog) -> Result<(), String> {
+        self.change(|cfg| {
+            cfg.activity_log = log.clone();
+            Ok(())
+        })
+    }
+
     pub fn change_passcode(&self, current: &str, new: &str) -> Result<String, String> {
         let mut cfg = self.load()?;
         let stored = cfg.passcode_hash.clone().unwrap_or_default();

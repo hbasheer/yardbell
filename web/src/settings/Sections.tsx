@@ -514,6 +514,52 @@ export function HealthSection({ data, reload }: Props) {
   )
 }
 
+const LOGGED: [string, string, string][] = [
+  ['pulls', 'Pull requests', 'Opened, approved, merged, and repairs of their checks.'],
+  ['runs', 'Runs', 'Pipeline runs, triggers and tickets moved in Linear.'],
+  ['sessions', 'Sessions', 'Started, stopped or stuck, reviews, and messages Yardbell sent.'],
+  ['decisions', 'Decisions', 'What you approved, refused or answered.'],
+  ['settings', 'Settings', 'Which settings were changed, and by whom.'],
+  ['small', 'Small steps', 'Entries that say little, such as a session that went idle or checks that finished.']
+]
+
+export function ActivityLogSection({ data, reload }: Props) {
+  const [shown, setShown] = useState<any>(D(data).activity_log)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => setShown(D(data).activity_log), [data])
+  if (!shown) return null
+  const save = async () => {
+    setBusy(true)
+    try {
+      await api('POST', '/api/settings/activity-log', shown)
+      saved('Activity log updated.')
+      reload()
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Section
+      title="Activity log"
+      description="What the log in Activity shows when you open it. Everything is still written down, and picking a kind or Show all on the page shows the rest."
+    >
+      <Group>
+        {LOGGED.map(([kind, label, description]) => (
+          <Row
+            key={kind}
+            label={label}
+            description={description}
+            control={<Switch checked={Boolean(shown[kind])} onCheckedChange={(on) => setShown({ ...shown, [kind]: on })} aria-label={label} />}
+          />
+        ))}
+      </Group>
+      <SaveFoot busy={busy} onSave={save} note="An entry of two kinds, such as a merge you approved, stays while one of them is on." />
+    </Section>
+  )
+}
+
 export function McpSection({ data, reload }: Props) {
   const m = D(data).mcp || {}
   const on = Boolean(m.token)

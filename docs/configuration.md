@@ -228,6 +228,21 @@ Every key is optional. The values above are the defaults. Older configs may stil
 | `pull_closed` | `true` | Notify when it is closed without merging. |
 | `limit_reset` | `true` | Notify when an agent that stopped at its usage limit can go on, because the reset time it printed has passed. |
 
+### `activity_log` (optional)
+
+Which entries the log in **Activity** shows before you pick a kind. Everything is still written down.
+The **Activity log** section of the Settings page edits these.
+
+```yaml
+activity_log:
+  pulls: true
+  runs: true
+  sessions: true
+  decisions: true
+  settings: true
+  small: false    # also what says little, such as a session that went idle
+```
+
 ### `health_checks` (optional)
 
 Plain checks that tell you when automation is quietly stuck, explained in

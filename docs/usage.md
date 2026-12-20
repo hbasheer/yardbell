@@ -1442,7 +1442,15 @@ its session, or its title alone when there is neither.
 - A merge that happened while Yardbell was off, or after its session was closed, is found later, for
   up to 30 days after the session was last seen.
 
-**Log** shows by day, newest first, what happened: the steps you approved or refused in Dispatch,
+**Log** has one row for each ticket that something happened to in the last seven days, the newest
+first. A row shows the ticket, its pull or merge request, where the work stands, such as **Ready for
+you**, **Checks failed**, **Reviewed** or **Merged**, and the last thing that happened. Open it to
+read the steps in order. Yardbell finds the ticket in the name of the branch, with
+[`ticket_pattern`](configuration.md). A branch without a ticket has a row of its own, work on `main`
+goes by its folder, and what belongs to no branch, such as changed settings, is under **Yardbell**.
+**Show the last 30 days** goes further back, and **By day** lists every entry by day instead.
+
+The log has the steps you approved or refused in Dispatch,
 sessions that started, stopped, got stuck or ended, the repairs, nudges and other messages Yardbell
 sent to sessions by itself, pipeline runs and what they waited for, reviews, merges, what became of
 follow-ups, triggers that fired, the emergency stop, tickets moved in Linear, and which settings
@@ -1458,7 +1466,10 @@ conversation or the part of Settings it is about.
 - **Show all** adds what says little and is left out otherwise, such as a session that went idle,
   checks that finished or a ticket that Yardbell did not move. Equal entries in a row are one line
   with a count.
-- **Show older** reads on, fifty entries at a time.
+- **Show older** in the log by day reads on, fifty entries at a time.
+- **Settings, Activity log** chooses which kinds the log shows when you open it. Nothing is left out
+  of the files, and picking a kind or **Show all** shows the rest. The phone app follows it too, and
+  shows the log by day.
 
 The log is in `activity/` in the state folder (`~/.local/state/yardbell`), one file for each month
 with one line of JSON for each entry. When it cannot be written, such as on a full disk, your action

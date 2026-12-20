@@ -274,7 +274,7 @@ export function ReviewsPage({ collapsed, onOpenSession }: Props) {
       <header className="shrink-0 border-b border-border/60">
         <div className={cn('flex min-h-12 w-full items-center gap-3 px-3 md:px-5', collapsed && 'pl-10 md:pl-10')}>
           <h1 className="text-sm font-semibold">Reviews</h1>
-          {fixing > 0 && <span className="text-xs whitespace-nowrap text-muted-foreground">{fixing === 1 ? '1 needs you' : `${fixing} need you`}</span>}
+          {fixing > 0 && <span className="min-w-0 truncate text-xs text-muted-foreground">{fixing === 1 ? '1 needs you' : `${fixing} need you`}</span>}
         </div>
       </header>
       <div className="scrollbar-sleek min-h-0 flex-1 overflow-auto">

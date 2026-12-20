@@ -22,6 +22,14 @@ pub enum Kind {
     Settings,
 }
 
+const KINDS: [Kind; 5] = [
+    Kind::Pulls,
+    Kind::Runs,
+    Kind::Sessions,
+    Kind::Decisions,
+    Kind::Settings,
+];
+
 impl Kind {
     pub fn holds(self, e: &Entry) -> bool {
         let starts = |names: &[&str]| names.iter().any(|n| e.what.starts_with(n));
@@ -75,18 +83,27 @@ pub struct Filter {
     pub text: String,
     // Also what says little.
     pub all: bool,
+    // The kinds that are left out by the settings.
+    pub without: Vec<Kind>,
     pub from: Option<DateTime<Local>>,
     pub to: Option<DateTime<Local>>,
 }
 
 impl Filter {
-    fn holds(&self, e: &Entry) -> bool {
+    pub(super) fn holds(&self, e: &Entry) -> bool {
         (self.all || !e.is_quiet())
+            && !self.leaves_out(e)
             && self.who.is_none_or(|who| e.who == who)
             && self.kind.is_none_or(|kind| kind.holds(e))
             && (self.place.is_empty() || at_place(e, &self.place.to_lowercase()))
             && self.in_time(e)
             && says(e, &self.text)
+    }
+
+    // An entry of two kinds stays while one of them is shown.
+    fn leaves_out(&self, e: &Entry) -> bool {
+        let mut kinds = KINDS.iter().filter(|kind| kind.holds(e)).peekable();
+        kinds.peek().is_some() && kinds.all(|kind| self.without.contains(kind))
     }
 
     fn in_time(&self, e: &Entry) -> bool {
@@ -174,7 +191,7 @@ pub struct Page {
     pub unread: Vec<String>,
 }
 
-fn same(a: &Entry, b: &Entry) -> bool {
+pub(super) fn same(a: &Entry, b: &Entry) -> bool {
     let day = |e: &Entry| e.at.get(..10).map(str::to_string);
     let url = |e: &Entry| e.pull.as_ref().map(|p| p.url.clone());
     (a.who, &a.what, &a.text, a.how) == (b.who, &b.what, &b.text, b.how)
@@ -333,7 +350,7 @@ impl Journal {
         }))
     }
 
-    fn walk(&self, after: Option<&Cursor>) -> Option<Walk> {
+    pub(super) fn walk(&self, after: Option<&Cursor>) -> Option<Walk> {
         let dir = self.dir()?.to_path_buf();
         let mut months: Vec<String> = std::fs::read_dir(&dir)
             .into_iter()
@@ -367,7 +384,7 @@ pub(super) struct Walk {
     months: Vec<String>,
     after: Option<Cursor>,
     open: Option<(String, Backward)>,
-    unread: Vec<String>,
+    pub(super) unread: Vec<String>,
 }
 
 impl Iterator for Walk {
