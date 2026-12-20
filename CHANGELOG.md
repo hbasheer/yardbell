@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.114] - 2026-12-20
+
 - **Agents list work that they noticed but did not do, and you decide about it.** Pipeline steps and
   the sessions that Dispatch starts now end with their **Follow-ups**, on the run's card and on the
   session's card. Choose one or several: **Do it now** gives them to the same agent as part of this
