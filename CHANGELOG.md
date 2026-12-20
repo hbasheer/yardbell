@@ -5,6 +5,10 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Automatic reviews run in the working session too.** **Review my sessions' pull requests** asks the
+  session that works on the branch, or offers the review on the **Reviews** page when it is set to ask
+  you first. They no longer open a Dispatch conversation. A request that could merge by itself is still
+  read by a separate read-only session.
 - **Open pull requests in Activity.** **Activity** opens with the open pull and merge requests of your
   sessions, what is ready to merge first. It also shows requests whose session ended, and branches
   that have no request yet. **Shipped** is the tab beside it.
@@ -16,7 +20,7 @@ and the project uses [Semantic Versioning](https://semver.org).
   stands. **Review** asks the branch's own session once it is idle, and starts a read-only session only
   when there is none. **Fix** sends the findings you choose back to it, and earlier reviews stay with
   the branch. **Review #12** on the dashboard and in the Workspace opens this page now, and not a
-  Dispatch conversation. Reviews that Dispatch or the automatic setting start work as before.
+  Dispatch conversation. Reviews that Dispatch starts work as before.
 
 ## [0.11.118] - 2026-12-22
 

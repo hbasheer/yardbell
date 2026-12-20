@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::Config;
 use crate::probe::MachineStatus;
+use crate::reviews::Stage;
 use crate::shell::Output;
 use crate::snapshot::{Port, Snapshot};
 use crate::ssh::Ssh;
@@ -5624,21 +5625,14 @@ fn review_sessions(r: &Rig, mode: &str) {
     r.app.settings.set_pull_requests(pr).unwrap();
 }
 
-fn yardbell_steps(r: &Rig) -> Vec<Value> {
-    r.app
-        .dispatch
-        .list()
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|c| {
-            r.app.dispatch.get(c["id"].as_str().unwrap()).unwrap()["events"]
-                .as_array()
-                .unwrap()
-                .clone()
-        })
-        .filter(|e| e["by"] == "yardbell")
-        .collect()
+fn asked_by_itself(r: &Rig) -> Vec<crate::reviews::Review> {
+    let all = r.app.reviews.all();
+    all.into_iter().filter(|r| r.by_itself).collect()
+}
+
+fn review_is_over(r: &Rig, id: &str) {
+    let over = |review: &mut crate::reviews::Review| review.stage = Stage::Failed;
+    r.app.reviews.edit(id, over).unwrap();
 }
 
 #[tokio::test]
@@ -5650,69 +5644,116 @@ async fn a_session_s_pull_request_is_reviewed_once_per_new_head_when_the_session
     w.push(&r, PIN_A).await;
     w.round(&r).await;
     assert!(
-        yardbell_steps(&r).is_empty(),
+        asked_by_itself(&r).is_empty(),
         "the folder is not at the pushed commit yet"
     );
 
     stub_pin(&r, PIN_A, "");
     w.round(&r).await;
-    let steps = yardbell_steps(&r);
+    let asked = asked_by_itself(&r);
     assert_eq!(
-        steps.len(),
+        asked.len(),
         1,
         "a pull request first seen with reviews on is reviewed"
     );
-    assert_eq!(steps[0]["status"], "pending", "Ask waits for the person");
-    assert_eq!(steps[0]["review"]["name"], "hp-eng-1301");
-    assert_eq!(steps[0]["review"]["pull"]["number"], 7);
-    assert_eq!(steps[0]["review"]["pull"]["head"], PIN_A);
-    let id = r
-        .app
-        .dispatch
-        .list()
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["title"] == "Review of pull request #7")
-        .map(|c| c["id"].as_str().unwrap().to_string())
-        .expect("a conversation that follows the session");
-    assert_eq!(
-        r.app.dispatch.get(&id).unwrap()["sessions"][0]["name"],
-        "hp-eng-1301"
-    );
+    assert_eq!(asked[0].stage, Stage::Offered, "Ask waits for the person");
+    assert_eq!(asked[0].name, "hp-eng-1301");
+    let pull = asked[0].pull.as_ref().unwrap();
+    assert_eq!((pull.number, pull.head.as_str()), (7, PIN_A));
+    assert_eq!(r.app.reviews.marks()[0].state, "asking");
+    assert!(r.app.dispatch.list().as_array().unwrap().is_empty());
 
     w.round(&r).await;
     w.push(&r, PIN_A).await;
     w.round(&r).await;
-    assert_eq!(
-        yardbell_steps(&r).len(),
-        1,
-        "the same head is reviewed once"
-    );
+    assert_eq!(asked_by_itself(&r), asked, "the same head is offered once");
 
-    review_sessions(&r, "auto");
-    r.fake.stub("tmux new", Output::ok_with("hp-eng-1301-2\n"));
     stub_pin(&r, PIN_B, "");
     w.push(&r, PIN_B).await;
     w.round(&r).await;
-    let steps = yardbell_steps(&r);
-    assert_eq!(steps.len(), 2, "a new head is reviewed again");
-    assert_eq!(steps[1]["status"], "approved", "Automatically starts it");
-    assert_eq!(steps[1]["review"]["pin"]["head"], PIN_B);
+    let newer = asked_by_itself(&r);
+    assert_eq!(newer.len(), 1, "the offer follows what is pushed");
+    assert_eq!(newer[0].id, asked[0].id);
+    assert_eq!(newer[0].pull.as_ref().unwrap().head, PIN_B);
 
+    review_sessions(&r, "auto");
+    stub_pin(&r, PIN_C, "");
+    w.push(&r, PIN_C).await;
+    w.round(&r).await;
+    let started = asked_by_itself(&r);
+    assert_eq!(started.len(), 1);
+    assert_ne!(
+        started[0].stage,
+        Stage::Offered,
+        "Automatically starts an offered one"
+    );
+    assert!(!started[0].separate, "in the session that works on it");
+
+    w.push(&r, PIN_A).await;
+    stub_pin(&r, PIN_A, "");
+    w.round(&r).await;
+    assert_eq!(
+        asked_by_itself(&r)[0].pull.as_ref().unwrap().head,
+        PIN_C,
+        "commits pushed during a review wait"
+    );
+    review_is_over(&r, &started[0].id);
+    w.round(&r).await;
+    assert_eq!(asked_by_itself(&r).len(), 2, "until it is over");
+
+    review_is_over(&r, &asked_by_itself(&r)[1].id);
     set_rules(
         &r,
         "allow",
         json!([{ "action": "review_session", "approval": "deny" }]),
     );
-    stub_pin(&r, PIN_C, "");
-    w.push(&r, PIN_C).await;
+    stub_pin(&r, PIN_B, "");
+    w.push(&r, PIN_B).await;
     w.round(&r).await;
     assert_eq!(
-        yardbell_steps(&r).len(),
+        asked_by_itself(&r).len(),
         2,
         "a rule that refuses reviews wins"
     );
+}
+
+#[tokio::test]
+async fn a_request_that_could_merge_by_itself_is_read_by_a_separate_session() {
+    let r = rig();
+    let mut pr = r.app.config().unwrap().pull_requests;
+    pr.auto_merge_low = true;
+    r.app.settings.set_pull_requests(pr).unwrap();
+    review_sessions(&r, "auto");
+    r.fake.stub("tmux new", Output::ok_with("hp-eng-1301-2\n"));
+    let mut w = Watch::new(&r, PIN_A);
+    stub_pin(&r, PIN_A, "");
+    w.push(&r, PIN_A).await;
+    w.round(&r).await;
+    assert!(asked_by_itself(&r)[0].separate);
+    super::reviews_api::round(&r.app, chrono::Local::now()).await;
+    let review = &asked_by_itself(&r)[0];
+    assert!(review.fresh, "{review:?}");
+    assert_eq!(review.name, "hp-eng-1301-2");
+}
+
+#[tokio::test]
+async fn an_offer_rings_once_and_goes_away_when_reviews_are_turned_off() {
+    let r = rig();
+    r.app.phone.inbox.page(None, 0, std::time::Instant::now());
+    review_sessions(&r, "ask");
+    let mut w = Watch::new(&r, PIN_A);
+    for head in [PIN_A, PIN_B] {
+        stub_pin(&r, head, "");
+        w.push(&r, head).await;
+        w.round(&r).await;
+    }
+    let now = std::time::Instant::now();
+    let page = r.app.phone.inbox.page(Some("another boot"), 0, now);
+    let rang = json!(page).to_string();
+    assert_eq!(rang.matches("waits for you").count(), 1, "{rang}");
+    review_sessions(&r, "off");
+    w.round(&r).await;
+    assert!(asked_by_itself(&r).is_empty());
 }
 
 #[tokio::test]
@@ -5769,13 +5810,18 @@ async fn turning_reviews_on_does_not_review_what_was_already_open() {
     review_sessions(&r, "auto");
     w.round(&r).await;
     w.round(&r).await;
-    assert!(yardbell_steps(&r).is_empty(), "open before reviews were on");
+    assert!(
+        asked_by_itself(&r).is_empty(),
+        "open before reviews were on"
+    );
 
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301-2\n"));
     stub_pin(&r, PIN_B, "");
     w.push(&r, PIN_B).await;
     w.round(&r).await;
-    assert_eq!(yardbell_steps(&r).len(), 1, "pushed after, so reviewed");
+    let asked = asked_by_itself(&r);
+    assert_eq!(asked.len(), 1, "pushed after, so reviewed");
+    review_is_over(&r, &asked[0].id);
 
     review_sessions(&r, "off");
     w.round(&r).await;
@@ -5784,7 +5830,7 @@ async fn turning_reviews_on_does_not_review_what_was_already_open() {
     review_sessions(&r, "auto");
     w.round(&r).await;
     assert_eq!(
-        yardbell_steps(&r).len(),
+        asked_by_itself(&r).len(),
         1,
         "what was pushed while reviews were off is not reviewed when they come back"
     );
@@ -5807,7 +5853,7 @@ async fn a_busy_session_is_not_reviewed_until_it_is_idle() {
     stub_pin(&r, PIN_A, "");
     w.push(&r, PIN_A).await;
     w.round(&r).await;
-    assert!(yardbell_steps(&r).is_empty(), "still working");
+    assert!(asked_by_itself(&r).is_empty(), "still working");
     snap.sessions[0].activity = crate::snapshot::Activity::Idle;
     r.app.state.update(MachineStatus {
         name: "hp".into(),
@@ -5817,7 +5863,7 @@ async fn a_busy_session_is_not_reviewed_until_it_is_idle() {
         checked_at: chrono::Local::now(),
     });
     w.round(&r).await;
-    assert_eq!(yardbell_steps(&r).len(), 1);
+    assert_eq!(asked_by_itself(&r).len(), 1);
 }
 
 #[tokio::test]

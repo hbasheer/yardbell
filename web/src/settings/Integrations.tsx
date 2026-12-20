@@ -1719,7 +1719,7 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
         />
         <Row
           label="Review my sessions' pull requests"
-          description="When a pull or merge request opens or gets new commits, a read-only reviewer runs the tests and its findings come back in Dispatch. Each review uses your agent's tokens."
+          description="When a pull or merge request opens or gets new commits, the session that works on it reviews them once it is idle, and the Reviews page shows what it found. Requests that could merge by themselves are read by a separate read-only session. Each review uses your agent's tokens."
           control={
             <select value={v.review_sessions || 'off'} onChange={(e) => savePull({ review_sessions: e.target.value })} className={cn(inputClass, 'w-44')}>
               <option value="off">Off</option>

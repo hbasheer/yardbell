@@ -276,3 +276,33 @@ async fn nothing_is_asked_while_everything_is_stopped() {
     let (status, _) = d.post("/api/reviews", again).await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn only_a_review_that_nobody_asked_for_rings_when_there_is_something_to_fix() {
+    for (by_itself, rang) in [
+        (
+            true,
+            vec!["The review of branch eng-1301-inbox found 1 high, 1 low"],
+        ),
+        (false, vec![]),
+    ] {
+        let d = desk().await;
+        d.is(Activity::Idle);
+        let id = d.ask_session().await;
+        d.r.app
+            .reviews
+            .edit(&id, |r| r.by_itself = by_itself)
+            .unwrap();
+        d.round_after(0).await;
+        d.is(Activity::Active);
+        d.round_after(2).await;
+        d.is(Activity::Idle);
+        d.says(REPORT);
+        d.round_after(4).await;
+        assert_eq!(d.review(&id).stage, Stage::Done);
+        let now = std::time::Instant::now();
+        let page = d.r.app.phone.inbox.page(Some("another boot"), 0, now);
+        let told: Vec<&str> = page.notes.iter().map(|n| n.message.as_str()).collect();
+        assert_eq!(told, rang);
+    }
+}

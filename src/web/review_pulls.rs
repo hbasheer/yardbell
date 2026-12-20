@@ -1,8 +1,11 @@
-use super::{decide, AppState, Decision};
+use super::reviews_api::{by_itself, ByItself};
+use super::AppState;
 use crate::config::{Approval, Config, ReviewSessions};
-use crate::dispatch::{decide_step, By, PullPlace, ReviewMark};
+use crate::dispatch::{decide_step, ReviewMark};
 use crate::phone::Review;
+use crate::pulls::risk::Level;
 use crate::pulls::{Key, Pull, Pulls, Target};
+use crate::reviews::Stage;
 use crate::snapshot::Activity;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -44,6 +47,7 @@ pub(super) async fn round(
         pulls.forget_reviews();
         checked.clear();
         app.phone.set_reviews(None);
+        withdraw(app);
         return;
     }
     if app.stop.is_on() {
@@ -66,6 +70,11 @@ pub(super) async fn round(
         if checked.contains_key(&key) {
             continue;
         }
+        let separate = could_merge_alone(app, &cfg, &key);
+        let own = own_review(app, &t, &pull.head, separate);
+        if matches!(own, Own::Open) {
+            continue;
+        }
         let Some(session) = done_with_it(app, &t) else {
             continue;
         };
@@ -77,13 +86,13 @@ pub(super) async fn round(
         if pin.head != pull.head {
             continue;
         }
-        if app.dispatch.earlier_review(&m.name, &pin).is_some() {
+        if matches!(own, Own::Read) || app.dispatch.earlier_review(&m.name, &pin).is_some() {
             pulls.reviewed(&pull.url, &pull.head);
             continue;
         }
-        match propose(app, &cfg, mode, &t, &session, &pull).await {
+        match propose(app, &cfg, &t, &session, &pull, separate) {
             Ok(()) => pulls.reviewed(&pull.url, &pull.head),
-            Err(Unproposed(why)) => {
+            Err(why) => {
                 tracing::warn!(machine = %t.machine, branch = %t.branch, "no review of {}: {why}", pull.url);
             }
         }
@@ -161,69 +170,82 @@ fn done_with_it(app: &AppState, t: &Target) -> Option<String> {
     first
 }
 
-struct Unproposed(String);
+// A request that may merge by itself once its review is clean. The session that wrote it does not
+// decide that, so somebody else reads it.
+fn could_merge_alone(app: &AppState, cfg: &Config, key: &Key) -> bool {
+    let known = app.state.pulls().into_iter().find(|(k, _)| k == key);
+    let risk = known.and_then(|(_, p)| p.risk);
+    cfg.pull_requests.auto_merge_low && risk.is_none_or(|r| r.level == Level::Low)
+}
+
+enum Own {
+    // One is open, so the new commits wait until it is over.
+    Open,
+    Read,
+    Nothing,
+}
+
+fn own_review(app: &AppState, t: &Target, head: &str, separate: bool) -> Own {
+    let all = app.reviews.all();
+    let mut here = all
+        .iter()
+        .filter(|r| r.is_of(&t.machine, &t.path, &t.branch));
+    if here
+        .clone()
+        .any(|r| matches!(r.stage, Stage::Waiting | Stage::Reading))
+    {
+        return Own::Open;
+    }
+    let read = here.any(|r| {
+        let pin = r.pin.as_ref();
+        r.stage == Stage::Done
+            && (r.fresh || !separate)
+            && pin.is_some_and(|p| p.head == head && p.changes.is_empty())
+    });
+    match read {
+        true => Own::Read,
+        false => Own::Nothing,
+    }
+}
 
 // Ask waits for the person whatever the rules say, unless one refuses reviews there.
 // Automatically starts it, unless a rule refuses it or asks first.
-async fn propose(
+fn propose(
     app: &Arc<AppState>,
     cfg: &Config,
-    mode: ReviewSessions,
     t: &Target,
     session: &str,
     pull: &Pull,
-) -> Result<(), Unproposed> {
-    let failed = |e: super::ApiError| Unproposed(e.1);
-    let (input, of) =
-        crate::mcp::review_plan(app, cfg, &t.machine, session, &t.path, "", "").map_err(failed)?;
+    separate: bool,
+) -> Result<(), String> {
+    let mode = cfg.pull_requests.review_sessions;
+    let (input, _) =
+        crate::mcp::review_plan(app, cfg, &t.machine, session, &t.path, "", "").map_err(|e| e.1)?;
     let step = crate::mcp::step_of(app, "review_session", &input);
     let default = match mode {
         ReviewSessions::Auto => Approval::Allow,
         _ => Approval::Prompt,
     };
-    let verdict = decide_step(default, &cfg.dispatch.rules, &step);
-    let approval = match (mode, verdict.approval) {
-        (_, Approval::Deny) => {
-            tracing::info!(machine = %t.machine, branch = %t.branch, "a Dispatch rule refuses reviews there, so {} is not reviewed", pull.url);
-            return Ok(());
-        }
-        (ReviewSessions::Auto, approval) => approval,
-        _ => Approval::Prompt,
-    };
-    let title = format!(
-        "Review of {}",
-        crate::pulls::noun_of(&pull.forge, pull.number)
-    );
-    let id = app.dispatch.conversation_for(&PullPlace {
-        machine: &t.machine,
-        session,
-        path: &t.path,
-        title: &title,
-        url: &pull.url,
-    });
-    let event = app
-        .dispatch
-        .propose(
-            &id,
-            "start_session",
-            input,
-            By::Yardbell,
-            Some(of),
-            verdict.rule,
-        )
-        .map_err(|e| Unproposed(e.message().to_string()))?;
-    if approval == Approval::Allow {
-        let approve = Decision {
-            decision: "approve".into(),
-            input: None,
-            again: false,
-        };
-        let action = event["id"].as_str().unwrap_or_default();
-        if let Err(e) = decide(app, &id, action, &approve).await {
-            tracing::warn!(machine = %t.machine, "the review of {} did not start: {}", pull.url, e.1);
+    let approval = decide_step(default, &cfg.dispatch.rules, &step).approval;
+    if approval == Approval::Deny {
+        tracing::info!(machine = %t.machine, branch = %t.branch, "a Dispatch rule refuses reviews there, so {} is not reviewed", pull.url);
+        return Ok(());
+    }
+    let offered = mode != ReviewSessions::Auto || approval != Approval::Allow;
+    let how = ByItself { offered, separate };
+    by_itself(app, cfg, t, session, pull, how)
+}
+
+// What was offered goes away with the setting. Nobody asked for it.
+fn withdraw(app: &AppState) {
+    for r in app.reviews.all() {
+        if r.stage == Stage::Offered {
+            if let Err(e) = app.reviews.remove(&r.id) {
+                tracing::warn!("an offered review was not removed: {e}");
+            }
+            app.state.touch();
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -16,6 +16,8 @@ const KEEP_OF_A_BRANCH: usize = 20;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Stage {
+    // Yardbell would start it, and waits for the person's yes.
+    Offered,
     #[default]
     Waiting,
     Reading,
@@ -43,6 +45,10 @@ pub struct Review {
     pub stage: Stage,
     // A read-only session that was started for this review alone.
     pub fresh: bool,
+    // It has to be such a session, also when one works on the branch.
+    pub separate: bool,
+    // Yardbell asked, because of new commits.
+    pub by_itself: bool,
     pub asked: String,
     pub started: String,
     pub done: String,
@@ -67,7 +73,7 @@ pub struct Review {
 
 impl Review {
     pub fn open(&self) -> bool {
-        matches!(self.stage, Stage::Waiting | Stage::Reading)
+        matches!(self.stage, Stage::Offered | Stage::Waiting | Stage::Reading)
     }
 
     pub fn is_of(&self, machine: &str, path: &str, branch: &str) -> bool {
@@ -88,6 +94,7 @@ impl Review {
                 .is_some_and(|r| r["verdict"] == "ready")
         };
         let (state, at) = match self.stage {
+            Stage::Offered => ("asking", &self.asked),
             Stage::Waiting => ("queued", &self.asked),
             Stage::Reading => ("reviewing", &self.started),
             Stage::Done if ready() => ("ready", &self.done),
@@ -183,13 +190,21 @@ impl Reviews {
         self.all().into_iter().find(|r| r.id == id)
     }
 
-    // The new review, or the one of that branch that is still open.
+    // The new review, or the one of that branch that is still open. One that was only offered is
+    // started by asking for it, and it follows what is pushed.
     pub fn ask(&self, mut review: Review, now: DateTime<Local>) -> Result<Review, String> {
         review.id = new_id();
         review.asked = now.to_rfc3339();
         self.change(|all| {
             let same = |r: &Review| r.is_of(&review.machine, &review.path, &review.branch);
-            if let Some(open) = all.iter().find(|r| r.open() && same(r)) {
+            if let Some(open) = all.iter_mut().find(|r| r.open() && same(r)) {
+                if open.stage == Stage::Offered {
+                    open.stage = review.stage;
+                    open.asked = review.asked.clone();
+                    open.pull = review.pull.clone();
+                    open.by_itself = review.by_itself;
+                    open.separate |= review.separate;
+                }
                 return open.clone();
             }
             let oldest = now - Duration::days(KEEP_DAYS);

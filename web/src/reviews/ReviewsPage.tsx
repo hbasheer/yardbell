@@ -183,13 +183,18 @@ function Ticket({ row, expanded, stopped, onToggle, act, onOpenSession }: { row:
           </span>
         </div>
         <div className="flex items-center gap-1.5 max-sm:pl-5.5">
+          {newest?.stage === 'offered' && (
+            <Button size="xs" variant="ghost" onClick={() => act(() => api('POST', `/api/reviews/${newest.id}/cancel`))}>
+              Dismiss
+            </Button>
+          )}
           {asked ? (
             <Button size="xs" variant="outline" onClick={() => act(() => api('POST', `/api/reviews/${newest.id}/cancel`))}>
               {newest.stage === 'waiting' ? 'Cancel' : 'Stop waiting'}
             </Button>
           ) : (
             <Button size="xs" variant="outline" disabled={!row.there || stopped} title={row.there ? undefined : `No folder on ${row.machine} is on ${row.branch} now`} onClick={ask}>
-              {newest ? 'Review again' : 'Review'}
+              {newest && newest.stage !== 'offered' ? 'Review again' : 'Review'}
             </Button>
           )}
           {session && (
@@ -211,7 +216,7 @@ function Ticket({ row, expanded, stopped, onToggle, act, onOpenSession }: { row:
             <RiskChip p={row.pull} />
           </div>
           {newest?.report && <ReportCard key={newest.id} r={newest} canFix={row.there && !stopped} onFix={fix} />}
-          {newest && newest.stage !== 'waiting' && <ReadBy r={newest} />}
+          {newest && !['offered', 'waiting'].includes(newest.stage) && <ReadBy r={newest} />}
           <Earlier reviews={row.reviews.slice(1)} />
         </div>
       )}

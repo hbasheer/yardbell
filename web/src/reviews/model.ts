@@ -10,8 +10,10 @@ export type Review = {
   name: string
   path: string
   branch: string
-  stage: 'waiting' | 'reading' | 'done' | 'failed'
+  stage: 'offered' | 'waiting' | 'reading' | 'done' | 'failed'
   fresh: boolean
+  separate?: boolean
+  by_itself?: boolean
   asked: string
   started: string
   done: string
@@ -58,6 +60,7 @@ export type Standing = { word: string; tone: string; help: string; rank: number 
 export function standing(row: Row): Standing {
   const r = row.reviews[0]
   if (!r) return { word: 'Not reviewed', tone: '', help: '', rank: 2 }
+  if (r.stage === 'offered') return { word: 'Review offered', tone: 'pending', help: 'There are new commits. Review starts it, and Dismiss leaves these commits without a review.', rank: 0 }
   if (r.stage === 'waiting') return { word: 'Review queued', tone: 'pending', help: r.note ? `Not asked yet: ${r.note}.` : 'Yardbell asks the session as soon as it is idle.', rank: 1 }
   if (r.stage === 'reading') return { word: 'Reviewing', tone: 'pending', help: r.note ? sentence(r.note) : '', rank: 1 }
   if (r.stage === 'failed') return { word: 'No report', tone: 'warn', help: sentence(r.note), rank: 0 }

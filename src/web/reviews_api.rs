@@ -4,6 +4,8 @@ use crate::dispatch::{own_review_prompt, review_prompt, ReviewedPull};
 use crate::journal::tickets::TRUNKS;
 use crate::journal::{Entry, Who};
 use crate::moment::Hold;
+use crate::phone::Push;
+use crate::pulls::{Pull, Target};
 use crate::reviews::{Review, Sent, Stage};
 use crate::snapshot::{Activity, Session, Snapshot};
 use axum::extract::{Path as UrlPath, State as AxState};
@@ -66,6 +68,7 @@ pub(super) async fn round(app: &Arc<AppState>, now: DateTime<Local>) {
             continue;
         };
         match r.stage {
+            Stage::Offered => case.still_offered(&snap),
             Stage::Reading => case.hear(&snap).await,
             _ if app.stop.is_on() => {}
             _ => case.begin(&snap).await,
@@ -180,15 +183,38 @@ impl Case<'_> {
         });
         if let Some(r) = failed {
             let text = format!("No review of {} came: {why}", about(&r));
-            let entry = Entry::by(Who::Yardbell, "review.failed", text);
+            let entry = Entry::by(Who::Yardbell, "review.failed", text.clone());
             self.app.journal.record(entry_of(&r, entry));
+            ring(self.app, &r, text);
             self.app.state.touch();
         }
     }
 
+    // Nothing is left to review once the request is merged or closed, or the folder moved on.
+    fn still_offered(&self, snap: &Snapshot) {
+        let folder = snap.folder_paths.iter().find(|(_, p)| **p == self.r.path);
+        let pull = folder
+            .and_then(|(folder, _)| self.app.state.pull_of(&self.m.name, folder, &self.r.branch));
+        let over = pull.is_some_and(|p| p.state != "open");
+        if !over && branch_of(snap, &self.r.path).as_deref() == Some(self.r.branch.as_str()) {
+            return;
+        }
+        if let Err(e) = self.app.reviews.remove(&self.r.id) {
+            tracing::warn!("an offered review was not removed: {e}");
+        }
+        self.app.state.touch();
+    }
+
     async fn begin(&self, snap: &Snapshot) {
-        if let Some(s) = worker(self.app, snap, self.r) {
-            return self.ask_session(snap, &s).await;
+        let busy = |s: &Session| {
+            s.activity != Activity::Idle && works_there(snap, s, &self.r.path, &self.r.branch)
+        };
+        match worker(self.app, snap, self.r) {
+            Some(s) if !self.r.separate => return self.ask_session(snap, &s).await,
+            Some(_) if snap.sessions.iter().any(busy) => {
+                return self.note("the session is still working");
+            }
+            _ => {}
         }
         match branch_of(snap, &self.r.path) {
             Some(branch) if branch == self.r.branch => self.start_reader().await,
@@ -371,6 +397,14 @@ impl Case<'_> {
             let entry = Entry::by(Who::Yardbell, "review.finished", text)
                 .outside(report["summary"].as_str().unwrap_or_default());
             self.app.journal.record(entry_of(&r, entry));
+            if to_fix(&r) {
+                let counted = crate::dispatch::review_counted(r.findings());
+                let found = match counted.is_empty() {
+                    true => "asks for changes".to_string(),
+                    false => format!("found {counted}"),
+                };
+                ring(self.app, &r, format!("The review of {} {found}", about(&r)));
+            }
             self.app.state.touch();
         }
     }
@@ -501,6 +535,84 @@ struct Asked {
     path: String,
 }
 
+// A review that Yardbell asks for because of new commits, or only offers.
+pub(super) fn by_itself(
+    app: &Arc<AppState>,
+    cfg: &Config,
+    t: &Target,
+    session: &str,
+    pull: &Pull,
+    how: ByItself,
+) -> Result<(), String> {
+    let review = Review {
+        machine: t.machine.clone(),
+        name: session.to_string(),
+        path: t.path.clone(),
+        branch: t.branch.clone(),
+        ticket: crate::snapshot::ticket(&t.branch, cfg.ticket_regex().as_ref()),
+        pull: Some(ReviewedPull {
+            forge: pull.forge.clone(),
+            number: pull.number,
+            url: pull.url.clone(),
+            base: pull.base.clone(),
+            head: pull.head.clone(),
+        }),
+        stage: match how.offered {
+            true => Stage::Offered,
+            false => Stage::Waiting,
+        },
+        separate: how.separate,
+        by_itself: true,
+        ..Review::default()
+    };
+    let offered_before = app
+        .reviews
+        .all()
+        .iter()
+        .any(|r| r.stage == Stage::Offered && r.is_of(&t.machine, &t.path, &t.branch));
+    let stored = app.reviews.ask(review, Local::now())?;
+    if !how.offered {
+        let text = format!(
+            "Asked for a review of the new commits on {}",
+            about(&stored)
+        );
+        let entry = Entry::by(Who::Yardbell, "review.started", text);
+        app.journal.record(entry_of(&stored, entry));
+        let soon = app.clone();
+        tokio::spawn(async move { round(&soon, Local::now()).await });
+    } else if !offered_before {
+        let text = format!("A review of {} waits for you", about(&stored));
+        ring(app, &stored, text);
+    }
+    app.state.touch();
+    Ok(())
+}
+
+fn to_fix(r: &Review) -> bool {
+    let verdict = r.report.as_ref().and_then(|r| r["verdict"].as_str());
+    verdict != Some("ready") || r.findings().iter().any(|f| f["severity"] != "low")
+}
+
+// Only for a review that nobody asked for. Whoever asked looks for the answer.
+fn ring(app: &AppState, r: &Review, message: String) {
+    let Ok(cfg) = app.config() else { return };
+    if !r.by_itself || !cfg.phone_notifications.dispatch {
+        return;
+    }
+    app.phone.inbox.add(&[Push {
+        title: "Reviews".into(),
+        message,
+        tags: vec![],
+        priority: 3,
+        click: crate::phone::base_url(&cfg).map(|base| format!("{base}/ui/reviews?r={}", r.id)),
+    }]);
+}
+
+pub(super) struct ByItself {
+    pub offered: bool,
+    pub separate: bool,
+}
+
 async fn ask(
     AxState(app): AxState<Arc<AppState>>,
     Json(req): Json<Asked>,
@@ -561,7 +673,7 @@ async fn cancel(
 ) -> Result<Response, ApiError> {
     let review = found(&app, &id)?;
     match review.stage {
-        Stage::Waiting => app.reviews.remove(&id),
+        Stage::Offered | Stage::Waiting => app.reviews.remove(&id),
         Stage::Reading => app
             .reviews
             .edit(&id, |r| {

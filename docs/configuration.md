@@ -616,9 +616,10 @@ started, once it is idle and at most twice in a row. It needs `cards`. What was 
 `automatic.json` in the state folder, so a restart never sends it twice. See
 [Automatic repairs](usage.md#automatic-repairs).
 
-`review_sessions` starts a read-only reviewer on a session's pull or merge request when it opens or
-gets a new head commit, once the session's agents are idle and its folder has that commit checked
-out: `ask` proposes it in Dispatch for you to approve, `auto` starts it. Each head is reviewed once,
+`review_sessions` reviews a session's pull or merge request when it opens or gets a new head commit,
+once the session's agents are idle and its folder has that commit checked out: `ask` offers it on the
+**Reviews** page, `auto` asks the session itself. With `auto_merge_low`, a request that could merge by
+itself is read by a separate read-only session. Each head is reviewed once,
 remembered in `pulls.json`. Requests already open when it is turned on wait for their next push.
 Dispatch rules for `review_session` still apply. See
 [Reviewing your sessions' pull requests](usage.md#reviewing-your-sessions-pull-requests).

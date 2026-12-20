@@ -193,7 +193,7 @@ export function reviewMark(s: Sess): Mark | null {
   }
   switch (r.state) {
     case 'asking':
-      return { word: 'review waiting', tone: 'pending', href, title: 'A review of this branch waits for you in Dispatch.' }
+      return { word: 'review waiting', tone: 'pending', href, title: r.review ? 'There are new commits. A review of them waits for your yes.' : 'A review of this branch waits for you in Dispatch.' }
     case 'queued':
       return { word: 'review queued', tone: 'pending', href, title: 'Yardbell asks the session for a review as soon as it is idle.' }
     case 'reviewing':

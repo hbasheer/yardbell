@@ -1039,17 +1039,20 @@ reviewer is told its number, link and base branch, and compares the branch with 
 from the commit they share, so a merge request into `develop` is not read against `main`. It is
 also told the request's latest pushed commit, and the review card links the request and says when
 the folder held a different commit, such as work not pushed yet, so the review is not of exactly
-what is pushed. This is about the reviews that Dispatch and Yardbell start by themselves, and the
-phone app's **Review branch**: each has a read-only session of its own, and its findings come back
-in Dispatch. A review you ask for on the dashboard, in the Workspace or on the [Reviews](#reviews)
-page runs in the session that works on the branch.
+what is pushed. This is about the reviews that Dispatch starts, and the phone
+app's **Review branch**: each has a read-only session of its own, and its findings come back in
+Dispatch. A review you ask for on the dashboard, in the Workspace or on the [Reviews](#reviews) page
+runs in the session that works on the branch, and so do the ones below.
 
 **Settings, GitHub and GitLab, Review my sessions' pull requests** reviews them as they change:
 
 - **Off** (the default): only when you ask.
 - **Ask me first:** when a session's pull request opens, or gets a new head commit, a review waits
-  for your approval in the conversation that follows the session, marked **Proposed by Yardbell**.
-- **Automatically:** the review starts at once.
+  on the [Reviews](#reviews) page as **Review offered**. **Review** starts it and **Dismiss** leaves
+  those commits without one. Newer commits replace an offer that still waits.
+- **Automatically:** Yardbell asks the session at once. With **Merge low-risk pull requests by
+  themselves** on, a request that could merge that way is read by a separate read-only session, because
+  the session that wrote the code does not decide about its own merge.
 
 Either way it waits until every agent on that branch in that folder is idle and the folder has the
 pushed commit checked out, so the reviewer reads what was pushed rather than half-done work, and it
@@ -1057,9 +1060,10 @@ happens once per head commit, also after a restart. Pull requests that were alre
 turned it on, and commits pushed while it was off, are not reviewed until the next push. A Dispatch
 rule for `review_session` still applies: one that refuses reviews on a machine or folder stops them
 there, and with **Automatically**, one that asks makes it wait for you. A pull request that a
-pipeline run is waiting on is left to the run. Each review uses your agent's tokens. Like any step
-waiting in a conversation, a waiting review is withdrawn when you send that conversation a new
-message, and that head is not proposed again.
+pipeline run is waiting on is left to the run, and commits pushed during a review wait until it is
+over. Each review uses your agent's tokens.
+Your phone rings when a review is offered, when one found something to fix and when one ended without
+a report. The Dispatch switch in the **Phone notifications** section of Settings turns that off.
 
 #### Risk levels
 

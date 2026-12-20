@@ -65,7 +65,7 @@
       return { word: "reviewed an older commit", tone: "", href, title: `The newest review was of ${r.commit.slice(0, 7)}. ${noun(s.pull)} ${ref(s.pull)} is now at ${head.slice(0, 7)}.` };
     }
     switch (r.state) {
-      case "asking": return { word: "review waiting", tone: "pending", href, title: "A review of this branch waits for you in Dispatch." };
+      case "asking": return { word: "review waiting", tone: "pending", href, title: r.review ? "There are new commits. A review of them waits for your yes." : "A review of this branch waits for you in Dispatch." };
       case "queued": return { word: "review queued", tone: "pending", href, title: "Yardbell asks the session for a review as soon as it is idle." };
       case "reviewing": return { word: "reviewing", tone: "pending", href, title: "This branch is being read and its tests are run." };
       case "ready": return { word: "review: ready", tone: "ok", href, title: "The newest review found nothing that needs changing." };

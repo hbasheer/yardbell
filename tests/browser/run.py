@@ -5585,7 +5585,7 @@ class Suite:
     def test_reviews_page_shows_a_branch_and_sends_what_to_fix(self):
         b = self.b
         self.pull_session()
-        row = "document.querySelector('[data-review-row=fix-login]')"
+        row = f"[...document.querySelectorAll('[data-review-row=fix-login]')].find((r) => r.querySelector('[aria-label=\"Open {PULL_SESSION}\"]'))"
         b.goto(self.url("/ui/reviews"))
         b.wait(f"{row}?.querySelector('[data-standing]')?.textContent === '1 high, 1 medium, 1 low'", "where the branch stands")
         b.wait(f"{row}.innerText.includes('#12')", "its pull request", timeout=45)
@@ -5614,6 +5614,34 @@ class Suite:
         b.wait(f"{row}.querySelector('[data-standing]').textContent === 'Review queued'", "the next review in line")
         b.js(f"[...{row}.querySelectorAll('button')].find((x) => x.textContent === 'Cancel').click()")
         b.wait(f"{row}.querySelector('[data-standing]').textContent !== 'Review queued'", "the review taken back")
+
+    def test_reviews_page_offers_a_review_of_new_commits(self):
+        b = self.b
+        self.pull_session()
+        row = f"[...document.querySelectorAll('[data-review-row=fix-login]')].find((r) => r.querySelector('[aria-label=\"Open {PULL_SESSION}\"]'))"
+        b.goto(self.url("/ui/activity?tab=numbers"))
+        b.js("""(() => {
+          const real = window.fetch;
+          window.__sent = [];
+          window.fetch = async (url, how) => {
+            const path = String(url.url || url);
+            if (!path.startsWith('/api/reviews')) return real(url, how);
+            if (how?.method === 'POST') { window.__sent.push(path); return new Response('{}'); }
+            const body = await (await real(url, how)).json();
+            const at = body.rows.find((r) => r.branch === 'fix-login' && r.sessions.length);
+            if (at) at.reviews.unshift({machine: at.machine, path: at.path, branch: at.branch, ticket: '-', asked: new Date().toISOString(), note: '', standing: '', pull: null, pin: null, id: 'offered1', stage: 'offered', by_itself: true, report: null, sent: null, started: '', done: ''});
+            return new Response(JSON.stringify(body), {headers: {'Content-Type': 'application/json'}});
+          };
+          [...document.querySelectorAll('nav a, nav button')].find((x) => x.textContent.trim() === 'Reviews').click();
+          return true;
+        })()""")
+        b.wait(f"{row}?.querySelector('[data-standing]')?.textContent === 'Review offered'", "the offered review")
+        press = lambda name: b.js(f"[...{row}.querySelectorAll('button')].find((x) => x.textContent === '{name}').click()")
+        press("Dismiss")
+        b.wait("window.__sent.includes('/api/reviews/offered1/cancel')", "the dismissal")
+        press("Review")
+        b.wait("window.__sent.includes('/api/reviews')", "the start")
+        self.check_errors("an offered review")
 
     def test_a_review_of_reviewed_code_offers_review_again(self):
         b = self.b
