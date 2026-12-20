@@ -46,32 +46,29 @@ pub(super) async fn open(AxState(app): AxState<Arc<AppState>>) -> Result<Respons
         let Some(session) = s.tmux.filter(|name| !reviews(&s.machine, name)) else {
             continue;
         };
-        match s.pull {
-            Some(pull) => {
-                let new = seen.insert(pull.url.clone());
-                if new && pull.state == "open" {
-                    pulls.push(Open {
-                        pull,
-                        machine: s.machine,
-                        branch: s.branch,
-                        ticket: s.ticket,
-                        session,
-                        review: s.review,
-                    });
-                }
+        if let Some(pull) = s.pull {
+            let new = seen.insert(pull.url.clone());
+            if new && pull.state == "open" {
+                pulls.push(Open {
+                    pull,
+                    machine: s.machine,
+                    branch: s.branch,
+                    ticket: s.ticket,
+                    session,
+                    review: s.review,
+                });
             }
-            None if !TRUNKS.contains(&s.branch.as_str()) => {
-                if branches.insert((s.machine.clone(), s.branch.clone())) {
-                    without.push(Without {
-                        machine: s.machine,
-                        branch: s.branch,
-                        ticket: s.ticket,
-                        session,
-                        why: s.pull_why,
-                    });
-                }
-            }
-            None => {}
+            continue;
+        }
+        let trunk = TRUNKS.contains(&s.branch.as_str());
+        if !trunk && branches.insert((s.machine.clone(), s.branch.clone())) {
+            without.push(Without {
+                machine: s.machine,
+                branch: s.branch,
+                ticket: s.ticket,
+                session,
+                why: s.pull_why,
+            });
         }
     }
     let pattern = cfg.ticket_regex();
