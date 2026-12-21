@@ -432,6 +432,8 @@ pub fn moves_merge_rules(cfg: &Config, change: &Value) -> bool {
             next.risk != now.risk
                 || next.auto_merge_low != now.auto_merge_low
                 || next.tap_merges_up_to != now.tap_merges_up_to
+                || next.agents_merge != now.agents_merge
+                || next.protect_main != now.protect_main
         },
     )
 }

@@ -35,6 +35,7 @@ const LOOK: Record<Kind, [LucideIcon, string]> = {
   stuck: [Hourglass, ASKS],
   pull: [GitPullRequest, WRONG],
   review: [ListChecks, ASKS],
+  merge: [GitMerge, ASKS],
   ready: [GitMerge, FINE],
   proposal: [Workflow, ASKS],
   followup: [Flag, ASKS]
@@ -81,7 +82,7 @@ async function sendToAgent(card: Card) {
 
 async function merge(card: Card) {
   const pull = card.pull!
-  const merged = await mergePull({ machine: card.machine, tmux: card.name, pull })
+  const merged = await mergePull({ machine: card.machine, tmux: card.name, pull, number: card.kind === 'merge' ? pull.number : undefined })
   if (merged) toast(`Merged ${ref(pull)}`)
   return merged
 }
@@ -93,7 +94,7 @@ function SessionCard({ card, a }: { card: Card; a: Acts }) {
   const main: [string, () => void] | null =
     kind === 'review'
       ? ['Open the review', () => follow(`/dispatch?c=${enc(card.conversation)}`)]
-      : kind === 'ready' && card.name
+      : (kind === 'ready' || kind === 'merge') && card.name && pull
         ? ['Merge', () => a.decide(card, () => merge(card))]
         : kind === 'pull' && card.event !== undefined
           ? ['Send to the agent', () => a.decide(card, () => sendToAgent(card))]

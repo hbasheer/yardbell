@@ -26,13 +26,15 @@ import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColo
 import { useAppActive } from '@/ui/useAppActive'
 import { useKeyboardHeight } from '@/ui/useKeyboardHeight'
 import { answerQuestion, hideCard, listNow, mergePull, showCard } from './api'
-import { mergeConfirm, sayWhere, sectionsOf, settled, visible, type Acted, type Card, type NowList } from './model'
+import { mergeConfirm, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, type Acted, type Card, type NowList, type Risky } from './model'
 import { NowCard, type Acts } from './NowCard'
 
 const REFRESH_MS = 5000
 const UNDO_MS = 8000
 
-type Asking = { kind: 'merge'; card: Card } | { kind: 'drop'; card: Card; run: Run }
+class AskAgain extends Error {}
+
+type Asking = { kind: 'merge'; card: Card } | { kind: 'sure'; card: Card; risk: Risky } | { kind: 'drop'; card: Card; run: Run }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -169,7 +171,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
       worked = true
       leave(card)
     } catch (error) {
-      if (!routeIfSignedOut(error, server.id)) failed = messageOf(error)
+      if (!(error instanceof AskAgain) && !routeIfSignedOut(error, server.id)) failed = messageOf(error)
     }
     setBusy((before) => without(before, card.id))
     const found = await load()
@@ -218,6 +220,21 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
     agents
   }
 
+  // A merge the server wants to be sure of comes back with its risk, and is asked once more.
+  const merge = async (card: Card, sure: boolean) => {
+    let risk: Risky | null = null
+    await decide(card, 'main', async () => {
+      try {
+        await mergePull(server, card, sure)
+      } catch (error) {
+        risk = sure ? null : riskOf(error)
+        throw risk ? new AskAgain() : error
+      }
+      setNotice({ kind: 'info', text: `Merged ${pullRef(card.pull)}.` })
+    })
+    if (risk) setAsking({ kind: 'sure', card, risk })
+  }
+
   const confirm = () => {
     const ask = asking
     if (!ask) return
@@ -225,10 +242,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
       void decide(ask.card, 'drop', () => dropRun(server, ask.run.id))
       return
     }
-    void decide(ask.card, 'main', async () => {
-      await mergePull(server, ask.card)
-      setNotice({ kind: 'info', text: `Merged ${pullRef(ask.card.pull)}.` })
-    })
+    void merge(ask.card, ask.kind === 'sure')
   }
 
   const showAgain = async (card: Card) => {
@@ -263,7 +277,9 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
   const asked =
     asking?.kind === 'merge' && asking.card.pull
       ? { ...mergeConfirm(asking.card.pull), confirmLabel: 'Merge', destructive: false }
-      : asking?.kind === 'drop'
+      : asking?.kind === 'sure'
+        ? { ...sureConfirm(asking.risk), confirmLabel: 'Merge it', destructive: true }
+        : asking?.kind === 'drop'
         ? (({ title, body, confirm: label }) => ({ title, message: body, confirmLabel: label, destructive: true }))(dropConfirm(asking.run))
         : null
 

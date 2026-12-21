@@ -149,6 +149,30 @@ fn refused(out: &Output, m: &Machine) -> String {
 }
 
 impl Forge for GitHub {
+    fn branch_of<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        _branch: &'a str,
+        number: u64,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            let cmd = format!(
+                "gh pr view {} --json headRefName",
+                quote(&number.to_string())
+            );
+            let out = self.gh(m, path, &cmd, VIEW_TIMEOUT).await;
+            if !out.ok() {
+                return Err(refused(&out, m));
+            }
+            serde_json::from_str::<Value>(&out.stdout)
+                .ok()
+                .and_then(|v| v["headRefName"].as_str().map(str::to_string))
+                .filter(|b| !b.is_empty())
+                .ok_or_else(|| format!("GitHub did not say the branch of pull request #{number}"))
+        })
+    }
+
     fn fetch<'a>(
         &'a self,
         m: &'a Machine,

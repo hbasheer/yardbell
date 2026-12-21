@@ -9427,6 +9427,46 @@ class Suite:
         self.api("POST", "/api/settings/pull-requests", {**self.api("GET", "/api/settings")["pull_requests"]["value"], "auto_merge_low": False, "tap_merges_up_to": "low"})
         self.check_errors("the risk settings")
 
+    def test_let_agents_merge_is_saved(self):
+        b = self.b
+
+        def saved(words, there=True):
+            deadline = time.time() + 10
+            while True:
+                with open(self.y.config) as f:
+                    config = f.read()
+                if all((w in config) == there for w in words):
+                    return
+                if time.time() > deadline:
+                    raise Failure(f"yardbell.yml should {'' if there else 'not '}hold {words!r}:\n{config}")
+                b.pump(0.3)
+
+        switch = "[aria-label=\"Let agents merge\"]"
+        folders = "document.querySelector('textarea[aria-label=\"No pushes to main in\"]')"
+        b.goto(self.url("/ui/settings#integrations"))
+        b.wait(f"document.querySelector('{switch}')?.getAttribute('aria-checked') === 'false'", "Let agents merge, off from the start")
+        if not b.js("document.body.textContent.includes('It is a fence, not a wall')"):
+            raise Failure("the switch does not say that it is a fence, not a wall")
+        b.js(f"{folders}.focus()")
+        b.type("commslayer/*")
+        b.wait("document.querySelector('button[aria-label=\"Save the folders without pushes to main\"]')", "Save after typing a folder")
+        b.click("button[aria-label='Save the folders without pushes to main']")
+        saved(["protect_main:", "commslayer/*"])
+        b.js(f"document.querySelector('{switch}').click()")
+        b.wait(f"document.querySelector('{switch}').getAttribute('aria-checked') === 'true'", "Let agents merge on")
+        saved(["agents_merge: true", "commslayer/*"])
+
+        b.goto(self.url("/settings#pull-requests"))
+        b.wait("document.querySelector('#pr-form [name=auto_repair]')?.checked === true", "the older Settings page")
+        b.click("#pr-form [name=auto_repair]")
+        b.wait("!document.getElementById('pr-save').hidden", "the Save button")
+        b.click("#pr-save button[type=submit]")
+        saved(["auto_repair: false", "agents_merge: true", "commslayer/*"])
+
+        self.api("POST", "/api/settings/pull-requests", {**self.api("GET", "/api/settings")["pull_requests"]["value"], "agents_merge": False, "protect_main": [], "auto_repair": True})
+        saved(["agents_merge", "protect_main", "auto_repair"], there=False)
+        self.check_errors("Let agents merge")
+
     def stub_sign_in(self, reply):
         self.b.js("""window.__real = window.__real || window.fetch; window.__posted = []; window.fetch = (u, o) => {
           if (String(u).includes('/sign-in') || String(u).endsWith('/finish')) {
@@ -11154,7 +11194,7 @@ class Suite:
             raise Failure("the removed phone is still listed")
 
     NOW_GROUPS = ["An agent stands still", "To approve", "Something went wrong", "Ready to merge", "Proposals", "Urgent follow-ups"]
-    NOW_GROUP = {"question": 0, "run": 0, "step": 1, "approval": 1, "stopped": 2, "stuck": 2, "pull": 2, "review": 2, "ready": 3, "proposal": 4, "followup": 5}
+    NOW_GROUP = {"question": 0, "run": 0, "step": 1, "approval": 1, "stopped": 2, "stuck": 2, "pull": 2, "review": 2, "merge": 3, "ready": 3, "proposal": 4, "followup": 5}
 
     def now_card(self, id):
         return f'[data-now="{id}"]'
@@ -11227,6 +11267,9 @@ class Suite:
               if (path === '/api/now') return reply(window.__now);
               if (init?.method === 'POST') {
                 window.__sent.push([path, JSON.parse(init.body || 'null')]);
+                const once = window.__refuseOnce;
+                window.__refuseOnce = null;
+                if (once) return reply(once, 409);
                 return window.__refuse ? reply({ error: window.__refuse }, 409) : reply({ ok: true });
               }
               const got = await real(url, init);
@@ -11514,6 +11557,66 @@ class Suite:
         if b.js("window.__sent") != [[f"/sessions/{MACHINE}/hp-risky/merge", {"head": "c3"}]]:
             raise Failure(f"the page sent {b.js('window.__sent')}")
         self.check_errors("a risky ready card on the Now page")
+
+    def asked_merge(self, review="approved", risk=None):
+        pull = {"forge": "github", "number": 13, "url": "https://github.com/acme/app/pull/13", "title": "Charge the card", "state": "open", "draft": False,
+                "review": review, "ci": "passing", "failed": [], "head": "c3", "base": "main", "mergeable": "clean", "risk": risk}
+        return self.now_made("merge", pull["url"], "hp-app asks to merge #13: Charge the card", text="High risk: payments: lib/pay/charge.rb. Checks passed. Not approved yet",
+                             machine=MACHINE, name="hp-app", pull=pull)
+
+    def test_now_merges_what_an_agent_asked_for(self):
+        b = self.b
+        card = self.asked_merge()
+        self.now_page()
+        self.hand_now([card])
+        box = self.now_card(card["id"])
+        b.wait(self.shown(box), "the card of the asked merge")
+        if self.buttons(box) != ["Not now", "Open session", "Merge"]:
+            raise Failure(f"the asked merge offers {self.buttons(box)}")
+        group = b.js(f"{self.shown(box)}.closest('section')?.querySelector('h2')?.textContent")
+        if group and "Ready to merge" not in group:
+            raise Failure(f"the asked merge is under {group}")
+        self.now_press(box, "Merge")
+        b.wait("document.querySelector('[role=dialog]')?.innerText.includes('Merge #13?')", "the question before merging")
+        if b.js("window.__sent.length"):
+            raise Failure("it merged before asking")
+        self.press_named("[role=dialog]", "Merge")
+        b.wait(f"!{self.shown(box)}", "the merged card gone")
+        sent = b.js("window.__sent")
+        want = [[f"/sessions/{MACHINE}/hp-app/merge", {"head": "c3", "number": 13}]]
+        if sent != want:
+            raise Failure(f"the page sent {sent}, not {want}")
+        self.check_errors("merging what an agent asked for")
+
+    def test_a_high_risk_merge_asks_twice(self):
+        b = self.b
+        card = self.asked_merge(review="", risk={"level": "high", "reasons": ["payments: lib/pay/charge.rb"]})
+        self.now_page()
+        self.hand_now([card])
+        box = self.now_card(card["id"])
+        b.wait(self.shown(box), "the card of the asked merge")
+        refused = {"error": "The pull request #13 is not approved, and it is high risk (payments: lib/pay/charge.rb), so it needs an approval on GitHub first",
+                   "risk": {"level": "high", "reasons": ["payments: lib/pay/charge.rb"]}}
+        url = f"/sessions/{MACHINE}/hp-app/merge"
+        for answer, want in (("Cancel", [[url, {"head": "c3", "number": 13}]]),
+                             ("Merge it", [[url, {"head": "c3", "number": 13}], [url, {"head": "c3", "number": 13, "sure": True}]])):
+            b.js("window.__sent = []")
+            b.js(f"window.__refuseOnce = {json.dumps(refused)}")
+            self.now_press(box, "Merge")
+            b.wait("document.querySelector('[role=dialog]')?.innerText.includes('Merge #13?')", "the first question")
+            self.press_named("[role=dialog]", "Merge")
+            b.wait("document.querySelector('[role=dialog]')?.innerText.includes('This is high risk: payments. Merge it anyway?')", "the second question")
+            self.press_named("[role=dialog]", answer)
+            b.wait("!document.querySelector('[role=dialog]')", "the question closed")
+            b.pump(0.6)
+            if b.js("window.__sent") != want:
+                raise Failure(f"after {answer} the page sent {b.js('window.__sent')}, not {want}")
+            if answer == "Cancel" and not b.js(self.shown(box)):
+                raise Failure("the card went after Cancel")
+        b.wait(f"!{self.shown(box)}", "the merged card gone")
+        if b.js("document.body.innerText.includes('not approved, and it is high risk')"):
+            raise Failure("the refusal that asked again was shown as an error")
+        self.check_errors("a high-risk merge")
 
     # The next card moves up under the pointer, so the second click must not land on it.
     def test_now_a_double_click_decides_one_card(self):

@@ -379,6 +379,7 @@ mod tests {
             sessions: sessions
                 .into_iter()
                 .map(|(name, activity)| SessionView {
+                    merge_asked: None,
                     cwd: String::new(),
                     pull_why: None,
                     id: name.into(),

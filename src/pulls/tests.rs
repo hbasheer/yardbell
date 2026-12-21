@@ -2185,6 +2185,7 @@ fn at(head: &'static str, tap: bool) -> MergeAt<'static> {
         branch: "eng-1",
         head,
         tap: tap.then_some(risk::Level::Low),
+        sure: false,
     }
 }
 
@@ -2199,19 +2200,22 @@ fn ready_view(sha: &str) -> String {
 #[test]
 fn only_an_approved_green_conflict_free_pull_request_at_the_seen_commit_merges() {
     let ready = parse_view(&ready_view("abc")).unwrap();
-    assert_eq!(merge_refusal(&ready, "abc", None, risk::Level::Low), None);
     assert_eq!(
-        merge_refusal(&ready, "", None, risk::Level::Low),
+        merge_refusal(&ready, "abc", None, risk::Level::Low, false),
+        None
+    );
+    assert_eq!(
+        merge_refusal(&ready, "", None, risk::Level::Low, false),
         None,
         "no commit given takes the current one"
     );
     let with = |change: &dyn Fn(&mut Pull)| {
         let mut p = ready.clone();
         change(&mut p);
-        merge_refusal(&p, "abc", None, risk::Level::Low)
+        merge_refusal(&p, "abc", None, risk::Level::Low, false)
     };
     assert_eq!(
-        merge_refusal(&ready, "old", None, risk::Level::Low).as_deref(),
+        merge_refusal(&ready, "old", None, risk::Level::Low, false).as_deref(),
         Some("The pull request #12 has new commits since you looked, so look again before merging")
     );
     assert_eq!(
@@ -2521,30 +2525,30 @@ fn a_tap_approves_a_low_risk_pull_request_only() {
         reasons: vec!["migration: db/migrate/1_x.rb".into()],
     };
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Ok(low.clone())), risk::Level::Low),
+        merge_refusal(&p, "abc", Some(&Ok(low.clone())), risk::Level::Low, false),
         None
     );
     assert_eq!(
-        merge_refusal(&p, "abc", None, risk::Level::Low).as_deref(),
+        merge_refusal(&p, "abc", None, risk::Level::Low, false).as_deref(),
         Some("The pull request #12 is not approved")
     );
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Ok(high)), risk::Level::Low).as_deref(),
+        merge_refusal(&p, "abc", Some(&Ok(high)), risk::Level::Low, false).as_deref(),
         Some("The pull request #12 is not approved, and it is high risk (migration: db/migrate/1_x.rb), so it needs an approval on GitHub first")
     );
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Err("gh could not list the changed files: HTTP 502".into())), risk::Level::Low).as_deref(),
+        merge_refusal(&p, "abc", Some(&Err("gh could not list the changed files: HTTP 502".into())), risk::Level::Low, false).as_deref(),
         Some("The pull request #12 is not approved, and its risk is not known (gh could not list the changed files: HTTP 502), so it needs an approval on GitHub first")
     );
     p.review = "changes_requested".into();
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Ok(low.clone())), risk::Level::Low).as_deref(),
+        merge_refusal(&p, "abc", Some(&Ok(low.clone())), risk::Level::Low, false).as_deref(),
         Some("The pull request #12 is not approved: a reviewer asked for changes")
     );
     p.review = "review_required".into();
     p.ci = Ci::Pending;
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Ok(low)), risk::Level::Low).as_deref(),
+        merge_refusal(&p, "abc", Some(&Ok(low)), risk::Level::Low, false).as_deref(),
         Some("CI is still running on the pull request #12"),
         "the tap stands in for the approval and nothing else"
     );
@@ -2563,25 +2567,25 @@ fn a_tap_merges_up_to_the_risk_the_setting_allows() {
     };
     let high = risk_of(High);
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&high), Low).as_deref(),
+        merge_refusal(&p, "abc", Some(&high), Low, false).as_deref(),
         Some("The pull request #12 is not approved, and it is high risk (migration: db/migrate/1_x.rb), so it needs an approval on GitHub first")
     );
-    assert!(merge_refusal(&p, "abc", Some(&high), Medium).is_some());
-    assert_eq!(merge_refusal(&p, "abc", Some(&high), High), None);
+    assert!(merge_refusal(&p, "abc", Some(&high), Medium, false).is_some());
+    assert_eq!(merge_refusal(&p, "abc", Some(&high), High, false), None);
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&risk_of(Medium)), Medium),
+        merge_refusal(&p, "abc", Some(&risk_of(Medium)), Medium, false),
         None
     );
     let unknown: Result<risk::Risk, String> = Err("gh could not list the changed files".into());
-    assert!(merge_refusal(&p, "abc", Some(&unknown), Medium).is_some());
-    assert_eq!(merge_refusal(&p, "abc", Some(&unknown), High), None);
+    assert!(merge_refusal(&p, "abc", Some(&unknown), Medium, false).is_some());
+    assert_eq!(merge_refusal(&p, "abc", Some(&unknown), High, false), None);
     assert_eq!(
-        merge_refusal(&p, "abc", None, High).as_deref(),
+        merge_refusal(&p, "abc", None, High, false).as_deref(),
         Some("The pull request #12 is not approved"),
         "without a tap nothing stands in for the approval"
     );
     p.review = "changes_requested".into();
-    assert!(merge_refusal(&p, "abc", Some(&high), High).is_some());
+    assert!(merge_refusal(&p, "abc", Some(&high), High, false).is_some());
 }
 
 #[test]
@@ -2668,4 +2672,375 @@ async fn a_tap_merges_a_low_risk_pull_request_without_an_approval() {
             .any(|c| c.join(" ").contains("gh pr merge")),
         "nothing merged"
     );
+}
+
+fn asking(rig: &Rig, session: &str, what: &str, repo: &str) {
+    asking_in(rig, session, what, repo, "/r/app");
+}
+
+fn asking_in(rig: &Rig, session: &str, what: &str, repo: &str, folder: &str) {
+    let mut snap = rig.state.snapshot("hp").unwrap();
+    snap.merge_asked.insert(
+        format!("hp:{session}"),
+        crate::fence::MergeAsked {
+            at: 1_700_000_000,
+            what: what.into(),
+            repo: repo.into(),
+            folder: folder.into(),
+        },
+    );
+    rig.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: chrono::Local::now(),
+    });
+}
+
+impl Rig {
+    fn asked_merge(&self, session: &str) -> Option<crate::state::AskedView> {
+        let view = self.state.view(&self.cfg, &NoPorts, "h");
+        let s = view
+            .sessions
+            .iter()
+            .find(|s| s.tmux.as_deref() == Some(session));
+        s.unwrap().merge_asked.clone()
+    }
+
+    async fn round(&self, pulls: &Pulls) {
+        let dispatch = self.dispatch();
+        pulls
+            .round(
+                &self.cfg,
+                &self.secrets(),
+                &self.state,
+                &dispatch,
+                Instant::now(),
+            )
+            .await;
+    }
+}
+
+fn pull_on(branch: &str, number: u64, state: &str) -> String {
+    let mut v: Value = serde_json::from_str(&view_with("passing", "abc", &[])).unwrap();
+    v["number"] = json!(number);
+    v["state"] = json!(state);
+    v["url"] = json!(format!("https://github.com/acme/app/pull/{number}"));
+    v["headRefName"] = json!(branch);
+    v.to_string()
+}
+
+#[tokio::test]
+async fn a_number_finds_another_branchs_pull() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&pull_on("eng-1", 11, "OPEN")));
+    rig.fake.stub(
+        "gh pr view '12' --json headRefName",
+        Output::ok_with(r#"{"headRefName":"eng-9"}"#),
+    );
+    rig.fake.stub(
+        "gh pr view 'eng-9'",
+        Output::ok_with(&pull_on("eng-9", 12, "OPEN")),
+    );
+    for what in ["12", "#12", "https://github.com/acme/app/pull/12"] {
+        rig.fake.stub(
+            "branch.eng-1.remote",
+            Output::ok_with("git@github.com:acme/app.git\n"),
+        );
+        asking(&rig, "hp-app", what, "");
+        let pulls = rig.pulls();
+        rig.round(&pulls).await;
+        let asked = rig.asked_merge("hp-app").unwrap();
+        assert_eq!(asked.branch, "eng-9", "{what}");
+        assert_eq!(asked.pull.as_ref().map(|p| p.number), Some(12), "{what}");
+        assert_eq!(
+            rig.badge(0).map(|p| p.number),
+            Some(11),
+            "its own stays its own"
+        );
+    }
+
+    let stub = serve(Answers::default()).await;
+    {
+        let mut a = stub.answers.lock().unwrap();
+        let mut mr: Value = serde_json::from_str(&a.mr.1).unwrap();
+        mr["source_branch"] = json!("eng-7");
+        a.mr.1 = mr.to_string();
+    }
+    let rig = gitlab_rig(&stub);
+    rig.fake.stub(
+        "branch.eng-7.remote",
+        Output::ok_with("git@git.commslayer.com:commslayer/web.git\n"),
+    );
+    asking_in(&rig, "hp-web", "!12", "", "/r/web");
+    let pulls = rig.pulls();
+    rig.round(&pulls).await;
+    let asked = rig.asked_merge("hp-web").unwrap();
+    assert_eq!(asked.branch, "eng-7");
+    assert_eq!(asked.pull.as_ref().map(|p| p.number), Some(12));
+    assert_eq!(
+        asked.pull.as_ref().map(|p| p.forge.as_str()),
+        Some("gitlab")
+    );
+}
+
+#[tokio::test]
+async fn another_repository_is_only_named() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&pull_on("eng-1", 11, "OPEN")));
+    rig.fake.stub(
+        "branch.eng-1.remote",
+        Output::ok_with("git@github.com:acme/app.git\n"),
+    );
+    for (what, repo) in [
+        ("12", "octo/other"),
+        ("https://github.com/octo/other/pull/12", ""),
+    ] {
+        asking(&rig, "hp-app", what, repo);
+        let pulls = rig.pulls();
+        rig.round(&pulls).await;
+        let asked = rig.asked_merge("hp-app").unwrap();
+        assert_eq!(asked.pull, None, "{what}");
+        assert_eq!(
+            asked.why.as_deref(),
+            Some("It names octo/other, not acme/app, where this session works"),
+            "{what}"
+        );
+    }
+    assert!(!rig
+        .fake
+        .calls()
+        .iter()
+        .any(|a| a.join(" ").contains("gh pr view '12'")));
+    asking(&rig, "hp-app", "12", "ACME/app");
+    rig.fake.stub(
+        "gh pr view '12' --json headRefName",
+        Output::ok_with(r#"{"headRefName":"eng-1"}"#),
+    );
+    let pulls = rig.pulls();
+    rig.round(&pulls).await;
+    assert_eq!(
+        rig.asked_merge("hp-app").unwrap().why,
+        None,
+        "the same, written another way"
+    );
+}
+
+#[tokio::test]
+async fn a_request_goes_when_its_pull_is_merged_or_closed() {
+    let rig = Rig::new("");
+    asking(&rig, "hp-app", "", "");
+    for (state, there) in [("OPEN", true), ("MERGED", false), ("CLOSED", false)] {
+        rig.fake
+            .restub(BRANCH, Output::ok_with(&pull_on("eng-1", 11, state)));
+        let pulls = rig.pulls();
+        rig.round(&pulls).await;
+        assert_eq!(rig.asked_merge("hp-app").is_some(), there, "{state}");
+        if there {
+            let asked = rig.asked_merge("hp-app").unwrap();
+            assert_eq!((asked.branch.as_str(), asked.at), ("eng-1", 1_700_000_000));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_asked_merge_is_logged_once() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&pull_on("eng-1", 11, "OPEN")));
+    let journal = crate::journal::Journal::start(rig.root.join("activity"), Box::new(Vec::new));
+    asking(&rig, "hp-app", "", "");
+    for _ in 0..2 {
+        let pulls = rig.pulls().with_journal(journal.clone());
+        rig.round(&pulls).await;
+        rig.round(&pulls).await;
+    }
+    let logged = || {
+        journal.flush();
+        journal
+            .since(chrono::Local::now() - chrono::Duration::days(1))
+            .into_iter()
+            .filter(|e| e.what == "pull.merge_asked")
+            .collect::<Vec<_>>()
+    };
+    let once = logged();
+    assert_eq!(once.len(), 1, "{once:?}");
+    assert_eq!(once[0].text, "hp-app asked to merge pull request #11");
+    assert_eq!(
+        (once[0].machine.as_str(), once[0].session.as_str()),
+        ("hp", "hp-app")
+    );
+    let mut snap = rig.state.snapshot("hp").unwrap();
+    snap.merge_asked.get_mut("hp:hp-app").unwrap().at += 60;
+    rig.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: chrono::Local::now(),
+    });
+    let pulls = rig.pulls().with_journal(journal.clone());
+    rig.round(&pulls).await;
+    assert_eq!(logged().len(), 2, "asked again");
+}
+
+#[test]
+fn sure_never_passes_failing_checks_or_new_commits() {
+    let mut p = parse_view(&ready_view("abc")).unwrap();
+    p.review = "review_required".into();
+    let high = risk::Risk {
+        level: risk::Level::High,
+        reasons: vec!["payments: lib/pay/charge.rb".into()],
+    };
+    let sure = |p: &Pull, head: &str| {
+        merge_refusal(p, head, Some(&Ok(high.clone())), risk::Level::Low, true)
+    };
+    assert_eq!(
+        sure(&p, "abc"),
+        None,
+        "a second tap passes over the approval"
+    );
+    assert_eq!(
+        merge_refusal(
+            &p,
+            "abc",
+            Some(&Err("HTTP 502".into())),
+            risk::Level::Low,
+            true
+        ),
+        None,
+        "and over a risk that is not known"
+    );
+    assert_eq!(
+        merge_refusal(&p, "abc", None, risk::Level::Low, true).as_deref(),
+        Some("The pull request #12 is not approved"),
+        "only a tap can be sure"
+    );
+    assert_eq!(
+        sure(&p, "old").as_deref(),
+        Some("The pull request #12 has new commits since you looked, so look again before merging")
+    );
+    p.ci = Ci::Failing;
+    assert_eq!(
+        sure(&p, "abc").as_deref(),
+        Some("The pull request #12 is failing CI")
+    );
+    p.ci = Ci::Pending;
+    assert_eq!(
+        sure(&p, "abc").as_deref(),
+        Some("CI is still running on the pull request #12")
+    );
+    p.ci = Ci::Passing;
+    p.mergeable = Mergeable::Conflicting;
+    assert!(sure(&p, "abc").unwrap().contains("has merge conflicts"));
+    p.mergeable = Mergeable::Clean;
+    p.draft = true;
+    assert_eq!(
+        sure(&p, "abc").as_deref(),
+        Some("The pull request #12 is a draft")
+    );
+    p.draft = false;
+    p.review = "changes_requested".into();
+    assert_eq!(
+        sure(&p, "abc").as_deref(),
+        Some("The pull request #12 is not approved: a reviewer asked for changes")
+    );
+}
+
+#[test]
+fn a_low_risk_tap_still_stops_at_a_conflict() {
+    let mut p = parse_view(&ready_view("abc")).unwrap();
+    p.review = "review_required".into();
+    p.mergeable = Mergeable::Conflicting;
+    let low = risk::Risk {
+        level: risk::Level::Low,
+        reasons: vec![],
+    };
+    assert!(
+        merge_refusal(&p, "abc", Some(&Ok(low)), risk::Level::Low, false)
+            .unwrap()
+            .contains("has merge conflicts")
+    );
+}
+
+#[tokio::test]
+async fn a_request_from_another_folder_is_only_named() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&pull_on("eng-1", 11, "OPEN")));
+    rig.fake.stub(
+        "branch.eng-1.remote",
+        Output::ok_with("git@github.com:acme/app.git\n"),
+    );
+    rig.fake.stub(
+        "gh pr view '5' --json headRefName",
+        Output::ok_with(r#"{"headRefName":"eng-5"}"#),
+    );
+    for (what, folder) in [("5", "/r/lib"), ("", "/r/lib"), ("5", "/r/application")] {
+        asking_in(&rig, "hp-app", what, "", folder);
+        let pulls = rig.pulls();
+        rig.round(&pulls).await;
+        let asked = rig.asked_merge("hp-app").unwrap();
+        assert_eq!(asked.pull, None, "{what} in {folder}");
+        assert_eq!(
+            asked.why,
+            Some(format!(
+                "It was asked in {folder}, outside this session's folder /r/app"
+            )),
+            "{what} in {folder}"
+        );
+    }
+    assert!(!rig
+        .fake
+        .calls()
+        .iter()
+        .any(|a| a.join(" ").contains("gh pr view '5'")));
+
+    let mut snap = rig.state.snapshot("hp").unwrap();
+    snap.sessions[0].cwd = "/private/r/app".into();
+    rig.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: chrono::Local::now(),
+    });
+    for folder in ["/r/app/lib", "/private/r/app", "/private/r/app/lib"] {
+        asking_in(&rig, "hp-app", "5", "", folder);
+        let pulls = rig.pulls();
+        rig.round(&pulls).await;
+        assert_eq!(
+            rig.asked_merge("hp-app").unwrap().why,
+            None,
+            "{folder} is the session's own"
+        );
+    }
+}
+
+#[test]
+fn the_tap_goes_up_to_the_setting_and_the_sure_tap_past_it() {
+    use risk::Level::{High, Medium};
+    let mut p = parse_view(&ready_view("abc")).unwrap();
+    p.review = "review_required".into();
+    let of = |level| {
+        Ok(risk::Risk {
+            level,
+            reasons: vec!["payments: lib/pay/charge.rb".into()],
+        })
+    };
+    assert_eq!(refused(&p, "abc", Some(&of(Medium)), Medium, false), Ok(()));
+    let asked = refused(&p, "abc", Some(&of(High)), Medium, false).unwrap_err();
+    assert_eq!(
+        asked.risk,
+        Some(json!({ "level": "high", "reasons": ["payments: lib/pay/charge.rb"] })),
+        "above the setting the person is asked once more"
+    );
+    assert_eq!(refused(&p, "abc", Some(&of(High)), Medium, true), Ok(()));
+    p.mergeable = Mergeable::Conflicting;
+    let conflict = refused(&p, "abc", Some(&of(Medium)), Medium, false).unwrap_err();
+    assert!(conflict.why.contains("merge conflicts"), "{}", conflict.why);
+    assert_eq!(conflict.risk, None, "a conflict is not asked about");
 }

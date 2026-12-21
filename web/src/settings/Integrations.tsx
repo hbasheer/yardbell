@@ -46,6 +46,8 @@ export type SettingsData = {
       auto_merge_low?: boolean
       tap_merges_up_to?: string
       auto_repair?: boolean
+      agents_merge?: boolean
+      protect_main?: string[]
     }
     risk_defaults: RiskRules
     status: { github_checked: boolean; github_problem: string | null; hosts: Record<string, string | null>; machines: Record<string, string | null> }
@@ -312,6 +314,8 @@ function pullBody(data: SettingsData) {
     ...(v.risk ? { risk: v.risk } : {}),
     auto_merge_low: Boolean(v.auto_merge_low),
     tap_merges_up_to: v.tap_merges_up_to || 'low',
+    agents_merge: Boolean(v.agents_merge),
+    protect_main: v.protect_main || [],
     github_via: v.github_via || 'gh',
     github_token: v.github_token || '',
     gitlab_via: v.gitlab_via || 'token',
@@ -1769,6 +1773,18 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
           control={<Switch checked={Boolean(v.auto_merge_low)} onCheckedChange={(on) => savePull({ auto_merge_low: on })} aria-label="Merge low-risk pull requests by themselves" />}
         />
         <RiskSettings rules={v.risk || data.pull_requests.risk_defaults} defaults={data.pull_requests.risk_defaults} save={(risk) => savePull({ risk })} />
+        <Row
+          label="Let agents merge"
+          description={
+            <>
+              Off: an agent that tries is refused, and you get a card to merge it yourself. It holds for sessions started from now on. It is a fence, not a wall: to be sure, give agents a login that
+              cannot merge.
+              <span className="mt-1 block">Codex on a Mac: only partly covered.</span>
+            </>
+          }
+          control={<Switch checked={Boolean(v.agents_merge)} onCheckedChange={(on) => savePull({ agents_merge: on })} aria-label="Let agents merge" />}
+        />
+        <ProtectMain folders={v.protect_main || []} off={Boolean(v.agents_merge)} save={(protect_main) => savePull({ protect_main })} />
       </Group>
 
       <Group title="Your folders" description="Which service each folder's origin remote is on.">
@@ -1871,6 +1887,36 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
       )}
       {dialog && typeof dialog === 'object' && !('flow' in dialog) && !('token' in dialog) && <SecretDialog name={dialog.secret} onClose={() => setDialog(null)} onSaved={refresh} />}
     </Section>
+  )
+}
+
+function ProtectMain({ folders, off, save }: { folders: string[]; off: boolean; save: (folders: string[]) => Promise<void> }) {
+  const saved = folders.join('\n')
+  const [text, setText] = useState(saved)
+  useEffect(() => setText(saved), [saved])
+  const next = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  return (
+    <div className="space-y-2 py-3">
+      <div className="space-y-1">
+        <div className="text-[13px] font-medium">No pushes to main in</div>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          One folder pattern per line, as in Dispatch's rules, like <code>commslayer/*</code> or <code>/srv/shop</code>. An agent there cannot push to main, master or the remote's default branch, so it
+          pushes a branch and opens a pull request. Folders not listed push as they always did.
+          {off && ' Off while agents may merge.'}
+        </p>
+      </div>
+      <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} aria-label="No pushes to main in" className={cn(areaClass, 'font-mono text-xs')} />
+      {next.join('\n') !== saved && (
+        <div className="flex">
+          <Button size="sm" className="ml-auto" onClick={() => save(next)} aria-label="Save the folders without pushes to main">
+            Save
+          </Button>
+        </div>
+      )}
+    </div>
   )
 }
 

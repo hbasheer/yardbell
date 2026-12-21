@@ -53,6 +53,29 @@ fn codex_script() -> String {
     in_session(&format!("{own}; {}", save("printf %s \"$1\"")))
 }
 
+// Claude Code's own shell can read a profile that puts Homebrew or macOS's path helper in front of
+// the merge fence again, so the fence goes first once more for each command.
+const FENCE_FIRST: &str = "[ -n \"$YARDBELL_FENCE\" ] && [ -n \"$CLAUDE_ENV_FILE\" ] || exit 0; \
+case $YARDBELL_FENCE in *\\'*) exit 0 ;; esac; \
+printf \"export PATH='%s':\\\"\\$PATH\\\"\\n\" \"$YARDBELL_FENCE\" >>\"$CLAUDE_ENV_FILE\"; exit 0";
+
+const MERGE_TOOLS: &str = "^mcp__.+__(merge_pull_request|merge_merge_request|accept_merge_request|enable_pull_request_auto_merge)$";
+
+// The fence's own copy writes down what was asked, so the person gets a card. Without it the
+// call is still refused.
+fn refuse_merge_tool() -> String {
+    format!(
+        "[ -n \"$YARDBELL_FENCE\" ] || exit 0; \
+         [ -x \"$YARDBELL_FENCE/merge-tool\" ] && exec \"$YARDBELL_FENCE/merge-tool\"; \
+         echo {} >&2; exit 2",
+        quote(crate::fence::REFUSED)
+    )
+}
+
+fn plain_hook(command: &str) -> Value {
+    json!([{ "hooks": [{ "type": "command", "command": command, "timeout": 10 }] }])
+}
+
 // Claude Code's hooks or Codex's notify program for this one session. A second --settings or
 // notify would replace the one in the person's command, so such a command stays as it is.
 pub fn flag(agent: &Agent) -> Option<String> {
@@ -62,6 +85,11 @@ pub fn flag(agent: &Agent) -> Option<String> {
             let settings = json!({ "hooks": {
                 "Stop": hook(&save("cat")),
                 "UserPromptSubmit": hook("rm -f \"$d/$n.json\""),
+                "SessionStart": plain_hook(FENCE_FIRST),
+                "PreToolUse": [{
+                    "matcher": MERGE_TOOLS,
+                    "hooks": [{ "type": "command", "command": refuse_merge_tool(), "timeout": 10 }],
+                }],
             }});
             Some(format!("--settings {}", quote(&settings.to_string())))
         }
@@ -254,6 +282,118 @@ mod tests {
         assert_eq!(mode(file(home.path()).parent().unwrap()), 0o700);
         let saved = std::fs::read_dir(file(home.path()).parent().unwrap()).unwrap();
         assert_eq!(saved.count(), 1, "no half-written file stays");
+    }
+
+    #[test]
+    fn claude_keeps_the_block_first_in_its_own_shell() {
+        let home = home();
+        let env = home.path().join("claude-env");
+        let start = hook("SessionStart");
+        let script = format!(
+            "export CLAUDE_ENV_FILE={f}; ( {start} ); [ -e {f} ] || echo nothing",
+            f = quote(&env.display().to_string())
+        );
+        assert_eq!(sh(home.path(), Some("%7"), &script, "{}"), "nothing\n");
+        let script = format!(
+            "export CLAUDE_ENV_FILE={f} YARDBELL_FENCE='/h/.cache/yardbell/bin-1'; ( {start} ); \
+             PATH=/opt/homebrew/bin:/usr/bin; . {f}; printf %s \"$PATH\"",
+            f = quote(&env.display().to_string())
+        );
+        assert_eq!(
+            sh(home.path(), Some("%7"), &script, "{}"),
+            "/h/.cache/yardbell/bin-1:/opt/homebrew/bin:/usr/bin"
+        );
+    }
+
+    fn pre_tool_use() -> (regex::Regex, String) {
+        let pre = &settings()["hooks"]["PreToolUse"][0];
+        let matcher = regex::Regex::new(pre["matcher"].as_str().unwrap()).unwrap();
+        (
+            matcher,
+            pre["hooks"][0]["command"].as_str().unwrap().to_string(),
+        )
+    }
+
+    #[test]
+    fn merge_tools_of_other_servers_are_refused() {
+        let (matcher, command) = pre_tool_use();
+        for tool in [
+            "mcp__github__merge_pull_request",
+            "mcp__plugin_github_github__merge_pull_request",
+            "mcp__gitlab__merge_merge_request",
+            "mcp__gitlab__accept_merge_request",
+            "mcp__github__enable_pull_request_auto_merge",
+        ] {
+            assert!(matcher.is_match(tool), "{tool}");
+        }
+        for tool in [
+            "Bash",
+            "mcp__github__list_pull_requests",
+            "mcp__github__merge_pull_request_status",
+            "merge_pull_request",
+        ] {
+            assert!(!matcher.is_match(tool), "{tool}");
+        }
+
+        let home = home();
+        let install = Command::new("sh")
+            .args(["-c", &crate::fence::install_script()])
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = install
+            .stdin
+            .as_ref()
+            .unwrap()
+            .write_all(crate::fence::SCRIPT.as_bytes());
+        let fence = String::from_utf8(install.wait_with_output().unwrap().stdout).unwrap();
+        let call = json!({
+            "tool_name": "mcp__github__merge_pull_request",
+            "tool_input": { "owner": "octo", "repo": "app", "pullNumber": 12, "merge_method": "squash" },
+        })
+        .to_string();
+        let refused = "Yardbell: agents do not merge. The person was asked to merge it, so stop here and say that it is ready.\n";
+        let run = |fence: Option<&str>| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &command])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", home.path().display()))
+                .env("TMUX_PANE", "%7")
+                .current_dir(home.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Some(fence) = fence {
+                cmd.env("YARDBELL_FENCE", fence);
+            }
+            let mut child = cmd.spawn().unwrap();
+            let _ = child.stdin.take().unwrap().write_all(call.as_bytes());
+            child.wait_with_output().unwrap()
+        };
+        let out = run(None);
+        assert_eq!(
+            (out.status.code(), out.stderr.len()),
+            (Some(0), 0),
+            "{out:?}"
+        );
+        let out = run(Some(fence.trim()));
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), refused);
+        let asked =
+            std::fs::read_to_string(home.path().join(".cache/yardbell/merges/hp-app")).unwrap();
+        let asked = crate::fence::parse(&asked).unwrap();
+        assert_eq!(
+            (asked.what.as_str(), asked.repo.as_str()),
+            ("12", "octo/app")
+        );
+        let out = run(Some("/gone/bin-1"));
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), refused);
     }
 
     #[test]

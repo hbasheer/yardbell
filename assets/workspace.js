@@ -1757,7 +1757,7 @@ async function mergeFrom(s, button) {
   if ((await ask($("merge-confirm"))) !== "merge") return;
   button.disabled = true;
   try {
-    await window.YardbellPull.merge(s);
+    if (!(await window.YardbellPull.merge(s))) return;
     toast(`Merged ${ref}`);
     load();
   } catch (err) {

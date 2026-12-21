@@ -2,7 +2,7 @@ use super::{asset, find_machine, label_of, mcp_config, ApiError, AppState};
 use crate::config::{Config, Machine};
 use crate::journal::{self, Entry, How};
 use crate::pulls::MergeAt;
-use crate::sessions::{Launch, Start};
+use crate::sessions::{Fence, Launch, Start};
 use crate::worktrees::cleanup::RemoveError;
 use crate::worktrees::integrate::Integration;
 use crate::worktrees::setup::SetupRun;
@@ -139,8 +139,13 @@ pub struct MergePull {
     // The commit the person looked at; empty means the one the badge shows now.
     #[serde(default)]
     pub head: String,
+    // Another branch's pull request, which the session's agent asked to merge.
+    #[serde(default)]
+    pub number: Option<u64>,
     #[serde(skip)]
     pub tap: bool,
+    #[serde(skip)]
+    pub sure: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -554,6 +559,7 @@ pub async fn move_session(app: &AppState, r: &MoveSession) -> Result<Value, ApiE
                 start: Start::Task(&prompt),
                 mcp_config: mcp.as_deref(),
                 read_only: r.read_only,
+                fence: Fence::for_folder(&cfg.pull_requests, &label_of(&landed.path), &landed.path),
             },
         )
         .await
@@ -660,23 +666,36 @@ async fn move_route(
     Ok(Json(move_session(&app, &r).await?).into_response())
 }
 
+// Only this route is a person's tap, so only here can a merge be sure.
 async fn merge_route(
     AxState(app): AxState<Arc<AppState>>,
     UrlPath((machine, name)): UrlPath<(String, String)>,
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
+    let sure = body["sure"] == true;
     let mut body = with_machine(body, &machine);
     body["name"] = json!(name);
     let r = MergePull {
         tap: true,
+        sure,
         ..arg(body)?
     };
-    Ok(Json(merge_pull(&app, &r).await?).into_response())
+    match merge_asking(&app, &r).await {
+        Ok(merged) => Ok(Json(merged).into_response()),
+        Err((e, Some(risk))) => {
+            Ok((e.0, Json(json!({ "error": e.1, "risk": risk }))).into_response())
+        }
+        Err((e, None)) => Err(e),
+    }
 }
 
 pub async fn merge_pull(app: &AppState, r: &MergePull) -> Result<Value, ApiError> {
-    let cfg = app.config()?;
-    let m = find_machine(&cfg, &r.machine)?;
+    merge_asking(app, r).await.map_err(|(e, _)| e)
+}
+
+async fn merge_asking(app: &AppState, r: &MergePull) -> Result<Value, (ApiError, Option<Value>)> {
+    let cfg = app.config().map_err(|e| (e, None))?;
+    let m = find_machine(&cfg, &r.machine).map_err(|e| (e, None))?;
     let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
     let s = view
         .sessions
@@ -687,41 +706,61 @@ pub async fn merge_pull(app: &AppState, r: &MergePull) -> Result<Value, ApiError
                 StatusCode::NOT_FOUND,
                 format!("no session named {} on {}", r.name, m.name),
             )
-        })?;
-    if s.path.is_empty() || s.branch.is_empty() {
-        return Err(bad(format!(
-            "{} is not on a branch Yardbell can find a pull request for",
-            r.name
-        )));
+        })
+        .map_err(|e| (e, None))?;
+    let asked = s.merge_asked.as_ref().and_then(|a| {
+        let pull = a.pull.as_ref()?;
+        Some((a.branch.clone(), pull.clone()))
+    });
+    let (branch, shown) = match r.number {
+        Some(n) if s.pull.as_ref().is_none_or(|p| p.number != n) => asked
+            .clone()
+            .filter(|(_, p)| p.number == n)
+            .map(|(b, p)| (b, Some(p)))
+            .ok_or_else(|| {
+                let why = format!("{} did not ask to merge #{n}", r.name);
+                (ApiError(StatusCode::NOT_FOUND, why), None)
+            })?,
+        _ => (s.branch.clone(), s.pull.clone()),
+    };
+    if s.path.is_empty() || branch.is_empty() {
+        return Err((
+            bad(format!(
+                "{} is not on a branch Yardbell can find a pull request for",
+                r.name
+            )),
+            None,
+        ));
     }
     let head = match r.head.trim() {
-        "" => s.pull.as_ref().map(|p| p.head.clone()).unwrap_or_default(),
+        "" => shown.as_ref().map(|p| p.head.clone()).unwrap_or_default(),
         head => head.to_string(),
     };
     let secrets = crate::secrets::Secrets::for_config(&app.cfg_path).map_err(|e| e.to_string());
     let pull = app
         .pulls
-        .merge(
+        .merge_asking(
             &cfg,
             &secrets,
             &m,
             MergeAt {
                 path: &s.path,
-                branch: &s.branch,
+                branch: &branch,
                 head: &head,
                 tap: r.tap.then_some(cfg.pull_requests.tap_merges_up_to),
+                sure: r.sure,
             },
         )
         .await;
-    let at = |entry: Entry| entry.session(&m.name, &r.name).branch(&s.branch);
+    let at = |entry: Entry| entry.session(&m.name, &r.name).branch(&branch);
     let pull = match pull {
         Ok(pull) => pull,
-        Err(why) => {
-            if let Some(shown) = &s.pull {
-                let failed = journal::pulls::not_merged(shown, &why).quiet(true);
+        Err(refused) => {
+            if let Some(shown) = &shown {
+                let failed = journal::pulls::not_merged(shown, &refused.why).quiet(true);
                 app.journal.record(at(failed));
             }
-            return Err(ApiError(StatusCode::CONFLICT, why));
+            return Err((ApiError(StatusCode::CONFLICT, refused.why), refused.risk));
         }
     };
     let how = match r.tap && pull.review != "approved" {
@@ -729,12 +768,20 @@ pub async fn merge_pull(app: &AppState, r: &MergePull) -> Result<Value, ApiError
         false => How::Forge,
     };
     app.journal.record(at(journal::pulls::merged(&pull, how)));
+    let was_asked = asked.is_some_and(|(_, p)| p.url == pull.url);
+    if was_asked && s.activity == crate::snapshot::Activity::Idle {
+        let noun = crate::pulls::noun_of(&pull.forge, pull.number);
+        let told = format!("{}{} is merged.", noun[..1].to_uppercase(), &noun[1..]);
+        if let Err(e) = app.sessions.send(&m, &r.name, &told).await {
+            tracing::warn!(session = %r.name, "could not tell it that it was merged: {e}");
+        }
+    }
     app.state.touch();
     Ok(json!({
         "merged": true,
         "machine": m.name,
         "name": r.name,
-        "branch": s.branch,
+        "branch": branch,
         "method": cfg.pull_requests.merge_method.as_str(),
         "pull": pull,
     }))

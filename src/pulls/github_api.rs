@@ -243,6 +243,29 @@ impl GitHubApi {
 }
 
 impl Forge for GitHubApi {
+    fn branch_of<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        branch: &'a str,
+        number: u64,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            let (owner, name) = self.repo_of(m, path, branch).await?;
+            let pull: Value = self
+                .rest(&format!("/repos/{owner}/{name}/pulls/{number}"))
+                .await?
+                .json()
+                .await
+                .map_err(|_| "GitHub sent a pull request Yardbell cannot read".to_string())?;
+            pull["head"]["ref"]
+                .as_str()
+                .filter(|b| !b.is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| format!("GitHub did not say the branch of pull request #{number}"))
+        })
+    }
+
     fn changes<'a>(
         &'a self,
         m: &'a Machine,
@@ -513,6 +536,16 @@ impl GitHubEither {
 }
 
 impl Forge for GitHubEither {
+    fn branch_of<'a>(
+        &'a self,
+        m: &'a Machine,
+        path: &'a str,
+        branch: &'a str,
+        number: u64,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        self.current().branch_of(m, path, branch, number)
+    }
+
     fn fetch<'a>(
         &'a self,
         m: &'a Machine,

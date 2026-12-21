@@ -368,6 +368,7 @@ mod tests {
 
     fn session(id: &str, activity: Activity) -> SessionView {
         SessionView {
+            merge_asked: None,
             cwd: String::new(),
             pull_why: None,
             id: id.into(),

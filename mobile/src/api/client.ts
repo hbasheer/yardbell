@@ -24,7 +24,8 @@ export class ServerError extends Error {
   constructor(
     message: string,
     readonly status: number,
-    readonly unexplained = false
+    readonly unexplained = false,
+    readonly reply?: unknown
   ) {
     super(message)
     this.name = 'ServerError'
@@ -76,7 +77,7 @@ async function send<T>(
   const message = said ?? `The server refused the request (${response.status})`
 
   if (response.status === 401 && init.token) throw new SignedOutError(message)
-  if (!response.ok) throw new ServerError(message, response.status, said === undefined)
+  if (!response.ok) throw new ServerError(message, response.status, said === undefined, parsed)
   return parsed as T
 }
 

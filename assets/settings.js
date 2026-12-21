@@ -1329,6 +1329,8 @@ $("pr-form").addEventListener("submit", async (e) => {
     merge_method: f.elements.merge_method.value,
     auto_merge_low: f.elements.auto_merge_low.checked,
     tap_merges_up_to: f.elements.tap_merges_up_to.value,
+    agents_merge: Boolean(data.pull_requests.value.agents_merge),
+    protect_main: data.pull_requests.value.protect_main || [],
     github_via: f.elements.github_via.value,
     github_token: f.elements.github_token.value,
     gitlab_via: f.elements.gitlab_via.value,

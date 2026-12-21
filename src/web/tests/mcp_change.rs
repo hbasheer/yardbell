@@ -145,6 +145,36 @@ async fn the_dispatch_area_always_waits() {
 }
 
 #[tokio::test]
+async fn dispatch_cannot_let_agents_merge_alone() {
+    let r = rig();
+    let id = dispatch_conversation(&r).await;
+    set_rules(
+        &r,
+        "allow",
+        json!([{ "action": "change_settings", "approval": "allow" }]),
+    );
+    let mut pulls = r.app.config().unwrap().pull_requests;
+    pulls.protect_main = vec!["slot2".into()];
+    r.app.settings.set_pull_requests(pulls).unwrap();
+    for (key, loosened) in [("agents_merge", json!(true)), ("protect_main", json!([]))] {
+        let read = dispatch_tool(
+            &r,
+            Some(&id),
+            "read_settings",
+            json!({ "area": "pull_requests" }),
+        )
+        .await;
+        let mut value = answer(&read)["value"].clone();
+        value[key] = loosened;
+        let result = change(&r, &id, "pull_requests", value).await;
+        assert_eq!(result["isError"], false, "{key}: {result}");
+        assert!(text(&result).starts_with("Not run yet"), "{key}: {result}");
+    }
+    assert!(!saved(&r).pull_requests.agents_merge);
+    assert_eq!(saved(&r).pull_requests.protect_main, ["slot2"]);
+}
+
+#[tokio::test]
 async fn what_merges_without_an_approval_is_never_changed_alone() {
     let r = rig();
     let id = dispatch_conversation(&r).await;

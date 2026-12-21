@@ -69,6 +69,15 @@ key_age() {
     END { if (last) print now - last }'
 }
 
+# What the agent of a session asked to merge and was refused. The merge fence writes it, and a link
+# there is not followed.
+merge_asked() {
+  case $1 in '' | */* | .*) return 0 ;; esac
+  local f="$HOME/.cache/yardbell/merges/$1"
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  head -c 601 -- "$f" | json_text
+}
+
 # An agent runs each command in a shell of its own.
 runs_command() {
   pgrep -P "$1" -x '(ba|z|da|fi|k)?sh|bwrap|codex-linux-san.*' >/dev/null 2>&1
@@ -134,6 +143,8 @@ EOF_PANE
   first=0
   printf '{"agent":%s,"pid":%s,"cwd":%s,"cpu":%s,"tmux":' "$(esc "$agent")" "$pid" "$(esc "$cwd")" "${cpu:-0}"
   if [ -n "$session" ]; then esc "$session"; else printf 'null'; fi
+  asked=$(merge_asked "$session")
+  [ -n "$asked" ] && printf ',"merge_asked":"%s"' "$asked"
   if [ -n "$pane" ]; then
     printf ',"title":"%s","screen":"%s"' \
       "$(tmux display -p -t "$pane" '#{pane_title}' 2>/dev/null | json_text)" \

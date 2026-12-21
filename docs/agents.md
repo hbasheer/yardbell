@@ -51,6 +51,13 @@ turn ends, and Claude Code says which commands it left running. Dispatch and pip
 an agent that is done from one that waits for its tests. How it works, and when Yardbell leaves it out,
 is under **What the agent itself reports** in [automation.md](automation.md#how-a-run-works).
 
+When the agent of a session Yardbell starts tries to merge a pull request, it is refused, unless
+**Let agents merge** is on: `gh`, `glab` and `git` in it go through a small check that refuses a
+merge and a push to a protected main, and Claude Code also has the merge tools of GitHub and GitLab MCP servers refused. You merge
+from the card on Now. Claude Code keeps the check in front of its own shell; Codex on a Mac is only
+partly covered, and Codex's MCP merge tools are not refused. It is a fence, not a wall: see
+[Agents ask, you merge](usage.md#agents-ask-you-merge).
+
 Ended sessions resume with the agent they ran. Memory used by every agent process counts toward the
 blue share of the memory bar.
 

@@ -5,7 +5,7 @@ import type { Run } from '../pipelines/model'
 import type { PullView } from '../state/types'
 import type { ServerState } from '../state/views'
 
-export type Kind = 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'ready' | 'proposal' | 'followup'
+export type Kind = 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup'
 
 export type Card = {
   id: string
@@ -42,6 +42,7 @@ const GROUP: Record<Kind, string> = {
   stuck: 'Something went wrong',
   pull: 'Something went wrong',
   review: 'Something went wrong',
+  merge: 'Ready to merge',
   ready: 'Ready to merge',
   proposal: 'Proposals',
   followup: 'Urgent follow-ups'
@@ -109,5 +110,28 @@ export function mergeConfirm(p: PullView): { title: string; message: string } {
   return {
     title: `Merge ${pullRef(p)}?`,
     message: `${p.title ? `${p.title}. ` : ''}It merges into ${p.base || 'its base branch'} on ${forgeOf(p)}, the way Settings says, and only if nothing was pushed to the ${pullNoun(p).toLowerCase()} since this page showed it. The branch is kept.${tap}`
+  }
+}
+
+export type Risky = { level: string; reasons: string[] }
+
+// The server answers a merge that nobody approved and that is not low risk with its risk, so the
+// person can be asked once more.
+export function riskOf(error: unknown): Risky | null {
+  const reply = (error as { reply?: { risk?: Risky } } | null)?.reply
+  return reply?.risk ?? null
+}
+
+export function sureConfirm(risk: Risky): { title: string; message: string } {
+  const named = [...new Set(risk.reasons.map((r) => r.split(': ')[0]))].join(', ')
+  const what = risk.level === 'unknown' ? 'Its risk is not known' : `This is ${risk.level} risk`
+  return { title: `${what}${named ? `: ${named}` : ''}. Merge it anyway?`, message: '' }
+}
+
+export function mergeBody(card: Card, sure: boolean): { head?: string; number?: number; sure?: true } {
+  return {
+    head: card.pull?.head,
+    ...(card.kind === 'merge' && card.pull ? { number: card.pull.number } : {}),
+    ...(sure ? { sure: true as const } : {})
   }
 }

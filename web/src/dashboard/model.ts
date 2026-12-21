@@ -279,7 +279,7 @@ export async function api<T = any>(method: string, url: string, body?: unknown):
     throw new Error('logged out')
   }
   const out = await readReply(res)
-  if (!res.ok) throw new Error(out.error || `Request failed (${res.status})`)
+  if (!res.ok) throw Object.assign(new Error(out.error || `Request failed (${res.status})`), { reply: out })
   return out as T
 }
 

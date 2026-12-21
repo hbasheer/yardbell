@@ -123,20 +123,34 @@
     };
   }
 
-  async function merge(s) {
+  function sureText(risk) {
+    const named = [...new Set((risk.reasons || []).map((r) => r.split(": ")[0]))].join(", ");
+    const what = risk.level === "unknown" ? "Its risk is not known" : `This is ${risk.level} risk`;
+    return `${what}${named ? `: ${named}` : ""}. Merge it anyway?`;
+  }
+
+  async function post(s, sure) {
     const res = await fetch(`/sessions/${encodeURIComponent(s.machine)}/${encodeURIComponent(s.tmux)}/merge`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ head: s.pull.head }),
+      body: JSON.stringify(sure ? { head: s.pull.head, sure: true } : { head: s.pull.head }),
     });
     if (res.status === 401) {
       location.href = "/login";
       throw new Error("logged out");
     }
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || `Request failed (${res.status})`);
+    return { res, data: res.ok ? {} : await res.json().catch(() => ({})) };
+  }
+
+  // The server asks once more when nobody approved it and it is not low risk: the second tap is sure.
+  async function merge(s) {
+    let { res, data } = await post(s, false);
+    if (!res.ok && data.risk && window.YardbellShell?.confirm) {
+      const sure = await window.YardbellShell.confirm(sureText(data.risk), "", { confirm: "Merge it", danger: true });
+      if (!sure) return null;
+      ({ res, data } = await post(s, true));
     }
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     return ref(s.pull);
   }
 

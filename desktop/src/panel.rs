@@ -388,6 +388,7 @@ mod tests {
 
     fn session(machine: &str, tmux: &str, activity: Activity) -> SessionView {
         SessionView {
+            merge_asked: None,
             cwd: String::new(),
             pull_why: None,
             id: format!("{machine}-{tmux}"),

@@ -27,6 +27,7 @@ mod mcp_change;
 mod mcp_pipeline;
 mod mcp_read;
 mod memory;
+mod merge_asked;
 mod now;
 mod pipeline;
 mod progress;
@@ -92,6 +93,10 @@ fn rig() -> Rig {
     cfg.passcode_hash = Some(crate::auth::hash("pw"));
     cfg.save(&cfg_path).unwrap();
     let fake = Arc::new(FakeRunner::default());
+    fake.stub(
+        ".yardbell-fence",
+        Output::ok_with("/home/u/.cache/yardbell/bin-1\n"),
+    );
     let ssh = Ssh::new(dir.path().join("state"));
     let state = State::default();
     let mut snap = Snapshot::default();
@@ -985,7 +990,11 @@ async fn new_session_starts_the_requested_agent() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let call = r.fake.calls().pop().unwrap();
     assert!(
-        call.last().unwrap().contains(r"'\''gemini'\'' || exit $?"),
+        call.last().unwrap().contains(r" gemini'\'' || exit $?"),
+        "{call:?}"
+    );
+    assert!(
+        call.last().unwrap().contains(r"command -v '\''gemini'\''"),
         "{call:?}"
     );
 }
@@ -998,7 +1007,7 @@ async fn new_session_defaults_to_claude_and_rejects_unknown_agents() {
     assert_eq!(status, StatusCode::OK);
     let call = r.fake.calls().pop().unwrap();
     assert!(
-        call.last().unwrap().contains(r"'\''claude --settings "),
+        call.last().unwrap().contains(r" claude --settings "),
         "{call:?}"
     );
     let (status, body) =
@@ -4115,6 +4124,7 @@ async fn a_rule_that_allows_typing_resumes_the_session_at_its_reset() {
 async fn an_old_reset_or_a_working_agent_gets_no_card() {
     let now = chrono::Utc::now();
     let session = |activity, resets: chrono::DateTime<chrono::Utc>| crate::state::SessionView {
+        merge_asked: None,
         cwd: String::new(),
         id: "hp:t".into(),
         machine: "hp".into(),

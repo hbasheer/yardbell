@@ -8,7 +8,7 @@ use crate::mesh::HostMesh;
 use crate::onboarding::Onboarding;
 use crate::phone::Phone;
 use crate::secrets::Secrets;
-use crate::sessions::{Launch, Sessions, Start};
+use crate::sessions::{Fence, Launch, Sessions, Start};
 use crate::settings::Settings;
 use crate::snapshot;
 use crate::state::{PortStatus, State};
@@ -2416,6 +2416,7 @@ pub async fn start_session(app: &AppState, req: NewSession) -> Result<Value, Api
                 start,
                 mcp_config: mcp_config.as_deref(),
                 read_only,
+                fence: Fence::for_folder(&cfg.pull_requests, &label_of(&path), &path),
             },
         )
         .await
@@ -2730,6 +2731,7 @@ async fn move_to_tmux(
                 start: Start::Resume,
                 mcp_config: mcp_config.as_deref(),
                 read_only: false,
+                fence: Fence::for_folder(&cfg.pull_requests, &label_of(&s.cwd), &s.cwd),
             },
         )
         .await;

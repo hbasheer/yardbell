@@ -26,6 +26,7 @@ const LOOK: Record<Kind, [ComponentType<IconProps>, Tone]> = {
   stuck: [Hourglass, 'warn'],
   pull: [GitPullRequest, 'error'],
   review: [ListChecks, 'warn'],
+  merge: [GitMerge, 'warn'],
   ready: [GitMerge, 'ok'],
   proposal: [Workflow, 'warn'],
   followup: [Flag, 'warn']
@@ -68,7 +69,7 @@ function SessionCard({ card, a }: { card: Card; a: Acts }) {
   const main: [string, () => void] | null =
     kind === 'review'
       ? ['Open the review', () => a.review(card)]
-      : kind === 'ready' && card.name && pull
+      : (kind === 'ready' || kind === 'merge') && card.name && pull
         ? ['Merge', () => a.merge(card)]
         : kind === 'pull' && card.event !== undefined
           ? ['Send to the agent', () => a.send(card)]

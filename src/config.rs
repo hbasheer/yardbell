@@ -264,6 +264,10 @@ pub struct PullRequests {
     pub tap_merges_up_to: crate::pulls::risk::Level,
     #[serde(skip_serializing_if = "is_on")]
     pub auto_repair: bool,
+    #[serde(skip_serializing_if = "is_off")]
+    pub agents_merge: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub protect_main: Vec<String>,
 }
 
 fn is_default_risk(risk: &crate::pulls::risk::RiskRules) -> bool {
@@ -520,6 +524,8 @@ impl Default for PullRequests {
             auto_merge_low: false,
             tap_merges_up_to: crate::pulls::risk::Level::Low,
             auto_repair: true,
+            agents_merge: false,
+            protect_main: Vec::new(),
         }
     }
 }
@@ -530,6 +536,10 @@ impl PullRequests {
     }
 
     fn validate_gitlab(&self) -> Result<(), String> {
+        for glob in &self.protect_main {
+            crate::dispatch::valid_folder_pattern(glob)
+                .map_err(|e| format!("pull_requests.protect_main {glob:?}: {e}"))?;
+        }
         if self.github_via == GithubVia::Token && self.github_token.trim().is_empty() {
             return Err("pull_requests.github_token is needed to read GitHub with a token".into());
         }

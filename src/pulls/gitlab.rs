@@ -632,6 +632,28 @@ impl GitLab {
             .collect())
     }
 
+    pub async fn branch_of(
+        &self,
+        access: &GitLabAccess,
+        project: &str,
+        iid: u64,
+    ) -> Result<String, String> {
+        let iid = iid.to_string();
+        let one = self
+            .text(access, &["projects", project, "merge_requests", &iid], &[])
+            .await
+            .map_err(|p| match p {
+                Problem::NotFound => format!("GitLab has no merge request !{iid} in {project}"),
+                Problem::Forbidden => forbidden(access, project),
+                Problem::Failed(e) | Problem::Refused(e) => e,
+            })?;
+        serde_json::from_str::<serde_json::Value>(&one)
+            .ok()
+            .and_then(|v| v["source_branch"].as_str().map(str::to_string))
+            .filter(|b| !b.is_empty())
+            .ok_or_else(|| format!("GitLab did not say the branch of merge request !{iid}"))
+    }
+
     pub async fn fetch(&self, access: &GitLabAccess, project: &str, branch: &str) -> Answer {
         match self.fetch_pull(access, project, branch).await {
             Ok(Some((pull, true))) => Answer::Pull(Box::new(pull)),
