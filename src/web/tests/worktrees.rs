@@ -53,6 +53,7 @@ async fn a_new_worktree_runs_its_setup_before_the_agent_and_a_failure_is_shown()
     let r = rig();
     with_setup(&r, "bin/setup");
     r.fake.stub("tmux new", Output::ok_with("hp-eng-5\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     r.fake.stub(
         "yardbell-setup.log",
         Output::ok_with(
@@ -83,9 +84,9 @@ async fn a_new_worktree_runs_its_setup_before_the_agent_and_a_failure_is_shown()
         "{setup}"
     );
     assert!(setup.contains("[ $s -ge 60 ]"), "{setup}");
-    let agent = r.fake.calls()[position(&r, "tmux new")].join(" ");
-    assert!(agent.contains("fix it"), "{agent}");
-    assert!(agent.contains("setup command did not finish"), "{agent}");
+    let task = last_task(&r);
+    assert!(task.contains("fix it"), "{task}");
+    assert!(task.contains("setup command did not finish"), "{task}");
     let shown = r
         .app
         .state
@@ -222,6 +223,7 @@ async fn a_stopped_session_moves_from_the_folder_it_left() {
     );
     r.fake
         .stub("tmux new", Output::ok_with("pro-eng-1301-ab12\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let moved = crate::mcp::perform(
         &r.app,
         "move_session",
@@ -299,6 +301,7 @@ async fn move_session_follows_the_rules_and_starts_the_task_on_the_roomiest_mach
         Output::ok_with("PATH\t/p/slots/slot2-worktrees/eng-1301-inbox\nCREATED\nAPPLIED\n"),
     );
     r.fake.stub("tmux new", Output::ok_with("pro-eng-1301\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let moved = dispatch_tool(&r, Some(&id), "move_session", args).await;
     assert_eq!(moved["isError"], false, "{moved}");
     let out: serde_json::Value =
@@ -312,10 +315,15 @@ async fn move_session_follows_the_rules_and_starts_the_task_on_the_roomiest_mach
         r.fake.inputs()[unpack].as_deref(),
         Some("QlVORExF\nUEFUQ0g=\n")
     );
-    let start = r.fake.calls()[position(&r, "tmux new")].join(" ");
-    assert!(start.contains("mac_pro"), "{start}");
-    assert!(start.contains("fix the inbox filter"), "{start}");
-    assert!(start.contains("Continued from hp"), "{start}");
+    let start = position(&r, "tmux new");
+    assert!(r.fake.calls()[start].contains(&"mac_pro".to_string()));
+    assert!(
+        r.fake.calls()[start - 1].contains(&"mac_pro".to_string()),
+        "the task is written where the session starts"
+    );
+    let task = last_task(&r);
+    assert!(task.contains("fix the inbox filter"), "{task}");
+    assert!(task.contains("Continued from hp"), "{task}");
     assert!(!ran(&r, "kill-session"), "the original keeps running");
     assert!(!ran(&r, "git push"));
 }
@@ -349,6 +357,7 @@ async fn a_move_can_start_read_only() {
         Output::ok_with("PATH\t/p/slots/slot2-worktrees/eng-1301-inbox\nAPPLIED\n"),
     );
     r.fake.stub("tmux new", Output::ok_with("pro-eng-1301\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let args = json!({ "machine": "hp", "name": "hp-eng-1301", "to": "pro", "task": "check it", "read_only": true });
     let moved = dispatch_tool(&r, Some(&id), "move_session", args).await;
     assert_eq!(moved["isError"], false, "{moved}");

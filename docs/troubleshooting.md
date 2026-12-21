@@ -39,6 +39,10 @@ Start with `yardbell doctor`. Common cases:
   result is read from its transcript, so with other agents make the terminal bigger and keep it
   scrolled to the bottom. A run that was going when you upgraded asks for the new `step:` line, so it
   can stop here once.
+- **A pipeline step says it could not start.** The step never got going, so there is no terminal to
+  look at. The reason is under it, for example that the agent is not installed on that machine or
+  that Linear could not be reached. Fix that, then press **Retry step**, or press **Continue on
+  pass** or **Continue on fail** to go on without the step.
 - **A connection says its list was cut off.** It reached 20 pages, its `max_pages`, or 5,000 items, or the
   server repeated a page. Raise `max_pages` up to 100, or narrow the `list` call. Items past the limit do
   not start runs.
