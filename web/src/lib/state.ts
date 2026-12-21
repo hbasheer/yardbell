@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { readReply } from '@/lib/reply'
 
 export type Health = { mem_total_kb?: number; mem_used_kb?: number; limit_kb?: number; limit_used_kb?: number }
 export type Machine = { name: string; up: boolean; reason?: string | null; local?: boolean; health?: Health | null }
@@ -40,7 +41,7 @@ export async function getJson<T>(url: string): Promise<T> {
     location.assign('/login')
     throw new Error('log in first')
   }
-  const body = await res.json().catch(() => ({}))
+  const body = await readReply(res)
   if (!res.ok) throw new Error(body.error || `Yardbell answered ${res.status}`)
   return body as T
 }

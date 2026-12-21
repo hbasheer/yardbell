@@ -1,5 +1,6 @@
 import type { PullInfo } from '@/dashboard/model'
 import type { FollowUpGroup } from '@/followups/model'
+import { readReply } from '@/lib/reply'
 
 export type Outcome = 'pass' | 'fail' | 'needs_you'
 export const OUTCOMES: Outcome[] = ['pass', 'fail', 'needs_you']
@@ -152,7 +153,7 @@ export async function api<T = unknown>(method: string, url: string, body?: unkno
     location.href = '/login'
     throw new Error('log in first')
   }
-  const out = await res.json().catch(() => ({}))
+  const out = await readReply(res)
   if (!res.ok) {
     const err = new Error(out.error || `Request failed (${res.status})`) as Error & { problems?: string[] }
     err.problems = out.problems || []

@@ -7337,6 +7337,28 @@ class Suite:
         if seen["page"] > 0 or seen["moved"] > 0:
             raise Failure(f"the conversation stretched the page: {seen}")
 
+    def test_dispatch_opens_when_a_reply_is_cut_off(self):
+        b = self.b
+        b.goto(self.url("/ui/"))
+        b.wait("document.querySelector('nav[aria-label=Pages]')", "the app")
+        b.js("""(() => {
+          const real = window.fetch;
+          window.cut = 0;
+          window.fetch = async (url, options) => {
+            if (url !== '/dispatch/tasks') return real(url, options);
+            window.cut += 1;
+            const half = new Response('[{"name":', { status: 200, headers: { 'Content-Type': 'application/json' } });
+            half.text = half.json = () => Promise.reject(new TypeError('connection lost'));
+            return half;
+          };
+        })()""")
+        b.js("[...document.querySelectorAll('nav[aria-label=Pages] button')].find((x) => x.textContent.startsWith('Dispatch')).click()")
+        b.wait("window.cut > 0", "the saved prompts asked for")
+        b.pump(0.5)
+        if not b.js("Boolean(document.querySelector('[aria-label=\"Dispatch conversation\"]'))"):
+            raise Failure("the Dispatch page is gone after a reply was cut off")
+        self.check_errors("Dispatch after a reply was cut off")
+
     def test_dispatch_save_task_card(self):
         b = self.b
         b.goto(self.url(f"/dispatch?c={TASK_CHAT}"))
@@ -8287,6 +8309,31 @@ class Suite:
             raise Failure("turning the hold off did not write memory_limit: 0")
         if "usage_limit" in config or "overflow" in config:
             raise Failure(f"a plan setting that is back at its default stays in the file:\n{config}")
+
+    def test_pipeline_settings_opened_right_after_a_save_show_what_was_saved(self):
+        b = self.b
+        before = self.api("GET", "/api/pipelines")["settings"]
+        b.goto(self.url("/pipeline"))
+        b.click("#pl-settings-open")
+        b.wait("document.querySelector('#pl-settings input[name=minutes]')", "the settings form")
+        b.js("""(() => {
+          const real = window.fetch;
+          window.fetch = async (url, options) => {
+            if (url === '/api/pipelines') await new Promise((done) => setTimeout(done, 2000));
+            return real(url, options);
+          };
+        })()""")
+        try:
+            self.set_field("#pl-settings input[name=minutes]", "77")
+            b.click("#pl-settings-save")
+            b.wait("document.getElementById('toast').textContent.includes('Saved')", "the settings saved")
+            b.js("document.getElementById('pl-settings-open').click()")
+            shown = b.js("document.querySelector('#pl-settings input[name=minutes]').value")
+            if shown != "77":
+                raise Failure(f"right after saving 77 minutes the settings show {shown}")
+        finally:
+            self.api("PUT", "/api/pipelines/settings", before)
+        self.check_errors("the settings opened right after a save")
 
     def test_pipeline_plan_settings_in_the_web_app(self):
         b = self.b

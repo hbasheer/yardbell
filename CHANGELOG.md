@@ -22,6 +22,11 @@ and the project uses [Semantic Versioning](https://semver.org).
   or a medium finding always says **Changes needed**. The mark beside a pull request, the progress bar,
   the **Ready to merge** notice and the Activity log name the priorities too, as in **review: 1 high,
   2 medium**. Reviews saved before this look as they did, with the new box on top.
+- **The Dispatch page no longer goes blank when the connection breaks while it loads.** Half an answer
+  passed for an empty one, and the page crashed on it. The web app now says that the connection broke
+  and keeps what it had.
+- **The Pipelines settings on the classic page show what you saved right away.** Opened again within a
+  moment of saving, they showed the old values, and saving those undid the change.
 
 ## [0.11.115] - 2026-12-20
 

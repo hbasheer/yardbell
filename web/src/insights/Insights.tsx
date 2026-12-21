@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { cn } from '@/lib/class-names'
 import { Markdown } from '@/lib/markdown'
 import { describe as pullDetails, noun, pullStatus, ref } from '@/dashboard/model'
+import { readReply } from '@/lib/reply'
 
 type Request = { machine: string; name: string; onSuggest?: (data: any) => void }
 type Mark = { at?: string; kind: string; text: string; ok?: boolean; url?: string }
@@ -374,7 +375,7 @@ async function read(r: Request, all = false) {
     location.href = '/login'
     throw new Error('Log in again')
   }
-  const d = await res.json().catch(() => ({}))
+  const d = await readReply(res)
   if (!res.ok) throw new Error(d.error || `Request failed (${res.status})`)
   return d
 }
