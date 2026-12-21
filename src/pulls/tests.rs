@@ -3019,3 +3019,28 @@ async fn a_request_from_another_folder_is_only_named() {
         );
     }
 }
+
+#[test]
+fn the_tap_goes_up_to_the_setting_and_the_sure_tap_past_it() {
+    use risk::Level::{High, Medium};
+    let mut p = parse_view(&ready_view("abc")).unwrap();
+    p.review = "review_required".into();
+    let of = |level| {
+        Ok(risk::Risk {
+            level,
+            reasons: vec!["payments: lib/pay/charge.rb".into()],
+        })
+    };
+    assert_eq!(refused(&p, "abc", Some(&of(Medium)), Medium, false), Ok(()));
+    let asked = refused(&p, "abc", Some(&of(High)), Medium, false).unwrap_err();
+    assert_eq!(
+        asked.risk,
+        Some(json!({ "level": "high", "reasons": ["payments: lib/pay/charge.rb"] })),
+        "above the setting the person is asked once more"
+    );
+    assert_eq!(refused(&p, "abc", Some(&of(High)), Medium, true), Ok(()));
+    p.mergeable = Mergeable::Conflicting;
+    let conflict = refused(&p, "abc", Some(&of(Medium)), Medium, false).unwrap_err();
+    assert!(conflict.why.contains("merge conflicts"), "{}", conflict.why);
+    assert_eq!(conflict.risk, None, "a conflict is not asked about");
+}
