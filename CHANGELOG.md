@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Now shows reviews from the Reviews page too.** A review with something to fix is a card on **Now**
+  until you send its findings or dismiss them, and **Open the review** opens the **Reviews** page.
 - **Reviews that Dispatch asks for run in the working session too.** Dispatch and **Review branch** on a
   session's card ask the session that works on the branch, once it is idle, and no longer open a
   second session beside it. You can still ask for a separate read-only session, or name its agent. The

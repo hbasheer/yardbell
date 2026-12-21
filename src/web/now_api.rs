@@ -89,9 +89,12 @@ impl Waiting {
             runs: &self.runs,
             proposals: &self.proposals,
             follow_ups: &app.dispatch.follow_ups().all(),
-            marks: &app
-                .dispatch
-                .review_marks_open(&|machine, name| named(view, machine, name).is_some()),
+            marks: &[
+                app.dispatch
+                    .review_marks_open(&|machine, name| named(view, machine, name).is_some()),
+                app.reviews.marks_open(),
+            ]
+            .concat(),
             pull_cards: &app.dispatch.pull_cards(&repairs),
             stuck: &stuck(app, now),
             reviewers: &sessions()

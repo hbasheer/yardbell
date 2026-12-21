@@ -313,6 +313,20 @@ impl Reviews {
         let all = self.all.lock().expect("reviews lock");
         all.iter().filter_map(Review::mark).collect()
     }
+
+    // A review whose findings went back or were dismissed is decided, as in Dispatch's marks for Now.
+    pub fn marks_open(&self) -> Vec<ReviewMark> {
+        let all = self.all.lock().expect("reviews lock");
+        let decided = |r: &Review| r.stage == Stage::Done && (r.sent.is_some() || r.dismissed);
+        let mark = |r: &Review| {
+            let mut mark = r.mark()?;
+            if decided(r) {
+                mark.state = "decided";
+            }
+            Some(mark)
+        };
+        all.iter().filter_map(mark).collect()
+    }
 }
 
 #[cfg(test)]
