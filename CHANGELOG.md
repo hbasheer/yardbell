@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.117] - 2026-12-21
+
 - **Merge with one tap goes as far as you say.** A new setting in Settings, GitHub and GitLab, **Merge
   with one tap, without an approval**, picks **Low risk** (as before), **Low and medium** or **Any
   risk**. Up to that risk, a pull or merge request with green checks, no conflict and nobody asking
