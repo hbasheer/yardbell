@@ -786,6 +786,7 @@ If you write entries yourself, test them from the host with `ssh -o BatchMode=ye
 | `cookie_key` | `yardbell passcode`, Settings, "Log out everywhere" | signs login cookies; changing it signs everyone out. Written as `${secret:yardbell-cookie-key}`, with the key in `secrets.yml` |
 | `machines[].recent` | New session | the last 8 folders per machine |
 | `phone_notifications.topic` | Settings, "Set up" | a generated name, `yardbell-` and 24 random letters and digits |
+| `projects.added` | the sidebar, Add project | each project's `machine` and `path`, its `name` when you rename it, and `mode: ai` when Settings, Agent mode switches it to AI. A project without `mode` is Human; `mode` takes `human` or `ai` and nothing else |
 | `mcp_token` | Settings, "Agent tools (MCP)" | `yb_` and 40 random letters and digits; absent means the MCP server is off. Written as `${secret:yardbell-mcp-token}`, with the token in `secrets.yml` |
 
 The secrets themselves go in `secrets.yml`, see [Secrets](#secrets). Keep both files private: the
@@ -798,7 +799,7 @@ yourself keeps its mode until Yardbell first saves it, so run `chmod 600` on it.
 
 | Change | Takes effect |
 |---|---|
-| machines, `mesh`, `agents`, `default_agent`, `ticket_pattern`, `forward_services`, `workspaces`, `poll_seconds`, `phone_notifications`, `health_checks`, `pull_requests`, `triggers` | on the next check, a few seconds |
+| machines, `mesh`, `agents`, `default_agent`, `ticket_pattern`, `forward_services`, `workspaces`, `poll_seconds`, `phone_notifications`, `health_checks`, `pull_requests`, `triggers`, `projects` | on the next check, a few seconds |
 | `worktree_setup` | for the next worktree Yardbell creates |
 | passcode, "Log out everywhere" (from Settings) | immediately |
 | `port`, `listen_ip`, the host machine's `mesh_ip` | after restarting Yardbell |
