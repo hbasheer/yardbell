@@ -579,6 +579,11 @@ fn rows(app: &AppState, cfg: &Config) -> Vec<Row> {
         });
         row.reviews.push(shown(r));
     }
+    for row in rows.values_mut() {
+        let last = row.reviews.first().and_then(|r| r["name"].as_str());
+        row.sessions
+            .sort_by_key(|w| (Some(w.name.as_str()) != last, w.activity != Activity::Idle));
+    }
     rows.into_values().collect()
 }
 

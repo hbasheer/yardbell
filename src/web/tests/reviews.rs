@@ -152,6 +152,35 @@ async fn the_session_at_work_on_a_branch_reviews_it_and_fixes_what_was_picked() 
 }
 
 #[tokio::test]
+async fn a_branch_offers_first_the_session_that_did_its_last_review() {
+    let d = desk().await;
+    d.is(Activity::Idle);
+    let id = d.ask_session().await;
+    d.round_after(0).await;
+    d.is(Activity::Active);
+    d.round_after(2).await;
+    d.is(Activity::Idle);
+    d.says(REPORT);
+    d.round_after(4).await;
+    assert_eq!(d.review(&id).stage, Stage::Done);
+
+    d.session(|snap| {
+        let mut other = snap.sessions[0].clone();
+        other.tmux = Some("hp-a-shell".into());
+        other.pid += 1;
+        snap.sessions.insert(0, other);
+    });
+    let rows = d.rows().await;
+    let names: Vec<&Value> = rows[0]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["name"])
+        .collect();
+    assert_eq!(names, [&json!("hp-eng-1301"), &json!("hp-a-shell")]);
+}
+
+#[tokio::test]
 async fn an_older_report_in_the_last_reply_is_not_taken_for_the_new_one() {
     let d = desk().await;
     d.r.fake.restub(

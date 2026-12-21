@@ -5598,7 +5598,7 @@ class Suite:
     def test_reviews_page_shows_a_branch_and_sends_what_to_fix(self):
         b = self.b
         self.pull_session()
-        row = f"[...document.querySelectorAll('[data-review-row=fix-login]')].find((r) => r.querySelector('[aria-label=\"Open {PULL_SESSION}\"]'))"
+        row = "[...document.querySelectorAll('[data-review-row=fix-login]')].find((r) => r.querySelector('[aria-label^=\"Open \"]'))"
         b.goto(self.url("/ui/reviews"))
         b.wait(f"{row}?.querySelector('[data-standing]')?.textContent === '1 high, 1 medium, 1 low'", "where the branch stands", timeout=30)
         b.wait(f"{row}.innerText.includes('#12')", "its pull request", timeout=45)
@@ -5631,7 +5631,7 @@ class Suite:
     def test_reviews_page_offers_a_review_of_new_commits(self):
         b = self.b
         self.pull_session()
-        row = f"[...document.querySelectorAll('[data-review-row=fix-login]')].find((r) => r.querySelector('[aria-label=\"Open {PULL_SESSION}\"]'))"
+        row = "[...document.querySelectorAll('[data-review-row=fix-login]')].find((r) => r.querySelector('[aria-label^=\"Open \"]'))"
         b.goto(self.url("/ui/activity?tab=numbers"))
         b.js("""(() => {
           const real = window.fetch;
@@ -5782,8 +5782,9 @@ class Suite:
         b.click(f"{card} .diff-file-head[id$='missing.yml']")
         b.wait(f"document.querySelector('{card} .diff-msg.error')?.textContent.includes('config/missing.yml is not in the scanned folder')", "the missing file's error")
         b.wait(f"document.querySelector('{card} .step-card-foot .btn.primary')?.textContent.trim() === (document.querySelector('{card} .scan-target') ? 'Send 2 findings' : 'Fix 2 in a new session')", "the send button once the sessions are read")
-        if self.session and b.js(f"[...document.querySelectorAll('{card} .scan-target option')].map((o) => o.value).join()") != f"{self.session},":
-            raise Failure("the shell session in demo-app is not offered")
+        offered = b.js(f"[...document.querySelectorAll('{card} .scan-target option')].map((o) => o.value)")
+        if self.session and (self.session not in offered or offered[-1] != ""):
+            raise Failure(f"the shell session in demo-app is not offered: {offered}")
         b.js(f"(() => {{ const s = document.querySelector('{card} .scan-target select'); if (s) {{ s.value = ''; s.dispatchEvent(new Event('change')); }} }})()")
         b.wait(f"document.querySelector('{card} .step-card-foot .btn.primary')?.textContent.trim() === 'Fix 2 in a new session'", "the new session choice")
         b.click(f"{card} .step-card-foot .btn.primary")
@@ -10276,7 +10277,7 @@ class Suite:
             b.viewport(width, 900)
             if b.js("document.documentElement.scrollWidth > innerWidth"):
                 raise Failure(f"the page scrolls sideways at {width}")
-        b.click(f"[data-open='fix-login'] button[aria-label='Open the session {PULL_SESSION}']")
+        b.click("[data-open='fix-login'] button[aria-label^='Open the session ']")
         b.wait("!location.pathname.includes('/activity')", "the session")
         self.check_errors("the open pull requests")
 
