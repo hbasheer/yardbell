@@ -12,11 +12,9 @@ export function sureText(risk: Risky) {
 const riskOf = (e: unknown): Risky | undefined => (e as { reply?: { risk?: Risky } })?.reply?.risk
 
 // The server asks once more when nobody approved it and it is not low risk: the second tap is sure.
-export async function mergePull(s: { machine: string; tmux: string; pull: PullInfo; number?: number; asked?: boolean }): Promise<boolean> {
-  if (!s.asked) {
-    const text = mergeText(s.pull)
-    if (!(await confirmAction({ title: text.title, body: text.body, confirm: 'Merge' }))) return false
-  }
+export async function mergePull(s: { machine: string; tmux: string; pull: PullInfo; number?: number }): Promise<boolean> {
+  const text = mergeText(s.pull)
+  if (!(await confirmAction({ title: text.title, body: text.body, confirm: 'Merge' }))) return false
   const url = `/sessions/${enc(s.machine)}/${enc(s.tmux)}/merge`
   const body = { head: s.pull.head, ...(s.number ? { number: s.number } : {}) }
   try {

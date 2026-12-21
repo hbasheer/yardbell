@@ -82,8 +82,7 @@ async function sendToAgent(card: Card) {
 
 async function merge(card: Card) {
   const pull = card.pull!
-  const asked = card.kind === 'merge'
-  const merged = await mergePull({ machine: card.machine, tmux: card.name, pull, asked, number: asked ? pull.number : undefined })
+  const merged = await mergePull({ machine: card.machine, tmux: card.name, pull, number: card.kind === 'merge' ? pull.number : undefined })
   if (merged) toast(`Merged ${ref(pull)}`)
   return merged
 }

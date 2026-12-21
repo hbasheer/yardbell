@@ -195,7 +195,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
         const sent = await sendToSession(server, card.conversation, card.event ?? 0)
         setNotice({ kind: 'info', text: sent.step?.status === 'pending' ? 'It waits for you under To approve.' : `Sent to ${card.name}.` })
       }),
-    merge: (card) => (card.kind === 'merge' ? void merge(card, false) : setAsking({ kind: 'merge', card })),
+    merge: (card) => setAsking({ kind: 'merge', card }),
     review: (card) => router.push(dispatchHref(server.id, card.conversation) as never),
     openRun: (run) => router.push(runHref(server.id, run.id, run.pipeline) as never),
     openSession,

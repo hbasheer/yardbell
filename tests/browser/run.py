@@ -11577,6 +11577,10 @@ class Suite:
         if group and "Ready to merge" not in group:
             raise Failure(f"the asked merge is under {group}")
         self.now_press(box, "Merge")
+        b.wait("document.querySelector('[role=dialog]')?.innerText.includes('Merge #13?')", "the question before merging")
+        if b.js("window.__sent.length"):
+            raise Failure("it merged before asking")
+        self.press_named("[role=dialog]", "Merge")
         b.wait(f"!{self.shown(box)}", "the merged card gone")
         sent = b.js("window.__sent")
         want = [[f"/sessions/{MACHINE}/hp-app/merge", {"head": "c3", "number": 13}]]
@@ -11599,6 +11603,8 @@ class Suite:
             b.js("window.__sent = []")
             b.js(f"window.__refuseOnce = {json.dumps(refused)}")
             self.now_press(box, "Merge")
+            b.wait("document.querySelector('[role=dialog]')?.innerText.includes('Merge #13?')", "the first question")
+            self.press_named("[role=dialog]", "Merge")
             b.wait("document.querySelector('[role=dialog]')?.innerText.includes('This is high risk: payments. Merge it anyway?')", "the second question")
             self.press_named("[role=dialog]", answer)
             b.wait("!document.querySelector('[role=dialog]')", "the question closed")
