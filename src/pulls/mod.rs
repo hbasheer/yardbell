@@ -397,8 +397,27 @@ pub struct AskedMerge {
     pub session: String,
     pub machine: String,
     pub path: String,
+    pub cwd: String,
     pub branch: String,
     pub asked: crate::fence::MergeAsked,
+}
+
+impl AskedMerge {
+    // The fence writes the folder as the system resolves it, and a Mac's /tmp is /private/tmp, so
+    // the session's working folder, which is read the same way, counts too.
+    fn outside(&self) -> Option<String> {
+        let folder = self.asked.folder.trim_end_matches('/');
+        let within = |base: &str| {
+            let base = base.trim_end_matches('/');
+            !base.is_empty() && (folder == base || folder.starts_with(&format!("{base}/")))
+        };
+        (!within(&self.path) && !within(&self.cwd)).then(|| {
+            format!(
+                "It was asked in {folder}, outside this session's folder {}",
+                self.path
+            )
+        })
+    }
 }
 
 pub fn asked_merges(cfg: &Config, state: &State) -> Vec<AskedMerge> {
@@ -421,6 +440,7 @@ pub fn asked_merges(cfg: &Config, state: &State) -> Vec<AskedMerge> {
                 session: s.id(),
                 machine: m.name.clone(),
                 path: path.clone(),
+                cwd: s.cwd.clone(),
                 branch: s.branch.clone(),
                 asked: asked.clone(),
             });
@@ -502,7 +522,7 @@ pub struct Seen {
     // None until reviews of sessions' pull requests are on, so turning them on reviews only what
     // is pushed after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewed: Option<String>, // When the last request to merge it that was logged was made.
+    pub reviewed: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub asked: u64,
 }
@@ -607,11 +627,9 @@ pub fn observe(seen: Option<&Seen>, pull: &Pull, day: &str) -> (Seen, Vec<Change
     (next, changes)
 }
 
-// A merge goes ahead only on what the board calls ready, and only on the commit the person looked
-// at: anything pushed since then has not been seen by anyone.
-// A tap in Yardbell stands in for the forge's approval of a change nobody asked to change, up to
-// the risk `up_to`; `tap` is that tap's view of the risk, or None when nobody tapped. A second,
-// sure tap stands in for it whatever the risk, and never for anything else.
+// A merge goes ahead only on the commit the person looked at: anything pushed since then has not
+// been seen by anyone. A tap stands in for the approval up to the risk `up_to`, and a second, sure
+// tap for it whatever the risk, and never for anything else.
 pub fn merge_refusal(
     pull: &Pull,
     head: &str,
@@ -1950,9 +1968,13 @@ impl Pulls {
             let Some(m) = cfg.machine(&a.machine) else {
                 continue;
             };
-            let found = self
-                .asked(&hosts, m, &a.path, &a.branch, &a.asked, now)
-                .await;
+            let found = match a.outside() {
+                Some(why) => Err(why),
+                None => {
+                    self.asked(&hosts, m, &a.path, &a.branch, &a.asked, now)
+                        .await
+                }
+            };
             if let Ok(branch) = &found {
                 let key = (a.machine.clone(), a.path.clone(), branch.clone());
                 if !targets.iter().any(|t| t.key() == key) {

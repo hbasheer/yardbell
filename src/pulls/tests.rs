@@ -2675,6 +2675,10 @@ async fn a_tap_merges_a_low_risk_pull_request_without_an_approval() {
 }
 
 fn asking(rig: &Rig, session: &str, what: &str, repo: &str) {
+    asking_in(rig, session, what, repo, "/r/app");
+}
+
+fn asking_in(rig: &Rig, session: &str, what: &str, repo: &str, folder: &str) {
     let mut snap = rig.state.snapshot("hp").unwrap();
     snap.merge_asked.insert(
         format!("hp:{session}"),
@@ -2682,7 +2686,7 @@ fn asking(rig: &Rig, session: &str, what: &str, repo: &str) {
             at: 1_700_000_000,
             what: what.into(),
             repo: repo.into(),
-            folder: "/r/app".into(),
+            folder: folder.into(),
         },
     );
     rig.state.update(MachineStatus {
@@ -2770,7 +2774,7 @@ async fn a_number_finds_another_branchs_pull() {
         "branch.eng-7.remote",
         Output::ok_with("git@git.commslayer.com:commslayer/web.git\n"),
     );
-    asking(&rig, "hp-web", "!12", "");
+    asking_in(&rig, "hp-web", "!12", "", "/r/web");
     let pulls = rig.pulls();
     rig.round(&pulls).await;
     let asked = rig.asked_merge("hp-web").unwrap();
@@ -2960,4 +2964,58 @@ fn a_low_risk_tap_still_stops_at_a_conflict() {
             .unwrap()
             .contains("has merge conflicts")
     );
+}
+
+#[tokio::test]
+async fn a_request_from_another_folder_is_only_named() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&pull_on("eng-1", 11, "OPEN")));
+    rig.fake.stub(
+        "branch.eng-1.remote",
+        Output::ok_with("git@github.com:acme/app.git\n"),
+    );
+    rig.fake.stub(
+        "gh pr view '5' --json headRefName",
+        Output::ok_with(r#"{"headRefName":"eng-5"}"#),
+    );
+    for (what, folder) in [("5", "/r/lib"), ("", "/r/lib"), ("5", "/r/application")] {
+        asking_in(&rig, "hp-app", what, "", folder);
+        let pulls = rig.pulls();
+        rig.round(&pulls).await;
+        let asked = rig.asked_merge("hp-app").unwrap();
+        assert_eq!(asked.pull, None, "{what} in {folder}");
+        assert_eq!(
+            asked.why,
+            Some(format!(
+                "It was asked in {folder}, outside this session's folder /r/app"
+            )),
+            "{what} in {folder}"
+        );
+    }
+    assert!(!rig
+        .fake
+        .calls()
+        .iter()
+        .any(|a| a.join(" ").contains("gh pr view '5'")));
+
+    let mut snap = rig.state.snapshot("hp").unwrap();
+    snap.sessions[0].cwd = "/private/r/app".into();
+    rig.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: chrono::Local::now(),
+    });
+    for folder in ["/r/app/lib", "/private/r/app", "/private/r/app/lib"] {
+        asking_in(&rig, "hp-app", "5", "", folder);
+        let pulls = rig.pulls();
+        rig.round(&pulls).await;
+        assert_eq!(
+            rig.asked_merge("hp-app").unwrap().why,
+            None,
+            "{folder} is the session's own"
+        );
+    }
 }
