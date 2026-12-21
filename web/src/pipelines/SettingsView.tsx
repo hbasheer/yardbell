@@ -3,7 +3,7 @@ import { Plus, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
-import { api, type PipelinesData } from './model'
+import { api, ENDED_ON_NOW, type EndedOnNow, type PipelinesData } from './model'
 
 const input =
   'h-8 rounded-md border border-input bg-background px-2 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 dark:bg-input/30'
@@ -33,6 +33,7 @@ export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData;
   const [memory, setMemory] = useState(s.memory_limit ? String(s.memory_limit) : '')
   const [holdOutside, setHoldOutside] = useState(s.hold_outside !== false)
   const [domains, setDomains] = useState((s.team_domains || []).join(', '))
+  const [endedOnNow, setEndedOnNow] = useState<EndedOnNow>(s.ended_on_now || 'report')
   const [notes, setNotes] = useState(Object.entries(s.qa_notes || {}).map(([folder, note]) => ({ folder, note })))
   const [busy, setBusy] = useState(false)
 
@@ -49,7 +50,8 @@ export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData;
         token_limit: Number(tokenLimit) || 0,
         qa_notes,
         hold_outside: holdOutside,
-        team_domains: domains.split(',').map((d) => d.trim()).filter(Boolean)
+        team_domains: domains.split(',').map((d) => d.trim()).filter(Boolean),
+        ended_on_now: endedOnNow
       })
       toast('Saved to yardbell.yml')
       await onSaved()
@@ -91,6 +93,24 @@ export function SettingsView({ data, onSaved, onCancel }: { data: PipelinesData;
           </Row>
           <Row label="Tokens one run may use" help="Past this the run waits for you. Empty or 0 means no limit. A pipeline can set its own in its builder.">
             <input type="number" min={0} placeholder="No limit" value={tokenLimit} onChange={(e) => setTokenLimit(e.target.value)} className={input} />
+          </Row>
+        </div>
+      </section>
+
+      <section className="grid gap-2">
+        <h2 className={sectionTitle}>Now</h2>
+        <div className="rounded-xl border border-border bg-card px-4">
+          <Row
+            label="Ended runs on Now"
+            help="A run that ended, failed or was dropped tells you on Now, with the first lines of its report and its pull request. It never counts as waiting, and it goes after 7 days, once its pull request is merged or closed, or when you press Got it. A pipeline can choose its own in its builder."
+          >
+            <select name="ended_on_now" value={endedOnNow} onChange={(e) => setEndedOnNow(e.target.value as EndedOnNow)} className={input}>
+              {ENDED_ON_NOW.map(([v, l]) => (
+                <option key={v} value={v}>
+                  {l}
+                </option>
+              ))}
+            </select>
           </Row>
         </div>
       </section>

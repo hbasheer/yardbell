@@ -98,13 +98,14 @@ describe('sayWhere', () => {
 
 describe('sections', () => {
   it('names the groups in the order of the cards, with their counts', () => {
-    const cards = [card('q'), card('r', 'run'), card('s', 'step'), card('p', 'pull'), card('m', 'ready'), card('f', 'followup')]
+    const cards = [card('q'), card('r', 'run'), card('s', 'step'), card('p', 'pull'), card('m', 'ready'), card('f', 'followup'), card('e', 'ended')]
     expect(sectionsOf(cards).map((s) => [s.title, s.cards.map((c) => c.id)])).toEqual([
       ['An agent stands still', ['q', 'r']],
       ['To approve', ['s']],
       ['Something went wrong', ['p']],
       ['Ready to merge', ['m']],
-      ['Urgent follow-ups', ['f']]
+      ['Urgent follow-ups', ['f']],
+      ['Runs that ended', ['e']]
     ])
   })
 })

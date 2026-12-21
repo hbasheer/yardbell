@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Redo2, Trash2, Undo2, X } from 'lucide-react
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/class-names'
 import { NODE_W, PipelineCanvas } from './Canvas'
-import { newTrigger, StepForm, TokenLimitForm, TriggerForm, type Data } from './Forms'
+import { EndedOnNowForm, newTrigger, StepForm, TokenLimitForm, TriggerForm, type Data } from './Forms'
 import { KindIcon } from './icons'
 import { KINDS, triggerWords, WORDS, type Definition, type Step } from './model'
 
@@ -446,6 +446,7 @@ export function BuildTab({ b, data, viewKey, proposal = false, decided = false, 
       <>
         <TriggerForm d={d} data={data} update={b.update} />
         <TokenLimitForm d={d} data={data} update={b.update} />
+        <EndedOnNowForm d={d} data={data} update={b.update} />
       </>
     )
   } else {
@@ -474,6 +475,7 @@ export function BuildTab({ b, data, viewKey, proposal = false, decided = false, 
           <p className="px-2 pt-1 text-xs text-muted-foreground">Click a step to edit it, or the Start when card for the trigger. Drag a step in from the library, or click one to add it.</p>
         </section>
         <TokenLimitForm d={d} data={data} update={b.update} />
+        <EndedOnNowForm d={d} data={data} update={b.update} />
       </>
     )
   }

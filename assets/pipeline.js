@@ -193,7 +193,7 @@ function settingsForm() {
   const save = () => doing(async () => {
     const qa_notes = Object.fromEntries(notes.filter((n) => n.folder.trim()).map((n) => [n.folder.trim(), n.note]));
     const team_domains = s.team_domains.split(",").map((d) => d.trim()).filter(Boolean);
-    data.settings = await api("PUT", "/api/pipelines/settings", { per_machine: Number(s.per_machine), usage_limit: Number(s.usage_limit), overflow: s.overflow, minutes: Number(s.minutes), memory_limit: s.memory_on ? Number(s.memory_limit) : 0, token_limit: Number(s.token_limit) || 0, qa_notes, hold_outside: s.hold_outside, team_domains });
+    data.settings = await api("PUT", "/api/pipelines/settings", { per_machine: Number(s.per_machine), usage_limit: Number(s.usage_limit), overflow: s.overflow, minutes: Number(s.minutes), memory_limit: s.memory_on ? Number(s.memory_limit) : 0, token_limit: Number(s.token_limit) || 0, qa_notes, hold_outside: s.hold_outside, team_domains, ended_on_now: s.ended_on_now });
     toast("Saved to yardbell.yml", "ok");
     show.settings = false;
     await load();
@@ -264,7 +264,7 @@ function listView() {
   const openSettings = () => {
     if (show.settings) return;
     const s = data.settings;
-    settings = { per_machine: s.per_machine, usage_limit: s.usage_limit ?? 90, overflow: Boolean(s.overflow), minutes: s.minutes, memory_on: s.memory_limit > 0, memory_limit: s.memory_limit || "", token_limit: s.token_limit, hold_outside: s.hold_outside !== false, team_domains: (s.team_domains || []).join(", "), notes: Object.entries(s.qa_notes || {}).map(([folder, note]) => ({ folder, note })) };
+    settings = { per_machine: s.per_machine, usage_limit: s.usage_limit ?? 90, overflow: Boolean(s.overflow), minutes: s.minutes, memory_on: s.memory_limit > 0, memory_limit: s.memory_limit || "", token_limit: s.token_limit, hold_outside: s.hold_outside !== false, ended_on_now: s.ended_on_now, team_domains: (s.team_domains || []).join(", "), notes: Object.entries(s.qa_notes || {}).map(([folder, note]) => ({ folder, note })) };
     show.settings = true;
     show.waiting = false;
     draw();

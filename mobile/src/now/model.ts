@@ -5,7 +5,7 @@ import type { Run } from '../pipelines/model'
 import type { PullView } from '../state/types'
 import type { ServerState } from '../state/views'
 
-export type Kind = 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup'
+export type Kind = 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup' | 'ended'
 
 export type Card = {
   id: string
@@ -22,7 +22,10 @@ export type Card = {
   conversation: string
   event?: number
   about: string
+  ended?: Ended
 }
+
+export type Ended = { pipeline: string; run: string; outcome: 'done' | 'failed' | 'dropped'; step?: string; tokens: number; pull_url?: string }
 
 export type NowList = {
   cards: Card[]
@@ -45,7 +48,8 @@ const GROUP: Record<Kind, string> = {
   merge: 'Ready to merge',
   ready: 'Ready to merge',
   proposal: 'Proposals',
-  followup: 'Urgent follow-ups'
+  followup: 'Urgent follow-ups',
+  ended: 'Runs that ended'
 }
 
 export type Section = { title: string; cards: Card[] }
