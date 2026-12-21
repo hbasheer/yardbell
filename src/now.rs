@@ -23,6 +23,7 @@ pub enum Kind {
     Stuck,
     Pull,
     Review,
+    Merge,
     Ready,
     Proposal,
     Followup,
@@ -35,7 +36,7 @@ impl Kind {
             Kind::Question | Kind::Run => 1,
             Kind::Step | Kind::Approval => 2,
             Kind::Stopped | Kind::Stuck | Kind::Pull | Kind::Review => 3,
-            Kind::Ready => 4,
+            Kind::Merge | Kind::Ready => 4,
             Kind::Proposal => 5,
             Kind::Followup => 6,
         }
@@ -56,6 +57,7 @@ impl Kind {
             Kind::Stuck => "stuck",
             Kind::Pull => "pull",
             Kind::Review => "review",
+            Kind::Merge => "merge",
             Kind::Ready => "ready",
             Kind::Proposal => "proposal",
             Kind::Followup => "followups",
@@ -378,7 +380,23 @@ fn of_sessions(facts: &Facts) -> Vec<Card> {
         (true, review),
         (true, ready),
     ];
-    for (about_pull, find) in finds {
+    for (i, (about_pull, find)) in finds.into_iter().enumerate() {
+        // What an agent asked to merge comes right before what is ready, and takes only its own
+        // pull request, so the session's own can still be ready.
+        if i == finds.len() - 1 {
+            for s in &alone {
+                let Some(card) = merge(&owners, s) else {
+                    continue;
+                };
+                let asked = s.merge_asked.as_ref().and_then(|a| a.pull.as_ref());
+                let url = asked.map(|p| p.url.as_str());
+                if url.is_some_and(|url| taken.contains(url)) {
+                    continue;
+                }
+                taken.extend(url);
+                all.push(card);
+            }
+        }
         for s in &alone {
             let url = owners.has_pull(s).map(|p| p.url.as_str());
             let given = about_pull && url.is_some_and(|url| taken.contains(url));
@@ -393,6 +411,64 @@ fn of_sessions(facts: &Facts) -> Vec<Card> {
         }
     }
     all
+}
+
+fn asked_at(at: u64) -> String {
+    let at = chrono::DateTime::from_timestamp(at as i64, 0).unwrap_or_default();
+    at.with_timezone(&chrono::Local).to_rfc3339()
+}
+
+// The forge's own read of what the agent named: what it is, its risk, its checks and its review.
+fn merge(owners: &Owners, s: &SessionView) -> Option<Card> {
+    let asked = s.merge_asked.as_ref()?;
+    let name = name_of(s);
+    let Some(p) = &asked.pull else {
+        let why = asked.why.clone()?;
+        let title = format!("{name} asks to merge {}", asked.what);
+        return Some(Card {
+            since: asked_at(asked.at),
+            ..of_session(Kind::Merge, s, why.clone(), title, why)
+        });
+    };
+    if p.state != "open" || owners.pulls.contains(p.url.as_str()) {
+        return None;
+    }
+    let risk = match &p.risk {
+        None => "Risk not known yet".to_string(),
+        Some(r) if r.reasons.is_empty() => format!(
+            "{}{} risk",
+            r.level.word()[..1].to_uppercase(),
+            &r.level.word()[1..]
+        ),
+        Some(r) => format!(
+            "{}{} risk: {}",
+            r.level.word()[..1].to_uppercase(),
+            &r.level.word()[1..],
+            r.reasons.join("; ")
+        ),
+    };
+    let checks = match p.ci {
+        Ci::None => "No checks".to_string(),
+        Ci::Pending => "Checks running".to_string(),
+        Ci::Passing => "Checks passed".to_string(),
+        Ci::Failing => format!("Checks failed: {}", p.failed.join(", ")),
+    };
+    let review = match p.review.as_str() {
+        "approved" => "Approved",
+        "changes_requested" => "Changes requested",
+        _ => "Not approved yet",
+    };
+    let title = format!(
+        "{name} asks to merge {}: {}",
+        titled(p).split_once(' ').map_or("", |(n, _)| n),
+        p.title
+    );
+    let card = of_pull(Kind::Merge, s, p, format!("{risk}. {checks}. {review}"));
+    Some(Card {
+        title,
+        since: asked_at(asked.at),
+        ..card
+    })
 }
 
 fn of_session(kind: Kind, s: &SessionView, state: String, title: String, text: String) -> Card {
@@ -1200,6 +1276,96 @@ mod tests {
         assert!(waits(low_risk(approved()), true));
         assert!(!waits(low_risk(approved()), false));
         assert!(!waits(approved(), true), "Yardbell merges only a low risk");
+    }
+
+    fn asking(mut s: SessionView, pull: Option<PullView>, why: Option<&str>) -> SessionView {
+        s.merge_asked = Some(crate::state::AskedView {
+            at: 1_700_000_000,
+            what: "12".into(),
+            repo: String::new(),
+            branch: "eng-9".into(),
+            pull,
+            why: why.map(str::to_string),
+        });
+        s
+    }
+
+    #[test]
+    fn an_asked_merge_is_one_card() {
+        let high = PullView {
+            risk: Some(Risk {
+                level: Level::High,
+                reasons: vec!["payments: lib/pay/charge.rb".into()],
+            }),
+            ..pull(Ci::Passing, "")
+        };
+        let own = with_pull("hp-app", Activity::Idle, pull(Ci::Passing, "approved"));
+        let w = world(vec![asking(own, Some(high.clone()), None)]);
+        let card = w.only();
+        assert_eq!(
+            (card.id.as_str(), card.kind),
+            (format!("merge:{URL}").as_str(), Kind::Merge)
+        );
+        assert_eq!(card.title, "hp-app asks to merge #12: Fix the redirect");
+        assert_eq!(
+            card.text,
+            "High risk: payments: lib/pay/charge.rb. Checks passed. Not approved yet"
+        );
+        assert_eq!(card.pull.as_ref().map(|p| p.number), Some(12));
+
+        let mine = PullView {
+            number: 11,
+            url: "https://github.com/acme/app/pull/11".into(),
+            ..pull(Ci::Passing, "approved")
+        };
+        let asker = asking(
+            with_pull("hp-app", Activity::Idle, mine),
+            Some(low_risk(pull(Ci::Passing, "approved"))),
+            None,
+        );
+        let other = with_pull("hp-web", Activity::Idle, pull(Ci::Passing, "approved"));
+        let w = world(vec![
+            asker,
+            SessionView {
+                id: "hp:hp-web".into(),
+                ..other
+            },
+        ]);
+        let mut ids: Vec<String> = w.cards().into_iter().map(|c| c.id).collect();
+        ids.sort();
+        assert_eq!(
+            ids,
+            [
+                format!("merge:{URL}"),
+                "ready:https://github.com/acme/app/pull/11".to_string()
+            ],
+            "the asked one has one card, and the session's own stays ready"
+        );
+
+        let elsewhere = asking(
+            session("hp-app", Activity::Idle),
+            None,
+            Some("It names octo/other, not acme/app, where this session works"),
+        );
+        let card = world(vec![elsewhere]).only();
+        assert_eq!(card.title, "hp-app asks to merge 12");
+        assert_eq!(
+            card.text,
+            "It names octo/other, not acme/app, where this session works"
+        );
+        assert_eq!(card.pull, None);
+
+        let looking = asking(session("hp-app", Activity::Idle), None, None);
+        assert_eq!(world(vec![looking]).kinds(), [], "not looked up yet");
+        let failing = asking(
+            session("hp-app", Activity::Idle),
+            Some(pull(Ci::Failing, "")),
+            None,
+        );
+        assert_eq!(
+            world(vec![failing]).only().text,
+            "Risk not known yet. Checks failed: test. Not approved yet"
+        );
     }
 
     #[test]

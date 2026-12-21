@@ -51,6 +51,7 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
                     branch: &t.branch,
                     head: &p.head,
                     tap: Some(Level::Low),
+                    sure: false,
                 },
             )
             .await;

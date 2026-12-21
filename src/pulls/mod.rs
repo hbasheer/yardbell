@@ -1,4 +1,4 @@
-mod github;
+pub(crate) mod github;
 pub mod github_api;
 #[cfg(test)]
 mod github_api_tests;
@@ -610,12 +610,14 @@ pub fn observe(seen: Option<&Seen>, pull: &Pull, day: &str) -> (Seen, Vec<Change
 // A merge goes ahead only on what the board calls ready, and only on the commit the person looked
 // at: anything pushed since then has not been seen by anyone.
 // A tap in Yardbell stands in for the forge's approval of a change nobody asked to change, up to
-// the risk `up_to`; `tap` is that tap's view of the risk, or None when nobody tapped.
+// the risk `up_to`; `tap` is that tap's view of the risk, or None when nobody tapped. A second,
+// sure tap stands in for it whatever the risk, and never for anything else.
 pub fn merge_refusal(
     pull: &Pull,
     head: &str,
     tap: Option<&Result<risk::Risk, String>>,
     up_to: risk::Level,
+    sure: bool,
 ) -> Option<String> {
     let it = format!("The {}", noun(pull));
     if pull.state != "open" {
@@ -640,13 +642,14 @@ pub fn merge_refusal(
             _ => "GitHub",
         };
         let needs = format!("so it needs an approval on {forge} first");
-        return match tap {
+        let refused = match tap {
             None => Some(format!("{it} is not approved")),
             Some(_) if pull.review == "changes_requested" => Some(format!(
                 "{it} is not approved: a reviewer asked for changes"
             )),
             Some(Ok(r)) if r.level <= up_to => None,
             Some(Err(_)) if up_to == risk::Level::High => None,
+            Some(_) if sure => None,
             Some(Ok(r)) => Some(format!(
                 "{it} is not approved, and it is {} risk ({}), {needs}",
                 r.level.word(),
@@ -656,6 +659,9 @@ pub fn merge_refusal(
                 "{it} is not approved, and its risk is not known ({why}), {needs}"
             )),
         };
+        if refused.is_some() {
+            return refused;
+        }
     }
     if pull.mergeable == Mergeable::Conflicting {
         return Some(format!(
@@ -669,6 +675,38 @@ pub fn merge_refusal(
     None
 }
 
+// Why a merge did not happen. The risk is there when a second, sure tap would merge it, so the
+// person can be asked once more.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refused {
+    pub why: String,
+    pub risk: Option<Value>,
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Refused { why, risk: None }
+    }
+}
+
+fn refused(
+    pull: &Pull,
+    head: &str,
+    risk: Option<&Result<risk::Risk, String>>,
+    up_to: risk::Level,
+    sure: bool,
+) -> Result<(), Refused> {
+    let Some(why) = merge_refusal(pull, head, risk, up_to, sure) else {
+        return Ok(());
+    };
+    let asks = !sure && risk.is_some() && merge_refusal(pull, head, risk, up_to, true).is_none();
+    let risk = risk.filter(|_| asks).map(|r| match r {
+        Ok(r) => json!({ "level": r.level.word(), "reasons": r.reasons }),
+        Err(why) => json!({ "level": "unknown", "reasons": [why] }),
+    });
+    Err(Refused { why, risk })
+}
+
 fn conflict_of(pull: &Pull) -> Option<String> {
     (pull.mergeable == Mergeable::Conflicting).then(|| pull.head.clone())
 }
@@ -680,6 +718,7 @@ pub struct MergeAt<'a> {
     pub branch: &'a str,
     pub head: &'a str,
     pub tap: Option<risk::Level>,
+    pub sure: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1762,11 +1801,24 @@ impl Pulls {
         m: &Machine,
         at: MergeAt<'_>,
     ) -> Result<PullView, String> {
+        self.merge_asking(cfg, secrets, m, at)
+            .await
+            .map_err(|r| r.why)
+    }
+
+    pub async fn merge_asking(
+        &self,
+        cfg: &Config,
+        secrets: &Result<Secrets, String>,
+        m: &Machine,
+        at: MergeAt<'_>,
+    ) -> Result<PullView, Refused> {
         let MergeAt {
             path,
             branch,
             head,
             tap,
+            sure,
         } = at;
         let up_to = tap.unwrap_or(risk::Level::Low);
         let hosts = self.hosts(cfg, secrets);
@@ -1786,38 +1838,36 @@ impl Pulls {
                         return Err(format!(
                             "{} did not give the whole merge request this time, so it was not merged. Try again",
                             access.host
-                        ))
+                        ).into())
                     }
-                    Answer::NoPull => return Err(format!("{branch} has no open merge request")),
-                    Answer::Refused(why) | Answer::Failed(why) => return Err(why),
+                    Answer::NoPull => return Err(format!("{branch} has no open merge request").into()),
+                    Answer::Refused(why) | Answer::Failed(why) => return Err(why.into()),
                 };
                 let risk = self
                     .risk_at(m, &target, &hosts, &pull, rules, tap.is_some())
                     .await;
-                if let Some(why) = merge_refusal(&pull, head, risk.as_ref(), up_to) {
-                    return Err(why);
-                }
+                refused(&pull, head, risk.as_ref(), up_to, sure && tap.is_some())?;
                 self.gitlab
                     .merge(&access, &repo.project, &pull, method == MergeMethod::Squash)
                     .await?;
                 pull
             }
             None if !cfg.pull_requests.use_github => {
-                return Err("GitHub is off in Settings, under GitHub and GitLab".into())
+                return Err(
+                    String::from("GitHub is off in Settings, under GitHub and GitLab").into(),
+                )
             }
             None => {
                 let pull = match self.github.fetch(m, path, branch).await {
                     Fetched::Found(pull) => *pull,
-                    Fetched::NoPull => return Err(format!("{branch} has no pull request")),
-                    Fetched::NoTool => return Err(no_gh(&m.name)),
-                    Fetched::Failed(why) => return Err(gh_failed(&why)),
+                    Fetched::NoPull => return Err(format!("{branch} has no pull request").into()),
+                    Fetched::NoTool => return Err(no_gh(&m.name).into()),
+                    Fetched::Failed(why) => return Err(gh_failed(&why).into()),
                 };
                 let risk = self
                     .risk_at(m, &target, &hosts, &pull, rules, tap.is_some())
                     .await;
-                if let Some(why) = merge_refusal(&pull, head, risk.as_ref(), up_to) {
-                    return Err(why);
-                }
+                refused(&pull, head, risk.as_ref(), up_to, sure && tap.is_some())?;
                 self.github.merge(m, path, branch, &pull, method).await?;
                 pull
             }

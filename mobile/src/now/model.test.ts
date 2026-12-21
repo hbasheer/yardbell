@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { PullView } from '../state/types'
 import type { ServerState } from '../state/views'
-import { mergeConfirm, nowHref, nowRows, nowRowSubtitle, sayWhere, sectionsOf, settled, visible, type Card } from './model'
+import { ServerError } from '../api/client'
+import { mergeBody, mergeConfirm, nowHref, nowRows, nowRowSubtitle, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, type Card } from './model'
 
 const server = (id: string, machine: string, now?: number): ServerState =>
   ({ server: { id, machine }, state: { now }, connection: 'connected' }) as unknown as ServerState
@@ -137,5 +138,24 @@ describe('merging', () => {
   it('keeps the low-risk rule with a server that does not say', () => {
     expect(mergeConfirm({ ...pull, review: '', risk: { level: 'high', reasons: ['payments'] } }).message).not.toContain('your tap approves')
     expect(mergeConfirm({ ...pull, review: 'changes_requested', risk: { level: 'low' } }).message).not.toContain('your tap approves')
+  })
+
+  it('merges what an agent asked for by its number, under Ready to merge', () => {
+    const asked = { ...card('merge:u', 'merge'), pull: { ...pull, number: 13 } }
+    expect(sectionsOf([asked, card('ready:v', 'ready')]).map((s) => [s.title, s.cards.length])).toEqual([['Ready to merge', 2]])
+    expect(mergeBody(asked, false)).toEqual({ head: 'b2', number: 13 })
+    expect(mergeBody({ ...card('ready:v', 'ready'), pull }, false)).toEqual({ head: 'b2' })
+  })
+
+  it('asks once more on a high-risk merge, and the second tap is sure', () => {
+    const refused = new ServerError('not approved', 409, false, { error: 'not approved', risk: { level: 'high', reasons: ['payments: lib/pay/charge.rb', 'payments: lib/pay/refund.rb', 'migration: db/migrate/1_x.rb'] } })
+    const risk = riskOf(refused)
+    expect(risk?.level).toBe('high')
+    expect(sureConfirm(risk!).title).toBe('This is high risk: payments, migration. Merge it anyway?')
+    expect(sureConfirm({ level: 'unknown', reasons: ['GitHub lists no changed files yet'] }).title).toBe('Its risk is not known: GitHub lists no changed files yet. Merge it anyway?')
+    expect(riskOf(new ServerError('failing CI', 409, false, { error: 'failing CI' }))).toBeNull()
+    expect(riskOf(new Error('offline'))).toBeNull()
+    const asked = { ...card('merge:u', 'merge'), pull }
+    expect(mergeBody(asked, true)).toEqual({ head: 'b2', number: 34, sure: true })
   })
 })

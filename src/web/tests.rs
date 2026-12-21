@@ -27,6 +27,7 @@ mod mcp_change;
 mod mcp_pipeline;
 mod mcp_read;
 mod memory;
+mod merge_asked;
 mod now;
 mod pipeline;
 mod progress;

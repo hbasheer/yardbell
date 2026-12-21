@@ -2185,6 +2185,7 @@ fn at(head: &'static str, tap: bool) -> MergeAt<'static> {
         branch: "eng-1",
         head,
         tap: tap.then_some(risk::Level::Low),
+        sure: false,
     }
 }
 
@@ -2199,19 +2200,22 @@ fn ready_view(sha: &str) -> String {
 #[test]
 fn only_an_approved_green_conflict_free_pull_request_at_the_seen_commit_merges() {
     let ready = parse_view(&ready_view("abc")).unwrap();
-    assert_eq!(merge_refusal(&ready, "abc", None, risk::Level::Low), None);
     assert_eq!(
-        merge_refusal(&ready, "", None, risk::Level::Low),
+        merge_refusal(&ready, "abc", None, risk::Level::Low, false),
+        None
+    );
+    assert_eq!(
+        merge_refusal(&ready, "", None, risk::Level::Low, false),
         None,
         "no commit given takes the current one"
     );
     let with = |change: &dyn Fn(&mut Pull)| {
         let mut p = ready.clone();
         change(&mut p);
-        merge_refusal(&p, "abc", None, risk::Level::Low)
+        merge_refusal(&p, "abc", None, risk::Level::Low, false)
     };
     assert_eq!(
-        merge_refusal(&ready, "old", None, risk::Level::Low).as_deref(),
+        merge_refusal(&ready, "old", None, risk::Level::Low, false).as_deref(),
         Some("The pull request #12 has new commits since you looked, so look again before merging")
     );
     assert_eq!(
@@ -2521,30 +2525,30 @@ fn a_tap_approves_a_low_risk_pull_request_only() {
         reasons: vec!["migration: db/migrate/1_x.rb".into()],
     };
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Ok(low.clone())), risk::Level::Low),
+        merge_refusal(&p, "abc", Some(&Ok(low.clone())), risk::Level::Low, false),
         None
     );
     assert_eq!(
-        merge_refusal(&p, "abc", None, risk::Level::Low).as_deref(),
+        merge_refusal(&p, "abc", None, risk::Level::Low, false).as_deref(),
         Some("The pull request #12 is not approved")
     );
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Ok(high)), risk::Level::Low).as_deref(),
+        merge_refusal(&p, "abc", Some(&Ok(high)), risk::Level::Low, false).as_deref(),
         Some("The pull request #12 is not approved, and it is high risk (migration: db/migrate/1_x.rb), so it needs an approval on GitHub first")
     );
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Err("gh could not list the changed files: HTTP 502".into())), risk::Level::Low).as_deref(),
+        merge_refusal(&p, "abc", Some(&Err("gh could not list the changed files: HTTP 502".into())), risk::Level::Low, false).as_deref(),
         Some("The pull request #12 is not approved, and its risk is not known (gh could not list the changed files: HTTP 502), so it needs an approval on GitHub first")
     );
     p.review = "changes_requested".into();
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Ok(low.clone())), risk::Level::Low).as_deref(),
+        merge_refusal(&p, "abc", Some(&Ok(low.clone())), risk::Level::Low, false).as_deref(),
         Some("The pull request #12 is not approved: a reviewer asked for changes")
     );
     p.review = "review_required".into();
     p.ci = Ci::Pending;
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Ok(low)), risk::Level::Low).as_deref(),
+        merge_refusal(&p, "abc", Some(&Ok(low)), risk::Level::Low, false).as_deref(),
         Some("CI is still running on the pull request #12"),
         "the tap stands in for the approval and nothing else"
     );
@@ -2563,25 +2567,25 @@ fn a_tap_merges_up_to_the_risk_the_setting_allows() {
     };
     let high = risk_of(High);
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&high), Low).as_deref(),
+        merge_refusal(&p, "abc", Some(&high), Low, false).as_deref(),
         Some("The pull request #12 is not approved, and it is high risk (migration: db/migrate/1_x.rb), so it needs an approval on GitHub first")
     );
-    assert!(merge_refusal(&p, "abc", Some(&high), Medium).is_some());
-    assert_eq!(merge_refusal(&p, "abc", Some(&high), High), None);
+    assert!(merge_refusal(&p, "abc", Some(&high), Medium, false).is_some());
+    assert_eq!(merge_refusal(&p, "abc", Some(&high), High, false), None);
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&risk_of(Medium)), Medium),
+        merge_refusal(&p, "abc", Some(&risk_of(Medium)), Medium, false),
         None
     );
     let unknown: Result<risk::Risk, String> = Err("gh could not list the changed files".into());
-    assert!(merge_refusal(&p, "abc", Some(&unknown), Medium).is_some());
-    assert_eq!(merge_refusal(&p, "abc", Some(&unknown), High), None);
+    assert!(merge_refusal(&p, "abc", Some(&unknown), Medium, false).is_some());
+    assert_eq!(merge_refusal(&p, "abc", Some(&unknown), High, false), None);
     assert_eq!(
-        merge_refusal(&p, "abc", None, High).as_deref(),
+        merge_refusal(&p, "abc", None, High, false).as_deref(),
         Some("The pull request #12 is not approved"),
         "without a tap nothing stands in for the approval"
     );
     p.review = "changes_requested".into();
-    assert!(merge_refusal(&p, "abc", Some(&high), High).is_some());
+    assert!(merge_refusal(&p, "abc", Some(&high), High, false).is_some());
 }
 
 #[test]
@@ -2877,4 +2881,83 @@ async fn an_asked_merge_is_logged_once() {
     let pulls = rig.pulls().with_journal(journal.clone());
     rig.round(&pulls).await;
     assert_eq!(logged().len(), 2, "asked again");
+}
+
+#[test]
+fn sure_never_passes_failing_checks_or_new_commits() {
+    let mut p = parse_view(&ready_view("abc")).unwrap();
+    p.review = "review_required".into();
+    let high = risk::Risk {
+        level: risk::Level::High,
+        reasons: vec!["payments: lib/pay/charge.rb".into()],
+    };
+    let sure = |p: &Pull, head: &str| {
+        merge_refusal(p, head, Some(&Ok(high.clone())), risk::Level::Low, true)
+    };
+    assert_eq!(
+        sure(&p, "abc"),
+        None,
+        "a second tap passes over the approval"
+    );
+    assert_eq!(
+        merge_refusal(
+            &p,
+            "abc",
+            Some(&Err("HTTP 502".into())),
+            risk::Level::Low,
+            true
+        ),
+        None,
+        "and over a risk that is not known"
+    );
+    assert_eq!(
+        merge_refusal(&p, "abc", None, risk::Level::Low, true).as_deref(),
+        Some("The pull request #12 is not approved"),
+        "only a tap can be sure"
+    );
+    assert_eq!(
+        sure(&p, "old").as_deref(),
+        Some("The pull request #12 has new commits since you looked, so look again before merging")
+    );
+    p.ci = Ci::Failing;
+    assert_eq!(
+        sure(&p, "abc").as_deref(),
+        Some("The pull request #12 is failing CI")
+    );
+    p.ci = Ci::Pending;
+    assert_eq!(
+        sure(&p, "abc").as_deref(),
+        Some("CI is still running on the pull request #12")
+    );
+    p.ci = Ci::Passing;
+    p.mergeable = Mergeable::Conflicting;
+    assert!(sure(&p, "abc").unwrap().contains("has merge conflicts"));
+    p.mergeable = Mergeable::Clean;
+    p.draft = true;
+    assert_eq!(
+        sure(&p, "abc").as_deref(),
+        Some("The pull request #12 is a draft")
+    );
+    p.draft = false;
+    p.review = "changes_requested".into();
+    assert_eq!(
+        sure(&p, "abc").as_deref(),
+        Some("The pull request #12 is not approved: a reviewer asked for changes")
+    );
+}
+
+#[test]
+fn a_low_risk_tap_still_stops_at_a_conflict() {
+    let mut p = parse_view(&ready_view("abc")).unwrap();
+    p.review = "review_required".into();
+    p.mergeable = Mergeable::Conflicting;
+    let low = risk::Risk {
+        level: risk::Level::Low,
+        reasons: vec![],
+    };
+    assert!(
+        merge_refusal(&p, "abc", Some(&Ok(low)), risk::Level::Low, false)
+            .unwrap()
+            .contains("has merge conflicts")
+    );
 }

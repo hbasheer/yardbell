@@ -790,7 +790,10 @@ async function mergePull(s, b) {
   if (!sure) return;
   b.disabled = true;
   try {
-    await window.YardbellPull.merge(s);
+    if (!(await window.YardbellPull.merge(s))) {
+      b.disabled = false;
+      return;
+    }
     toast(`Merged ${ref}`, "ok");
     Live.soon();
   } catch (err) {

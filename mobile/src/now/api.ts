@@ -1,6 +1,6 @@
 import { ApiClient } from '../api/client'
 import type { PairedServer } from '../servers/store'
-import type { Card, NowList } from './model'
+import { mergeBody, type Card, type NowList } from './model'
 
 const MERGE_MS = 60_000
 
@@ -22,7 +22,7 @@ export function showCard(server: PairedServer, card: Card): Promise<unknown> {
   return client(server).post('/api/now/show', { id: card.id })
 }
 
-export function mergePull(server: PairedServer, card: Card): Promise<unknown> {
+export function mergePull(server: PairedServer, card: Card, sure = false): Promise<unknown> {
   const path = `/sessions/${encodeURIComponent(card.machine)}/${encodeURIComponent(card.name)}/merge`
-  return client(server).post(path, { head: card.pull?.head }, MERGE_MS)
+  return client(server).post(path, mergeBody(card, sure), MERGE_MS)
 }

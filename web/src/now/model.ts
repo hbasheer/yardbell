@@ -3,7 +3,7 @@ import type { Event } from '@/dispatch/model'
 import type { FollowUpGroup } from '@/followups/model'
 import type { Run } from '@/pipelines/model'
 
-export type Kind = 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'ready' | 'proposal' | 'followup'
+export type Kind = 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup'
 
 export type Card = {
   id: string
@@ -42,6 +42,7 @@ export const GROUP: Record<Kind, string> = {
   stuck: 'Something went wrong',
   pull: 'Something went wrong',
   review: 'Something went wrong',
+  merge: 'Ready to merge',
   ready: 'Ready to merge',
   proposal: 'Proposals',
   followup: 'Urgent follow-ups'
