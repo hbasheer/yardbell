@@ -269,6 +269,7 @@ async fn a_branch_without_a_session_gets_a_read_only_one() {
     assert_eq!(d.rows().await.len(), 1, "its ticket is still listed");
     d.r.fake
         .stub("tmux new", Output::ok_with("hp-eng-1301-2\n"));
+    d.r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let id = d.ask(json!({ "machine": "hp", "path": PATH })).await;
     d.round_after(0).await;
     let r = d.review(&id);
@@ -510,6 +511,7 @@ async fn a_named_agent_reads_it_in_a_session_of_its_own() {
     let codex = |cmd: &str| cmd.contains("tmux new") && cmd.contains("--sandbox read-only");
     let (c, id) = asked_by_dispatch(&d, json!({ "agent": "codex" })).await;
     d.r.fake.stub("tmux new", Output::ok_with("hp-x\n"));
+    d.r.fake.stub("yardbell/tasks", Output::ok_with(""));
     d.is(Activity::Idle);
     d.round_after(0).await;
     let r = d.review(&id);
