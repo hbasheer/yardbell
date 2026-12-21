@@ -69,6 +69,11 @@ pub(crate) fn keep_command_approvals(def: &mut Definition, before: Option<&Defin
     }
 }
 
+// Which ended runs tell the person on Now is the person's own choice.
+pub(crate) fn keep_ended_on_now(def: &mut Definition, before: Option<&Definition>) {
+    def.ended_on_now = before.and_then(|b| b.ended_on_now);
+}
+
 pub fn owns(tool: &str) -> bool {
     TOOLS.contains(&tool)
 }
@@ -368,6 +373,7 @@ pub fn plan(app: &AppState, cfg: &Config, tool: &str, args: Value) -> Result<Val
             definition.enabled = before.as_ref().is_some_and(|b| b.enabled);
             keep_tool_hashes(&mut definition, before.as_ref());
             keep_command_approvals(&mut definition, before.as_ref());
+            keep_ended_on_now(&mut definition, before.as_ref());
             check_definition(&definition, cfg).map_err(problems)?;
             let changes = changes(before.as_ref(), &definition);
             Ok(json!({ "definition": definition, "before": before, "changes": changes }))
@@ -443,6 +449,7 @@ pub async fn perform(app: &AppState, tool: &str, input: Value) -> Result<Value, 
             } = s;
             keep_tool_hashes(&mut definition, current.as_ref());
             keep_command_approvals(&mut definition, current.as_ref());
+            keep_ended_on_now(&mut definition, current.as_ref());
             match current {
                 Some(current) => {
                     let saved = library.save(definition, &cfg).map_err(not_saved)?;

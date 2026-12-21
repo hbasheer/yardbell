@@ -432,7 +432,6 @@ pub struct Pipelines {
     pub ended_on_now: EndedOnNow,
 }
 
-// Which ended runs leave a card on Now; a pipeline may choose for itself.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndedOnNow {
@@ -1807,7 +1806,10 @@ mod tests {
         assert!(!every.pipelines.is_default());
         let wrong = load_str(&format!("{BASE}pipelines:\n  ended_on_now: always\n")).unwrap_err();
         let wrong = format!("{wrong:#}");
-        assert!(wrong.contains("report") && wrong.contains("every") && wrong.contains("none"), "{wrong}");
+        assert!(
+            wrong.contains("report") && wrong.contains("every") && wrong.contains("none"),
+            "{wrong}"
+        );
     }
 
     #[test]

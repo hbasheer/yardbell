@@ -103,8 +103,28 @@ impl Waiting {
                 .collect::<Vec<_>>(),
             owned: &sessions().filter_map(owned).collect::<Vec<_>>(),
             merges_alone: works && pulls.auto_merge_low,
+            ended: &ended(app, cfg, now),
         };
         app.now.sort(now::cards(&facts), &now::over(view), now)
+    }
+}
+
+fn ended(app: &AppState, cfg: &Config, now: DateTime<Local>) -> now::ended::Ended {
+    let defs = app.pipelines.library().list();
+    let chosen = defs
+        .into_iter()
+        .filter_map(|d| Some((d.id, d.ended_on_now?)));
+    let pulls = app
+        .state
+        .pulls()
+        .into_iter()
+        .map(|(_, p)| (p.url.clone(), p));
+    now::ended::Ended {
+        now,
+        default: cfg.pipelines.ended_on_now,
+        chosen: chosen.collect(),
+        pulls: pulls.collect(),
+        fates: app.state.pull_fates(),
     }
 }
 
@@ -137,7 +157,8 @@ fn sorted(app: &AppState) -> Result<Sorted, ApiError> {
 }
 
 pub(super) fn count(app: &AppState, cfg: &Config, view: &StateView) -> usize {
-    Waiting::read(app).sort(app, cfg, view).shown.len()
+    let shown = Waiting::read(app).sort(app, cfg, view).shown;
+    shown.iter().filter(|c| c.kind != Kind::Ended).count()
 }
 
 #[derive(Serialize)]

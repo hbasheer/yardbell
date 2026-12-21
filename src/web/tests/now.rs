@@ -3,6 +3,7 @@ use super::repairs::{starts, LOOK};
 use super::*;
 use crate::dispatch::By;
 use crate::moment::tests::Printed;
+use crate::pipeline::record::{RunState, Subject};
 use crate::snapshot::{still, Activity, Seen};
 use crate::web::now_api::round;
 use chrono::Local;
@@ -510,4 +511,42 @@ async fn now_needs_a_login() {
     let (status, _) = step_post(&r, "none=1", "/api/now/answer", body).await;
     assert_ne!(status, StatusCode::OK);
     assert_eq!(keys(&r), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_ended_run_is_told_but_does_not_wait_and_got_it_clears_it() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let cfg = r.app.config().unwrap();
+    let library = r.app.pipelines.library();
+    let def = library.copy_template("Implement my tickets", &cfg).unwrap();
+    let mut run = r
+        .app
+        .pipelines
+        .start(&def.id, vec![Subject::default()], "you")
+        .unwrap()
+        .remove(0);
+    run.pending = None;
+    run.state = RunState::Done;
+    run.ended = Local::now().to_rfc3339();
+    run.report = "Fixed the login.".into();
+    r.app.pipelines.put(run.clone());
+
+    let listed = now(&r, &c).await;
+    assert_eq!(kinds(&listed), vec!["ended"]);
+    let card = &listed["cards"][0];
+    assert_eq!(card["text"], "Fixed the login.");
+    assert_eq!(card["ended"]["run"], json!(run.id));
+    assert_eq!(count(&r, &c).await, 0, "an ended run waits for nobody");
+
+    let got_it = json!({ "id": card["id"], "state": card["state"] });
+    let (status, _) = step_post(&r, &c, "/api/now/hide", got_it).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = now(&r, &c).await;
+    assert_eq!(kinds(&listed), Vec::<&str>::new());
+    assert_eq!(
+        listed["hidden"],
+        json!([]),
+        "Got it leaves nothing to show again"
+    );
 }

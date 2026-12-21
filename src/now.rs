@@ -1,3 +1,4 @@
+pub mod ended;
 pub mod kept;
 
 use crate::detect;
@@ -27,6 +28,7 @@ pub enum Kind {
     Ready,
     Proposal,
     Followup,
+    Ended,
 }
 
 impl Kind {
@@ -39,12 +41,13 @@ impl Kind {
             Kind::Merge | Kind::Ready => 4,
             Kind::Proposal => 5,
             Kind::Followup => 6,
+            Kind::Ended => 7,
         }
     }
 
     // The others have a refusal of their own.
     fn can_hide(self) -> bool {
-        matches!(self.group(), 1 | 3 | 4) && self != Kind::Run
+        matches!(self.group(), 1 | 3 | 4 | 7) && self != Kind::Run
     }
 
     // A run keeps its card when it goes from a question to its approval.
@@ -61,6 +64,7 @@ impl Kind {
             Kind::Ready => "ready",
             Kind::Proposal => "proposal",
             Kind::Followup => "followups",
+            Kind::Ended => "ended",
         };
         format!("{word}:{about}")
     }
@@ -92,6 +96,8 @@ pub struct Card {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<usize>,
     pub about: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<ended::EndedRun>,
     // Yardbell may merge it by itself, so the person is asked only when it did not.
     #[serde(skip)]
     pub waits_first: bool,
@@ -132,6 +138,7 @@ pub struct Facts<'a> {
     // The pull requests that a pipeline run looks after, by url.
     pub owned: &'a [String],
     pub merges_alone: bool,
+    pub ended: &'a ended::Ended,
 }
 
 // What a session asks, and what tells it from another question. Moving the selection in its
@@ -149,6 +156,8 @@ pub fn state_of(question: &str) -> String {
 pub fn cards(facts: &Facts) -> Vec<Card> {
     let mut all: Vec<Card> = Vec::new();
     all.extend(facts.runs.iter().filter_map(of_run));
+    let of_ended = |run: &Run| ended::of_ended(run, facts.ended);
+    all.extend(facts.runs.iter().filter_map(of_ended));
     all.extend(facts.steps.iter().map(|(id, step)| of_step(id, step)));
     let pending = |p: &&Value| p["status"] == "pending";
     all.extend(facts.proposals.iter().filter(pending).map(of_proposal));
@@ -187,6 +196,7 @@ fn card(kind: Kind, about: &str, state: String, title: String, text: String) -> 
         conversation: String::new(),
         event: None,
         about: String::new(),
+        ended: None,
         waits_first: false,
     }
 }
@@ -656,6 +666,7 @@ mod tests {
                 reviewers: &self.reviewers,
                 owned: &self.owned,
                 merges_alone: self.merges_alone,
+                ended: &ended::Ended::default(),
             })
         }
 

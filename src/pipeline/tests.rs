@@ -5696,3 +5696,18 @@ mod ci_wait {
         ));
     }
 }
+
+#[test]
+fn what_an_agent_sends_never_chooses_which_ended_runs_go_on_now() {
+    use crate::config::EndedOnNow;
+    use crate::mcp_pipeline::keep_ended_on_now;
+    let mut before = run_of("Implement my tickets").def().clone();
+    before.ended_on_now = Some(EndedOnNow::None);
+    let mut sent = before.clone();
+    sent.ended_on_now = Some(EndedOnNow::Every);
+    keep_ended_on_now(&mut sent, Some(&before));
+    assert_eq!(sent.ended_on_now, Some(EndedOnNow::None));
+    let mut new = before.clone();
+    keep_ended_on_now(&mut new, None);
+    assert_eq!(new.ended_on_now, None, "a new pipeline follows the setting");
+}

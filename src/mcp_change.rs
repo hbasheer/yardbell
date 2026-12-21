@@ -403,7 +403,13 @@ fn put(cfg: &mut Config, area: &str, value: Value) -> Result<(), String> {
         }
         "pipelines" => {
             known::<crate::config::Pipelines>(&value, area, &[])?;
-            cfg.pipelines = read(area, value)?;
+            let next: crate::config::Pipelines = read(area, value)?;
+            if next.ended_on_now != cfg.pipelines.ended_on_now {
+                return Err(
+                    "pipelines.ended_on_now is changed in Settings, Pipelines, never here".into(),
+                );
+            }
+            cfg.pipelines = next;
         }
         "pull_requests" => {
             known::<crate::config::PullRequests>(&value, area, &[])?;
@@ -622,6 +628,19 @@ mod tests {
             err.contains("adding or removing a machine is done in Settings, Machines"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn only_the_person_chooses_which_ended_runs_go_on_now() {
+        let (settings, dir) = settings();
+        let cfg = Config::load(&dir.path().join("yardbell.yml")).unwrap();
+        let mut pipelines = stored(&cfg, "pipelines");
+        pipelines["ended_on_now"] = json!("every");
+        let err = apply(&settings, "pipelines", pipelines, &[]).unwrap_err();
+        assert!(err.contains("ended_on_now is changed in Settings"), "{err}");
+        let mut same = stored(&cfg, "pipelines");
+        same["ended_on_now"] = json!("report");
+        apply(&settings, "pipelines", same, &[]).unwrap();
     }
 
     #[test]

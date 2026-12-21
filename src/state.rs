@@ -26,6 +26,7 @@ struct Inner {
     pulls: HashMap<crate::pulls::Key, crate::pulls::PullView>,
     pull_whys: HashMap<crate::pulls::Key, String>,
     left_pulls: Vec<crate::shipped::Left>,
+    pull_fates: HashMap<String, String>,
     pull_health: crate::pulls::PullHealth,
     problems: Vec<crate::health::Problem>,
     // Where each session's asked merge was found, or why it was not, by session id.
@@ -409,6 +410,14 @@ impl State {
 
     pub fn set_left_pulls(&self, left: Vec<crate::shipped::Left>) {
         self.inner.write().expect("state lock").left_pulls = left;
+    }
+
+    pub fn pull_fates(&self) -> HashMap<String, String> {
+        self.inner.read().expect("state lock").pull_fates.clone()
+    }
+
+    pub fn set_pull_fates(&self, fates: HashMap<String, String>) {
+        self.inner.write().expect("state lock").pull_fates = fates;
     }
 
     pub fn unread_pulls(&self) -> Vec<crate::pulls::Key> {
