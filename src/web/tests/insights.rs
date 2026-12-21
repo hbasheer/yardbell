@@ -203,6 +203,7 @@ async fn insights_carry_the_sessions_pull_request() {
         mergeable: crate::pulls::Mergeable::Unknown,
         risk: None,
         risk_why: None,
+        tap_approves: false,
     };
     r.app.state.set_pulls(
         [(("hp".to_string(), path, s.branch.clone()), view)]

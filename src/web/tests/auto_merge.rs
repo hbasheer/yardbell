@@ -267,6 +267,16 @@ async fn risky_or_stopped_pull_requests_wait_for_the_person() {
 
     let r = rig();
     set_auto(&r, true);
+    let mut pr = r.app.config().unwrap().pull_requests;
+    pr.tap_merges_up_to = crate::pulls::risk::Level::High;
+    r.app.settings.set_pull_requests(pr).unwrap();
+    watch(&r, "db/migrate/1_x.rb\t4\n").await;
+    reviewed(&r, HEAD, "ready");
+    auto(&r, &mut HashSet::new()).await;
+    assert_eq!(merges(&r), 0, "high risk, whatever a tap may merge");
+
+    let r = rig();
+    set_auto(&r, true);
     watch(&r, "app/inbox.rb\t12\n").await;
     reviewed(&r, HEAD, "ready");
     r.app.stop.set("", chrono::Local::now()).unwrap();

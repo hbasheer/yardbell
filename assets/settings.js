@@ -1013,6 +1013,7 @@ function renderPullRequests() {
   f.elements.merge_method.value = value.merge_method || "merge";
   const risk = value.risk || data.pull_requests.risk_defaults;
   f.elements.auto_merge_low.checked = Boolean(value.auto_merge_low);
+  f.elements.tap_merges_up_to.value = value.tap_merges_up_to || "low";
   f.elements.big_lines.value = risk.big_lines;
   f.elements.risk_rules.value = riskText(risk);
   f.elements.use_github.checked = value.use_github !== false;
@@ -1327,6 +1328,7 @@ $("pr-form").addEventListener("submit", async (e) => {
     poll_seconds: Number(f.elements.poll_seconds.value),
     merge_method: f.elements.merge_method.value,
     auto_merge_low: f.elements.auto_merge_low.checked,
+    tap_merges_up_to: f.elements.tap_merges_up_to.value,
     github_via: f.elements.github_via.value,
     github_token: f.elements.github_token.value,
     gitlab_via: f.elements.gitlab_via.value,

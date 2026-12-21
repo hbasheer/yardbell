@@ -260,12 +260,18 @@ pub struct PullRequests {
     pub risk: crate::pulls::risk::RiskRules,
     #[serde(skip_serializing_if = "is_off")]
     pub auto_merge_low: bool,
+    #[serde(skip_serializing_if = "is_low")]
+    pub tap_merges_up_to: crate::pulls::risk::Level,
     #[serde(skip_serializing_if = "is_on")]
     pub auto_repair: bool,
 }
 
 fn is_default_risk(risk: &crate::pulls::risk::RiskRules) -> bool {
     *risk == crate::pulls::risk::RiskRules::default()
+}
+
+fn is_low(level: &crate::pulls::risk::Level) -> bool {
+    *level == crate::pulls::risk::Level::Low
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -512,6 +518,7 @@ impl Default for PullRequests {
             merge_method: MergeMethod::Merge,
             risk: crate::pulls::risk::RiskRules::default(),
             auto_merge_low: false,
+            tap_merges_up_to: crate::pulls::risk::Level::Low,
             auto_repair: true,
         }
     }
@@ -1696,6 +1703,18 @@ mod tests {
             }
             other => panic!("5 seconds was not refused: {other:?}"),
         }
+    }
+
+    #[test]
+    fn tap_merges_up_to_is_low_unless_set() {
+        use crate::pulls::risk::Level;
+        let cfg = load_str(BASE).unwrap();
+        assert_eq!(cfg.pull_requests.tap_merges_up_to, Level::Low);
+        let written = serde_yaml::to_string(&cfg.pull_requests).unwrap();
+        assert!(!written.contains("tap_merges_up_to"), "{written}");
+        let own = load_str(&format!("{BASE}pull_requests:\n  tap_merges_up_to: high\n")).unwrap();
+        assert_eq!(own.pull_requests.tap_merges_up_to, Level::High);
+        assert!(!own.pull_requests.is_default());
     }
 
     #[test]

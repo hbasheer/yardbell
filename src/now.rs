@@ -5,7 +5,7 @@ use crate::dispatch::{self, ReviewMark};
 use crate::events;
 use crate::followups::{FollowUp, Source};
 use crate::pipeline::record::{Run, RunState, WaitKind};
-use crate::pulls::{Ci, Mergeable, PullView};
+use crate::pulls::{risk::Level, Ci, Mergeable, PullView};
 use crate::snapshot::{still, Activity};
 use crate::state::{SessionView, StateView};
 use serde::Serialize;
@@ -515,16 +515,19 @@ fn review(owners: &Owners, s: &SessionView) -> Option<Card> {
 
 fn ready(owners: &Owners, s: &SessionView) -> Option<Card> {
     let p = owners.free_pull(s).filter(|p| events::ready(p))?;
-    let why = match p.review.as_str() {
-        "approved" => "Approved",
-        _ => "Low risk",
+    let why = match (p.review.as_str(), p.risk.as_ref().map(|r| r.level)) {
+        ("approved", _) => "Approved",
+        (_, Some(Level::Low)) => "Low risk",
+        (_, Some(Level::Medium)) => "Medium risk, not approved",
+        (_, Some(Level::High)) => "High risk, not approved",
+        (_, None) => "Risk unknown, not approved",
     };
     let checks = match p.ci {
         Ci::None => "no checks",
         _ => "checks passed",
     };
     Some(Card {
-        waits_first: owners.facts.merges_alone && p.tap_approves(),
+        waits_first: owners.facts.merges_alone && p.low_risk(),
         ..of_pull(Kind::Ready, s, p, format!("{why}, {checks}"))
     })
 }
@@ -679,6 +682,7 @@ mod tests {
             mergeable: Mergeable::Clean,
             risk: None,
             risk_why: None,
+            tap_approves: false,
         }
     }
 
@@ -690,6 +694,7 @@ mod tests {
             }),
             ..pull
         }
+        .with_tap(Level::Low)
     }
 
     fn run(kind: WaitKind, reason: &str) -> Run {
@@ -1193,6 +1198,61 @@ mod tests {
         assert!(waits(low_risk(approved()), true));
         assert!(!waits(low_risk(approved()), false));
         assert!(!waits(approved(), true), "Yardbell merges only a low risk");
+    }
+
+    #[test]
+    fn a_risky_pull_request_is_ready_when_a_tap_may_merge_it() {
+        let at = |pull: PullView, merges_alone| {
+            let mut w = world(vec![with_pull("hp-app", Activity::Idle, pull)]);
+            w.merges_alone = merges_alone;
+            w.cards()
+        };
+        let risky = |level, ci| PullView {
+            risk: Some(Risk {
+                level,
+                reasons: vec!["migration: db/migrate/1_x.rb".into()],
+            }),
+            ..pull(ci, "")
+        };
+        assert!(at(risky(Level::High, Ci::Passing).with_tap(Level::Low), false).is_empty());
+        assert!(at(
+            risky(Level::High, Ci::Passing).with_tap(Level::Medium),
+            false
+        )
+        .is_empty());
+        let card = at(risky(Level::High, Ci::Passing).with_tap(Level::High), true).remove(0);
+        assert_eq!(
+            (card.kind, card.text.as_str()),
+            (Kind::Ready, "High risk, not approved, checks passed")
+        );
+        assert!(
+            !card.waits_first,
+            "Yardbell merges only a low risk by itself"
+        );
+        assert_eq!(
+            at(
+                risky(Level::Medium, Ci::None).with_tap(Level::Medium),
+                false
+            )[0]
+            .text,
+            "Medium risk, not approved, no checks"
+        );
+        let unknown = PullView {
+            risk_why: Some("the files could not be read".into()),
+            ..pull(Ci::Passing, "")
+        };
+        assert!(at(unknown.clone().with_tap(Level::Medium), false).is_empty());
+        assert_eq!(
+            at(unknown.with_tap(Level::High), false)[0].text,
+            "Risk unknown, not approved, checks passed"
+        );
+        let asked = PullView {
+            review: "changes_requested".into(),
+            ..risky(Level::Low, Ci::Passing)
+        };
+        assert!(at(asked.with_tap(Level::High), false)
+            .iter()
+            .all(|c| c.kind != Kind::Ready));
     }
 
     #[test]

@@ -197,7 +197,7 @@ struct PullState {
 pub fn ready(p: &PullView) -> bool {
     p.state == "open"
         && !p.draft
-        && (p.review == "approved" || p.tap_approves())
+        && (p.review == "approved" || p.tap_approves)
         && matches!(p.ci, Ci::Passing | Ci::None)
         && p.mergeable == Mergeable::Clean
 }
@@ -1172,6 +1172,7 @@ mod tests {
             mergeable: Mergeable::Unknown,
             risk: None,
             risk_why: None,
+            tap_approves: false,
         }
     }
 
@@ -1271,7 +1272,7 @@ mod tests {
                 level,
                 reasons: vec![],
             });
-            with_pull(p)
+            with_pull(p.with_tap(Level::Low))
         };
         for (review, level) in [
             ("review_required", None),

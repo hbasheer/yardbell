@@ -144,6 +144,8 @@ pub struct PullView {
     pub risk: Option<risk::Risk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk_why: Option<String>,
+    #[serde(default)]
+    pub tap_approves: bool,
 }
 
 impl From<&Pull> for PullView {
@@ -163,19 +165,27 @@ impl From<&Pull> for PullView {
             mergeable: p.mergeable,
             risk: None,
             risk_why: None,
+            tap_approves: false,
         }
     }
 }
 
 impl PullView {
-    // A low-risk change nobody asked to change needs no approval on the forge: the person's tap
-    // in Yardbell is it.
-    pub fn tap_approves(&self) -> bool {
+    // Up to the risk Settings allow, a change nobody asked to change needs no approval on the
+    // forge: the person's tap in Yardbell is it. Any risk includes one nobody could read.
+    pub fn tap_stands_in(&self, up_to: risk::Level) -> bool {
         self.review != "changes_requested"
-            && self
-                .risk
-                .as_ref()
-                .is_some_and(|r| r.level == risk::Level::Low)
+            && (up_to == risk::Level::High || self.risk.as_ref().is_some_and(|r| r.level <= up_to))
+    }
+
+    pub fn with_tap(mut self, up_to: risk::Level) -> PullView {
+        self.tap_approves = self.tap_stands_in(up_to);
+        self
+    }
+
+    // What Yardbell may merge by itself, whatever a tap may.
+    pub fn low_risk(&self) -> bool {
+        self.tap_stands_in(risk::Level::Low)
     }
 
     fn with_risk(
@@ -500,12 +510,13 @@ pub fn observe(seen: Option<&Seen>, pull: &Pull, day: &str) -> (Seen, Vec<Change
 
 // A merge goes ahead only on what the board calls ready, and only on the commit the person looked
 // at: anything pushed since then has not been seen by anyone.
-// A tap in Yardbell stands in for the forge's approval of a low-risk change nobody asked to
-// change; `tap` is that tap's view of the risk, or None when nobody tapped.
+// A tap in Yardbell stands in for the forge's approval of a change nobody asked to change, up to
+// the risk `up_to`; `tap` is that tap's view of the risk, or None when nobody tapped.
 pub fn merge_refusal(
     pull: &Pull,
     head: &str,
     tap: Option<&Result<risk::Risk, String>>,
+    up_to: risk::Level,
 ) -> Option<String> {
     let it = format!("The {}", noun(pull));
     if pull.state != "open" {
@@ -535,7 +546,8 @@ pub fn merge_refusal(
             Some(_) if pull.review == "changes_requested" => Some(format!(
                 "{it} is not approved: a reviewer asked for changes"
             )),
-            Some(Ok(r)) if r.level == risk::Level::Low => None,
+            Some(Ok(r)) if r.level <= up_to => None,
+            Some(Err(_)) if up_to == risk::Level::High => None,
             Some(Ok(r)) => Some(format!(
                 "{it} is not approved, and it is {} risk ({}), {needs}",
                 r.level.word(),
@@ -568,7 +580,7 @@ pub struct MergeAt<'a> {
     pub path: &'a str,
     pub branch: &'a str,
     pub head: &'a str,
-    pub tap: bool,
+    pub tap: Option<risk::Level>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1072,7 +1084,7 @@ impl Pulls {
         }
     }
 
-    pub fn views(&self, rules: &risk::RiskRules) -> HashMap<Key, PullView> {
+    pub fn views(&self, prs: &crate::config::PullRequests) -> HashMap<Key, PullView> {
         let inner = self.lock();
         inner
             .entries
@@ -1084,7 +1096,8 @@ impl Pulls {
                     .get(&p.url)
                     .filter(|r| r.head == p.head)
                     .map(|r| &r.changes);
-                Some((k.clone(), PullView::from(p).with_risk(read, rules)))
+                let view = PullView::from(p).with_risk(read, &prs.risk);
+                Some((k.clone(), view.with_tap(prs.tap_merges_up_to)))
             })
             .collect()
     }
@@ -1597,6 +1610,7 @@ impl Pulls {
             head,
             tap,
         } = at;
+        let up_to = tap.unwrap_or(risk::Level::Low);
         let hosts = self.hosts(cfg, secrets);
         let target = Target {
             machine: m.name.clone(),
@@ -1619,8 +1633,10 @@ impl Pulls {
                     Answer::NoPull => return Err(format!("{branch} has no open merge request")),
                     Answer::Refused(why) | Answer::Failed(why) => return Err(why),
                 };
-                let risk = self.risk_at(m, &target, &hosts, &pull, rules, tap).await;
-                if let Some(why) = merge_refusal(&pull, head, risk.as_ref()) {
+                let risk = self
+                    .risk_at(m, &target, &hosts, &pull, rules, tap.is_some())
+                    .await;
+                if let Some(why) = merge_refusal(&pull, head, risk.as_ref(), up_to) {
                     return Err(why);
                 }
                 self.gitlab
@@ -1638,8 +1654,10 @@ impl Pulls {
                     Fetched::NoTool => return Err(no_gh(&m.name)),
                     Fetched::Failed(why) => return Err(gh_failed(&why)),
                 };
-                let risk = self.risk_at(m, &target, &hosts, &pull, rules, tap).await;
-                if let Some(why) = merge_refusal(&pull, head, risk.as_ref()) {
+                let risk = self
+                    .risk_at(m, &target, &hosts, &pull, rules, tap.is_some())
+                    .await;
+                if let Some(why) = merge_refusal(&pull, head, risk.as_ref(), up_to) {
                     return Err(why);
                 }
                 self.github.merge(m, path, branch, &pull, method).await?;
@@ -1655,7 +1673,9 @@ impl Pulls {
             .get(&pull.url)
             .filter(|r| r.head == pull.head)
             .map(|r| r.changes.clone());
-        Ok(PullView::from(&pull).with_risk(read.as_ref(), rules))
+        Ok(PullView::from(&pull)
+            .with_risk(read.as_ref(), rules)
+            .with_tap(cfg.pull_requests.tap_merges_up_to))
     }
 
     // Only a tap is told the risk, and only of the commit it merges: the one kept is used when it
@@ -1724,7 +1744,7 @@ impl Pulls {
             inner.health.github_checked = self.github.checked();
             inner.health.github_problem = self.github.problem();
         }
-        state.set_pulls(self.views(&cfg.pull_requests.risk));
+        state.set_pulls(self.views(&cfg.pull_requests));
         state.set_pull_status(self.whys(&targets), self.health());
         if !cfg.pull_requests.cards {
             return;

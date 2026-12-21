@@ -6347,15 +6347,18 @@ class Suite:
             """(() => {
               const P = window.YardbellPull;
               const pr = (more) => ({forge: 'github', number: 7, title: 'Fix', state: 'open', ci: 'passing', review: 'review_required', mergeable: 'clean', draft: false, ...more});
-              const low = pr({risk: {level: 'low'}});
+              const low = pr({risk: {level: 'low'}, tap_approves: true});
+              const high = {risk: {level: 'high', reasons: ['migration: db/migrate/1_x.rb']}};
               return {
-                high: P.riskMark(pr({risk: {level: 'high', reasons: ['migration: db/migrate/1_x.rb']}})),
+                high: P.riskMark(pr(high)),
                 unknown: P.riskMark(pr({risk_why: 'gh could not list the changed files: HTTP 502'})).word,
                 lowReady: P.ready(low),
-                asked: P.ready(pr({risk: {level: 'low'}, review: 'changes_requested'})),
-                medium: P.ready(pr({risk: {level: 'medium', reasons: ['big change']}})),
+                asked: P.ready(pr({risk: {level: 'low'}, review: 'changes_requested', tap_approves: false})),
+                medium: P.ready(pr({risk: {level: 'medium', reasons: ['big change']}, tap_approves: false})),
+                mediumAllowed: P.ready(pr({risk: {level: 'medium', reasons: ['big change']}, tap_approves: true})),
                 tap: P.mergeText(low).body,
-                approved: P.mergeText(pr({review: 'approved', risk: {level: 'low'}})).body,
+                highTap: P.mergeText(pr({...high, tap_approves: true})).body,
+                approved: P.mergeText(pr({review: 'approved', risk: {level: 'low'}, tap_approves: true})).body,
               };
             })()"""
         )
@@ -6363,10 +6366,12 @@ class Suite:
             raise Failure(f"the high risk mark is {got['high']}")
         if got["unknown"] != "risk unknown":
             raise Failure(f"a failed read shows {got['unknown']!r}")
-        if not got["lowReady"] or got["asked"] or got["medium"]:
+        if not got["lowReady"] or got["asked"] or got["medium"] or not got["mediumAllowed"]:
             raise Failure(f"ready() is wrong: {got}")
         if not got["tap"].endswith("Nobody approved it on GitHub. It is low risk, so your tap approves it."):
             raise Failure(f"the merge question says {got['tap']!r}")
+        if not got["highTap"].endswith("Nobody approved it on GitHub. It is high risk (migration: db/migrate/1_x.rb), so your tap approves it."):
+            raise Failure(f"the merge question for a high risk says {got['highTap']!r}")
         if "your tap" in got["approved"]:
             raise Failure("an approved pull request still says the tap approves it")
         row = f"document.querySelector('.s-row [data-name={json.dumps(PULL_SESSION)}]')?.closest('.s-row')"
@@ -6374,6 +6379,20 @@ class Suite:
         title = b.js(f"{row}.querySelector('.risk-mark').title")
         if title != "migration: db/migrate/1_fix_login.rb":
             raise Failure(f"the risk mark says why as {title!r}")
+        pulls = self.api("GET", "/api/settings")["pull_requests"]["value"]
+        seen = f"(async () => (await (await fetch('/state')).json()).sessions.find((s) => s.tmux === {json.dumps(PULL_SESSION)})?.pull)()"
+        asks = f"(async () => window.YardbellPull.mergeText(await {seen}).body)()"
+        try:
+            self.api("POST", "/api/settings/pull-requests", {**pulls, "tap_merges_up_to": "high"})
+            b.wait(f"(async () => (await {seen})?.tap_approves === true)()", "the server letting a tap merge a high risk", timeout=45)
+            said = b.js(asks)
+            if not said.endswith("Nobody approved it on GitHub. It is high risk (migration: db/migrate/1_fix_login.rb), so your tap approves it."):
+                raise Failure(f"with Any risk the merge question says {said!r}")
+        finally:
+            self.api("POST", "/api/settings/pull-requests", {**pulls, "tap_merges_up_to": "low"})
+        b.wait(f"(async () => (await {seen})?.tap_approves === false)()", "the server back to low risk", timeout=45)
+        if "your tap" in b.js(asks):
+            raise Failure("at low risk the merge question still says the tap approves a high risk")
         b.goto(self.url(f"/dispatch?c={MERGED_CHAT}"))
         b.wait("document.querySelector('#dispatch-log .pull-card .badge.done')?.textContent === 'Merged by itself'", "the merged card")
         text = b.js("document.querySelector('#dispatch-log .pull-card').innerText")
@@ -9315,18 +9334,41 @@ class Suite:
         self.set_field("#pr-form [name=risk_rules]", "payments: lib/pay/*, !lib/pay/docs/*")
         self.set_field("#pr-form [name=big_lines]", "300")
         b.click("#pr-form [name=auto_merge_low]")
+        if b.js("document.querySelector('#pr-form [name=tap_merges_up_to]').value") != "low":
+            raise Failure("Merge with one tap does not start at low risk")
+        self.set_field("#pr-form [name=tap_merges_up_to]", "high")
         b.wait("!document.getElementById('pr-save').hidden", "the Save button")
         b.click("#pr-save button[type=submit]")
         b.wait("document.querySelector('#pr-form [name=risk_rules]').value === 'payments: lib/pay/*, !lib/pay/docs/*' && document.getElementById('pr-save').hidden", "the rules saved")
         with open(self.y.config) as f:
             config = f.read()
-        for want in ("auto_merge_low: true", "big_lines: 300", "reason: payments", "lib/pay/docs/*"):
+        for want in ("auto_merge_low: true", "tap_merges_up_to: high", "big_lines: 300", "reason: payments", "lib/pay/docs/*"):
             if want not in config:
                 raise Failure(f"yardbell.yml does not hold {want}:\n{config}")
+        # The query makes it a new page: the same address with only a # would not load it again.
+        b.goto(self.url("/settings?again#pull-requests"))
+        b.wait("document.querySelector('#pr-form [name=big_lines]')?.value === '300'", "the saved settings after a reload")
+        if b.js("document.querySelector('#pr-form [name=tap_merges_up_to]').value") != "high":
+            raise Failure("the page does not show Any risk after a reload")
+        self.set_field("#pr-form [name=big_lines]", "301")
+        b.wait("!document.getElementById('pr-save').hidden", "the Save button")
+        b.click("#pr-save button[type=submit]")
+        deadline = time.time() + 10
+        while "big_lines: 301" not in config:
+            if time.time() > deadline:
+                raise Failure(f"the second save did not reach yardbell.yml:\n{config}")
+            b.pump(0.3)
+            with open(self.y.config) as f:
+                config = f.read()
+        if "tap_merges_up_to: high" not in config:
+            raise Failure(f"saving the page again lost Merge with one tap:\n{config}")
         b.goto(self.url("/ui/settings#integrations"))
         b.wait("document.querySelector('textarea[aria-label=\"High-risk files\"]')?.value === 'payments: lib/pay/*, !lib/pay/docs/*'", "the rules in the new Settings")
         if b.js("document.querySelector('[aria-label=\"Merge low-risk pull requests by themselves\"]').getAttribute('aria-checked')") != "true":
             raise Failure("the new Settings does not show auto-merge on")
+        tap = "document.querySelector('select[aria-label=\"Merge with one tap, without an approval\"]')"
+        if b.js(f"{tap}.value") != "high":
+            raise Failure("the new Settings does not show Any risk")
         rules = "document.querySelector('textarea[aria-label=\"High-risk files\"]')"
         b.js(f"{rules}.focus(); {rules}.setSelectionRange(9999, 9999)")
         b.type(", lib/bank/*")
@@ -9335,6 +9377,18 @@ class Suite:
         b.wait("document.querySelector('[aria-label=\"Merge low-risk pull requests by themselves\"]').getAttribute('aria-checked') === 'false'", "auto-merge off")
         if not b.js(f"{rules}.value").endswith(", lib/bank/*"):
             raise Failure("saving another setting threw away the rules being edited")
+        with open(self.y.config) as f:
+            config = f.read()
+        if "tap_merges_up_to: high" not in config:
+            raise Failure(f"turning auto-merge off lost Merge with one tap:\n{config}")
+        b.js(f"(() => {{ const el = {tap}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, 'medium'); el.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()")
+        deadline = time.time() + 10
+        while "tap_merges_up_to: medium" not in config:
+            if time.time() > deadline:
+                raise Failure(f"Low and medium was not saved:\n{config}")
+            b.pump(0.3)
+            with open(self.y.config) as f:
+                config = f.read()
         b.js("[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Use the defaults').click()")
         b.wait("document.querySelector('button[aria-label=\"Save the risk rules\"]')", "Save after the defaults")
         b.click("button[aria-label='Save the risk rules']")
@@ -9343,11 +9397,13 @@ class Suite:
             with open(self.y.config) as f:
                 config = f.read()
             if "payments" not in config and "risk:" not in config:
+                if "tap_merges_up_to: medium" not in config:
+                    raise Failure(f"saving the risk rules lost Merge with one tap:\n{config}")
                 break
             if time.time() > deadline:
                 raise Failure(f"the defaults were not saved:\n{config}")
             b.pump(0.3)
-        self.api("POST", "/api/settings/pull-requests", {**self.api("GET", "/api/settings")["pull_requests"]["value"], "auto_merge_low": False})
+        self.api("POST", "/api/settings/pull-requests", {**self.api("GET", "/api/settings")["pull_requests"]["value"], "auto_merge_low": False, "tap_merges_up_to": "low"})
         self.check_errors("the risk settings")
 
     def stub_sign_in(self, reply):
@@ -11415,6 +11471,28 @@ class Suite:
         self.now_press(review, "Open the review")
         b.wait(f"location.pathname === '/ui/dispatch' && new URLSearchParams(location.search).get('c') === '{REVIEW_CHAT}'", "the review's conversation")
         self.check_errors("pull requests on the Now page")
+
+    def test_now_a_risky_ready_card_names_the_risk_before_merging(self):
+        b = self.b
+        risky = {"forge": "gitlab", "number": 56, "url": "https://gitlab.example/acme/app/-/merge_requests/56", "title": "Change the schema", "state": "open", "draft": False,
+                 "review": "", "ci": "passing", "failed": [], "head": "c3", "base": "main", "mergeable": "clean",
+                 "risk": {"level": "high", "reasons": ["migration: db/migrate/1_x.rb"]}, "tap_approves": True}
+        card = self.now_made("ready", risky["url"], "!56 Change the schema", text="High risk, not approved, checks passed", machine=MACHINE, name="hp-risky", pull=risky)
+        self.now_page()
+        self.hand_now([card])
+        merge = self.now_card(card["id"])
+        b.wait(self.shown(merge), "the card handed over")
+        self.now_press(merge, "Merge")
+        question = "document.querySelector('[role=dialog]')?.innerText || ''"
+        b.wait(f"{question}.includes('Merge !56?')", "the question before merging")
+        said = b.js(question)
+        if "Nobody approved it on GitLab. It is high risk (migration: db/migrate/1_x.rb), so your tap approves it." not in said:
+            raise Failure(f"the question does not name the risk:\n{said}")
+        self.press_named("[role=dialog]", "Merge")
+        b.wait(f"!{self.shown(merge)}", "the merged card gone")
+        if b.js("window.__sent") != [[f"/sessions/{MACHINE}/hp-risky/merge", {"head": "c3"}]]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        self.check_errors("a risky ready card on the Now page")
 
     # The next card moves up under the pointer, so the second click must not land on it.
     def test_now_a_double_click_decides_one_card(self):

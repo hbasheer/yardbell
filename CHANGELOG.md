@@ -5,6 +5,15 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Merge with one tap goes as far as you say.** A new setting in Settings, GitHub and GitLab, **Merge
+  with one tap, without an approval**, picks **Low risk** (as before), **Low and medium** or **Any
+  risk**. Up to that risk, a pull or merge request with green checks, no conflict and nobody asking
+  for changes is ready to merge: it shows on Now and the Dashboard, says so on the phone, and
+  **Merge** works without an approval on GitHub or GitLab. When nobody approved it and it is not
+  low risk, the question before merging names the risk and why. **Merge low-risk pull requests by
+  themselves** still merges only low-risk ones, and an agent cannot change the new setting without
+  you.
+
 ## [0.11.116] - 2026-12-21
 
 - **One page shows everything that waits for you.** **Now** is the first page in the sidebar and the

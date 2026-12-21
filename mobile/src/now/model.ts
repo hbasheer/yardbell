@@ -92,10 +92,20 @@ export const settled = (cards: Card[], acted: Acted[], at: number): Acted[] =>
 export const sayWhere = (listed: Card[] | null, card: Card): 'card' | 'notice' => (listed && !listed.some((c) => c.id === card.id) ? 'notice' : 'card')
 
 const forgeOf = (p: PullView) => (p.forge === 'gitlab' ? 'GitLab' : 'GitHub')
-const tapApproves = (p: PullView) => p.review !== 'approved' && p.review !== 'changes_requested' && p.risk?.level === 'low'
+// A server older than this app does not say whether a tap approves, so the low-risk rule stands for it.
+const tapApproves = (p: PullView) =>
+  p.review !== 'approved' && (typeof p.tap_approves === 'boolean' ? p.tap_approves : p.review !== 'changes_requested' && p.risk?.level === 'low')
+
+function tapText(p: PullView) {
+  if (!tapApproves(p)) return ''
+  const level = p.risk?.level
+  if (!level) return ` Nobody approved it on ${forgeOf(p)}. Its risk is not known, so your tap approves it.`
+  const why = level !== 'low' && p.risk?.reasons?.length ? ` (${p.risk.reasons.join('; ')})` : ''
+  return ` Nobody approved it on ${forgeOf(p)}. It is ${level} risk${why}, so your tap approves it.`
+}
 
 export function mergeConfirm(p: PullView): { title: string; message: string } {
-  const tap = tapApproves(p) ? ` Nobody approved it on ${forgeOf(p)}. It is low risk, so your tap approves it.` : ''
+  const tap = tapText(p)
   return {
     title: `Merge ${pullRef(p)}?`,
     message: `${p.title ? `${p.title}. ` : ''}It merges into ${p.base || 'its base branch'} on ${forgeOf(p)}, the way Settings says, and only if nothing was pushed to the ${pullNoun(p).toLowerCase()} since this page showed it. The branch is kept.${tap}`

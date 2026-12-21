@@ -426,10 +426,14 @@ pub fn moves_merge_rules(cfg: &Config, change: &Value) -> bool {
         return false;
     }
     let now = &cfg.pull_requests;
-    serde_json::from_value::<crate::config::PullRequests>(change["value"].clone())
-        .map_or(true, |next| {
-            next.risk != now.risk || next.auto_merge_low != now.auto_merge_low
-        })
+    serde_json::from_value::<crate::config::PullRequests>(change["value"].clone()).map_or(
+        true,
+        |next| {
+            next.risk != now.risk
+                || next.auto_merge_low != now.auto_merge_low
+                || next.tap_merges_up_to != now.tap_merges_up_to
+        },
+    )
 }
 
 // The config as it would be after the change, checked as Settings checks it. No problem it

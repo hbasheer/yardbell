@@ -425,6 +425,7 @@ async fn pulls_from_the_cards() {
                 mergeable: crate::pulls::Mergeable::Unknown,
                 risk: None,
                 risk_why: None,
+                tap_approves: false,
             },
         )]
         .into(),

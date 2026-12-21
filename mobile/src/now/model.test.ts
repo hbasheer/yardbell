@@ -125,4 +125,17 @@ describe('merging', () => {
     expect(asked.message).toContain('pushed to the merge request since')
     expect(asked.message.endsWith('The branch is kept. Nobody approved it on GitLab. It is low risk, so your tap approves it.')).toBe(true)
   })
+
+  it('takes the server word on whether a tap approves', () => {
+    const high = { ...pull, forge: 'gitlab', review: '', risk: { level: 'high', reasons: ['a migration', 'payments'] } }
+    expect(mergeConfirm({ ...high, tap_approves: true }).message.endsWith('Nobody approved it on GitLab. It is high risk (a migration; payments), so your tap approves it.')).toBe(true)
+    expect(mergeConfirm({ ...high, tap_approves: false }).message).not.toContain('your tap approves')
+    expect(mergeConfirm({ ...pull, review: '', risk: { level: 'low' }, tap_approves: false }).message).not.toContain('your tap approves')
+    expect(mergeConfirm({ ...pull, review: '', tap_approves: true }).message.endsWith('Nobody approved it on GitHub. Its risk is not known, so your tap approves it.')).toBe(true)
+  })
+
+  it('keeps the low-risk rule with a server that does not say', () => {
+    expect(mergeConfirm({ ...pull, review: '', risk: { level: 'high', reasons: ['payments'] } }).message).not.toContain('your tap approves')
+    expect(mergeConfirm({ ...pull, review: 'changes_requested', risk: { level: 'low' } }).message).not.toContain('your tap approves')
+  })
 })
