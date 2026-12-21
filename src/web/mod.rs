@@ -1064,6 +1064,12 @@ struct StateReply {
     // Follow-ups in the list of the Proposals page; only urgent ones count on its badge.
     follow_ups: usize,
     now: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    now_ended: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 async fn state_json(
@@ -1083,7 +1089,7 @@ async fn state_json(
     view.reviews_waiting = reviews_api::waiting_for_person(&app);
     with_reviews(&app, &mut view);
     let lines = agent_mode_api::with_drivers(&app, &cfg, &mut view);
-    let now = now_api::count(&app, &cfg, &view);
+    let (now, now_ended) = now_api::count(&app, &cfg, &view);
     let projects = projects_api::group(&cfg, &view);
     let reply = StateReply {
         view,
@@ -1094,6 +1100,7 @@ async fn state_json(
         ai: agent_mode_api::ai_view(&cfg, app.ai_pause.now()),
         follow_ups: noticed.listed,
         now,
+        now_ended,
     };
     let mut reply = serde_json::to_value(reply)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/class-names'
-import { api, KINDS, OUTCOMES, tokens, type Definition, type PipelinesData, type Step, type Trigger } from './model'
+import { api, ENDED_ON_NOW, KINDS, OUTCOMES, tokens, type Definition, type EndedOnNow, type PipelinesData, type Step, type Trigger } from './model'
 
 type Data = PipelinesData & { mcp_servers: string[]; gitlab_hosts: string[] }
 type ConnectorFull = { id: string; name: string; enabled?: boolean; params: { name: string; label?: string; filter?: boolean; options?: string }[]; calls: { name: string; kind?: string; needs?: string[] }[]; filters?: Record<string, string> }
@@ -990,6 +990,28 @@ export function TokenLimitForm({ d, data, update }: { d: Definition; data: Data;
           {blind.map((s) => s.name).join(', ')} cannot report tokens, because only Claude Code does. A run waits and asks you before starting {blind.length === 1 ? 'it' : 'each of them'}, then leaves what it uses out of the total.
         </p>
       )}
+    </Group>
+  )
+}
+
+export function EndedOnNowForm({ d, data, update }: { d: Definition; data: Data; update: DefUpdate }) {
+  const fallback = ENDED_ON_NOW.find(([v]) => v === (data.settings.ended_on_now || 'report'))?.[1]
+  return (
+    <Group title="On Now when a run ends">
+      <Field label="Ended runs on Now" hint="Which of this pipeline's runs tell you on Now when they end. Only you choose this; Dispatch cannot change it.">
+        <select
+          value={d.ended_on_now || ''}
+          onChange={(e) => update((def) => (def.ended_on_now = (e.target.value || null) as EndedOnNow | null))}
+          className={inputClass}
+        >
+          <option value="">As in Settings ({fallback})</option>
+          {ENDED_ON_NOW.map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
+            </option>
+          ))}
+        </select>
+      </Field>
     </Group>
   )
 }

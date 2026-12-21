@@ -82,7 +82,8 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
       try {
         while (again.current) {
           again.current = false
-          const now = await api<Now>('GET', '/api/now')
+          const listed = await api<Now>('GET', '/api/now')
+          const now = { ...listed, cards: [...listed.cards, ...(listed.ended ?? [])] }
           fresh.current = itemsOf(now)
           const inUse = cardInUse()
           setItems((before) => arrange(before ?? [], fresh.current, inUse))
@@ -225,12 +226,14 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
   }
   useEffect(() => () => clearTimeout(back.current), [])
 
+  const waiting = shown.filter((x) => x.card.kind !== 'ended').length
+
   return (
     <div data-now-page className="flex h-full min-h-0 flex-col bg-background">
       <header className="shrink-0 border-b border-border/60">
         <div className={cn('flex min-h-12 w-full items-center gap-3 px-3 md:px-5', collapsed && 'pl-8 md:pl-8')}>
           <h1 className="-mb-px flex h-12 items-center gap-1.5 border-b-2 border-foreground px-2 text-sm font-semibold">
-            Now {shown.length > 0 && <span className="text-xs font-normal text-muted-foreground tabular-nums">{shown.length}</span>}
+            Now {waiting > 0 && <span className="text-xs font-normal text-muted-foreground tabular-nums">{waiting}</span>}
           </h1>
         </div>
       </header>

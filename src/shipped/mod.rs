@@ -329,6 +329,11 @@ impl Shipped {
             seen: k.seen.clone(),
         });
         app.state.set_left_pulls(left.collect());
+        let fates = self
+            .known
+            .iter()
+            .map(|(url, k)| (url.clone(), k.state.clone()));
+        app.state.set_pull_fates(fates.collect());
     }
 
     // What the session said last is read once for each commit, when its agent is done with it.

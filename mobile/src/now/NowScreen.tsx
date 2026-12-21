@@ -200,6 +200,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
     merge: (card) => setAsking({ kind: 'merge', card }),
     review: (card) => router.push((card.conversation ? dispatchHref(server.id, card.conversation) : reviewsHref(server.id)) as never),
     openRun: (run) => router.push(runHref(server.id, run.id, run.pipeline) as never),
+    openEnded: (ended) => router.push(runHref(server.id, ended.run, ended.pipeline) as never),
     openSession,
     decideStep: (card, step) => async (decision, input, again) => {
       try {

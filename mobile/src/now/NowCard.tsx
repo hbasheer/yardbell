@@ -1,11 +1,11 @@
 import type { ComponentType } from 'react'
 import { Linking, Pressable, Text } from 'react-native'
-import { CircleQuestionMark, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, SquareTerminal, Workflow } from 'lucide-react-native'
+import { CircleCheck, CircleQuestionMark, CircleSlash, CircleX, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, SquareTerminal, Workflow } from 'lucide-react-native'
 import { optionLabel, pullNoun, pullRef, readable, type Badge, type Tone } from '../dispatch/cards/model'
 import { Buttons, CardButton, CardFrame, CardHead, NoteLine, ScreenBox } from '../dispatch/cards/parts'
 import type { ActionEvent, Decision } from '../dispatch/types'
 import { FollowUpCard } from '../followups/FollowUps'
-import { ago, waitKey, type Run } from '../pipelines/model'
+import { ago, tokenCount, waitKey, type Run } from '../pipelines/model'
 import { HeldBox, NeedBox, PauseBox, type NeedAction } from '../pipelines/NeedBox'
 import { pauseBox, pullWords } from '../pipelines/screenModel'
 import type { PairedServer } from '../servers/store'
@@ -13,7 +13,7 @@ import type { PullView } from '../state/types'
 import { StepCard } from '../steps/StepCard'
 import type { AgentChoice } from '../steps/StepEditor'
 import { colors, feedback, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
-import type { Card, Kind, NowList } from './model'
+import type { Card, Ended, Kind, NowList } from './model'
 
 type IconProps = { size?: number; color?: string; strokeWidth?: number }
 
@@ -29,7 +29,14 @@ const LOOK: Record<Kind, [ComponentType<IconProps>, Tone]> = {
   merge: [GitMerge, 'warn'],
   ready: [GitMerge, 'ok'],
   proposal: [Workflow, 'warn'],
-  followup: [Flag, 'warn']
+  followup: [Flag, 'warn'],
+  ended: [CircleCheck, 'ok']
+}
+
+const ENDED: Record<Ended['outcome'], [ComponentType<IconProps>, Tone]> = {
+  done: [CircleCheck, 'ok'],
+  failed: [CircleX, 'error'],
+  dropped: [CircleSlash, 'muted']
 }
 
 export type Acts = {
@@ -42,6 +49,7 @@ export type Acts = {
   merge: (card: Card) => void
   review: (card: Card) => void
   openRun: (run: Run) => void
+  openEnded: (ended: Ended) => void
   openSession: (machine: string, name: string) => void
   decideStep: (card: Card, step: ActionEvent) => (decision: Decision, input?: Record<string, unknown>, again?: boolean) => Promise<void>
   actOnRun: (card: Card, run: Run) => (action: NeedAction, value?: string | number) => Promise<boolean>
@@ -141,6 +149,28 @@ function RunsCard({ card, run, a }: { card: Card; run: Run; a: Acts }) {
   )
 }
 
+function EndedCard({ card, ended, a }: { card: Card; ended: Ended; a: Acts }) {
+  useColorScheme()
+  const [Icon, tone] = ENDED[ended.outcome] || LOOK.ended
+  const doing = a.busy(card)
+  const problem = a.problem(card)
+  const where = [ended.tokens > 0 ? `${tokenCount(ended.tokens)} tokens` : '', ago(card.since)].filter(Boolean).join(' · ')
+  return (
+    <CardFrame>
+      <Pressable onPress={() => a.openEnded(ended)} accessibilityRole="link" accessibilityLabel={`Open the run ${card.title}`} style={({ pressed }) => pressed && styles.pressed}>
+        <CardHead icon={Icon} tint={tone} title={card.title} where={where} whereLines={2} badge={riskBadge(card.pull)} />
+      </Pressable>
+      {card.text ? <Text style={styles.text}>{card.text}</Text> : null}
+      {problem ? <NoteLine text={problem} tone="error" /> : null}
+      <Buttons>
+        <CardButton label="Got it" busy={doing === 'hide'} disabled={doing !== null} onPress={() => a.hide(card)} />
+        {ended.pull_url ? <CardButton label="Open pull request" onPress={() => openUrl(ended.pull_url!)} /> : null}
+        <CardButton label="Open run" primary onPress={() => a.openEnded(ended)} />
+      </Buttons>
+    </CardFrame>
+  )
+}
+
 // Until the list brings what a card draws, its title says what it is about.
 function TitleOnly({ card }: { card: Card }) {
   const [Icon, tone] = LOOK[card.kind]
@@ -165,6 +195,7 @@ export function NowCard({ card, list, a }: { card: Card; list: NowList; a: Acts 
     const group = list.followups[card.id]
     return group ? <FollowUpCard server={a.server} group={group} reload={a.reload} onDropped={a.dropped} /> : <TitleOnly card={card} />
   }
+  if (card.ended) return <EndedCard card={card} ended={card.ended} a={a} />
   return <SessionCard card={card} a={a} />
 }
 

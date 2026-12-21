@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { CircleQuestionMark, ExternalLink, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, Workflow, type LucideIcon } from 'lucide-react'
+import { CircleCheck, CircleQuestionMark, CircleSlash, CircleX, ExternalLink, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, Workflow, type LucideIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { follow } from '@/dashboard/DashboardPage'
@@ -11,7 +11,7 @@ import type { Legacy } from '@/dispatch/legacy'
 import { optionLabel, readable } from '@/dispatch/model'
 import { FollowUps } from '@/followups/FollowUps'
 import { cn } from '@/lib/class-names'
-import { ago, clock, postRun } from '@/pipelines/model'
+import { ago, clock, postRun, tokens } from '@/pipelines/model'
 import { HeldBox, WaitBox, type RunAct } from '@/pipelines/Runs'
 import type { Card, Item, Kind } from './model'
 
@@ -38,13 +38,20 @@ const LOOK: Record<Kind, [LucideIcon, string]> = {
   merge: [GitMerge, ASKS],
   ready: [GitMerge, FINE],
   proposal: [Workflow, ASKS],
-  followup: [Flag, ASKS]
+  followup: [Flag, ASKS],
+  ended: [CircleCheck, FINE]
+}
+
+const ENDED: Record<string, [LucideIcon, string]> = {
+  done: [CircleCheck, FINE],
+  failed: [CircleX, WRONG],
+  dropped: [CircleSlash, 'bg-muted text-muted-foreground']
 }
 
 const inText = 'underline-offset-2 hover:text-foreground hover:underline'
 
 function Frame({ card, title = card.title, about, foot, children }: { card: Card; title?: ReactNode; about?: ReactNode; foot?: ReactNode; children?: ReactNode }) {
-  const [Icon, tone] = LOOK[card.kind]
+  const [Icon, tone] = (card.ended && ENDED[card.ended.outcome]) || LOOK[card.kind]
   return (
     <article data-now={card.id} className={cn('min-w-0 overflow-hidden rounded-xl border border-border bg-card', !foot && 'pb-4')}>
       <header className="flex items-start gap-3 px-4 pt-3.5">
@@ -213,6 +220,46 @@ function FollowUpsCard({ card, group, a }: { card: Card; group: NonNullable<Item
   )
 }
 
+function EndedCard({ card, ended, a }: { card: Card; ended: NonNullable<Card['ended']>; a: Acts }) {
+  const { pull } = card
+  const run = `/pipeline?p=${enc(ended.pipeline)}&run=${enc(ended.run)}`
+  return (
+    <Frame
+      card={card}
+      title={
+        <a href={run} className="hover:underline">
+          {card.title}
+        </a>
+      }
+      about={
+        <>
+          {ended.tokens > 0 && <span>{tokens(ended.tokens)} tokens</span>}
+          {pull && <PullBadge p={pull} />}
+        </>
+      }
+      foot={
+        <span className="ml-auto flex flex-wrap justify-end gap-1.5">
+          <Button size="sm" variant="ghost" disabled={a.busy(card)} onClick={() => a.decide(card, () => api('POST', '/api/now/hide', { id: card.id, state: card.state }))}>
+            Got it
+          </Button>
+          {ended.pull_url && (
+            <Button size="sm" variant="outline" asChild>
+              <a href={ended.pull_url} target="_blank" rel="noopener">
+                Open pull request <ExternalLink aria-hidden />
+              </a>
+            </Button>
+          )}
+          <Button size="sm" asChild>
+            <a href={run}>Open run</a>
+          </Button>
+        </span>
+      }
+    >
+      {card.text && <p className="text-[13px] leading-relaxed wrap-anywhere whitespace-pre-line">{card.text}</p>}
+    </Frame>
+  )
+}
+
 export function NowCard({ item, legacy, a }: { item: Item; legacy: Legacy | null; a: Acts }) {
   const { card, step, run, group } = item
   if (step && legacy)
@@ -223,6 +270,7 @@ export function NowCard({ item, legacy, a }: { item: Item; legacy: Legacy | null
     )
   if (run) return <RunsCard card={card} run={run} a={a} />
   if (group) return <FollowUpsCard card={card} group={group} a={a} />
+  if (card.ended) return <EndedCard card={card} ended={card.ended} a={a} />
   if (card.kind === 'step' || card.kind === 'proposal') return <Frame card={card} />
   return <SessionCard card={card} a={a} />
 }

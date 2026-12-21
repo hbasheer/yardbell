@@ -428,6 +428,21 @@ pub struct Pipelines {
     // Email domains of the team; empty means any member of the Linear workspace who is not a guest.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub team_domains: Vec<String>,
+    #[serde(skip_serializing_if = "is_report")]
+    pub ended_on_now: EndedOnNow,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndedOnNow {
+    #[default]
+    Report,
+    Every,
+    None,
+}
+
+fn is_report(e: &EndedOnNow) -> bool {
+    *e == EndedOnNow::Report
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -456,6 +471,7 @@ impl Default for Pipelines {
             qa_notes: BTreeMap::new(),
             hold_outside: true,
             team_domains: Vec::new(),
+            ended_on_now: EndedOnNow::Report,
         }
     }
 }
@@ -1777,6 +1793,23 @@ mod tests {
             }
             other => panic!("5 seconds was not refused: {other:?}"),
         }
+    }
+
+    #[test]
+    fn ended_runs_on_now_are_those_with_a_report_unless_set() {
+        let cfg = load_str(BASE).unwrap();
+        assert_eq!(cfg.pipelines.ended_on_now, EndedOnNow::Report);
+        let written = serde_yaml::to_string(&cfg.pipelines).unwrap();
+        assert!(!written.contains("ended_on_now"), "{written}");
+        let every = load_str(&format!("{BASE}pipelines:\n  ended_on_now: every\n")).unwrap();
+        assert_eq!(every.pipelines.ended_on_now, EndedOnNow::Every);
+        assert!(!every.pipelines.is_default());
+        let wrong = load_str(&format!("{BASE}pipelines:\n  ended_on_now: always\n")).unwrap_err();
+        let wrong = format!("{wrong:#}");
+        assert!(
+            wrong.contains("report") && wrong.contains("every") && wrong.contains("none"),
+            "{wrong}"
+        );
     }
 
     #[test]

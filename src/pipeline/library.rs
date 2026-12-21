@@ -172,6 +172,7 @@ impl Library {
             start: String::new(),
             steps: vec![],
             token_limit: None,
+            ended_on_now: None,
         };
         self.name_uniquely(&mut def);
         self.save(def, cfg)

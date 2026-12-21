@@ -103,8 +103,28 @@ impl Waiting {
                 .collect::<Vec<_>>(),
             owned: &sessions().filter_map(owned).collect::<Vec<_>>(),
             merges_alone: works && pulls.auto_merge_low,
+            ended: &ended(app, cfg, now),
         };
         app.now.sort(now::cards(&facts), &now::over(view), now)
+    }
+}
+
+fn ended(app: &AppState, cfg: &Config, now: DateTime<Local>) -> now::ended::Ended {
+    let defs = app.pipelines.library().list();
+    let chosen = defs
+        .into_iter()
+        .filter_map(|d| Some((d.id, d.ended_on_now?)));
+    let pulls = app
+        .state
+        .pulls()
+        .into_iter()
+        .map(|(_, p)| (p.url.clone(), p));
+    now::ended::Ended {
+        now,
+        default: cfg.pipelines.ended_on_now,
+        chosen: chosen.collect(),
+        pulls: pulls.collect(),
+        fates: app.state.pull_fates(),
     }
 }
 
@@ -136,13 +156,17 @@ fn sorted(app: &AppState) -> Result<Sorted, ApiError> {
     Ok(Waiting::read(app).sort(app, &cfg, &view))
 }
 
-pub(super) fn count(app: &AppState, cfg: &Config, view: &StateView) -> usize {
-    Waiting::read(app).sort(app, cfg, view).shown.len()
+pub(super) fn count(app: &AppState, cfg: &Config, view: &StateView) -> (usize, usize) {
+    let shown = Waiting::read(app).sort(app, cfg, view).shown;
+    let ended = shown.iter().filter(|c| c.kind == Kind::Ended).count();
+    (shown.len() - ended, ended)
 }
 
 #[derive(Serialize)]
 struct Listed {
     cards: Vec<Card>,
+    // Apart from cards, so a phone app from before them never meets a kind it cannot draw.
+    ended: Vec<Card>,
     hidden: Vec<Card>,
     steps: HashMap<String, Value>,
     runs: HashMap<String, Value>,
@@ -154,7 +178,9 @@ async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
     let cfg = app.config()?;
     let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
     let waiting = Waiting::read(&app);
-    let Sorted { mut shown, hidden } = waiting.sort(&app, &cfg, &view);
+    let Sorted { shown, hidden } = waiting.sort(&app, &cfg, &view);
+    let (ended, mut shown): (Vec<Card>, Vec<Card>) =
+        shown.into_iter().partition(|c| c.kind == Kind::Ended);
     let about = |kinds: &[Kind]| -> HashSet<String> {
         let of = shown.iter().filter(|c| kinds.contains(&c.kind));
         of.map(|c| c.about.clone()).collect()
@@ -191,6 +217,7 @@ async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
             .filter(|(id, _)| proposed.contains(id))
             .collect(),
         followups,
+        ended,
         cards: shown,
         hidden,
     };

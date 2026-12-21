@@ -1,4 +1,4 @@
-use super::Card;
+use super::{Card, Kind};
 use chrono::{DateTime, Duration, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -95,6 +95,7 @@ impl Kept {
             }
             let late = passed(&card.since, Duration::minutes(MERGE_MINUTES), now);
             match e.hidden {
+                true if card.kind == Kind::Ended => {}
                 true => sorted.hidden.push(card),
                 false if card.waits_first && !late => {}
                 false => sorted.shown.push(card),

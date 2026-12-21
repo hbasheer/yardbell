@@ -3,7 +3,7 @@ import type { Event } from '@/dispatch/model'
 import type { FollowUpGroup } from '@/followups/model'
 import type { Run } from '@/pipelines/model'
 
-export type Kind = 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup'
+export type Kind = 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup' | 'ended'
 
 export type Card = {
   id: string
@@ -20,10 +20,14 @@ export type Card = {
   conversation: string
   event?: number
   about: string
+  ended?: Ended
 }
+
+export type Ended = { pipeline: string; run: string; outcome: 'done' | 'failed' | 'dropped'; step?: string; tokens: number; pull_url?: string }
 
 export type Now = {
   cards: Card[]
+  ended?: Card[]
   hidden: Card[]
   steps: Record<string, Event>
   runs: Record<string, Run>
@@ -45,7 +49,8 @@ export const GROUP: Record<Kind, string> = {
   merge: 'Ready to merge',
   ready: 'Ready to merge',
   proposal: 'Proposals',
-  followup: 'Urgent follow-ups'
+  followup: 'Urgent follow-ups',
+  ended: 'Runs that ended'
 }
 
 function withData(now: Now, card: Card): Item {

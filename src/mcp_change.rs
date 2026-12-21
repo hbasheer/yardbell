@@ -403,7 +403,11 @@ fn put(cfg: &mut Config, area: &str, value: Value) -> Result<(), String> {
         }
         "pipelines" => {
             known::<crate::config::Pipelines>(&value, area, &[])?;
-            cfg.pipelines = read(area, value)?;
+            let mut next: crate::config::Pipelines = read(area, value)?;
+            // Quietly kept rather than refused, so a proposal made before the person changed it
+            // can still be approved.
+            next.ended_on_now = cfg.pipelines.ended_on_now;
+            cfg.pipelines = next;
         }
         "pull_requests" => {
             known::<crate::config::PullRequests>(&value, area, &[])?;
@@ -621,6 +625,26 @@ mod tests {
         assert!(
             err.contains("adding or removing a machine is done in Settings, Machines"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn only_the_person_chooses_which_ended_runs_go_on_now() {
+        let (settings, dir) = settings();
+        let cfg = Config::load(&dir.path().join("yardbell.yml")).unwrap();
+        let mut pipelines = stored(&cfg, "pipelines");
+        pipelines["ended_on_now"] = json!("every");
+        pipelines["minutes"] = json!(77);
+        apply(&settings, "pipelines", pipelines, &[]).unwrap();
+        let after = Config::load(&dir.path().join("yardbell.yml")).unwrap();
+        assert_eq!(
+            after.pipelines.minutes, 77,
+            "the rest of the change is saved"
+        );
+        assert_eq!(
+            after.pipelines.ended_on_now,
+            crate::config::EndedOnNow::Report,
+            "what was sent for it never counts"
         );
     }
 

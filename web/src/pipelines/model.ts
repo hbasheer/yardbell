@@ -26,11 +26,18 @@ export type Definition = {
   steps: Step[]
   trigger: Trigger
   token_limit?: number | null
+  ended_on_now?: EndedOnNow | null
   [key: string]: unknown
 }
 export type Counts = { running?: number; waiting?: number; paused?: number; held?: number; done?: number }
 export type Listed = { definition: Definition; runs: Counts; problem?: string }
 export type Connector = { id: string; name: string; params?: { name: string; label?: string; filter?: boolean }[]; calls?: { name: string; kind?: string }[] }
+export type EndedOnNow = 'report' | 'every' | 'none'
+export const ENDED_ON_NOW: [EndedOnNow, string][] = [
+  ['report', 'Runs with Report to me'],
+  ['every', 'Every run'],
+  ['none', 'None']
+]
 export type Settings = {
   per_machine: number
   minutes: number
@@ -41,6 +48,7 @@ export type Settings = {
   qa_notes?: Record<string, string>
   hold_outside?: boolean
   team_domains?: string[]
+  ended_on_now?: EndedOnNow
 }
 export type PipelinesData = {
   pipelines: Listed[]

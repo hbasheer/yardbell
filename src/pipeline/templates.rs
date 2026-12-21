@@ -213,6 +213,7 @@ fn implement() -> Definition {
             ),
         ],
         token_limit: None,
+        ended_on_now: None,
     }
 }
 
@@ -291,6 +292,7 @@ fn from_diagram() -> Definition {
             ),
         ],
         token_limit: None,
+        ended_on_now: None,
     }
 }
 
@@ -371,6 +373,7 @@ fn review() -> Definition {
             ),
         ],
         token_limit: None,
+        ended_on_now: None,
     }
 }
 
