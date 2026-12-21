@@ -24,6 +24,13 @@ function chosenOf(group, inList) {
   return left.length === 1 ? left : left.filter((i) => ticked.has(i.id));
 }
 
+// One on its way is sent or made anyway, so a Delete leaves it out.
+function deletable(group) {
+  const free = group.items.filter((i) => !i.busy);
+  const picked = free.filter((i) => ticked.has(i.id));
+  return (picked.length ? picked : free).map((i) => i.id);
+}
+
 function told(group, choice, made) {
   if (choice === "ticket") return `Made ${made.map((m) => m.id).join(", ")}.`;
   if (choice !== "now") return "";
@@ -46,6 +53,31 @@ async function send(group, ids, choice, team) {
       const message = told(group, choice, reply.made || []);
       if (message) ctx.toast(message, "ok");
     }
+  } catch (err) {
+    ctx.toast(err.message);
+  }
+  await ctx.reload();
+  sending.delete(key);
+  ctx.draw();
+}
+
+async function remove(group) {
+  const ids = deletable(group);
+  if (!ids.length) return;
+  const one = ids.length === 1;
+  const sure = await ctx.confirm(
+    one ? "Delete this follow-up?" : `Delete ${ids.length} follow-ups?`,
+    one ? "It will not come back, even if the agent lists it again." : "They will not come back, even if the agent lists them again.",
+    { confirm: "Delete", danger: true },
+  );
+  if (!sure) return;
+  const key = keyOf(group);
+  sending.add(key);
+  ctx.draw();
+  try {
+    await ctx.api("POST", "/api/follow-ups/delete", { ids });
+    for (const id of ids) ticked.delete(id);
+    asked.delete(key);
   } catch (err) {
     ctx.toast(err.message);
   }
@@ -141,5 +173,8 @@ function origin(group) {
 }
 
 export function card(group) {
-  return html`<article class="step-card fu-card"><header class="step-card-head">${origin(group)}</header>${followUps(group, true)}</article>`;
+  const chosen = group.items.some((i) => !i.busy && ticked.has(i.id));
+  const what = chosen ? "Deletes the chosen follow-ups" : "Deletes every follow-up on this card";
+  const off = !deletable(group).length || sending.has(keyOf(group));
+  return html`<div class="pr-item"><article class="step-card fu-card"><header class="step-card-head">${origin(group)}</header>${followUps(group, true)}</article><button class="btn quiet danger pr-delete" type="button" title=${what} aria-label=${what} ?disabled=${off} @click=${() => remove(group)}>Delete</button></div>`;
 }

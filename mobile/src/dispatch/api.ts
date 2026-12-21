@@ -82,12 +82,13 @@ export async function transcribe(server: PairedServer, audio: Blob, mime: string
 
 async function readReply<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => undefined)
-  const message =
+  const said =
     body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string'
       ? (body as { error: string }).error
-      : `The server refused the request (${response.status})`
+      : undefined
+  const message = said ?? `The server refused the request (${response.status})`
   if (response.status === 401) throw new SignedOutError(message)
-  if (!response.ok) throw new ServerError(message, response.status)
+  if (!response.ok) throw new ServerError(message, response.status, said === undefined)
   return body as T
 }
 

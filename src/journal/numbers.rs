@@ -292,16 +292,20 @@ fn approvals(entries: &[Entry]) -> [(&'static str, usize); 4] {
 }
 
 // What became of each one in the end: one that was kept for later can still become a ticket.
+// Deleting a decided one only tidies the list, so it keeps its decision, and counts nothing when
+// that was made before the window.
 fn followups(entries: &[Entry]) -> [(&'static str, usize); 4] {
-    let each = entries.iter().filter(|e| e.what.starts_with("followup."));
-    let became: HashMap<_, &str> = each
-        .map(|e| {
-            (
-                (&e.machine, &e.session, &e.run, &e.outside),
-                e.what.as_str(),
-            )
-        })
-        .collect();
+    let mut became: HashMap<_, &str> = HashMap::new();
+    for e in entries.iter().filter(|e| e.what.starts_with("followup.")) {
+        let key = (&e.machine, &e.session, &e.run, &e.outside);
+        let what = match (e.what.as_str(), e.why.as_str(), became.get(&key)) {
+            ("followup.deleted", "dropped", _) => "followup.dropped",
+            ("followup.deleted", _, Some(&kept)) => kept,
+            ("followup.deleted", _, None) => continue,
+            (what, _, _) => what,
+        };
+        became.insert(key, what);
+    }
     let chose = |what: &str| became.values().filter(|last| **last == what).count();
     [
         ("Done in the same change", chose("followup.done_now")),

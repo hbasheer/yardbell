@@ -5,7 +5,7 @@ import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-nati
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { routeIfSignedOut } from '@/api/signedOut'
 import type { Decision } from '@/dispatch/types'
-import { listFollowUps, type FollowUpList } from '@/followups/api'
+import { clearFollowUps, deleteFollowUps, listFollowUps, type FollowUpList } from '@/followups/api'
 import { FollowUpCard } from '@/followups/FollowUps'
 import type { PairedServer } from '@/servers/store'
 import { useServerState } from '@/state/useServerState'
@@ -19,7 +19,7 @@ import { useAppActive } from '@/ui/useAppActive'
 import { LoadErrorState, StateView } from '@/ui/StateView'
 import { colors, feedback, spacing, themedStyleSheet, useColorScheme } from '@/ui/theme'
 import { clearDecided, decideProposal, deleteProposal, listProposals, type Proposal } from './api'
-import { countsOf, deleteCopy, emptyCopy, sectionsFor, type InboxTab } from './model'
+import { clearsOn, countsOf, deleteCopy, deleteFollowUpsCopy, emptyCopy, sectionsFor, type InboxTab } from './model'
 import { Segmented } from './Segmented'
 
 const REFRESH_MS = 5000
@@ -40,6 +40,7 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
   const [actionError, setActionError] = useState<string | null>(null)
   const [tab, setTab] = useState<InboxTab>('all')
   const [deleting, setDeleting] = useState<Proposal | null>(null)
+  const [deletingFollowUps, setDeletingFollowUps] = useState<string[] | null>(null)
   const [clearing, setClearing] = useState(false)
   const seen = useRef('')
   const latest = useRef(0)
@@ -114,10 +115,29 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
     await load(false)
   }
 
+  const confirmDeleteFollowUps = async () => {
+    const ids = deletingFollowUps
+    if (!ids) return
+    setActionError(null)
+    try {
+      await deleteFollowUps(server, ids)
+    } catch (error) {
+      if (routeIfSignedOut(error, server.id)) return
+      setActionError(`Could not delete the follow-ups: ${messageOf(error)}`)
+    }
+    await load(false)
+  }
+
   const confirmClear = async () => {
     setActionError(null)
     try {
       await clearDecided(server)
+      try {
+        await clearFollowUps(server)
+      } catch (error) {
+        if (routeIfSignedOut(error, server.id)) return
+        setActionError(`Could not clear the decided follow-ups: ${messageOf(error)}`)
+      }
     } catch (error) {
       if (routeIfSignedOut(error, server.id)) return
       setActionError(`Could not clear the decided proposals: ${messageOf(error)}`)
@@ -127,6 +147,8 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
 
   const copy = emptyCopy(tab)
   const deletion = deleting ? deleteCopy(deleting) : null
+  const followUpsDeletion = deletingFollowUps ? deleteFollowUpsCopy(deletingFollowUps.length) : null
+  const clearsHere = clearsOn(sections)
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
@@ -173,7 +195,7 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
                       {section.title}
                       <Text style={styles.headingCount}>{`  ${section.count}`}</Text>
                     </Text>
-                    {section.key === 'decided' ? (
+                    {section.key === clearsHere ? (
                       <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setClearing(true)}>
                         <Text style={styles.headingLink}>Clear</Text>
                       </Pressable>
@@ -182,7 +204,7 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
                   {'groups' in section
                     ? section.groups.map((group) => (
                         <View key={JSON.stringify(group.from)} style={styles.item}>
-                          <FollowUpCard server={server} group={group} reload={() => load(false)} />
+                          <FollowUpCard server={server} group={group} reload={() => load(false)} onDelete={setDeletingFollowUps} />
                         </View>
                       ))
                     : null}
@@ -217,9 +239,18 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
         onCancel={() => setDeleting(null)}
       />
       <ConfirmModal
+        visible={deletingFollowUps !== null}
+        title={followUpsDeletion?.title ?? ''}
+        message={followUpsDeletion?.message}
+        confirmLabel="Delete"
+        destructive
+        onConfirm={() => void confirmDeleteFollowUps()}
+        onCancel={() => setDeletingFollowUps(null)}
+      />
+      <ConfirmModal
         visible={clearing}
-        title="Clear the decided proposals?"
-        message="Waiting proposals stay."
+        title="Clear the decided proposals and follow-ups?"
+        message="Waiting ones stay, and so do follow-ups of work that is still going."
         confirmLabel="Clear"
         destructive
         onConfirm={() => void confirmClear()}

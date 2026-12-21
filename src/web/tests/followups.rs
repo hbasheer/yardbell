@@ -1,6 +1,6 @@
 use super::activity::{logged, one};
 use super::*;
-use crate::followups::{Listed, Source, Work};
+use crate::followups::{Choice, Listed, Source, Work};
 use crate::pipeline::record::{RunState, Subject, TicketRef, WaitKind, Waiting};
 use crate::snapshot::Activity;
 use std::sync::Mutex;
@@ -641,6 +641,19 @@ async fn only_a_signed_in_person_decides() {
         .unwrap();
     let (status, _, _) = send(&r.app, req).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    for (url, body) in [
+        ("/api/follow-ups/delete", json!({ "ids": ids(&r) })),
+        ("/api/follow-ups/clear", json!({})),
+    ] {
+        let req = Request::post(url)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let (status, _, _) = send(&r.app, req).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{url}");
+    }
+    assert_eq!(ids(&r).len(), 1);
     mcp_on(&r);
     let ask = rpc("tools/list", json!({}));
     let (_, tools) = mcp(&r.app, Some("yb_secret"), None, ask).await;
@@ -717,4 +730,123 @@ async fn the_log_has_only_the_follow_ups_that_were_really_done() {
         (e.machine.as_str(), e.session.as_str(), &e.conversation),
         ("hp", "hp-eng-1301", &id)
     );
+}
+
+#[tokio::test]
+async fn a_deleted_follow_up_is_gone_from_every_list_count_and_card() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let (_, from) = session_lists(&r, &[A, B]).await;
+    let urgent = ids(&r)[1..].to_vec();
+    let body = json!({ "ids": urgent });
+    let (status, body) = post(&r, &c, "/api/follow-ups/delete", body).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "ok": true })));
+    assert!(listed(&r, &c).await.is_empty());
+    let state = get(&r, &c, "/state").await;
+    assert_eq!(
+        (&state["follow_ups"], &state["proposals"]),
+        (&json!(0), &json!(0))
+    );
+    let now = get(&r, &c, "/api/now").await;
+    let cards = now["cards"].as_array().unwrap();
+    let urgent_card = |x: &Value| x["id"].as_str().unwrap().starts_with("followups:");
+    assert!(!cards.iter().any(urgent_card), "{now}");
+    let e = one(&r, "followup.deleted");
+    assert_eq!(
+        (e.who, e.text.as_str(), e.outside.as_str()),
+        (
+            Who::You,
+            "Deleted a follow-up",
+            "the API key is in the debug log"
+        )
+    );
+    assert_eq!(e.why, "dropped", "deleting one nobody decided drops it");
+    note(&r, &from, None, &[A, B]);
+    assert_eq!(
+        ids(&r).len(),
+        1,
+        "the agent lists it again, and it stays deleted"
+    );
+}
+
+#[tokio::test]
+async fn a_delete_says_why_it_cannot_be_done() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    session_lists(&r, &[A, B]).await;
+    let url = "/api/follow-ups/delete";
+    let (status, body) = post(&r, &c, url, json!({ "ids": [] })).await;
+    assert_eq!(
+        (status, &body["error"]),
+        (
+            StatusCode::BAD_REQUEST,
+            &json!("choose at least one follow-up")
+        )
+    );
+    let (status, _) = post(&r, &c, url, json!({ "ids": ["nothere1"] })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let first = ids(&r)[..1].to_vec();
+    let store = r.app.dispatch.follow_ups();
+    store
+        .claim(&first, Choice::Ticket, chrono::Local::now())
+        .unwrap();
+    let (status, body) = post(&r, &c, url, json!({ "ids": ids(&r) })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(ids(&r).len(), 2, "nothing was deleted");
+}
+
+#[tokio::test]
+async fn clear_takes_decided_follow_ups_of_finished_work_only() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    const README: &str = "The README names the old port";
+    run_lists(&r, &[A]);
+    session_lists(&r, &[README, "The tests are slow"]).await;
+    let mut gone = r.app.state.snapshot("hp").unwrap();
+    gone.sessions.remove(0);
+    hp(&r, true, gone);
+    let store = r.app.dispatch.follow_ups();
+    let earlier = chrono::Local::now() - chrono::Duration::minutes(5);
+    let id = |t: &str| vec![store.all().into_iter().find(|f| f.text == t).unwrap().id];
+    store.claim(&id(A), Choice::Drop, earlier).unwrap();
+    store.claim(&id(README), Choice::Drop, earlier).unwrap();
+    let (status, body) = post(&r, &c, "/api/follow-ups/clear", json!({})).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "ok": true, "cleared": 1 }))
+    );
+    let left: Vec<String> = store.all().into_iter().map(|f| f.text).collect();
+    assert_eq!(
+        left,
+        vec![A.to_string(), "The tests are slow".to_string()],
+        "its run still goes on, and one nobody decided stays"
+    );
+    let e = one(&r, "followup.deleted");
+    assert_eq!((e.outside.as_str(), e.why.as_str()), (README, ""));
+}
+
+#[tokio::test]
+async fn clear_leaves_the_decided_ones_of_a_session_that_can_still_be_sent_work() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    session_lists(&r, &[A]).await;
+    with_merge_request(&r, "abc");
+    let merged = crate::pulls::PullView {
+        state: "merged".into(),
+        ..merge_request("abc")
+    };
+    let key = ("hp", "/r/slots/slot2", "eng-1301-inbox");
+    let key = (key.0.into(), key.1.into(), key.2.into());
+    r.app.state.set_pulls([(key, merged)].into());
+    let store = r.app.dispatch.follow_ups();
+    let earlier = chrono::Local::now() - chrono::Duration::minutes(5);
+    store
+        .claim(&[store.all()[0].id.clone()], Choice::Drop, earlier)
+        .unwrap();
+    let (status, body) = post(&r, &c, "/api/follow-ups/clear", json!({})).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "ok": true, "cleared": 0 }))
+    );
+    assert_eq!(store.all().len(), 1, "its session still takes Do it now");
 }

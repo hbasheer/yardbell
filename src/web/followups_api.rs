@@ -29,6 +29,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/follow-ups", get(list))
         .route("/api/follow-ups/decide", post(choose))
         .route("/api/follow-ups/undo", post(undo))
+        .route("/api/follow-ups/delete", post(remove))
+        .route("/api/follow-ups/clear", post(clear))
 }
 
 fn bad(message: &str) -> ApiError {
@@ -248,6 +250,56 @@ async fn undo(
     }
     app.state.touch();
     Ok(Json(json!({ "ok": true })).into_response())
+}
+
+async fn remove(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<Ids>,
+) -> Result<Response, ApiError> {
+    if req.ids.is_empty() {
+        return Err(bad("choose at least one follow-up"));
+    }
+    let store = app.dispatch.follow_ups();
+    let deleted = store.delete(&req.ids, Local::now()).map_err(refused)?;
+    for f in &deleted {
+        app.journal.record(deletion(f));
+    }
+    app.state.touch();
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+// Work that still goes on keeps its decided ones: its cards show them, and one sent back to the
+// agent can still come back when it is listed again.
+async fn clear(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+    let view = state_view(&app)?;
+    let origins = Origins {
+        app: &app,
+        view: &view,
+        at: Local::now(),
+    };
+    let store = app.dispatch.follow_ups();
+    let finished: Vec<String> = store
+        .all()
+        .into_iter()
+        .filter(|f| !f.open() && origins.over(&f.from) && !origins.takes(&f.from))
+        .map(|f| f.id)
+        .collect();
+    let cleared = store.clear(&finished, origins.at);
+    for f in &cleared {
+        app.journal.record(deletion(f));
+    }
+    app.state.touch();
+    Ok(Json(json!({ "ok": true, "cleared": cleared.len() })).into_response())
+}
+
+// Numbers counts deleting one that nobody decided, or that was kept for later, as dropping it.
+fn deletion(f: &FollowUp) -> Entry {
+    let entry = entry(f, "followup.deleted", "Deleted a follow-up");
+    if f.open() {
+        entry.why("dropped")
+    } else {
+        entry
+    }
 }
 
 fn entry(f: &FollowUp, what: &str, text: &str) -> Entry {

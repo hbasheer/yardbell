@@ -250,6 +250,40 @@ fn followups_are_counted_by_what_was_chosen() {
 }
 
 #[test]
+fn a_deleted_follow_up_counts_as_dropped_unless_it_was_decided() {
+    let chose = |what: &str, title: &str| entry(Who::You, what, at(5, 8, 0)).outside(title);
+    let log = vec![
+        chose("followup.later", "a"),
+        chose("followup.deleted", "a").why("dropped"),
+        chose("followup.ticket", "b"),
+        chose("followup.deleted", "b"),
+        chose("followup.deleted", "c").why("dropped"),
+        chose("followup.done_now", "d"),
+        chose("followup.deleted", "d"),
+        chose("followup.dropped", "e"),
+        chose("followup.deleted", "e"),
+    ];
+    assert_eq!(
+        shown(numbers(&log, at(1, 0, 0)).followups),
+        [
+            ("Done in the same change", 1),
+            ("Made a ticket", 1),
+            ("Dropped", 3)
+        ]
+    );
+}
+
+#[test]
+fn deleting_one_decided_before_the_window_counts_nothing() {
+    let deleted = |title: &str| entry(Who::You, "followup.deleted", at(5, 8, 0)).outside(title);
+    let log = vec![deleted("a"), deleted("b").why("dropped")];
+    assert_eq!(
+        shown(numbers(&log, at(1, 0, 0)).followups),
+        [("Dropped", 1)]
+    );
+}
+
+#[test]
 fn many_taps_on_low_risk_suggest_to_merge_them_by_themselves() {
     let tap = |risk| {
         move |n| Entry {

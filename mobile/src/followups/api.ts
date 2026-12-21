@@ -26,3 +26,20 @@ export function decideFollowUps(server: PairedServer, ids: string[], choice: Cho
 export function undoFollowUps(server: PairedServer, ids: string[]): Promise<unknown> {
   return client(server).post('/api/follow-ups/undo', { ids })
 }
+
+export const NEEDS_NEWER_SERVER = 'Update Yardbell on your computer to delete follow-ups.'
+
+// A server from before deleting follow-ups does not know these addresses, so its 404 says nothing
+// more. A newer one answers 404 too, with a reason, when a follow-up is gone already.
+const explainOlderServer = (error: unknown): never => {
+  if (error instanceof ServerError && error.status === 404 && error.unexplained) throw new ServerError(NEEDS_NEWER_SERVER, 404)
+  throw error
+}
+
+export function deleteFollowUps(server: PairedServer, ids: string[]): Promise<unknown> {
+  return client(server).post('/api/follow-ups/delete', { ids }).catch(explainOlderServer)
+}
+
+export function clearFollowUps(server: PairedServer): Promise<{ cleared: number }> {
+  return client(server).post<{ cleared: number }>('/api/follow-ups/clear', {}).catch(explainOlderServer)
+}

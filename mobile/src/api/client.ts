@@ -23,7 +23,8 @@ export class UnreachableError extends Error {
 export class ServerError extends Error {
   constructor(
     message: string,
-    readonly status: number
+    readonly status: number,
+    readonly unexplained = false
   ) {
     super(message)
     this.name = 'ServerError'
@@ -71,13 +72,11 @@ async function send<T>(
   }
   const errorField =
     parsed && typeof parsed === 'object' && 'error' in parsed ? (parsed as { error: unknown }).error : undefined
-  const message =
-    typeof errorField === 'string' && errorField
-      ? errorField
-      : `The server refused the request (${response.status})`
+  const said = typeof errorField === 'string' && errorField ? errorField : undefined
+  const message = said ?? `The server refused the request (${response.status})`
 
   if (response.status === 401 && init.token) throw new SignedOutError(message)
-  if (!response.ok) throw new ServerError(message, response.status)
+  if (!response.ok) throw new ServerError(message, response.status, said === undefined)
   return parsed as T
 }
 

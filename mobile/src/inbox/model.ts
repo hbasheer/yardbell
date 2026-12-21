@@ -47,6 +47,17 @@ export function deleteCopy(proposal: Proposal): { title: string; message?: strin
   return { title: 'Delete this proposal?' }
 }
 
+export function deleteFollowUpsCopy(count: number): { title: string; message: string } {
+  if (count === 1) return { title: 'Delete this follow-up?', message: 'It will not come back, even if the agent lists it again.' }
+  return { title: `Delete ${count} follow-ups?`, message: 'They will not come back, even if the agent lists them again.' }
+}
+
+// One Clear takes both decided lists, so it sits on the first of them.
+export function clearsOn(sections: InboxSection[]): 'decided' | 'settled' | null {
+  if (sections.some((section) => section.key === 'decided')) return 'decided'
+  return sections.some((section) => section.key === 'settled') ? 'settled' : null
+}
+
 // A server with a Now row shows there what waits, so its Inbox row is only for follow-ups.
 export function inboxRows(servers: ServerState[]): InboxRow[] {
   return servers.flatMap(({ server, state }) => {

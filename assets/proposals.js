@@ -48,11 +48,13 @@ async function remove(p) {
 }
 
 async function clearDecided() {
-  if (!(await Shell.confirm("Clear every decided proposal?", "Ones still waiting for you stay.", { confirm: "Clear", danger: true }))) return;
+  const sure = await Shell.confirm("Clear every decided proposal and follow-up?", "Ones still waiting for you stay, and so do follow-ups of work that is still going.", { confirm: "Clear", danger: true });
+  if (!sure) return;
   try {
     await api("POST", "/api/proposals/clear", {});
-    proposals = proposals.filter((p) => p.status === "pending");
-    draw();
+    await api("POST", "/api/follow-ups/clear", {});
+    await load();
+    loadState();
   } catch (err) {
     toast(err.message);
   }
@@ -95,10 +97,11 @@ function draw() {
   render(html`${columnRow("Waiting", counts.waiting, "pr-waiting")}${columnRow("Follow-ups", counts.followups, "pr-followups")}${columnRow("Decided", counts.decided, decided.length ? "pr-decided" : "pr-settled")}`, Shell.column.firstElementChild);
   render(tabs(counts.waiting, counts.followups, counts.decided), $("pr-tabs"));
   const shown = (key) => counts[key] && (showing === "all" || showing === key);
+  const clear = html`<button class="btn quiet small-link" type="button" id="pr-clear" @click=${clearDecided}>Clear decided</button>`;
   render(Object.keys(counts).some(shown)
     ? html`${shown("waiting") ? section("pr-waiting", "Waiting for you", waiting) : nothing}
       ${shown("followups") ? section("pr-followups", "Follow-ups", open, nothing, noticed.card) : nothing}
-      ${shown("decided") ? html`${section("pr-decided", "Decided", decided, html`<button class="btn quiet small-link" type="button" id="pr-clear" @click=${clearDecided}>Clear decided</button>`)}${section("pr-settled", "Decided follow-ups", settled, nothing, noticed.card)}` : nothing}`
+      ${shown("decided") ? html`${section("pr-decided", "Decided", decided, clear)}${section("pr-settled", "Decided follow-ups", settled, decided.length ? nothing : clear, noticed.card)}` : nothing}`
     : html`<p class="pr-empty">${EMPTY[showing]}</p>`, $("pr-root"));
   steps.afterDraw();
   mark();
@@ -116,6 +119,7 @@ noticed.setup({
   api,
   toast,
   draw,
+  confirm: (...asked) => Shell.confirm(...asked),
   reload: () => load().then(loadState, (err) => toast(err.message)),
 });
 

@@ -5,6 +5,11 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Follow-ups can be deleted.** **Delete** under a follow-up's card on the Proposals page and in the
+  phone's Inbox deletes the ones you ticked, or every one on the card, and they do not come back, even
+  when the agent lists them again. **Clear decided** clears decided follow-ups too, except those of
+  work that is still going. The Activity log has each delete, and Numbers counts one that nobody had
+  decided, or that was kept for later, as dropped.
 - **A step with a long task starts.** A step's task quotes its ticket with its comments. Once that
   made the command that starts its session longer than tmux takes, about 16 KB, the step failed with
   "command too long". The task now reaches the machine in a file of its own, and the agent reads it
