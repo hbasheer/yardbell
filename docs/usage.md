@@ -30,6 +30,14 @@ The cards come in this order, and inside a group the one that has waited longest
 5. **Proposals** from other MCP clients: **Approve**, **Edit** and **Reject**.
 6. **Urgent follow-ups:** **Do it now**, **Linear ticket**, **Later** and **Drop**, with **Undo** for a
    few seconds after a drop. Follow-ups that are not urgent stay on the Proposals page.
+7. **Runs that ended.** A pipeline run that ended says how, as **COM-12 Fix the login: done**,
+   **...: failed at Review** or **...: dropped**, with the first lines of its report, its pull
+   request and the tokens it used, and **Got it**, **Open pull request** and **Open run**. These cards
+   wait for nobody, so the number beside **Now** leaves them out. One goes after 7 days, once its pull
+   request is merged or closed, or when you press **Got it**, which clears it on the phone too. Which
+   runs get one is set under **Ended runs on Now** in the Pipelines page's **Settings**: **Runs with
+   Report to me** (the default), **Every run** or **None**. A pipeline can choose its own in its
+   builder. A run that ended with nothing to say and no pull request gets no card.
 
 One thing is one card. A session that belongs to a running pipeline has no card of its own, because
 the run speaks for it, and a session has at most one card: a question before an error, an error
@@ -41,7 +49,8 @@ minutes, in case it was not merged.
 **Not now** hides a card until something about it changes: a new question, error, commit, check
 result or review. It is kept on the server, so the browser and the phone agree. The end of the page
 says how many are hidden, and **Show** lists them with **Show again**. Steps, runs, proposals and
-follow-ups have their own way to say no, so they have no **Not now**.
+follow-ups have their own way to say no, so they have no **Not now**. A run that ended has **Got it**
+instead, and it does not come back under **Show**.
 
 An answer goes only to the question you saw. Before it types, Yardbell reads the session again, and
 if it asks something else or nothing, it types nothing and says so. A card you are typing in keeps

@@ -646,7 +646,7 @@ no card, only its reports.
 | Linear | Moves the ticket to a state, or drafts a comment that you post yourself. |
 | Use a connected tool | Does one action in a [connection](#connectors): reads from or changes an outside tool. Its reply goes on the pass line and an error on the fail line. |
 | Run a command | Runs a saved shell command in the run's worktree, with no agent. Exit 0 goes on the pass line and anything else on the fail line. See [Run a command](#run-a-command). |
-| Report to me | Dispatch writes what the run did and found, and your phone gets the first line. |
+| Report to me | Dispatch writes what the run did and found, and your phone gets the first line. When the run ends, [Now](usage.md#now) shows a card with the first lines. |
 | Wait for me | Stops with your message and [the card](#the-card) until you approve or reject. |
 
 An agent step's instructions can use `{ticket}`, `{title}`, `{url}`, `{description}`, `{branch}`,

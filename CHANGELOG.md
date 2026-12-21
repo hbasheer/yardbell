@@ -5,6 +5,15 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Now tells you how a run ended.** A pipeline run that ended is a card at the end of **Now**, as
+  **COM-12 Fix the login: done**, **...: failed at Review** or **...: dropped**, with the first lines
+  of its report, its pull request and the tokens it used. It never counts as waiting, and it goes
+  after 7 days, once its pull request is merged or closed, or with **Got it**, on the web and the
+  phone alike. **Ended runs on Now** in the Pipelines page's **Settings** chooses runs with **Report
+  to me** (the default), every run or none, and a pipeline can choose its own in its builder. Only
+  you change it: Dispatch can read it but not change it. Runs that ended before this version get no
+  card.
+
 - **Now shows reviews from the Reviews page too.** A review with something to fix is a card on **Now**
   until you send its findings or dismiss them, and **Open the review** opens the **Reviews** page.
 - **Reviews that Dispatch asks for run in the working session too.** Dispatch and **Review branch** on a

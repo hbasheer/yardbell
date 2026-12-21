@@ -672,6 +672,7 @@ pipelines:
   minutes: 120        # an agent step running longer waits for you, 10 to 1440; a step can set its own
   memory_limit: 0     # off; or the percent of memory in use that holds new agent steps and limits starts to one a minute, 50 to 99
   token_limit: 500000 # optional: tokens one run may use, 0 for no limit, or from 1000; a pipeline can set its own
+  ended_on_now: report # which ended runs get a card on Now: report (runs of pipelines with Report to me), every or none; a pipeline can set its own
   qa_notes:           # optional: added to every agent step working in that folder
     acme/web: |
       Run specs with: docker compose exec web bin/rspec <files>

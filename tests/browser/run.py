@@ -8606,6 +8606,34 @@ class Suite:
             self.api("PUT", "/api/pipelines/settings", before)
         self.check_errors("the plan settings")
 
+    def test_pipeline_settings_choose_which_ended_runs_go_on_now(self):
+        b = self.b
+        before = self.api("GET", "/api/pipelines")["settings"]
+        tab = "[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Settings')"
+        saved = "(async () => (await (await fetch('/api/pipelines')).json()).settings.ended_on_now || 'report')()"
+        b.goto(self.url("/ui/pipeline"))
+        b.wait(f"Boolean({tab})", "the Settings tab")
+        b.js(f"{tab}.click()")
+        b.wait("document.querySelector('select[name=ended_on_now]')?.value === 'report'", "runs with Report to me, by default")
+        try:
+            b.js("""(() => {
+              const el = document.querySelector('select[name=ended_on_now]');
+              Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, 'every');
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              el.form.requestSubmit();
+            })()""")
+            b.wait(f"{saved}.then((x) => x === 'every')", "every run saved")
+            b.goto(self.url("/pipeline"))
+            b.click("#pl-settings-open")
+            b.wait("document.querySelector('#pl-settings input[name=minutes]')", "the old settings form")
+            b.click("#pl-settings-save")
+            b.wait("document.getElementById('pl-settings') === null", "the old form saved")
+            if self.api("GET", "/api/pipelines")["settings"].get("ended_on_now") != "every":
+                raise Failure("saving the old settings form put ended runs back to the default")
+        finally:
+            self.api("PUT", "/api/pipelines/settings", before)
+        self.check_errors("which ended runs go on Now")
+
     def test_pipeline_settings_ticket_safety(self):
         b = self.b
         b.goto(self.url("/pipeline"))
@@ -11485,8 +11513,8 @@ class Suite:
         if b.js("document.querySelector(\"button[aria-label='Remove Browser test phone']\")"):
             raise Failure("the removed phone is still listed")
 
-    NOW_GROUPS = ["An agent stands still", "To approve", "Something went wrong", "Ready to merge", "Proposals", "Urgent follow-ups"]
-    NOW_GROUP = {"question": 0, "run": 0, "step": 1, "approval": 1, "stopped": 2, "stuck": 2, "pull": 2, "review": 2, "merge": 3, "ready": 3, "proposal": 4, "followup": 5}
+    NOW_GROUPS = ["An agent stands still", "To approve", "Something went wrong", "Ready to merge", "Proposals", "Urgent follow-ups", "Runs that ended"]
+    NOW_GROUP = {"question": 0, "run": 0, "step": 1, "approval": 1, "stopped": 2, "stuck": 2, "pull": 2, "review": 2, "merge": 3, "ready": 3, "proposal": 4, "followup": 5, "ended": 6}
 
     def now_card(self, id):
         return f'[data-now="{id}"]'
@@ -11778,6 +11806,32 @@ class Suite:
         finally:
             self.end_asking_session(name)
         self.check_errors("hiding a card")
+
+    def test_now_tells_how_a_run_ended(self):
+        b = self.b
+        pull = "https://github.com/acme/app/pull/7"
+        ended = self.now_made("ended", "run-x", "COM-12 Fix the login: failed at Review", state="failed:2026-12-22T10:00:00+03:00",
+                              text="Fixed the redirect.\nTests added.",
+                              ended={"pipeline": "review", "run": "run-x", "outcome": "failed", "step": "Review", "tokens": 12345, "pull_url": pull})
+        asks = self.now_made("question", "hp:hp-asks", "hp-asks asks a question", machine="hp", name="hp-asks")
+        self.now_page()
+        self.hand_now([asks, ended])
+        card = self.now_card("ended:run-x")
+        b.wait(self.shown(card), "the ended run")
+        heads = b.js("[...document.querySelectorAll('[data-now-page] h2')].map((x) => x.childNodes[0].textContent.trim())")
+        if heads != ["An agent stands still", "Runs that ended"]:
+            raise Failure(f"the groups are {heads}")
+        b.wait("document.querySelector('[data-now-page] h1').innerText.trim().split(/\\s+/).join() === 'Now,1'", "only the question counted as waiting")
+        said = b.js(f"{self.shown(card)}.innerText")
+        for want in ("COM-12 Fix the login: failed at Review", "Fixed the redirect.\nTests added.", "12,345 tokens", "Got it", "Open pull request", "Open run"):
+            if want not in said:
+                raise Failure(f"the card does not say {want!r}: {said!r}")
+        links = b.js(f"[...{self.shown(card)}.querySelectorAll('a')].map((a) => a.getAttribute('href'))")
+        if pull not in links or "/pipeline?p=review&run=run-x" not in links:
+            raise Failure(f"the card links {links}")
+        self.now_press(card, "Got it")
+        b.wait("window.__sent.some(([path, body]) => path === '/api/now/hide' && body.id === 'ended:run-x' && body.state.startsWith('failed:'))", "Got it hides the card")
+        self.check_errors("an ended run on the Now page")
 
     def test_now_is_empty(self):
         b = self.b
