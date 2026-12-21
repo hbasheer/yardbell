@@ -520,3 +520,40 @@ async fn dispatch_reads_the_pause() {
     let result = tool_call(&r, "read_settings", json!({ "area": "agent_mode" })).await;
     assert_eq!(answer(&result)["value"]["paused"], true, "{result}");
 }
+
+#[tokio::test]
+async fn a_terminal_reads_the_mode_when_typed_in_not_when_opened() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    r.fake.stub("tmux", Output::ok_with(""));
+    let m = r.app.config().unwrap().machine("hp").unwrap().clone();
+    let terminal = crate::web::control(r.app.clone(), m, SLOT.into(), "v".into());
+    ai_slots(&r).await;
+    terminal.send(crate::web::term::Job::Typed).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        driver_of(&state(&r).await, SLOT),
+        "you",
+        "typing after the switch to AI"
+    );
+    assert_eq!(mode_lines(&r).len(), 1);
+
+    let (status, body) = post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/slots", "mode": "human" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    r.app
+        .hands
+        .hand_to_ai(&format!("session:hp:{SLOT}"), "", chrono::Local::now())
+        .unwrap();
+    terminal.send(crate::web::term::Job::Typed).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        mode_lines(&r).len(),
+        1,
+        "typing in a Human project writes nothing"
+    );
+}

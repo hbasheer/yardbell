@@ -2938,23 +2938,13 @@ async fn term_ws(
 // session owns its size, and only when that changes.
 fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term::Control {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<term::Job>();
-    // Decided once, when the terminal opens, so typing in a Human project costs nothing.
-    let ai_cfg = app.config().ok().filter(|cfg| {
-        let cwd = app.state.snapshot(&m.name).and_then(|snap| {
-            snap.sessions
-                .into_iter()
-                .find(|s| s.tmux.as_deref() == Some(name.as_str()))
-                .map(|s| s.cwd)
-        });
-        cwd.and_then(|cwd| crate::projects::owner(&cfg.projects.added, &m.name, &cwd).cloned())
-            .is_some_and(|a| a.mode == crate::agent_mode::Mode::Ai)
-    });
     tokio::spawn(async move {
         let mut applied: Option<Plan> = None;
         while let Some(first) = rx.recv().await {
             let mut lines = 0;
             let mut bottom = Vec::new();
             let mut plan = None;
+            let mut typed = false;
             for job in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
                 match job {
                     term::Job::Lines(n) => lines += n,
@@ -2964,11 +2954,15 @@ fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term
                     }
                     term::Job::Typed => {
                         app.state.hand_on(&m.name, &name);
-                        if let Some(cfg) = &ai_cfg {
-                            app.typed_in(cfg, &m.name, &name);
-                        }
+                        typed = true;
                         plan = Some(app.viewers.claim(&m.name, &name, &viewer))
                     }
+                }
+            }
+            // Read for each burst of typing, since the project can change mode while the terminal is open.
+            if typed {
+                if let Ok(cfg) = app.config() {
+                    app.typed_in(&cfg, &m.name, &name);
                 }
             }
             if let Some(plan) = plan.filter(|plan| applied.as_ref() != Some(plan)) {
