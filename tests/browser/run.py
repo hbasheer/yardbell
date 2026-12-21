@@ -1177,6 +1177,8 @@ class Suite:
         b.type(PASSCODE)
         b.key("Enter")
         b.wait("location.pathname === '/ui/' && document.getElementById('root')?.children.length", "the app after logging in", timeout=30)
+        # Later tests answer run-a, and an answered run no longer asks, so the Now tests keep it as it was at the start.
+        self.asking_run = self.now_run("run-a")
 
     def test_every_page_loads(self):
         for path in PAGES:
@@ -11161,6 +11163,22 @@ class Suite:
         got = self.api("GET", "/api/now")
         return {"cards": [c for c in got["cards"] if c["id"] == f"run:{id}"], "runs": {id: got["runs"][id]}}
 
+    def keep_run_a_asking(self):
+        self.b.js("""((asking) => {
+          const real = window.fetch;
+          window.fetch = async (url, init) => {
+            const got = await real(url, init);
+            if (String(url) !== '/api/now' || !got.ok) return got;
+            const list = await got.json();
+            if (!list.cards.some((c) => c.id === 'run:run-a')) {
+              list.cards = [...asking.cards, ...list.cards];
+              list.runs = { ...list.runs, ...asking.runs };
+            }
+            return new Response(JSON.stringify(list), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          };
+          document.dispatchEvent(new Event('visibilitychange'));
+        })(%s)""" % json.dumps(self.asking_run))
+
     def now_made(self, kind, about, title, **more):
         return {"id": f"{kind}:{about}", "kind": kind, "state": "s1", "title": title, "text": "", "machine": "", "name": "",
                 "since": ago_stamp(12), "can_hide": True, "choices": [], "conversation": "", "about": "", **more}
@@ -11236,6 +11254,7 @@ class Suite:
         b = self.b
         name = "hp-now-later"
         self.now_page()
+        self.keep_run_a_asking()
         answer = f"{self.now_card('run:run-a')} textarea"
         b.wait(self.shown(answer), "the run's answer")
         b.click(answer)
@@ -11272,6 +11291,7 @@ class Suite:
     def test_now_keeps_an_answered_card_away_while_you_type(self):
         b = self.b
         self.now_page()
+        self.keep_run_a_asking()
         b.js("(async () => { window.__real = await (await fetch('/api/now')).json(); return true })()")
         question = self.now_made("question", "hp:hp-now-typing", "typing asks a question", text="Do you want to proceed?", machine=MACHINE,
                                  name="hp-now-typing", choices=[{"key": "1", "label": "Yes"}, {"key": "2", "label": "No"}])
@@ -11418,10 +11438,11 @@ class Suite:
     def test_now_keeps_an_answer_that_was_refused(self):
         b = self.b
         self.now_page()
+        self.keep_run_a_asking()
         card = self.now_card("run:run-a")
         answer = f"{card} textarea"
         b.wait(self.shown(answer), "the run's answer")
-        self.hand_now(**self.now_run("run-a"))
+        self.hand_now(**self.asking_run)
         b.wait("document.querySelectorAll('[data-now]').length === 1", "only the run")
         b.js("window.__refuse = 'could not reach hp'")
         b.click(answer)
@@ -11466,6 +11487,7 @@ class Suite:
         before = self.ui_storage({"yardbell.ui.layouts.v1": None, "yardbell.ui.workspaceMode": "shared"})
         try:
             self.now_page()
+            self.keep_run_a_asking()
             run = self.now_card("run:run-a")
             b.wait(self.shown(run), "the run")
             self.hand_now([self.now_made("stopped", f"{machine}:{name}", "demo-api stopped on an error", text="API Error: 529", machine=machine, name=name)])
@@ -11474,6 +11496,7 @@ class Suite:
             self.now_press(card, "Open session")
             b.wait("location.pathname === '/ui/workspace'", "the Workspace")
             self.now_page()
+            self.keep_run_a_asking()
             b.wait(self.shown(run), "the run again")
             b.pump(0.6)
             b.js(f"{self.shown(run)}.querySelector('a').click()")
