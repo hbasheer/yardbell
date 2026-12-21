@@ -709,7 +709,7 @@ pub async fn merge_pull(app: &AppState, r: &MergePull) -> Result<Value, ApiError
                 path: &s.path,
                 branch: &s.branch,
                 head: &head,
-                tap: r.tap,
+                tap: r.tap.then_some(cfg.pull_requests.tap_merges_up_to),
             },
         )
         .await;

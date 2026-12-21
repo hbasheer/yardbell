@@ -22,8 +22,8 @@ The cards come in this order, and inside a group the one that has waited longest
    failed checks, a conflict or changes requested, with **Send to the agent** when Dispatch has a card
    for it. A review by Yardbell that found something to fix in the current commit, with **Open the
    review**.
-4. **Ready to merge.** Approved or low risk, checks green and no conflict. **Merge** asks first, as on
-   the Dashboard.
+4. **Ready to merge.** Approved, or within the risk that **Merge with one tap** allows, with checks
+   green and no conflict. **Merge** asks first, as on the Dashboard.
 5. **Proposals** from other MCP clients: **Approve**, **Edit** and **Reject**.
 6. **Urgent follow-ups:** **Do it now**, **Linear ticket**, **Later** and **Drop**, with **Undo** for a
    few seconds after a drop. Follow-ups that are not urgent stay on the Proposals page.
@@ -109,7 +109,7 @@ five lanes, by what each needs next:
 | **Needs you** | An agent waiting for your answer or stopped on an error, or an idle one whose pull request failed CI, has merge conflicts or has changes requested. |
 | **Working** | The agent is working, whatever its pull request says. |
 | **In review** | An idle agent with an open pull request that is a draft, has CI running or waits for a review. |
-| **Ready to merge** | Approved, or low risk with nobody asking for changes, CI green (or no CI) and no known merge conflict. |
+| **Ready to merge** | Approved, or within the risk that **Merge with one tap** allows with nobody asking for changes, CI green (or no CI) and no known merge conflict. |
 | **Idle** | An idle agent with no open pull request, including one whose pull request was merged or closed. |
 
 ![The Board, with six sessions in lanes: Needs you, Working, In review, Ready to merge and Idle](screenshots/board.png)
@@ -119,8 +119,9 @@ in **Ready to merge** has a **Merge** button, as does the session's row on **Mac
 first, then merges on GitHub or GitLab the way **Merge with** in Settings, GitHub and GitLab says (a
 merge commit unless you pick squash or rebase). It reads the pull request again and merges only if it
 is still open, approved, green and free of conflicts, at the commit the page showed, so a push since
-is never merged unseen. A low-risk pull request nobody approved merges too: your tap is the
-approval, and the question says so. The branch is kept. Dispatch can merge too, with its
+is never merged unseen. A pull request nobody approved merges too when its risk is within what
+**Merge with one tap** allows: your tap is the approval, and the question says so and names the
+risk. The branch is kept. Dispatch can merge too, with its
 `merge_pull` step, which asks unless a rule allows it, and always needs an approval on GitHub or
 GitLab. Click a card (or tap it on a phone) to open its terminal; `j`, `k` and `Enter` work as on the list. Search, the
 All, Working and Idle switch and a machine picked in the sidebar filter the board too. The choice
@@ -1005,9 +1006,14 @@ gives it a level:
   lock files do not count), or files too large for GitHub or GitLab to show.
 - **Low risk:** neither.
 
-When the files cannot be read, the badge says **risk unknown** and why. Only low risk changes what
-you can do: **Merge** works without an approval on GitHub or GitLab, unless a reviewer asked for
-changes. Medium, high and unknown still need one, and Merge says why.
+When the files cannot be read, the badge says **risk unknown** and why. The risk decides what your
+tap can do. **Merge with one tap, without an approval**, in Settings, GitHub and GitLab, sets how
+far it goes: **Low risk** (the default), **Low and medium**, or **Any risk**, which also takes a risk
+nobody could read. Up to that risk, a pull request counts as ready to merge and **Merge** works
+without an approval on GitHub or GitLab, unless a reviewer asked for changes. Above it, it still
+needs one, and Merge says why. **Merge low-risk pull requests by themselves** stays low risk only,
+whatever you pick. If GitHub or GitLab itself requires an approval, it refuses the merge and the
+page says so.
 
 **Settings, GitHub and GitLab** holds the rules. **High-risk files** has one rule per line: what it
 is, a colon, then file patterns, where `*` matches anything, folders too, and case does not matter.

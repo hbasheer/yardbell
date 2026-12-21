@@ -155,7 +155,11 @@ async fn what_merges_without_an_approval_is_never_changed_alone() {
     );
     let mut looser = crate::pulls::risk::RiskRules::default();
     looser.high.clear();
-    for (key, loosened) in [("auto_merge_low", json!(true)), ("risk", json!(looser))] {
+    for (key, loosened) in [
+        ("auto_merge_low", json!(true)),
+        ("risk", json!(looser)),
+        ("tap_merges_up_to", json!("high")),
+    ] {
         let read = dispatch_tool(
             &r,
             Some(&id),
@@ -171,7 +175,11 @@ async fn what_merges_without_an_approval_is_never_changed_alone() {
     }
     assert!(!saved(&r).pull_requests.auto_merge_low);
     assert!(!saved(&r).pull_requests.risk.high.is_empty());
-    assert_eq!(r.app.dispatch.pending(&id).len(), 2);
+    assert_eq!(
+        saved(&r).pull_requests.tap_merges_up_to,
+        crate::pulls::risk::Level::Low
+    );
+    assert_eq!(r.app.dispatch.pending(&id).len(), 3);
 
     let read = dispatch_tool(
         &r,

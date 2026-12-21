@@ -274,6 +274,7 @@ mod tests {
                 mergeable: Mergeable::Clean,
                 risk: None,
                 risk_why: None,
+                tap_approves: false,
             }),
         }
     }

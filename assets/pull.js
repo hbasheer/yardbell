@@ -95,9 +95,17 @@
     };
   }
 
-  // A low-risk change nobody asked to change needs no approval on the forge: the tap is it.
+  // The server works out from Settings up to which risk a tap stands in for an approval, so every app agrees.
   function tapApproves(p) {
-    return p.review !== "approved" && p.review !== "changes_requested" && p.risk?.level === "low";
+    return p.review !== "approved" && p.tap_approves === true;
+  }
+
+  function tapText(p, forge) {
+    if (!tapApproves(p)) return "";
+    const level = p.risk?.level;
+    if (!level) return ` Nobody approved it on ${forge}. Its risk is not known, so your tap approves it.`;
+    const why = level !== "low" && p.risk?.reasons?.length ? ` (${p.risk.reasons.join("; ")})` : "";
+    return ` Nobody approved it on ${forge}. It is ${level} risk${why}, so your tap approves it.`;
   }
 
   // GitHub can take a moment to say whether a pull request merges cleanly, so only a known conflict
@@ -108,7 +116,7 @@
 
   function mergeText(p) {
     const forge = p.forge === "gitlab" ? "GitLab" : "GitHub";
-    const tap = tapApproves(p) ? ` Nobody approved it on ${forge}. It is low risk, so your tap approves it.` : "";
+    const tap = tapText(p, forge);
     return {
       title: `Merge ${ref(p)}?`,
       body: `${p.title ? `${p.title}. ` : ""}It merges into ${p.base || "its base branch"} on ${forge}, the way Settings says, and only if nothing was pushed to the ${noun(p).toLowerCase()} since this page showed it. The branch is kept.${tap}`,

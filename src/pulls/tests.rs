@@ -618,7 +618,7 @@ async fn without_gh_there_is_no_badge_and_no_card_and_gh_is_not_asked_again_soon
         )
         .await;
     assert_eq!(rig.gh_calls(), 1);
-    assert!(pulls.views(&rig.cfg.pull_requests.risk).is_empty());
+    assert!(pulls.views(&rig.cfg.pull_requests).is_empty());
     assert!(rig.badge(0).is_none());
     assert!(dispatch.list().as_array().unwrap().is_empty());
     pulls
@@ -2184,7 +2184,7 @@ fn at(head: &'static str, tap: bool) -> MergeAt<'static> {
         path: "/r/app",
         branch: "eng-1",
         head,
-        tap,
+        tap: tap.then_some(risk::Level::Low),
     }
 }
 
@@ -2199,19 +2199,19 @@ fn ready_view(sha: &str) -> String {
 #[test]
 fn only_an_approved_green_conflict_free_pull_request_at_the_seen_commit_merges() {
     let ready = parse_view(&ready_view("abc")).unwrap();
-    assert_eq!(merge_refusal(&ready, "abc", None), None);
+    assert_eq!(merge_refusal(&ready, "abc", None, risk::Level::Low), None);
     assert_eq!(
-        merge_refusal(&ready, "", None),
+        merge_refusal(&ready, "", None, risk::Level::Low),
         None,
         "no commit given takes the current one"
     );
     let with = |change: &dyn Fn(&mut Pull)| {
         let mut p = ready.clone();
         change(&mut p);
-        merge_refusal(&p, "abc", None)
+        merge_refusal(&p, "abc", None, risk::Level::Low)
     };
     assert_eq!(
-        merge_refusal(&ready, "old", None).as_deref(),
+        merge_refusal(&ready, "old", None, risk::Level::Low).as_deref(),
         Some("The pull request #12 has new commits since you looked, so look again before merging")
     );
     assert_eq!(
@@ -2520,31 +2520,101 @@ fn a_tap_approves_a_low_risk_pull_request_only() {
         level: risk::Level::High,
         reasons: vec!["migration: db/migrate/1_x.rb".into()],
     };
-    assert_eq!(merge_refusal(&p, "abc", Some(&Ok(low.clone()))), None);
     assert_eq!(
-        merge_refusal(&p, "abc", None).as_deref(),
+        merge_refusal(&p, "abc", Some(&Ok(low.clone())), risk::Level::Low),
+        None
+    );
+    assert_eq!(
+        merge_refusal(&p, "abc", None, risk::Level::Low).as_deref(),
         Some("The pull request #12 is not approved")
     );
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Ok(high))).as_deref(),
+        merge_refusal(&p, "abc", Some(&Ok(high)), risk::Level::Low).as_deref(),
         Some("The pull request #12 is not approved, and it is high risk (migration: db/migrate/1_x.rb), so it needs an approval on GitHub first")
     );
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Err("gh could not list the changed files: HTTP 502".into()))).as_deref(),
+        merge_refusal(&p, "abc", Some(&Err("gh could not list the changed files: HTTP 502".into())), risk::Level::Low).as_deref(),
         Some("The pull request #12 is not approved, and its risk is not known (gh could not list the changed files: HTTP 502), so it needs an approval on GitHub first")
     );
     p.review = "changes_requested".into();
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Ok(low.clone()))).as_deref(),
+        merge_refusal(&p, "abc", Some(&Ok(low.clone())), risk::Level::Low).as_deref(),
         Some("The pull request #12 is not approved: a reviewer asked for changes")
     );
     p.review = "review_required".into();
     p.ci = Ci::Pending;
     assert_eq!(
-        merge_refusal(&p, "abc", Some(&Ok(low))).as_deref(),
+        merge_refusal(&p, "abc", Some(&Ok(low)), risk::Level::Low).as_deref(),
         Some("CI is still running on the pull request #12"),
         "the tap stands in for the approval and nothing else"
     );
+}
+
+#[test]
+fn a_tap_merges_up_to_the_risk_the_setting_allows() {
+    use risk::Level::{High, Low, Medium};
+    let mut p = parse_view(&ready_view("abc")).unwrap();
+    p.review = "review_required".into();
+    let risk_of = |level| -> Result<risk::Risk, String> {
+        Ok(risk::Risk {
+            level,
+            reasons: vec!["migration: db/migrate/1_x.rb".into()],
+        })
+    };
+    let high = risk_of(High);
+    assert_eq!(
+        merge_refusal(&p, "abc", Some(&high), Low).as_deref(),
+        Some("The pull request #12 is not approved, and it is high risk (migration: db/migrate/1_x.rb), so it needs an approval on GitHub first")
+    );
+    assert!(merge_refusal(&p, "abc", Some(&high), Medium).is_some());
+    assert_eq!(merge_refusal(&p, "abc", Some(&high), High), None);
+    assert_eq!(
+        merge_refusal(&p, "abc", Some(&risk_of(Medium)), Medium),
+        None
+    );
+    let unknown: Result<risk::Risk, String> = Err("gh could not list the changed files".into());
+    assert!(merge_refusal(&p, "abc", Some(&unknown), Medium).is_some());
+    assert_eq!(merge_refusal(&p, "abc", Some(&unknown), High), None);
+    assert_eq!(
+        merge_refusal(&p, "abc", None, High).as_deref(),
+        Some("The pull request #12 is not approved"),
+        "without a tap nothing stands in for the approval"
+    );
+    p.review = "changes_requested".into();
+    assert!(merge_refusal(&p, "abc", Some(&high), High).is_some());
+}
+
+#[test]
+fn a_tap_stands_in_for_an_approval_up_to_the_setting() {
+    use risk::Level::{High, Low, Medium};
+    let pull = parse_view(&ready_view("abc")).unwrap();
+    let view = |level: Option<risk::Level>, review: &str| {
+        let mut v = PullView::from(&pull);
+        v.review = review.into();
+        v.risk = level.map(|level| risk::Risk {
+            level,
+            reasons: vec![],
+        });
+        v
+    };
+    let at = |level, review: &str, up_to| view(level, review).tap_stands_in(up_to);
+    assert!(at(Some(Low), "", Low));
+    assert!(!at(Some(Medium), "", Low));
+    assert!(at(Some(Medium), "", Medium));
+    assert!(!at(Some(High), "", Medium));
+    assert!(at(Some(High), "", High));
+    assert!(
+        !at(None, "", Medium),
+        "a risk nobody could read is not medium"
+    );
+    assert!(at(None, "", High), "any risk");
+    assert!(!at(Some(Low), "changes_requested", High));
+
+    assert!(view(Some(Low), "").low_risk());
+    assert!(!view(Some(Medium), "").low_risk());
+    assert!(!view(Some(Low), "changes_requested").low_risk());
+    assert!(view(Some(Medium), "").with_tap(Medium).tap_approves);
+    assert!(!view(Some(Medium), "").with_tap(Low).tap_approves);
 }
 
 fn unapproved_view(sha: &str) -> String {

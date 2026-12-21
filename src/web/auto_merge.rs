@@ -15,7 +15,7 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
     if !cfg.pull_requests.enabled || !cfg.pull_requests.auto_merge_low || app.stop.is_on() {
         return;
     }
-    let views = pulls.views(&cfg.pull_requests.risk);
+    let views = pulls.views(&cfg.pull_requests);
     tried.retain(|(url, _)| views.values().any(|p| &p.url == url));
     let state = app.state.view(&cfg, app.ports.as_ref(), "localhost");
     let running: HashSet<(String, String)> = state
@@ -50,7 +50,7 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
                     path: &t.path,
                     branch: &t.branch,
                     head: &p.head,
-                    tap: true,
+                    tap: Some(Level::Low),
                 },
             )
             .await;

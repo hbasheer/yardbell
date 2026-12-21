@@ -44,6 +44,7 @@ export type SettingsData = {
       gitlab?: Gitlab[]
       risk?: RiskRules
       auto_merge_low?: boolean
+      tap_merges_up_to?: string
       auto_repair?: boolean
     }
     risk_defaults: RiskRules
@@ -310,6 +311,7 @@ function pullBody(data: SettingsData) {
     merge_method: v.merge_method || 'merge',
     ...(v.risk ? { risk: v.risk } : {}),
     auto_merge_low: Boolean(v.auto_merge_low),
+    tap_merges_up_to: v.tap_merges_up_to || 'low',
     github_via: v.github_via || 'gh',
     github_token: v.github_token || '',
     gitlab_via: v.gitlab_via || 'token',
@@ -1751,8 +1753,19 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
           }
         />
         <Row
+          label="Merge with one tap, without an approval"
+          description="Up to this risk, a pull request with green checks, no conflict and nobody asking for changes is ready to merge, and your tap on Merge stands in for an approval on GitHub or GitLab. Merging by themselves stays low risk only."
+          control={
+            <select value={v.tap_merges_up_to || 'low'} onChange={(e) => savePull({ tap_merges_up_to: e.target.value })} className={cn(inputClass, 'w-44')} aria-label="Merge with one tap, without an approval">
+              <option value="low">Low risk</option>
+              <option value="medium">Low and medium</option>
+              <option value="high">Any risk</option>
+            </select>
+          }
+        />
+        <Row
           label="Merge low-risk pull requests by themselves"
-          description="Only when CI passed, nothing conflicts and Yardbell's review of that very commit found nothing, whoever opened it. Each one gets a card in Dispatch, and the emergency stop pauses it. A low-risk one can always be merged with one tap, without an approval."
+          description="Only when CI passed, nothing conflicts and Yardbell's review of that very commit found nothing, whoever opened it. Each one gets a card in Dispatch, and the emergency stop pauses it. It merges only low-risk ones, whatever Merge with one tap says."
           control={<Switch checked={Boolean(v.auto_merge_low)} onCheckedChange={(on) => savePull({ auto_merge_low: on })} aria-label="Merge low-risk pull requests by themselves" />}
         />
         <RiskSettings rules={v.risk || data.pull_requests.risk_defaults} defaults={data.pull_requests.risk_defaults} save={(risk) => savePull({ risk })} />
@@ -1893,7 +1906,7 @@ function RiskSettings({ rules, defaults, save }: { rules: RiskRules; defaults: R
           <div className="text-[13px] font-medium">High-risk files</div>
           <p className="text-xs leading-relaxed text-muted-foreground">
             One rule per line: what it is, a colon, then file patterns. <code>*</code> matches anything, folders too, and case does not matter. Start a pattern with <code>!</code> to leave those
-            files out. A pull request that changes a matching file is high risk and needs an approval on GitHub or GitLab before Merge.
+            files out. A pull request that changes a matching file is high risk, and needs an approval on GitHub or GitLab before Merge unless Merge with one tap allows any risk.
           </p>
         </div>
         <textarea rows={9} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} aria-label="High-risk files" className={cn(areaClass, 'font-mono text-xs')} />

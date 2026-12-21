@@ -35,6 +35,7 @@ export type PullView = {
   base?: string
   risk?: { level: string; reasons?: string[] }
   risk_why?: string
+  tap_approves?: boolean
 }
 
 export type SessionView = {

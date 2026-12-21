@@ -415,6 +415,7 @@ mod tests {
                 mergeable: Mergeable::Unknown,
                 risk: None,
                 risk_why: None,
+                tap_approves: false,
             },
         )
     }

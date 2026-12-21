@@ -156,9 +156,10 @@ they arrive within a couple of minutes, and each has its own switch:
 
 - **CI failed:** once per commit, so running the same commit again says nothing new.
 - **Merge conflicts:** once per commit, and again if the conflict comes back after it was cleared.
-- **Ready to merge:** approved, or [low risk](usage.md#risk-levels) with nobody asking for changes,
-  and CI green or no CI, no conflicts, and not a draft. Once per commit. In a repository that does
-  not ask for reviews, only low-risk ones say this. When Yardbell
+- **Ready to merge:** approved, or within the [risk](usage.md#risk-levels) that **Merge with one
+  tap** allows with nobody asking for changes, and CI green or no CI, no conflicts, and not a draft.
+  Once per commit. In a repository that does not ask for reviews, only those within that risk say
+  this. When Yardbell
   [reviews your sessions' pull requests](usage.md#reviewing-your-sessions-pull-requests) by itself,
   it waits for the review of that commit, at most 30 minutes, and says what the review found.
 - **Merged** and **Closed without merging:** when the state changes.

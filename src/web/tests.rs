@@ -4222,6 +4222,46 @@ async fn a_tap_merges_a_low_risk_pull_request_and_dispatch_still_needs_an_approv
 }
 
 #[tokio::test]
+async fn a_tap_merges_a_high_risk_pull_request_only_when_settings_allow_it() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let mut unapproved: serde_json::Value = serde_json::from_str(&ready_pull_json("abc")).unwrap();
+    unapproved["reviewDecision"] = json!("REVIEW_REQUIRED");
+    r.fake.stub(
+        "gh pr view 'eng-1301-inbox'",
+        Output::ok_with(&unapproved.to_string()),
+    );
+    r.fake
+        .stub("pulls/12/files", Output::ok_with("db/migrate/1_x.rb\t4\n"));
+    r.fake.stub("gh pr merge", Output::ok_with(""));
+    let url = "/sessions/hp/hp-eng-1301/merge";
+
+    let (status, body) = step_post(&r, &c, url, json!({ "head": "abc" })).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert!(body.to_string().contains("it is high risk"), "{body}");
+    assert!(!ran(&r, "gh pr merge"));
+
+    let mut pr = r.app.config().unwrap().pull_requests;
+    pr.tap_merges_up_to = crate::pulls::risk::Level::High;
+    r.app.settings.set_pull_requests(pr).unwrap();
+    let asked = json!({ "machine": "hp", "name": "hp-eng-1301" });
+    let refused = crate::web::worktrees_api::run_tool(&r.app, "merge_pull", asked)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.1, "The pull request #12 is not approved",
+        "an agent's tool is not the person's tap"
+    );
+    assert!(!ran(&r, "gh pr merge"));
+
+    let (status, body) = step_post(&r, &c, url, json!({ "head": "abc" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pull"]["risk"]["level"], "high");
+    assert_eq!(body["pull"]["tap_approves"], true);
+    assert!(ran(&r, "gh pr merge 12"));
+}
+
+#[tokio::test]
 async fn dispatch_asks_before_merging_unless_a_rule_allows_it() {
     let r = rig();
     set_rules(&r, "ask", json!([]));
@@ -5325,6 +5365,7 @@ fn merge_request(head: &str) -> crate::pulls::PullView {
         mergeable: crate::pulls::Mergeable::Clean,
         risk: None,
         risk_why: None,
+        tap_approves: false,
     }
 }
 
@@ -5529,9 +5570,7 @@ impl Watch {
         let cfg = r.app.config().unwrap();
         let targets = crate::pulls::targets(&cfg, &r.app.state);
         self.pulls.poll(&cfg, &[], &targets, self.now).await;
-        r.app
-            .state
-            .set_pulls(self.pulls.views(&cfg.pull_requests.risk));
+        r.app.state.set_pulls(self.pulls.views(&cfg.pull_requests));
     }
 
     async fn round(&mut self, r: &Rig) {
