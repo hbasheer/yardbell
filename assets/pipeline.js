@@ -193,7 +193,7 @@ function settingsForm() {
   const save = () => doing(async () => {
     const qa_notes = Object.fromEntries(notes.filter((n) => n.folder.trim()).map((n) => [n.folder.trim(), n.note]));
     const team_domains = s.team_domains.split(",").map((d) => d.trim()).filter(Boolean);
-    await api("PUT", "/api/pipelines/settings", { per_machine: Number(s.per_machine), usage_limit: Number(s.usage_limit), overflow: s.overflow, minutes: Number(s.minutes), memory_limit: s.memory_on ? Number(s.memory_limit) : 0, token_limit: Number(s.token_limit) || 0, qa_notes, hold_outside: s.hold_outside, team_domains });
+    data.settings = await api("PUT", "/api/pipelines/settings", { per_machine: Number(s.per_machine), usage_limit: Number(s.usage_limit), overflow: s.overflow, minutes: Number(s.minutes), memory_limit: s.memory_on ? Number(s.memory_limit) : 0, token_limit: Number(s.token_limit) || 0, qa_notes, hold_outside: s.hold_outside, team_domains });
     toast("Saved to yardbell.yml", "ok");
     show.settings = false;
     await load();

@@ -154,7 +154,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
     setConversations(list)
     setPipelined(new Set(runs.runs.map((r) => r.conversation).filter(Boolean) as string[]))
   }, [])
-  const loadTasks = useCallback(async () => setTasks(await api<Task[]>('GET', '/dispatch/tasks').catch(() => [])), [])
+  const loadTasks = useCallback(() => api<Task[]>('GET', '/dispatch/tasks').then(setTasks, () => {}), [])
   const loadRunsOn = useCallback(async () => {
     const r = await api<RunsOn>('GET', '/dispatch/runs-on').catch(() => null)
     if (!r) return

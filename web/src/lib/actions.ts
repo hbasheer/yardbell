@@ -1,5 +1,6 @@
 import { toast } from 'sonner'
 import type { Session } from './state'
+import { readReply } from '@/lib/reply'
 
 async function post<T>(url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -7,7 +8,7 @@ async function post<T>(url: string, body?: unknown): Promise<T> {
     headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body)
   })
-  const data = await res.json().catch(() => ({}))
+  const data = await readReply(res)
   if (!res.ok) throw new Error(data.error || `Yardbell answered ${res.status}`)
   return data as T
 }
