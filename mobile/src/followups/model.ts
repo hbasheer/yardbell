@@ -32,6 +32,13 @@ export function chosenOf(group: FollowUpGroup, ticked: string[], inList: boolean
   return left.length === 1 ? left : left.filter((id) => ticked.includes(id))
 }
 
+// One on its way is sent or made anyway, so a Delete leaves it out.
+export function deletableOf(group: FollowUpGroup, ticked: string[]): string[] {
+  const free = group.items.filter((item) => !item.busy).map((item) => item.id)
+  const picked = free.filter((id) => ticked.includes(id))
+  return picked.length ? picked : free
+}
+
 export const countItems = (groups: FollowUpGroup[]) => groups.reduce((count, group) => count + group.items.length, 0)
 
 type Session = { machine?: string; name?: string }

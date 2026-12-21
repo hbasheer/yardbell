@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DispatchEvent } from '../dispatch/types'
-import { chosenOf, countItems, groupOnCard, originOf, outcomeOf, saidAfter, waits, type FollowUp, type FollowUpGroup } from './model'
+import { chosenOf, countItems, deletableOf, groupOnCard, originOf, outcomeOf, saidAfter, waits, type FollowUp, type FollowUpGroup } from './model'
 
 const item = (id: string, over: Partial<FollowUp> = {}): FollowUp => ({ id, text: `Work ${id}`, urgent: false, choice: null, busy: false, ...over })
 
@@ -86,5 +86,15 @@ describe('the words', () => {
     })
     expect(originOf(session('fix', []), 's')).toEqual({ title: 'fix', where: 'Session on hp, COM-7', href: '/dispatch/s/c1' })
     expect(originOf(run({ there: false, work: {} }), 's')).toEqual({ title: 'Ticket to pull request', where: 'Run of Ticket to pull request', href: null })
+  })
+})
+
+describe('which follow-ups a Delete takes', () => {
+  it('takes the ticked ones, or every one on the card when none is ticked, never one on its way', () => {
+    const card = session('fix', [item('a', { busy: true, choice: 'ticket' }), item('b'), item('c', { choice: 'drop' })])
+    expect(deletableOf(card, [])).toEqual(['b', 'c'])
+    expect(deletableOf(card, ['c'])).toEqual(['c'])
+    expect(deletableOf(card, ['gone'])).toEqual(['b', 'c'])
+    expect(deletableOf(session('fix', [item('a', { busy: true, choice: 'now' })]), [])).toEqual([])
   })
 })

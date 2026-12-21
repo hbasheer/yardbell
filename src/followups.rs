@@ -95,6 +95,9 @@ pub struct FollowUp {
     pub made: Option<Made>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    // Kept after a delete so the agent's same line is never asked again, and shown nowhere.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub deleted: String,
 }
 
 impl FollowUp {
@@ -441,7 +444,11 @@ impl FollowUps {
     }
 
     pub fn all(&self) -> Vec<FollowUp> {
-        self.lock().clone()
+        let all = self.lock();
+        all.iter()
+            .filter(|f| f.deleted.is_empty())
+            .cloned()
+            .collect()
     }
 
     // Takes over what an agent lists now. One that it no longer lists and that nobody decided
@@ -462,10 +469,13 @@ impl FollowUps {
             .collect();
         let cutoff = now - Duration::days(KEEP_DAYS);
         self.edit(|all| {
-            all.retain(|f| f.open() || when(&f.decided).is_none_or(|d| d >= cutoff));
+            all.retain(|f| match f.deleted.as_str() {
+                "" => f.open() || when(&f.decided).is_none_or(|d| d >= cutoff),
+                deleted => when(deleted).is_none_or(|d| d >= cutoff),
+            });
             all.retain(|f| {
                 let still = || listed.iter().any(|(_, t, _)| key(t) == key(&f.text));
-                f.from != *from || f.choice.is_some() || still()
+                f.from != *from || f.choice.is_some() || !f.deleted.is_empty() || still()
             });
             for (urgent, text, at) in &listed {
                 let known = all
@@ -485,9 +495,13 @@ impl FollowUps {
                         busy: false,
                         made: None,
                         note: String::new(),
+                        deleted: String::new(),
                     });
                     continue;
                 };
+                if !f.deleted.is_empty() {
+                    continue;
+                }
                 f.urgent = *urgent;
                 if f.choice == Some(Choice::Now) && when(at) > when(&f.decided) {
                     f.go_back(LISTED_AGAIN);
@@ -520,7 +534,7 @@ impl FollowUps {
         now: DateTime<Local>,
     ) -> Result<Vec<FollowUp>, Refusal> {
         self.edit(|all| {
-            let chosen = |f: &FollowUp| ids.contains(&f.id);
+            let chosen = |f: &FollowUp| f.deleted.is_empty() && ids.contains(&f.id);
             let known = all.iter().filter(|f| chosen(f)).count();
             if known == 0 || known < ids.len() {
                 return Err(Refusal::Missing(
@@ -565,7 +579,9 @@ impl FollowUps {
     pub fn undo(&self, ids: &[String]) -> Result<Vec<FollowUp>, Refusal> {
         self.edit(|all| {
             let mut back = Vec::new();
-            let dropped = |f: &&mut FollowUp| f.choice == Some(Choice::Drop) && ids.contains(&f.id);
+            let dropped = |f: &&mut FollowUp| {
+                f.choice == Some(Choice::Drop) && f.deleted.is_empty() && ids.contains(&f.id)
+            };
             for f in all.iter_mut().filter(dropped) {
                 f.go_back("");
                 back.push(f.clone());
@@ -574,6 +590,47 @@ impl FollowUps {
                 true => Err(Refusal::Missing("there is nothing to undo".into())),
                 false => Ok(back),
             }
+        })
+    }
+
+    // All of them or none, and never one that is on its way: that one is sent or made anyway.
+    pub fn delete(&self, ids: &[String], now: DateTime<Local>) -> Result<Vec<FollowUp>, Refusal> {
+        self.edit(|all| {
+            let chosen = |f: &FollowUp| f.deleted.is_empty() && ids.contains(&f.id);
+            let known = all.iter().filter(|f| chosen(f)).count();
+            if known == 0 || known < ids.len() {
+                return Err(Refusal::Missing(
+                    "this follow-up is not there any more".into(),
+                ));
+            }
+            if let Some(f) = all.iter().find(|f| chosen(f) && f.busy) {
+                return Err(Refusal::Taken(format!(
+                    "\"{}\" is being sent or made into a ticket. Delete it when that is done.",
+                    title_of(&f.text)
+                )));
+            }
+            let mut deleted = Vec::new();
+            for f in all.iter_mut().filter(|f| chosen(f)) {
+                f.deleted = now.to_rfc3339();
+                deleted.push(f.clone());
+            }
+            Ok(deleted)
+        })
+    }
+
+    // A drop keeps its Undo for a moment, so one dropped just now stays.
+    pub fn clear(&self, ids: &[String], now: DateTime<Local>) -> Vec<FollowUp> {
+        self.edit(|all| {
+            let settled = |f: &FollowUp| {
+                let undoing = f.choice == Some(Choice::Drop) && f.on_card(now);
+                f.deleted.is_empty() && !f.open() && !f.busy && !undoing
+            };
+            let mut cleared = Vec::new();
+            for f in all.iter_mut().filter(|f| ids.contains(&f.id) && settled(f)) {
+                f.deleted = now.to_rfc3339();
+                cleared.push(f.clone());
+            }
+            cleared
         })
     }
 }
@@ -887,6 +944,7 @@ mod tests {
             busy: false,
             made: None,
             note: String::new(),
+            deleted: String::new(),
         }
     }
 
@@ -979,5 +1037,124 @@ Pull request: https://github.com/acme/app/pull/7"
         for empty in [json!({ "machine": "hp", "prompt": " " }), json!({})] {
             assert_eq!(task("start_session", false, empty.clone()), empty);
         }
+    }
+
+    #[test]
+    fn a_deleted_one_never_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let from = session("a");
+        store.note(&from, None, &said(&[A, B], 0), at(0));
+        assert_eq!(store.delete(&id_of(&store, A), at(1)).unwrap().len(), 1);
+        assert_eq!(texts(&store.all()), vec![B]);
+        store.note(&from, None, &said(&[A, B], 2), at(2));
+        store.note(&from, None, &said(&[B], 3), at(3));
+        store.note(&from, None, &said(&[A, B], 4), at(4));
+        assert_eq!(
+            texts(&store.all()),
+            vec![B],
+            "not listed, then listed again"
+        );
+
+        let b = id_of(&store, B);
+        store.claim(&b, Choice::Now, at(5)).unwrap();
+        store.settle(&b, None);
+        store.delete(&b, at(6)).unwrap();
+        store.note(&from, None, &said(&[B], 9), at(9));
+        assert!(store.all().is_empty(), "sent back and listed again");
+        assert_eq!(store.lock().len(), 2, "both markers are kept");
+    }
+
+    #[test]
+    fn a_delete_is_all_or_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        store.note(&session("a"), None, &said(&[A, B], 0), at(0));
+        let (a, b) = (id_of(&store, A), id_of(&store, B));
+        store.claim(&a, Choice::Ticket, at(1)).unwrap();
+        let both = [a.clone(), b.clone()].concat();
+        match store.delete(&both, at(2)) {
+            Err(Refusal::Taken(m)) => assert_eq!(
+                m,
+                format!(
+                    "\"{}\" is being sent or made into a ticket. Delete it when that is done.",
+                    title_of(A)
+                )
+            ),
+            other => panic!("{other:?}"),
+        }
+        let gone = [b.clone(), vec!["nothere1".to_string()]].concat();
+        assert!(matches!(
+            store.delete(&gone, at(2)),
+            Err(Refusal::Missing(m)) if m == "this follow-up is not there any more"
+        ));
+        assert_eq!(store.all().len(), 2, "nothing was deleted");
+        assert!(store.all()[0].busy, "the ticket is still on its way");
+        store.delete(&b, at(3)).unwrap();
+        assert!(
+            matches!(store.delete(&b, at(4)), Err(Refusal::Missing(_))),
+            "already deleted"
+        );
+    }
+
+    #[test]
+    fn a_deleted_one_cannot_be_decided_or_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        store.note(&session("a"), None, &said(&[A], 0), at(0));
+        let a = id_of(&store, A);
+        store.claim(&a, Choice::Drop, at(1)).unwrap();
+        store.delete(&a, at(2)).unwrap();
+        assert!(matches!(store.undo(&a), Err(Refusal::Missing(_))));
+        assert!(matches!(
+            store.claim(&a, Choice::Later, at(3)),
+            Err(Refusal::Missing(_))
+        ));
+    }
+
+    #[test]
+    fn a_deleted_one_goes_ninety_days_after_its_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        store.note(&session("a"), None, &said(&[A], 0), at(0));
+        store.delete(&id_of(&store, A), at(60 * 24 * 10)).unwrap();
+        let again = FollowUps::load(dir.path().join("followups.json"));
+        assert!(again.all().is_empty(), "still deleted after a restart");
+        again.note(&session("b"), None, &[], at(60 * 24 * 99));
+        assert_eq!(again.lock().len(), 1);
+        again.note(&session("b"), None, &[], at(60 * 24 * 101));
+        assert!(again.lock().is_empty());
+    }
+
+    #[test]
+    fn clear_takes_only_what_is_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let words = [
+            "Waits",
+            "Later",
+            "Old drop",
+            "Young drop",
+            "On its way",
+            "Done now",
+        ];
+        store.note(&session("a"), None, &said(&words, 0), at(0));
+        let id = |t: &str| id_of(&store, t);
+        store.claim(&id("Later"), Choice::Later, at(1)).unwrap();
+        store.claim(&id("Old drop"), Choice::Drop, at(1)).unwrap();
+        let young = at(10) - Duration::seconds(10);
+        store.claim(&id("Young drop"), Choice::Drop, young).unwrap();
+        store
+            .claim(&id("On its way"), Choice::Ticket, at(1))
+            .unwrap();
+        store.claim(&id("Done now"), Choice::Now, at(1)).unwrap();
+        store.settle(&id("Done now"), None);
+        let every: Vec<String> = store.all().into_iter().map(|f| f.id).collect();
+        let cleared = store.clear(&every, at(10));
+        assert_eq!(texts(&cleared), vec!["Old drop", "Done now"]);
+        assert_eq!(
+            texts(&store.all()),
+            vec!["Waits", "Later", "Young drop", "On its way"]
+        );
     }
 }

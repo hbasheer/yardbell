@@ -3,7 +3,7 @@ import type { FollowUpList } from '../followups/api'
 import type { FollowUpGroup } from '../followups/model'
 import type { Proposal } from './api'
 import type { ServerState } from '../state/views'
-import { countsOf, deleteCopy, emptyCopy, inboxHref, inboxRows, inboxRowSubtitle, sectionsFor } from './model'
+import { clearsOn, countsOf, deleteCopy, deleteFollowUpsCopy, emptyCopy, inboxHref, inboxRows, inboxRowSubtitle, sectionsFor } from './model'
 
 const proposal = (id: string, status: string): Proposal =>
   ({ role: 'action', id, tool: 'save_task', input: {}, status, by: 'client', at: '2026-01-01T00:00:00Z' }) as Proposal
@@ -107,5 +107,21 @@ describe('inbox rows', () => {
       { serverId: 's2', machine: 's2', waiting: 0, followUps: 3 },
       { serverId: 's3', machine: 's3', waiting: 0, followUps: 1 }
     ])
+  })
+})
+
+describe('deleting follow-ups', () => {
+  it('says that a deleted follow-up does not come back', () => {
+    expect(deleteFollowUpsCopy(1)).toEqual({ title: 'Delete this follow-up?', message: 'It will not come back, even if the agent lists it again.' })
+    expect(deleteFollowUpsCopy(3)).toEqual({ title: 'Delete 3 follow-ups?', message: 'They will not come back, even if the agent lists them again.' })
+  })
+
+  it('puts Clear on the decided proposals, or on the decided follow-ups when there are none', () => {
+    const decided = [proposal('b', 'approved')]
+    const settled: FollowUpList = { open: [group('f1')], decided: [group('f4')] }
+    expect(clearsOn(sectionsFor([...list], settled, 'all'))).toBe('decided')
+    expect(clearsOn(sectionsFor(decided, none, 'all'))).toBe('decided')
+    expect(clearsOn(sectionsFor([], settled, 'all'))).toBe('settled')
+    expect(clearsOn(sectionsFor([proposal('a', 'pending')], none, 'all'))).toBeNull()
   })
 })

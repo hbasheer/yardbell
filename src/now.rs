@@ -779,6 +779,7 @@ mod tests {
             busy: false,
             made: None,
             note: String::new(),
+            deleted: String::new(),
         }
     }
 

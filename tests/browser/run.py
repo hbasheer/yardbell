@@ -8765,6 +8765,27 @@ class Suite:
             self.api("POST", "/api/settings/secrets/delete", {"name": "linear"})
         self.check_errors("follow-ups that become tickets")
 
+    def test_follow_ups_can_be_deleted_and_cleared(self):
+        b = self.b
+        b.goto(self.url("/proposals?fresh"))
+        closed = "[...document.querySelectorAll('.fu-card')].find((x) => x.textContent.includes('hp-demo-app-closed'))"
+        b.wait(closed, "the follow-up of the closed session")
+        b.js(f"{closed}.parentElement.querySelector('.pr-delete').click()")
+        b.wait("document.querySelector('dialog.confirm[open]')?.textContent.includes('Delete this follow-up?')", "the delete confirmation")
+        b.click("dialog.confirm[open] [data-answer=yes]")
+        b.wait(f"!({closed})", "the follow-up gone")
+        found = self.api("GET", "/api/follow-ups")
+        if any(i["id"] == "leftcki1" for g in found["open"] + found["decided"] for i in g["items"]):
+            raise Failure(f"the deleted follow-up is still listed: {found}")
+        b.wait("document.querySelector('#pr-settled #pr-clear')", "Clear decided beside the decided follow-ups")
+        b.click("#pr-clear")
+        b.wait("document.querySelector('dialog.confirm[open]')?.textContent.includes('Clear every decided proposal and follow-up?')", "the clear confirmation")
+        b.click("dialog.confirm[open] [data-answer=yes]")
+        b.wait("!document.getElementById('pr-settled')", "the decided follow-ups cleared")
+        if self.api("GET", "/api/follow-ups")["decided"]:
+            raise Failure("decided follow-ups are left")
+        self.check_errors("deleting follow-ups")
+
     # Hands both Settings pages what the server says when a team has no state with that name.
     def with_linear_trouble(self):
         self.b.js("""(() => {

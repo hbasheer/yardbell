@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useRouter } from 'expo-router'
-import { Check, SquareTerminal, Users, Workflow } from 'lucide-react-native'
+import { Check, SquareTerminal, Trash2, Users, Workflow } from 'lucide-react-native'
 import { routeIfSignedOut } from '../api/signedOut'
 import { Buttons, CardButton, CardFrame, CardHead, NoteLine, Pill } from '../dispatch/cards/parts'
 import { Markdown } from '../markdown'
@@ -9,7 +9,7 @@ import type { PairedServer } from '../servers/store'
 import { ActionSheet } from '../ui/ActionSheet'
 import { colors, feedback, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { decideFollowUps, undoFollowUps, type Team } from './api'
-import { chosenOf, originOf, outcomeOf, saidAfter, waits, type Choice, type FollowUp, type FollowUpGroup } from './model'
+import { chosenOf, deletableOf, originOf, outcomeOf, saidAfter, waits, type Choice, type FollowUp, type FollowUpGroup } from './model'
 
 type Props = {
   server: PairedServer
@@ -17,11 +17,12 @@ type Props = {
   reload: () => Promise<unknown>
   inList?: boolean
   onDropped?: (ids: string[]) => void
+  onDelete?: (ids: string[]) => void
 }
 
 type Sending = Choice | 'undo'
 
-export function FollowUps({ server, group, reload, inList = false, onDropped }: Props) {
+export function FollowUps({ server, group, reload, inList = false, onDropped, onDelete }: Props) {
   useColorScheme()
   const [ticked, setTicked] = useState<string[]>([])
   const [sending, setSending] = useState<Sending | null>(null)
@@ -32,6 +33,7 @@ export function FollowUps({ server, group, reload, inList = false, onDropped }: 
   const many = left.length > 1
   const ids = chosenOf(group, ticked, inList)
   const later = left.some((item) => item.choice === null && (!inList || item.urgent))
+  const deletable = deletableOf(group, ticked)
 
   const send = async (what: Sending, picked: string[], team?: string) => {
     setSending(what)
@@ -102,6 +104,19 @@ export function FollowUps({ server, group, reload, inList = false, onDropped }: 
           {later ? button('later', 'Later') : null}
           {button('drop', 'Drop')}
         </Buttons>
+      ) : null}
+      {onDelete ? (
+        <Pressable
+          style={({ pressed }) => [styles.delete, pressed && styles.pressed]}
+          onPress={() => onDelete(deletable)}
+          disabled={sending !== null || !deletable.length}
+          hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel="Delete these follow-ups"
+        >
+          <Trash2 size={14} color={colors.textMuted} strokeWidth={2} />
+          <Text style={styles.deleteText}>Delete</Text>
+        </Pressable>
       ) : null}
       <ActionSheet
         visible={question !== null}
@@ -220,5 +235,7 @@ const styles = themedStyleSheet(() => ({
   outcome: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   all: { alignSelf: 'flex-start' },
   link: { fontSize: 13, fontWeight: '600', color: colors.accentBlue },
+  delete: { alignSelf: 'flex-end', flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 36, paddingHorizontal: spacing.sm },
+  deleteText: { fontSize: 13, fontWeight: '500', color: colors.textMuted },
   pressed: { opacity: feedback.pressedOpacity }
 }))

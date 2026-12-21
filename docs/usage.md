@@ -747,6 +747,8 @@ the same card Dispatch's steps use: **Approve**, **Edit**, **Reject**, and **Edi
 for a pipeline. Nothing changes until you approve it, whatever your Dispatch rules allow; a rule
 that refuses an action refuses proposals for it too. **Delete** discards a proposal, and **Clear
 decided** removes the ones already decided; decided proposals are also dropped after 30 days.
+**Delete** under a follow-up's card deletes the ones you ticked, or every one on the card, and
+**Clear decided** also removes decided follow-ups, except those of work that is still going.
 
 Dispatch asks before it acts. Each step that starts, stops or types into a session appears as a
 card with the machine, folder, branch, agent and task (or the text to type), and waits for you:
