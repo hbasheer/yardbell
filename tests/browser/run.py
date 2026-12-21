@@ -6642,6 +6642,49 @@ class Suite:
             self.reset_projects()
         self.check_errors("Agent mode in Settings")
 
+    def test_take_over_and_hand_to_the_ai(self):
+        b = self.b
+        self.reset_projects()
+        app = os.path.join(self.y.root, "demo-app")
+        self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+        self.api("POST", "/api/projects/mode", {"id": f"{MACHINE}:{app}", "mode": "ai"})
+        name = "hp-demo-app-mode"
+        self.y.tmux("new", "-d", "-s", name, "-c", app, self.y.shell)
+        driver = f"(async () => (await (await fetch('/state')).json()).sessions.find((s) => s.tmux === {json.dumps(name)})?.driver)()"
+        chip = f"[...document.querySelectorAll('[data-driver]')].find((x) => x.closest('[data-id]')?.dataset.id === {json.dumps(MACHINE + ':' + name)})"
+        def pick(label):
+            b.js(f"document.querySelector('[aria-label=\"More for {name}\"]').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }})); 0")
+            b.wait(f"[...document.querySelectorAll('[role=menuitem]')].some((x) => x.textContent.trim() === {json.dumps(label)})", f"{label} in the menu")
+            b.js(f"[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.trim() === {json.dumps(label)}).click()")
+        try:
+            self.api("POST", "/refresh")
+            b.wait(f"{driver}.then((d) => d === 'ai')", "the new session as the AI's", timeout=15)
+            b.goto(self.url("/ui/dashboard"))
+            b.wait(f"{chip}?.textContent === 'AI'", "the AI mark on the row", timeout=15)
+            pick("Take over")
+            b.wait(f"{chip}?.textContent === 'You'", "the You mark after Take over", timeout=15)
+            said = [e["text"] for e in self.api("GET", "/api/activity?kind=decisions")["entries"]]
+            if f"Took over {name}" not in said:
+                raise Failure(f"the Activity page does not say it: {said}")
+            pick("Hand to the AI…")
+            b.wait("document.querySelector('[role=dialog]')?.innerText.includes('A line for the AI, if you want.')", "the dialog")
+            b.js("""(() => { const i = document.querySelector('[role=dialog] input');
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'keep the tests green');
+              i.dispatchEvent(new Event('input', { bubbles: true })); })()""")
+            self.press_named("[role=dialog]", "Hand to the AI")
+            b.wait(f"{chip}?.textContent === 'AI' && {chip}.title.includes('Your line: keep the tests green')", "the AI mark with the line", timeout=15)
+            b.goto(self.url(f"/term/{MACHINE}/{name}"))
+            b.wait("typeof term === 'object' && term.element && socket?.readyState === 1", "the terminal to open", timeout=15)
+            b.click("#term")
+            b.type("echo mine")
+            b.key("Enter")
+            b.wait(f"{driver}.then((d) => d === 'you')", "typing to take it over", timeout=15)
+        finally:
+            self.y.tmux("kill-session", "-t", f"={name}")
+            self.reset_projects()
+            self.api("POST", "/refresh")
+        self.check_errors("taking over and handing to the AI")
+
     def test_settings_secrets(self):
         b = self.b
         values = ["lin_api_BROWSER1", "ghp_BROWSER2", "ghp_BROWSER3"]

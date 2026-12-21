@@ -170,9 +170,20 @@ async fn mode(
     AxState(app): AxState<Arc<AppState>>,
     Json(req): Json<ModeReq>,
 ) -> Result<Response, ApiError> {
-    if app.config()?.projects.get(&req.id).is_none() {
+    let cfg = app.config()?;
+    if cfg.projects.get(&req.id).is_none() {
         return Err(missing());
     }
+    let was = cfg.projects.get(&req.id).map(|a| a.mode);
+    let kept = if req.mode == crate::agent_mode::Mode::Ai && was != Some(req.mode) {
+        let view = app.state.view(&cfg, app.ports.as_ref(), "");
+        let keys = super::agent_mode_api::running_in(&app, &cfg, &req.id, &view);
+        app.hands
+            .take_all(&keys, chrono::Local::now())
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    } else {
+        0
+    };
     saved(&app, |cfg| cfg.projects.set_mode(&req.id, req.mode))?;
-    Ok(Json(json!({ "mode": req.mode, "kept": 0 })).into_response())
+    Ok(Json(json!({ "mode": req.mode, "kept": kept })).into_response())
 }

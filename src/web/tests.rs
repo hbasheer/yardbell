@@ -227,6 +227,9 @@ fn rig() -> Rig {
         )),
         awake: Arc::new(crate::awake::Awake::new(Box::new(crate::awake::Pretend))),
         stop,
+        hands: Arc::new(crate::agent_mode::Hands::load(
+            dir.path().join("agent_mode.json"),
+        )),
         journal,
         automatic: Arc::new(crate::automatic::Automatic::load(
             dir.path().join("automatic.json"),

@@ -92,6 +92,7 @@ pub struct AppState {
     pub pulls: Arc<crate::pulls::Pulls>,
     pub awake: Arc<crate::awake::Awake>,
     pub stop: Arc<crate::stop::Stop>,
+    pub hands: Arc<crate::agent_mode::Hands>,
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
@@ -129,6 +130,7 @@ pub struct Services {
     pub pulls: Arc<crate::pulls::Pulls>,
     pub awake: Arc<crate::awake::Awake>,
     pub stop: Arc<crate::stop::Stop>,
+    pub hands: Arc<crate::agent_mode::Hands>,
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
@@ -192,6 +194,7 @@ impl AppState {
             pulls,
             awake,
             stop,
+            hands,
             journal,
             automatic,
             now,
@@ -235,6 +238,7 @@ impl AppState {
             pulls,
             awake,
             stop,
+            hands,
             journal,
             automatic,
             now,
@@ -845,6 +849,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(followups_api::routes())
         .merge(now_api::routes())
         .merge(projects_api::routes())
+        .merge(agent_mode_api::routes())
         .merge(files_api::routes())
         .merge(activity_api::routes())
         .merge(term_api::routes())
@@ -1045,6 +1050,7 @@ struct StateReply {
     keep_awake: crate::awake::Status,
     projects: Vec<crate::projects::Project>,
     stop: Option<crate::stop::Stopped>,
+    ai: agent_mode_api::AiView,
     // Follow-ups in the list of the Proposals page; only urgent ones count on its badge.
     follow_ups: usize,
     now: usize,
@@ -1065,6 +1071,7 @@ async fn state_json(
     view.waiting = app.dispatch.waiting();
     view.runs_waiting = app.pipelines.waiting_for_person();
     with_reviews(&app, &mut view);
+    let lines = agent_mode_api::with_drivers(&app, &cfg, &mut view);
     let now = now_api::count(&app, &cfg, &view);
     let projects = projects_api::group(&cfg, &view);
     let reply = StateReply {
@@ -1073,12 +1080,14 @@ async fn state_json(
         keep_awake: app.awake.status(),
         projects,
         stop: app.stop.now(),
+        ai: agent_mode_api::ai_view(&cfg),
         follow_ups: noticed.listed,
         now,
     };
     let mut reply = serde_json::to_value(reply)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     name_finished(&app, &mut reply);
+    agent_mode_api::with_lines(&mut reply, &lines);
     Ok(([(BUILD_HEADER, page_build())], Json(reply)).into_response())
 }
 
@@ -1504,6 +1513,7 @@ async fn session_keys(
     let cfg = app.config()?;
     let m = find_machine(&cfg, &machine)?;
     app.state.hand_on(&m.name, &name);
+    app.typed_in(&cfg, &m.name, &name);
     app.sessions
         .send_keys(&m, &name, &req.keys)
         .await
@@ -1551,6 +1561,7 @@ async fn session_text(
         ));
     }
     app.state.hand_on(&m.name, &name);
+    app.typed_in(&cfg, &m.name, &name);
     app.sessions
         .paste(&m, &name, &req.text, req.enter)
         .await
@@ -2922,6 +2933,17 @@ async fn term_ws(
 // session owns its size, and only when that changes.
 fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term::Control {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<term::Job>();
+    // Decided once, when the terminal opens, so typing in a Human project costs nothing.
+    let ai_cfg = app.config().ok().filter(|cfg| {
+        let cwd = app.state.snapshot(&m.name).and_then(|snap| {
+            snap.sessions
+                .into_iter()
+                .find(|s| s.tmux.as_deref() == Some(name.as_str()))
+                .map(|s| s.cwd)
+        });
+        cwd.and_then(|cwd| crate::projects::owner(&cfg.projects.added, &m.name, &cwd).cloned())
+            .is_some_and(|a| a.mode == crate::agent_mode::Mode::Ai)
+    });
     tokio::spawn(async move {
         let mut applied: Option<Plan> = None;
         while let Some(first) = rx.recv().await {
@@ -2937,6 +2959,9 @@ fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term
                     }
                     term::Job::Typed => {
                         app.state.hand_on(&m.name, &name);
+                        if let Some(cfg) = &ai_cfg {
+                            app.typed_in(cfg, &m.name, &name);
+                        }
                         plan = Some(app.viewers.claim(&m.name, &name, &viewer))
                     }
                 }
@@ -3088,6 +3113,7 @@ async fn remove_machine(
 }
 
 pub(crate) mod activity_api;
+mod agent_mode_api;
 pub mod auto_merge;
 mod changes_api;
 mod connectors_api;

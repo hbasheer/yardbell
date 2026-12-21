@@ -1,6 +1,8 @@
 use crate::config::Config;
 use crate::pipeline::record::Run;
+use crate::projects::Added;
 use crate::state::SessionView;
+use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -84,6 +86,110 @@ impl Hands {
     pub fn get(&self, key: &str) -> Option<Hand> {
         self.all.lock().expect("hands lock").get(key).cloned()
     }
+
+    fn save(&self, all: &BTreeMap<String, Hand>) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
+        crate::dispatch::write_private(&self.file, &bytes)
+            .map_err(|e| format!("cannot save who has each session: {e}"))
+    }
+
+    fn change(
+        &self,
+        edit: impl FnOnce(&mut BTreeMap<String, Hand>) -> bool,
+    ) -> Result<bool, String> {
+        let mut all = self.all.lock().expect("hands lock");
+        let mut next = all.clone();
+        if !edit(&mut next) {
+            return Ok(false);
+        }
+        self.save(&next)?;
+        *all = next;
+        Ok(true)
+    }
+
+    pub fn take_over(&self, key: &str, at: DateTime<Local>) -> Result<bool, String> {
+        if self.get(key).is_some_and(|h| h.driver == Driver::You) {
+            return Ok(false);
+        }
+        self.change(|all| {
+            if all.get(key).is_some_and(|h| h.driver == Driver::You) {
+                return false;
+            }
+            all.insert(key.to_string(), yours(at));
+            true
+        })
+    }
+
+    pub fn take_all(&self, keys: &[String], at: DateTime<Local>) -> Result<usize, String> {
+        let keys: std::collections::BTreeSet<&String> = keys.iter().collect();
+        self.change(|all| {
+            for key in &keys {
+                all.insert(key.to_string(), yours(at));
+            }
+            !keys.is_empty()
+        })?;
+        Ok(keys.len())
+    }
+
+    pub fn hand_to_ai(&self, key: &str, line: &str, at: DateTime<Local>) -> Result<(), String> {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.chars().count() > LINE_MAX {
+            return Err(format!("Keep the line under {LINE_MAX} characters."));
+        }
+        self.change(|all| {
+            all.insert(
+                key.to_string(),
+                Hand {
+                    driver: Driver::Ai,
+                    since: at.to_rfc3339(),
+                    line,
+                },
+            );
+            true
+        })
+        .map(|_| ())
+    }
+
+    // A session's hand goes with the session, once a machine that answers no longer lists it, so
+    // a new session of the same name starts as its project says. A machine that is away keeps them.
+    pub fn observe(
+        &self,
+        sessions: &[SessionView],
+        up: &[&str],
+        runs: &[Run],
+    ) -> Result<(), String> {
+        let listed = |machine: &str, name: &str| {
+            sessions
+                .iter()
+                .any(|s| s.machine == machine && s.tmux.as_deref() == Some(name))
+        };
+        let active = |id: &str| runs.iter().any(|r| r.id == id && r.state.active());
+        self.change(|all| {
+            let before = all.len();
+            all.retain(|key, _| {
+                if let Some(id) = key.strip_prefix("run:") {
+                    return active(id);
+                }
+                let Some((machine, name)) = key
+                    .strip_prefix("session:")
+                    .and_then(|rest| rest.split_once(':'))
+                else {
+                    return true;
+                };
+                !up.contains(&machine) || listed(machine, name)
+            });
+            all.len() != before
+        })
+        .map(|_| ())
+    }
+}
+
+fn yours(at: DateTime<Local>) -> Hand {
+    Hand {
+        driver: Driver::You,
+        since: at.to_rfc3339(),
+        line: String::new(),
+    }
 }
 
 fn name_of(s: &SessionView) -> &str {
@@ -117,10 +223,23 @@ fn run_place(run: &Run) -> Option<(&str, &str)> {
         })
 }
 
-pub fn run_driver(cfg: &Config, hands: &Hands, run: &Run) -> Option<Driver> {
+pub fn run_project<'a>(added: &'a [Added], run: &Run) -> Option<&'a Added> {
     let (machine, path) = run_place(run)?;
-    let project = crate::projects::owner(&cfg.projects.added, machine, path)?;
+    crate::projects::owner(added, machine, path)
+}
+
+pub fn run_driver(cfg: &Config, hands: &Hands, run: &Run) -> Option<Driver> {
+    let project = run_project(&cfg.projects.added, run)?;
     driver(project.mode, hands.get(&run_key(&run.id)).as_ref())
+}
+
+// The session a run shows as its name: the one its current step works in.
+pub fn run_name(run: &Run) -> &str {
+    run.steps
+        .get(&run.step)
+        .map(|st| st.session.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&run.pipeline_name)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,6 +428,124 @@ mod tests {
             may_decide(Some(Driver::You), true, false),
             Err(NotNow::Paused)
         );
+    }
+
+    fn at(minute: u32) -> chrono::DateTime<chrono::Local> {
+        use chrono::TimeZone;
+        chrono::Local
+            .with_ymd_and_hms(2026, 12, 21, 10, minute, 0)
+            .unwrap()
+    }
+
+    fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+        std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    }
+
+    #[test]
+    fn take_over_writes_once() {
+        let (dir, hands) = hands();
+        let file = dir.path().join("agent_mode.json");
+        assert_eq!(hands.take_over("session:hp:hp-web", at(1)), Ok(true));
+        let first = modified(&file).expect("the file is written");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(hands.take_over("session:hp:hp-web", at(2)), Ok(false));
+        assert_eq!(
+            modified(&file),
+            Some(first),
+            "a second take over writes nothing"
+        );
+        let hand = Hands::load(file).get("session:hp:hp-web").unwrap();
+        assert_eq!(hand.driver, Driver::You);
+        assert_eq!(hand.since, at(1).to_rfc3339());
+    }
+
+    #[test]
+    fn hand_to_ai_keeps_a_cleaned_line() {
+        let (dir, hands) = hands();
+        hands.take_over("run:r1", at(1)).unwrap();
+        hands
+            .hand_to_ai("run:r1", "  keep the\n\n tests   green ", at(2))
+            .unwrap();
+        let hand = Hands::load(dir.path().join("agent_mode.json"))
+            .get("run:r1")
+            .unwrap();
+        assert_eq!(hand.driver, Driver::Ai);
+        assert_eq!(hand.line, "keep the tests green");
+        let long = "x".repeat(LINE_MAX + 1);
+        assert_eq!(
+            hands.hand_to_ai("run:r1", &long, at(3)),
+            Err("Keep the line under 500 characters.".to_string())
+        );
+        assert_eq!(hands.get("run:r1").unwrap().line, "keep the tests green");
+        hands.hand_to_ai("run:r1", "", at(4)).unwrap();
+        assert_eq!(hands.get("run:r1").unwrap().line, "");
+        assert_eq!(hands.take_over("run:r1", at(5)), Ok(true));
+        assert_eq!(
+            hands.get("run:r1").unwrap().line,
+            "",
+            "taking over drops the line"
+        );
+    }
+
+    #[test]
+    fn take_all_makes_each_yours_and_counts_them() {
+        let (_dir, hands) = hands();
+        let keys = vec![
+            "session:hp:a".to_string(),
+            "run:r1".to_string(),
+            "run:r1".to_string(),
+        ];
+        assert_eq!(hands.take_all(&keys, at(1)), Ok(2));
+        assert_eq!(hands.get("run:r1").unwrap().driver, Driver::You);
+        assert_eq!(hands.take_all(&[], at(2)), Ok(0));
+    }
+
+    #[test]
+    fn a_new_session_of_an_old_name_starts_fresh() {
+        let cfg = cfg(&[("/r/web", Mode::Ai)]);
+        let (_dir, hands) = hands();
+        hands.take_over("session:hp:hp-web", at(1)).unwrap();
+        hands.observe(&[], &["hp"], &[]).unwrap();
+        assert_eq!(hands.get("session:hp:hp-web"), None);
+        let again = session("hp-web", "/r/web");
+        assert_eq!(session_driver(&cfg, &hands, &again, &[]), Some(Driver::Ai));
+    }
+
+    #[test]
+    fn a_machine_away_keeps_its_hands() {
+        let (_dir, hands) = hands();
+        hands.take_over("session:hp:hp-web", at(1)).unwrap();
+        hands.take_over("session:mini:mini-web", at(1)).unwrap();
+        let mut last_known = session("hp-web", "/r/web");
+        last_known.stale = true;
+        hands.observe(&[last_known], &[], &[]).unwrap();
+        hands.observe(&[], &[], &[]).unwrap();
+        assert!(hands.get("session:hp:hp-web").is_some());
+        assert!(hands.get("session:mini:mini-web").is_some());
+        hands.observe(&[], &["hp"], &[]).unwrap();
+        assert!(hands.get("session:hp:hp-web").is_none());
+        assert!(hands.get("session:mini:mini-web").is_some());
+    }
+
+    #[test]
+    fn a_finished_run_lets_go_of_its_hand() {
+        let (dir, hands) = hands();
+        let file = dir.path().join("agent_mode.json");
+        hands.take_over("run:r1", at(1)).unwrap();
+        hands.take_over("run:r2", at(1)).unwrap();
+        let running = run("r1", RunState::Running, "hp-web", "/r/web");
+        let done = run("r2", RunState::Done, "hp-old", "/r/web");
+        hands
+            .observe(&[], &["hp"], &[running.clone(), done])
+            .unwrap();
+        assert!(hands.get("run:r1").is_some());
+        assert!(hands.get("run:r2").is_none());
+        let first = modified(&file);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        hands.observe(&[], &["hp"], &[running]).unwrap();
+        assert_eq!(modified(&file), first, "nothing to drop writes nothing");
+        hands.observe(&[], &["hp"], &[]).unwrap();
+        assert!(hands.get("run:r1").is_none());
     }
 
     #[test]

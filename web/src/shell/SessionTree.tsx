@@ -4,11 +4,13 @@ import {
   CircleAlert,
   CircleCheck,
   CircleX,
+  Bot,
   Copy,
   ExternalLink,
   Folder,
   FolderGit2,
   GitBranch,
+  Hand,
   House,
   LoaderCircle,
   MoreHorizontal,
@@ -25,6 +27,8 @@ import {
 } from 'lucide-react'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { MenuItems, type MenuEntry } from '@/components/ui/menu-items'
+import { handToAi, sessionBase, takeOver, type Driver } from '@/lib/mode'
+import { AiMark } from './AiMark'
 import { checkNow, copy, removeProject, renameProject, stopSession } from '@/lib/actions'
 import { askText, confirmAction } from '@/lib/confirm'
 import { cn } from '@/lib/class-names'
@@ -71,6 +75,14 @@ const stopItem = (s: Session): MenuEntry => ({
       stopSession(s)
   }
 })
+
+export function modeItems(s: { machine: string; tmux?: string | null; driver?: Driver | null; stale?: boolean }): MenuEntry[] {
+  if (!s.tmux || s.stale || !s.driver) return []
+  const base = sessionBase(s.machine, s.tmux)
+  return s.driver === 'ai'
+    ? ['separator', { label: 'Take over', icon: Hand, onSelect: () => void takeOver(base) }]
+    : ['separator', { label: 'Hand to the AI…', icon: Bot, onSelect: () => void handToAi(base, s.tmux!) }]
+}
 
 const FOLDED = 'yardbell.tree.folded'
 const OPEN = 'yardbell.tree.open'
@@ -190,6 +202,7 @@ function AgentRow({ s, agents, actions, where }: { s: Session; agents: YardbellS
     'separator',
     { label: 'Copy session name', icon: Copy, onSelect: () => copy(s.tmux || '', 'the session name') },
     (s.path || s.cwd) && { label: 'Copy path', icon: Copy, onSelect: () => copy(s.path || s.cwd || '', 'the path') },
+    ...modeItems(s),
     'separator',
     !s.stale && stopItem(s)
   ]
@@ -226,6 +239,7 @@ function AgentRow({ s, agents, actions, where }: { s: Session; agents: YardbellS
               - {trail}
             </span>
           </span>
+          <AiMark driver={s.driver} line={s.line} />
         </button>
         <button
           type="button"
@@ -456,6 +470,7 @@ function ProjectBlock({
             <FolderGit2 className="size-3.5" />
           </span>
           <span className="min-w-0 flex-1 truncate text-[13px] leading-4 font-semibold text-worktree-sidebar-foreground">{p.name}</span>
+          {p.mode === 'ai' && <AiMark driver="ai" className="mr-0.5" />}
           <span
             className={cn(
               'flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/proj:opacity-100 group-focus-within/proj:opacity-100',

@@ -1,3 +1,4 @@
+import type { Driver } from './mode'
 import { useEffect, useState } from 'react'
 import { readReply } from '@/lib/reply'
 
@@ -20,13 +21,17 @@ export type Session = {
   path?: string
   cwd?: string
   pull?: Pull | null
+  driver?: Driver | null
+  line?: string
 }
 export type Mode = 'human' | 'ai'
 export type Project = { id: string; machine: string; path: string; name: string; repo?: string; mode?: Mode; sessions: string[] }
 export type Agent = { name: string; label: string }
 export type Stop = { since: string; why?: string }
+export type AiState = { projects: number; paused?: Stop | null }
 export type YardbellState = {
   stop?: Stop | null
+  ai?: AiState
   machines: Machine[]
   sessions: Session[]
   projects: Project[]

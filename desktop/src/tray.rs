@@ -203,6 +203,8 @@ pub struct MenuSession {
     tmux: String,
     label: String,
     working: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    driver: Option<yardbell::agent_mode::Driver>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -333,6 +335,7 @@ pub fn menu_sessions(view: Option<&StateView>) -> Vec<MenuSession> {
                 tmux: tmux.to_string(),
                 label: tabs::session_title(&s.folder, tmux, &s.machine),
                 working: s.activity == Activity::Active,
+                driver: s.driver,
             })
         })
         .collect();
@@ -346,7 +349,12 @@ fn listed_sessions(sessions: &[MenuSession]) -> (&[MenuSession], bool) {
 }
 
 fn session_text(session: &MenuSession) -> String {
-    let text = menu_text(&session.label);
+    let mut text = menu_text(&session.label);
+    match session.driver {
+        Some(yardbell::agent_mode::Driver::Ai) => text.push_str(" · AI"),
+        Some(yardbell::agent_mode::Driver::You) => text.push_str(" · You"),
+        None => {}
+    }
     if session.working {
         format!("{text}{WORKING}")
     } else {
@@ -1101,7 +1109,18 @@ mod tests {
             tmux: tmux.into(),
             label: label.into(),
             working,
+            driver: None,
         }
+    }
+
+    #[test]
+    fn an_ai_session_says_so_in_the_menu() {
+        let mut ai = menu_session("devbox", "api", "acme/api · devbox", true);
+        ai.driver = Some(yardbell::agent_mode::Driver::Ai);
+        assert_eq!(session_text(&ai), "acme/api · devbox · AI · working");
+        let mut yours = menu_session("devbox", "api", "acme/api · devbox", false);
+        yours.driver = Some(yardbell::agent_mode::Driver::You);
+        assert_eq!(session_text(&yours), "acme/api · devbox · You");
     }
 
     #[test]

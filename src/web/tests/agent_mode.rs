@@ -132,3 +132,294 @@ fn dispatch_has_no_tool_that_hands_over_or_pauses() {
         }
     }
 }
+
+const SLOT: &str = "hp-eng-1301";
+
+// The session already running stays the person's after the switch, so it is handed back.
+async fn ai_slots(r: &Rig) {
+    with_projects(r, &["/r/slots"]);
+    let (status, body) = post(
+        r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/slots", "mode": "ai" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    r.app
+        .hands
+        .hand_to_ai(&format!("session:hp:{SLOT}"), "", chrono::Local::now())
+        .unwrap();
+}
+
+async fn state(r: &Rig) -> serde_json::Value {
+    let c = cookie(&r.app).await;
+    get_json(r, "/state".into(), c).await.1
+}
+
+fn driver_of<'a>(state: &'a serde_json::Value, tmux: &str) -> &'a serde_json::Value {
+    let sessions = state["sessions"].as_array().unwrap();
+    &sessions
+        .iter()
+        .find(|s| s["tmux"] == tmux)
+        .unwrap_or_else(|| panic!("no {tmux} in {state}"))["driver"]
+}
+
+fn hands_file(r: &Rig) -> std::path::PathBuf {
+    r._dir.path().join("agent_mode.json")
+}
+
+fn mode_lines(r: &Rig) -> Vec<crate::journal::Entry> {
+    super::activity::logged(r)
+        .into_iter()
+        .filter(|e| e.what.starts_with("mode."))
+        .collect()
+}
+
+fn a_run(id: &str, session: &str) -> crate::pipeline::record::Run {
+    use crate::pipeline::record::{Run, RunState, StepState};
+    let def = crate::pipeline::templates::all().remove(0);
+    let mut run = Run {
+        id: id.into(),
+        pipeline: def.id.clone(),
+        pipeline_name: def.name.clone(),
+        definition: Some(def),
+        state: RunState::Running,
+        step: "build".into(),
+        ..Run::default()
+    };
+    run.steps.insert(
+        "build".into(),
+        StepState {
+            session: session.into(),
+            machine: "hp".into(),
+            path: "/r/slots/slot2".into(),
+            ..StepState::default()
+        },
+    );
+    run
+}
+
+#[tokio::test]
+async fn state_marks_sessions_only_in_ai_projects() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    let before = state(&r).await;
+    assert!(driver_of(&before, SLOT).is_null(), "{before}");
+    assert_eq!(before["ai"]["projects"], 0);
+    ai_slots(&r).await;
+    let after = state(&r).await;
+    assert_eq!(driver_of(&after, SLOT), "ai");
+    assert_eq!(after["ai"]["projects"], 1);
+    let shown = after["projects"].as_array().unwrap();
+    assert_eq!(shown[0]["mode"], "ai");
+}
+
+#[tokio::test]
+async fn running_sessions_stay_yours_when_a_project_turns_ai() {
+    let r = rig();
+    r.app.pipelines.put(a_run("r9", "hp-other"));
+    with_projects(&r, &["/r/slots"]);
+    let (status, body) = post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/slots", "mode": "ai" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kept"], 2, "the session and the run: {body}");
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+    assert_eq!(
+        r.app.hands.get("run:r9").map(|h| h.driver),
+        Some(crate::agent_mode::Driver::You)
+    );
+}
+
+#[tokio::test]
+async fn typing_takes_over_and_journals_it_once() {
+    let r = rig();
+    ai_slots(&r).await;
+    let c = cookie(&r.app).await;
+    r.fake.stub("send-keys", Output::ok_with(""));
+    let url = format!("/sessions/hp/{SLOT}/keys");
+    for _ in 0..3 {
+        let (status, _, body) = post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+    let lines = mode_lines(&r);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].what, "mode.taken");
+    assert_eq!(lines[0].text, format!("Took over {SLOT} by typing in it"));
+    assert_eq!(lines[0].who, crate::journal::Who::You);
+    assert_eq!(lines[0].session, SLOT);
+
+    r.app
+        .hands
+        .hand_to_ai(&format!("session:hp:{SLOT}"), "", chrono::Local::now())
+        .unwrap();
+    r.fake.stub("load-buffer", Output::ok_with(""));
+    let text = format!("/sessions/hp/{SLOT}/text");
+    let (status, _, body) = post_json(&r.app, &c, &text, r#"{"text":"go on"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+    assert_eq!(mode_lines(&r).len(), 2);
+
+    r.app
+        .hands
+        .hand_to_ai(&format!("session:hp:{SLOT}"), "", chrono::Local::now())
+        .unwrap();
+    let cfg = r.app.config().unwrap();
+    r.app.typed_in(&cfg, "hp", SLOT);
+    assert_eq!(
+        driver_of(&state(&r).await, SLOT),
+        "you",
+        "the terminal's typing"
+    );
+}
+
+#[tokio::test]
+async fn typing_where_nothing_changes_writes_nothing() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    let c = cookie(&r.app).await;
+    let url = format!("/sessions/hp/{SLOT}/keys");
+    post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+    assert!(!hands_file(&r).exists(), "a Human project writes nothing");
+
+    ai_slots(&r).await;
+    post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+    let first = std::fs::metadata(hands_file(&r))
+        .unwrap()
+        .modified()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for _ in 0..5 {
+        post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+    }
+    let after = std::fs::metadata(hands_file(&r))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(first, after);
+    assert_eq!(mode_lines(&r).len(), 1);
+}
+
+#[tokio::test]
+async fn a_dispatch_message_or_a_now_answer_does_not_take_over() {
+    let r = rig();
+    ai_slots(&r).await;
+    let id = dispatch_conversation(&r).await;
+    let send = json!({ "machine": "hp", "name": SLOT, "text": "go on" });
+    dispatch_tool(&r, Some(&id), "send_to_session", send).await;
+    let step = last_event(&r, &id)["id"].as_str().unwrap().to_string();
+    let c = cookie(&r.app).await;
+    let url = format!("/dispatch/conversations/{id}/actions/{step}");
+    let (status, _) = step_post(&r, &c, &url, json!({ "decision": "approve" })).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = json!({ "machine": "hp", "name": SLOT, "state": "x", "key": "1" });
+    step_post(&r, &c, "/api/now/answer", body).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+    assert!(mode_lines(&r).is_empty());
+}
+
+#[tokio::test]
+async fn a_session_of_a_run_hands_over_the_run() {
+    let r = rig();
+    ai_slots(&r).await;
+    r.app.pipelines.put(a_run("r1", SLOT));
+    let c = cookie(&r.app).await;
+    let take = format!("/sessions/hp/{SLOT}/take-over");
+    let (status, _, body) = post_json(&r.app, &c, &take, "{}").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("\"you\""), "{body}");
+    assert_eq!(
+        r.app.hands.get("run:r1").map(|h| h.driver),
+        Some(crate::agent_mode::Driver::You)
+    );
+    let line = mode_lines(&r).pop().unwrap();
+    assert_eq!(line.text, format!("Took over {SLOT}"));
+
+    let (status, _, body) = post_json(
+        &r.app,
+        &c,
+        "/api/runs/r1/hand-to-ai",
+        r#"{"line":"finish the tests"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let hand = r.app.hands.get("run:r1").unwrap();
+    assert_eq!(hand.driver, crate::agent_mode::Driver::Ai);
+    assert_eq!(hand.line, "finish the tests");
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+    let shown = state(&r).await;
+    let slot = shown["sessions"].as_array().unwrap().iter().find(|s| s["tmux"] == SLOT).unwrap().clone();
+    assert_eq!(slot["line"], "finish the tests", "{slot}");
+    let (_, one) = get_json(&r, "/api/runs/r1".into(), c.clone()).await;
+    assert_eq!(one["line"], "finish the tests", "{one}");
+    let line = mode_lines(&r).pop().unwrap();
+    assert_eq!(line.what, "mode.handed");
+    assert_eq!(
+        line.text,
+        format!("Handed {SLOT} to the AI: finish the tests")
+    );
+
+    let (status, _, body) = post_json(&r.app, &c, "/api/runs/r1/take-over", "{}").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let long = json!({ "line": "x".repeat(501) }).to_string();
+    let hand = format!("/sessions/hp/{SLOT}/hand-to-ai");
+    let (status, _, body) = post_json(&r.app, &c, &hand, &long).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.contains("Keep the line under 500 characters."),
+        "{body}"
+    );
+    let (status, _, _) = post_json(&r.app, &c, "/api/runs/nope/take-over", "{}").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn hand_to_ai_outside_an_ai_project_is_refused() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    let c = cookie(&r.app).await;
+    for route in ["hand-to-ai", "take-over"] {
+        let url = format!("/sessions/hp/{SLOT}/{route}");
+        let (status, _, body) = post_json(&r.app, &c, &url, "{}").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{route}: {body}");
+        assert!(
+            body.contains(&format!(
+                "{SLOT} is not in a project in AI mode. Switch its project to AI in Settings, Agent mode."
+            )),
+            "{body}"
+        );
+    }
+    assert!(!hands_file(&r).exists());
+}
+
+#[tokio::test]
+async fn runs_and_list_sessions_say_who_drives() {
+    let r = rig();
+    ai_slots(&r).await;
+    r.app.pipelines.put(a_run("r1", SLOT));
+    let c = cookie(&r.app).await;
+    let (_, runs) = get_json(&r, "/api/runs".into(), c.clone()).await;
+    let run = runs["runs"]
+        .as_array()
+        .or(runs.as_array())
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "r1")
+        .unwrap()
+        .clone();
+    assert_eq!(run["driver"], "ai", "{run}");
+    mcp_on(&r);
+    let listed = tool_call(&r, "list_sessions", json!({})).await;
+    let listed = answer(&listed);
+    let slot = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tmux"] == SLOT)
+        .unwrap();
+    assert_eq!(slot["driver"], "ai", "{slot}");
+}

@@ -76,6 +76,8 @@ import {
   type Sess,
   type Setup
 } from './model'
+import { AiMark } from '@/shell/AiMark'
+import { modeItems } from '@/shell/SessionTree'
 
 const VIEW_KEY = 'yardbell.dashboard.view'
 const MACHINE_KEY = 'yardbell.tree.machine.dashboard'
@@ -146,6 +148,7 @@ function Marks({ s, onSetup }: { s: Sess; onSetup: (r: Setup) => void }) {
   const m = reviewMark(s)
   return (
     <>
+      <AiMark driver={s.driver} line={s.line} />
       <PullBadge p={s.pull} />
       <RiskChip p={s.pull} />
       {m && (
@@ -1032,6 +1035,7 @@ export function DashboardPage({
     { label: 'Move to another machine…', onSelect: () => setMoving(s) },
     s.worktree && s.path && { label: 'Remove worktree…', onSelect: () => setRemoving({ machine: s.machine, path: s.path }) },
     { label: 'Copy session name', onSelect: () => copy(s.tmux!, 'the session name') },
+    ...modeItems(s),
     'separator',
     { label: 'Stop', danger: true, onSelect: () => stop(s) }
   ]

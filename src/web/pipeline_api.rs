@@ -358,6 +358,14 @@ pub(super) fn with_terminals(app: &AppState, runs: Vec<Run>) -> Result<Vec<Value
                 .filter(|t| t["name"].as_str().is_some_and(|n| n.contains(run.tag())))
                 .collect();
             let mut out = json!(run);
+            let driver = crate::agent_mode::run_driver(&cfg, &app.hands, &run);
+            out["driver"] = json!(driver);
+            if driver == Some(crate::agent_mode::Driver::Ai) {
+                let hand = app.hands.get(&crate::agent_mode::run_key(&run.id));
+                if let Some(hand) = hand.filter(|h| !h.line.is_empty()) {
+                    out["line"] = json!(hand.line);
+                }
+            }
             out["terminals"] = json!(terminals);
             out["sessions_left"] = json!(left);
             out["tokens_used"] = json!(run.tokens.used());
