@@ -446,7 +446,7 @@ export function BuildTab({ b, data, viewKey, proposal = false, decided = false, 
       <>
         <TriggerForm d={d} data={data} update={b.update} />
         <TokenLimitForm d={d} data={data} update={b.update} />
-        <EndedOnNowForm d={d} data={data} update={b.update} />
+        {!proposal && <EndedOnNowForm d={d} data={data} update={b.update} />}
       </>
     )
   } else {
@@ -475,7 +475,7 @@ export function BuildTab({ b, data, viewKey, proposal = false, decided = false, 
           <p className="px-2 pt-1 text-xs text-muted-foreground">Click a step to edit it, or the Start when card for the trigger. Drag a step in from the library, or click one to add it.</p>
         </section>
         <TokenLimitForm d={d} data={data} update={b.update} />
-        <EndedOnNowForm d={d} data={data} update={b.update} />
+        {!proposal && <EndedOnNowForm d={d} data={data} update={b.update} />}
       </>
     )
   }

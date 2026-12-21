@@ -403,12 +403,10 @@ fn put(cfg: &mut Config, area: &str, value: Value) -> Result<(), String> {
         }
         "pipelines" => {
             known::<crate::config::Pipelines>(&value, area, &[])?;
-            let next: crate::config::Pipelines = read(area, value)?;
-            if next.ended_on_now != cfg.pipelines.ended_on_now {
-                return Err(
-                    "pipelines.ended_on_now is changed in Settings, Pipelines, never here".into(),
-                );
-            }
+            let mut next: crate::config::Pipelines = read(area, value)?;
+            // Quietly kept rather than refused, so a proposal made before the person changed it
+            // can still be approved.
+            next.ended_on_now = cfg.pipelines.ended_on_now;
             cfg.pipelines = next;
         }
         "pull_requests" => {
@@ -636,11 +634,18 @@ mod tests {
         let cfg = Config::load(&dir.path().join("yardbell.yml")).unwrap();
         let mut pipelines = stored(&cfg, "pipelines");
         pipelines["ended_on_now"] = json!("every");
-        let err = apply(&settings, "pipelines", pipelines, &[]).unwrap_err();
-        assert!(err.contains("ended_on_now is changed in Settings"), "{err}");
-        let mut same = stored(&cfg, "pipelines");
-        same["ended_on_now"] = json!("report");
-        apply(&settings, "pipelines", same, &[]).unwrap();
+        pipelines["minutes"] = json!(77);
+        apply(&settings, "pipelines", pipelines, &[]).unwrap();
+        let after = Config::load(&dir.path().join("yardbell.yml")).unwrap();
+        assert_eq!(
+            after.pipelines.minutes, 77,
+            "the rest of the change is saved"
+        );
+        assert_eq!(
+            after.pipelines.ended_on_now,
+            crate::config::EndedOnNow::Report,
+            "what was sent for it never counts"
+        );
     }
 
     #[test]

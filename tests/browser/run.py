@@ -11815,7 +11815,7 @@ class Suite:
                               ended={"pipeline": "review", "run": "run-x", "outcome": "failed", "step": "Review", "tokens": 12345, "pull_url": pull})
         asks = self.now_made("question", "hp:hp-asks", "hp-asks asks a question", machine="hp", name="hp-asks")
         self.now_page()
-        self.hand_now([asks, ended])
+        self.hand_now([asks], ended=[ended])
         card = self.now_card("ended:run-x")
         b.wait(self.shown(card), "the ended run")
         heads = b.js("[...document.querySelectorAll('[data-now-page] h2')].map((x) => x.childNodes[0].textContent.trim())")

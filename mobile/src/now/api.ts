@@ -1,13 +1,13 @@
 import { ApiClient } from '../api/client'
 import type { PairedServer } from '../servers/store'
-import { mergeBody, type Card, type NowList } from './model'
+import { mergeBody, withEnded, type Card, type NowList } from './model'
 
 const MERGE_MS = 60_000
 
 const client = (server: PairedServer) => new ApiClient(server)
 
-export function listNow(server: PairedServer): Promise<NowList> {
-  return client(server).get('/api/now')
+export async function listNow(server: PairedServer): Promise<NowList> {
+  return withEnded(await client(server).get<NowList>('/api/now'))
 }
 
 export function answerQuestion(server: PairedServer, card: Card, key: string): Promise<unknown> {

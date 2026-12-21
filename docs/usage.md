@@ -37,7 +37,7 @@ The cards come in this order, and inside a group the one that has waited longest
    request is merged or closed, or when you press **Got it**, which clears it on the phone too. Which
    runs get one is set under **Ended runs on Now** in the Pipelines page's **Settings**: **Runs with
    Report to me** (the default), **Every run** or **None**. A pipeline can choose its own in its
-   builder. A run that ended with nothing to say and no pull request gets no card.
+   builder. A run that is done with nothing to say and no pull request gets no card.
 
 One thing is one card. A session that belongs to a running pipeline has no card of its own, because
 the run speaks for it, and a session has at most one card: a question before an error, an error

@@ -156,14 +156,17 @@ fn sorted(app: &AppState) -> Result<Sorted, ApiError> {
     Ok(Waiting::read(app).sort(app, &cfg, &view))
 }
 
-pub(super) fn count(app: &AppState, cfg: &Config, view: &StateView) -> usize {
+pub(super) fn count(app: &AppState, cfg: &Config, view: &StateView) -> (usize, usize) {
     let shown = Waiting::read(app).sort(app, cfg, view).shown;
-    shown.iter().filter(|c| c.kind != Kind::Ended).count()
+    let ended = shown.iter().filter(|c| c.kind == Kind::Ended).count();
+    (shown.len() - ended, ended)
 }
 
 #[derive(Serialize)]
 struct Listed {
     cards: Vec<Card>,
+    // Apart from cards, so a phone app from before them never meets a kind it cannot draw.
+    ended: Vec<Card>,
     hidden: Vec<Card>,
     steps: HashMap<String, Value>,
     runs: HashMap<String, Value>,
@@ -175,7 +178,9 @@ async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
     let cfg = app.config()?;
     let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
     let waiting = Waiting::read(&app);
-    let Sorted { mut shown, hidden } = waiting.sort(&app, &cfg, &view);
+    let Sorted { shown, hidden } = waiting.sort(&app, &cfg, &view);
+    let (ended, mut shown): (Vec<Card>, Vec<Card>) =
+        shown.into_iter().partition(|c| c.kind == Kind::Ended);
     let about = |kinds: &[Kind]| -> HashSet<String> {
         let of = shown.iter().filter(|c| kinds.contains(&c.kind));
         of.map(|c| c.about.clone()).collect()
@@ -212,6 +217,7 @@ async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
             .filter(|(id, _)| proposed.contains(id))
             .collect(),
         followups,
+        ended,
         cards: shown,
         hidden,
     };

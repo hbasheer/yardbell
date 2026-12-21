@@ -29,6 +29,7 @@ export type Ended = { pipeline: string; run: string; outcome: 'done' | 'failed' 
 
 export type NowList = {
   cards: Card[]
+  ended?: Card[]
   hidden: Card[]
   steps: Record<string, ActionEvent>
   runs: Record<string, Run>
@@ -65,14 +66,19 @@ export function sectionsOf(cards: Card[]): Section[] {
   return sections
 }
 
-export type NowRow = { serverId: string; machine: string; waiting: number }
+export const withEnded = (list: NowList): NowList => ({ ...list, cards: [...list.cards, ...(list.ended ?? [])] })
+
+export type NowRow = { serverId: string; machine: string; waiting: number; ended: number }
 
 export function nowRows(servers: ServerState[]): NowRow[] {
-  return servers.flatMap(({ server, state }) => (state?.now ? [{ serverId: server.id, machine: server.machine, waiting: state.now }] : []))
+  return servers.flatMap(({ server, state }) =>
+    state?.now || state?.now_ended ? [{ serverId: server.id, machine: server.machine, waiting: state.now ?? 0, ended: state.now_ended ?? 0 }] : []
+  )
 }
 
 export function nowRowSubtitle(row: NowRow, serverCount: number): string {
-  const text = row.waiting === 1 ? '1 waits for you' : `${row.waiting} wait for you`
+  const ended = row.ended === 1 ? '1 run ended' : `${row.ended} runs ended`
+  const text = !row.waiting ? ended : row.waiting === 1 ? '1 waits for you' : `${row.waiting} wait for you`
   return serverCount > 1 ? `${text} · ${row.machine}` : text
 }
 

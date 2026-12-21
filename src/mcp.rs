@@ -409,7 +409,7 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "change_settings",
-            "Propose a change to one settings area. Read the area first with read_settings, edit the value it returns and send the whole area back as value. Leave every (hidden) as it is: it keeps the stored credential. The change is checked as Settings checks it, and any problem comes back to you to correct. From Dispatch it becomes a step the user approves unless the user's rules let it run; from another client it waits in the user's Proposals inbox; a change to the dispatch area always waits for the user. Once saved, Settings, Undo reverses it. security and about are read only, machines cannot be added or removed here, and pipelines.ended_on_now is the user's to change in Settings.",
+            "Propose a change to one settings area. Read the area first with read_settings, edit the value it returns and send the whole area back as value. Leave every (hidden) as it is: it keeps the stored credential. The change is checked as Settings checks it, and any problem comes back to you to correct. From Dispatch it becomes a step the user approves unless the user's rules let it run; from another client it waits in the user's Proposals inbox; a change to the dispatch area always waits for the user. Once saved, Settings, Undo reverses it. security and about are read only, machines cannot be added or removed here, and pipelines.ended_on_now is the user's own choice on the Pipelines page: what you send for it is ignored.",
             json!({
                 "area": { "type": "string", "enum": crate::mcp_change::CHANGEABLE },
                 "value": { "type": ["object", "array"], "description": "The whole area as read_settings returned it, with your edits" },

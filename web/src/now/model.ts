@@ -27,6 +27,7 @@ export type Ended = { pipeline: string; run: string; outcome: 'done' | 'failed' 
 
 export type Now = {
   cards: Card[]
+  ended?: Card[]
   hidden: Card[]
   steps: Record<string, Event>
   runs: Record<string, Run>

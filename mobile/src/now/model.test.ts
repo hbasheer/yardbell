@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { PullView } from '../state/types'
 import type { ServerState } from '../state/views'
 import { ServerError } from '../api/client'
-import { mergeBody, mergeConfirm, nowHref, nowRows, nowRowSubtitle, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, type Card } from './model'
+import { mergeBody, mergeConfirm, nowHref, nowRows, nowRowSubtitle, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, withEnded, type Card, type NowList } from './model'
 
-const server = (id: string, machine: string, now?: number): ServerState =>
-  ({ server: { id, machine }, state: { now }, connection: 'connected' }) as unknown as ServerState
+const server = (id: string, machine: string, now?: number, now_ended?: number): ServerState =>
+  ({ server: { id, machine }, state: { now, now_ended }, connection: 'connected' }) as unknown as ServerState
 
 const card = (id: string, kind: Card['kind'] = 'question', state = 's1'): Card => ({
   id,
@@ -26,9 +26,16 @@ describe('now rows', () => {
   it('has one row per server with something waiting', () => {
     const rows = nowRows([server('s1', 'hp', 3), server('s2', 'mini', 0), server('s3', 'pro'), server('s4', 'box', 1)])
     expect(rows).toEqual([
-      { serverId: 's1', machine: 'hp', waiting: 3 },
-      { serverId: 's4', machine: 'box', waiting: 1 }
+      { serverId: 's1', machine: 'hp', waiting: 3, ended: 0 },
+      { serverId: 's4', machine: 'box', waiting: 1, ended: 0 }
     ])
+  })
+
+  it('has a row for runs that ended, though nothing waits', () => {
+    expect(nowRows([server('s1', 'hp', 0, 2)])).toEqual([{ serverId: 's1', machine: 'hp', waiting: 0, ended: 2 }])
+    expect(nowRowSubtitle({ serverId: 's1', machine: 'hp', waiting: 0, ended: 2 }, 1)).toBe('2 runs ended')
+    expect(nowRowSubtitle({ serverId: 's1', machine: 'hp', waiting: 0, ended: 1 }, 2)).toBe('1 run ended · hp')
+    expect(nowRowSubtitle({ serverId: 's1', machine: 'hp', waiting: 1, ended: 1 }, 1)).toBe('1 waits for you')
   })
 
   it('has no row for a server without a state', () => {
@@ -36,7 +43,7 @@ describe('now rows', () => {
   })
 
   it('says how many wait, and names the server only when there are several', () => {
-    const row = { serverId: 's1', machine: 'hp', waiting: 3 }
+    const row = { serverId: 's1', machine: 'hp', waiting: 3, ended: 0 }
     expect(nowRowSubtitle(row, 1)).toBe('3 wait for you')
     expect(nowRowSubtitle({ ...row, waiting: 1 }, 2)).toBe('1 waits for you · hp')
   })
@@ -93,6 +100,15 @@ describe('sayWhere', () => {
     expect(sayWhere([card('a')], card('a'))).toBe('card')
     expect(sayWhere([card('b')], card('a'))).toBe('notice')
     expect(sayWhere(null, card('a'))).toBe('card')
+  })
+})
+
+describe('ended runs', () => {
+  const list = (more: Partial<NowList>): NowList => ({ cards: [card('q')], hidden: [], steps: {}, runs: {}, proposals: {}, followups: {}, ...more })
+
+  it('come after the cards, and a server from before them has none', () => {
+    expect(withEnded(list({ ended: [card('e', 'ended')] })).cards.map((c) => c.id)).toEqual(['q', 'e'])
+    expect(withEnded(list({})).cards.map((c) => c.id)).toEqual(['q'])
   })
 })
 
