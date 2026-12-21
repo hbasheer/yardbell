@@ -1,7 +1,6 @@
 #!/bin/sh
-# Installed as gh, glab and git first on the path of the sessions Yardbell starts. It is a fence,
-# not a wall: the agent works with the person's own login, so a command written to get around it
-# could pass.
+# A fence, not a wall: the agent works with the person's own login, so a command written to get
+# around it could pass.
 
 me=${0##*/}
 
@@ -50,7 +49,7 @@ write_down() {
 	(
 		umask 077
 		mkdir -p "$d" &&
-			printf '%s\n%s\n%s\n%s\n' "$(date +%s)" "$(one_line "$1")" "$(one_line "$2")" "$(one_line "$(pwd)")" >"$d/.$n.$$" &&
+			printf '%s\n%s\n%s\n%s\n' "$(date +%s)" "$(one_line "$1")" "$(one_line "$2")" "$(one_line "$(pwd -P)")" >"$d/.$n.$$" &&
 			mv -f "$d/.$n.$$" "$d/$n"
 	) 2>/dev/null || rm -f "$d/.$n.$$" 2>/dev/null
 	return 0
@@ -166,12 +165,18 @@ check_push() {
 		case $alias in push | "push "*) ;; *) return 0 ;; esac
 	fi
 	shift "$at"
-	rest=
+	opts= refs= ended=
 	for a in "$@"; do
-		case $a in --dry-run | -n) return 0 ;; esac
-		rest="$rest $(q "$a")"
+		if [ -z "$ended" ]; then
+			case $a in
+			--dry-run | -n) return 0 ;;
+			--) ended=1 ;;
+			esac
+		fi
+		if [ -n "$ended" ]; then refs="$refs $(q "$a")"; else opts="$opts $(q "$a")"; fi
 	done
-	out=$(eval "\"\$real\" $globals \"\$sub\" --dry-run --porcelain --no-verify $rest")
+	# Last, so that -q, --no-dry-run or --no-porcelain in the push cannot turn them off.
+	out=$(eval "\"\$real\" $globals \"\$sub\" $opts --dry-run --porcelain --no-verify --no-quiet $refs")
 	status=$?
 	if [ $status -ne 0 ]; then
 		[ -z "$out" ] || printf '%s\n' "$out"

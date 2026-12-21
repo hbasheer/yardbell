@@ -397,6 +397,11 @@ mod tests {
             "git push --all origin",
             "git push",
             "git -c alias.up=push up origin HEAD:main",
+            "git push -q origin HEAD:main",
+            "git push --quiet origin HEAD:main",
+            "git push origin HEAD:main --no-dry-run",
+            "git push origin HEAD:main --no-porcelain",
+            "git push origin -- HEAD:main",
         ];
         for push in pushes {
             let r = remote(&m);
@@ -416,6 +421,7 @@ mod tests {
         let r = remote(&m);
         for push in [
             "git push origin feature",
+            "git push -q origin feature",
             "git push --dry-run origin HEAD:main",
             "git push origin main~1:main",
         ] {
