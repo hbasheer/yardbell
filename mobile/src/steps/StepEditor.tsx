@@ -6,9 +6,15 @@ import { colors, radii, spacing, themedStyleSheet, typography, useColorScheme } 
 import { DiffBlock } from './DiffBlock'
 import { MEMORY_LIMIT, type Draft } from './model'
 
-export type EditForm = 'session' | 'review' | 'text' | 'task' | 'entry'
+export type EditForm = 'session' | 'review' | 'reviewer' | 'text' | 'task' | 'entry'
 
 export type AgentChoice = { name: string; label: string }
+
+const NEW_SESSION = 'new session'
+const READERS: AgentChoice[] = [
+  { name: '', label: 'The session at work' },
+  { name: NEW_SESSION, label: 'A new session' }
+]
 
 type Props = {
   form: EditForm
@@ -30,6 +36,10 @@ const str = (draft: Draft, key: string) => (typeof draft[key] === 'string' ? (dr
 export function StepEditor({ form, title, approveLabel, draft, was, error, busy, machines, agents, onChange, onCancel, onSave }: Props) {
   useColorScheme()
   const onFolder = draft.path === undefined || Boolean(draft.folder)
+  function pickReader(value: string) {
+    onChange('separate', value !== '')
+    onChange('agent', value === NEW_SESSION ? '' : value)
+  }
   return (
     <>
       <SheetHeader
@@ -71,6 +81,12 @@ export function StepEditor({ form, title, approveLabel, draft, was, error, busy,
           <>
             <AgentField draft={draft} agents={agents} onChange={onChange} />
             <Field label="Instructions for the reviewer" multiline lines={9} value={str(draft, 'prompt')} onChange={(value) => onChange('prompt', value)} />
+          </>
+        ) : null}
+        {form === 'reviewer' ? (
+          <>
+            <Choices label="Who reviews" value={str(draft, 'agent') || (draft.separate ? NEW_SESSION : '')} options={[...READERS, ...(agents ?? [])]} onPick={pickReader} />
+            <Field label="Look closely at" placeholder="Nothing in particular" multiline lines={3} value={str(draft, 'focus')} onChange={(value) => onChange('focus', value)} />
           </>
         ) : null}
         {form === 'text' ? <Field label="Text" multiline lines={4} value={str(draft, 'text')} onChange={(value) => onChange('text', value)} /> : null}

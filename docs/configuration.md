@@ -228,6 +228,21 @@ Every key is optional. The values above are the defaults. Older configs may stil
 | `pull_closed` | `true` | Notify when it is closed without merging. |
 | `limit_reset` | `true` | Notify when an agent that stopped at its usage limit can go on, because the reset time it printed has passed. |
 
+### `activity_log` (optional)
+
+Which entries the log in **Activity** shows before you pick a kind. Everything is still written down.
+The **Activity log** section of the Settings page edits these.
+
+```yaml
+activity_log:
+  pulls: true
+  runs: true
+  sessions: true
+  decisions: true
+  settings: true
+  small: false    # also what says little, such as a session that went idle
+```
+
 ### `health_checks` (optional)
 
 Plain checks that tell you when automation is quietly stuck, explained in
@@ -601,9 +616,10 @@ started, once it is idle and at most twice in a row. It needs `cards`. What was 
 `automatic.json` in the state folder, so a restart never sends it twice. See
 [Automatic repairs](usage.md#automatic-repairs).
 
-`review_sessions` starts a read-only reviewer on a session's pull or merge request when it opens or
-gets a new head commit, once the session's agents are idle and its folder has that commit checked
-out: `ask` proposes it in Dispatch for you to approve, `auto` starts it. Each head is reviewed once,
+`review_sessions` reviews a session's pull or merge request when it opens or gets a new head commit,
+once the session's agents are idle and its folder has that commit checked out: `ask` offers it on the
+**Reviews** page, `auto` asks the session itself. With `auto_merge_low`, a request that could merge by
+itself is read by a separate read-only session. Each head is reviewed once,
 remembered in `pulls.json`. Requests already open when it is turned on wait for their next push.
 Dispatch rules for `review_session` still apply. See
 [Reviewing your sessions' pull requests](usage.md#reviewing-your-sessions-pull-requests).

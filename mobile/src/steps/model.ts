@@ -105,6 +105,13 @@ function scanOf(step: ActionEvent): string | null {
   return scan !== undefined && SCANS[scan] !== undefined ? scan : null
 }
 
+// A review that the Reviews screen keeps: the session at work reads the branch, or a new one does.
+export function asksForReview(step: ActionEvent): boolean {
+  return step.tool === 'review_session' && reviewOf(step) !== null
+}
+
+const readsAlone = (i: Record<string, any>): boolean => Boolean(i.separate || i.agent)
+
 export function areaName(area: unknown): string {
   const key = text(area)
   return SETTINGS_AREAS[key] ?? key
@@ -155,6 +162,10 @@ export function whereLine(step: ActionEvent): string {
   const review = reviewOf(step)
   const agent = agentName(i.agent)
   if (scanOf(step) && review) return `${review.path ?? i.path ?? ''} on ${i.machine ?? ''} · ${agent}`
+  if (review && asksForReview(step)) {
+    const reader = !readsAlone(i) ? 'the session at work' : i.agent ? `a new ${i.agent} session` : 'a new session'
+    return `of ${review.name ?? ''} on ${i.machine ?? ''}${review.branch ? ` · ${review.branch}` : ''} · ${reader}`
+  }
   if (review) return `of ${review.name ?? ''} on ${i.machine ?? ''}${review.branch ? ` · ${review.branch}` : ''} · ${agent}`
   switch (step.tool) {
     case 'remove_worktree':
@@ -232,7 +243,7 @@ export function rejectLabel(step: ActionEvent): string {
 }
 
 export function canEdit(step: ActionEvent): boolean {
-  if (['start_session', 'send_to_session', 'save_task'].includes(step.tool)) return true
+  if (['start_session', 'send_to_session', 'save_task'].includes(step.tool) || asksForReview(step)) return true
   return step.tool === 'remember' && input(step).change !== 'forget'
 }
 
@@ -292,6 +303,8 @@ export function editedFields(step: ActionEvent): string {
   if (old('folder') !== now('folder') || old('path') !== now('path')) fields.push(`folder (was ${old('folder') || old('path') || 'none'})`)
   if (old('branch') !== now('branch') || Boolean(was.new_branch) !== Boolean(i.new_branch)) fields.push(`branch (was ${old('branch') || 'the current one'})`)
   if (old('agent') !== now('agent')) fields.push(`agent (was ${agentName(old('agent'))})`)
+  if (old('focus') !== now('focus')) fields.push('focus')
+  if (Boolean(was.separate) !== Boolean(i.separate)) fields.push('reviewer')
   if (old('prompt') !== now('prompt')) fields.push(reviewOf(step) ? 'instructions' : 'task')
   if (old('text') !== now('text')) fields.push('text')
   if (old('entry') !== now('entry')) fields.push('entry')
@@ -417,7 +430,7 @@ export function outcomeOf(step: ActionEvent, state: StepState): Outcome | null {
     case 'remember':
       return { tone: 'ok', text: i.change === 'forget' ? 'Forgotten' : 'Saved to memory' }
   }
-  return { tone: 'ok', text: ({ send_to_session: 'Sent', stop_session: 'Stopped' } as Record<string, string>)[step.tool] ?? 'Done' }
+  return { tone: 'ok', text: ({ review_session: 'Asked for', send_to_session: 'Sent', stop_session: 'Stopped' } as Record<string, string>)[step.tool] ?? 'Done' }
 }
 
 export type DiffRow = { op: 'add' | 'del' | 'same' | 'gap'; text: string }
@@ -560,6 +573,11 @@ function changeBlocks(step: ActionEvent): Block[] {
   return blocks
 }
 
+function alreadyReviewed(step: ActionEvent): Block[] {
+  if (!step.already || step.status !== 'pending') return []
+  return [{ kind: 'text', warn: true, text: `${step.already.text ?? 'This was reviewed before.'} Nothing has changed since, so a new review would read the same code.` }]
+}
+
 export function bodyBlocks(step: ActionEvent): Block[] {
   const i = input(step)
   const scan = scanOf(step)
@@ -573,8 +591,16 @@ export function bodyBlocks(step: ActionEvent): Block[] {
   if (review) {
     const pull = review.pull
     const target = pull ? `${pull.forge === 'gitlab' ? 'merge request' : 'pull request'} #${pull.number ?? ''} against ${pull.base || 'its base'}` : 'this branch'
+    if (asksForReview(step)) {
+      const reader = readsAlone(i)
+        ? `A new read-only session in ${i.path ?? review.path ?? ''} reviews ${target} and runs the tests.`
+        : `The session that works on the branch reviews ${target} as soon as it is idle, and runs the tests. When none works on it, a new read-only session does.`
+      const asked: Block[] = [{ kind: 'text', text: `${reader} Its findings come back here and to Reviews.` }]
+      if (i.focus) asked.push({ kind: 'label', text: 'Looks closely at' }, { kind: 'long', text: text(i.focus) })
+      return [...asked, ...alreadyReviewed(step)]
+    }
     const blocks: Block[] = [{ kind: 'text', text: `A new session in ${i.path ?? review.path ?? ''} reviews ${target}, runs the tests and changes no files. Its findings come back here.` }]
-    if (step.already && step.status === 'pending') blocks.push({ kind: 'text', warn: true, text: `${step.already.text ?? 'This was reviewed before.'} Nothing has changed since, so a new review would read the same code.` })
+    blocks.push(...alreadyReviewed(step))
     blocks.push({ kind: 'fold', summary: 'Instructions for the reviewer', text: text(i.prompt) })
     return blocks
   }
@@ -629,8 +655,10 @@ export function bodyBlocks(step: ActionEvent): Block[] {
   return []
 }
 
-export function editForm(step: ActionEvent): 'session' | 'review' | 'text' | 'task' | 'entry' | null {
+export function editForm(step: ActionEvent): 'session' | 'review' | 'reviewer' | 'text' | 'task' | 'entry' | null {
   switch (step.tool) {
+    case 'review_session':
+      return asksForReview(step) ? 'reviewer' : null
     case 'send_to_session':
       return 'text'
     case 'save_task':

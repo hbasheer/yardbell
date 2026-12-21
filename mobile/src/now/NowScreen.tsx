@@ -16,6 +16,7 @@ import { decideProposal } from '@/inbox/api'
 import { actOnRun, dropRun } from '@/pipelines/api'
 import { ago, type Run } from '@/pipelines/model'
 import { dropConfirm, runHref } from '@/pipelines/screenModel'
+import { reviewsHref } from '@/reviews/model'
 import type { PairedServer } from '@/servers/store'
 import { useServerState } from '@/state/useServerState'
 import { StopBanner } from '@/stop/StopBanner'
@@ -197,7 +198,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
         setNotice({ kind: 'info', text: sent.step?.status === 'pending' ? 'It waits for you under To approve.' : `Sent to ${card.name}.` })
       }),
     merge: (card) => setAsking({ kind: 'merge', card }),
-    review: (card) => router.push(dispatchHref(server.id, card.conversation) as never),
+    review: (card) => router.push((card.conversation ? dispatchHref(server.id, card.conversation) : reviewsHref(server.id)) as never),
     openRun: (run) => router.push(runHref(server.id, run.id, run.pipeline) as never),
     openSession,
     decideStep: (card, step) => async (decision, input, again) => {

@@ -79,10 +79,10 @@ async fn no_pull_request_is_reviewed_while_stopped() {
     w.push(&r, PIN_A).await;
     stopped(&r);
     w.round(&r).await;
-    assert!(yardbell_steps(&r).is_empty());
+    assert!(asked_by_itself(&r).is_empty());
     r.app.stop.clear().unwrap();
     w.round(&r).await;
-    assert_eq!(yardbell_steps(&r).len(), 1, "reviewed once resumed");
+    assert_eq!(asked_by_itself(&r).len(), 1, "reviewed once resumed");
 }
 
 fn agent(

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Bell, History, House, Inbox, MessageSquare, Network, PanelsTopLeft, Settings, Workflow, type LucideIcon } from 'lucide-react'
+import { Bell, Eye, History, House, Inbox, MessageSquare, Network, PanelsTopLeft, Settings, Workflow, type LucideIcon } from 'lucide-react'
 
-export type PageId = 'now' | 'dashboard' | 'workspace' | 'pipeline' | 'diagrams' | 'dispatch' | 'activity' | 'proposals' | 'settings'
+export type PageId = 'now' | 'dashboard' | 'workspace' | 'pipeline' | 'diagrams' | 'dispatch' | 'reviews' | 'activity' | 'proposals' | 'settings'
 
 export type Page = { id: PageId; name: string; legacy: string; icon: LucideIcon; nav: boolean }
 
@@ -12,6 +12,7 @@ export const PAGES: Page[] = [
   { id: 'pipeline', name: 'Pipelines', legacy: '/pipeline', icon: Workflow, nav: true },
   { id: 'diagrams', name: 'Diagrams', legacy: '/diagrams', icon: Network, nav: true },
   { id: 'dispatch', name: 'Dispatch', legacy: '/dispatch', icon: MessageSquare, nav: true },
+  { id: 'reviews', name: 'Reviews', legacy: '/ui/reviews', icon: Eye, nav: true },
   { id: 'activity', name: 'Activity', legacy: '/ui/activity', icon: History, nav: true },
   { id: 'proposals', name: 'Proposals', legacy: '/proposals', icon: Inbox, nav: false },
   { id: 'settings', name: 'Settings', legacy: '/settings', icon: Settings, nav: false }

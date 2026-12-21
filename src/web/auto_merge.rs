@@ -24,7 +24,8 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
         .filter_map(|s| Some((s.machine.clone(), s.tmux.clone()?)))
         .collect();
     let alive = |m: &str, name: &str| running.contains(&(m.to_string(), name.to_string()));
-    let marks = app.dispatch.review_marks(&alive);
+    let mut marks = app.dispatch.review_marks(&alive);
+    marks.extend(app.reviews.marks());
     for t in crate::pulls::targets(&cfg, &app.state) {
         let Some(p) = views.get(&t.key()) else {
             continue;

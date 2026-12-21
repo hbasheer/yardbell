@@ -37,13 +37,17 @@ pub use mcp_config::CONVERSATION_HEADER;
 pub use memory::{Memory, MemoryChange};
 pub(crate) use progress::trouble;
 pub use repair::Own;
-pub(crate) use review::{bare, bullet, clip, is_marker, unframed, value_of};
+pub(crate) use review::{
+    bare, bullet, clip, counted as review_counted, is_marker, parse as parse_review, unframed,
+    value_of,
+};
 pub use review::{
     changed_file as review_file, changed_files as review_files, evidence_folder, file_view,
-    fix_request, found_by, mark_for as review_mark_for, picked as review_picked, pin_standing,
-    places as finding_files, prompt as review_prompt, read_pin, scan_prompt,
-    valid_path as valid_review_path, Anchor as ReviewAnchor, Mark as ReviewMark, Pin as ReviewPin,
-    ReviewOf, ReviewedPull, ScanKind, Screenshots,
+    fix_request, found_by, mark_for as review_mark_for, own_prompt as own_review_prompt,
+    picked as review_picked, pin_standing, places as finding_files, prompt as review_prompt,
+    read_pin, scan_prompt, valid_path as valid_review_path, Anchor as ReviewAnchor,
+    Earlier as EarlierReview, Mark as ReviewMark, Pin as ReviewPin, ReviewOf, ReviewedPull,
+    ScanKind, Screenshots,
 };
 pub(crate) use review::{
     parse_diff as parse_git_diff, Line as DiffLine, DIFF as GIT_DIFF, DIFF_BYTES as GIT_DIFF_BYTES,
@@ -511,6 +515,7 @@ impl Dispatch {
         action: &str,
         edited: Option<Value>,
         pin: &ReviewPin,
+        outside: Option<&EarlierReview>,
         again: bool,
     ) -> Result<Result<(String, Value), Value>, Refusal> {
         let out = {
@@ -523,7 +528,8 @@ impl Dispatch {
                 .unwrap_or_default();
             let earlier = (!asked)
                 .then(|| earlier_review_in(&chats, machine, pin))
-                .flatten();
+                .flatten()
+                .or_else(|| outside.filter(|_| !asked).map(|e| e.told(pin)));
             let c = chats.get_mut(id).ok_or_else(|| missing("conversation"))?;
             let a = undecided(&mut c.stored.events, action)?;
             let out = match earlier {
@@ -824,6 +830,52 @@ impl Dispatch {
         self.tell(change, event);
     }
 
+    // The result of a review that the Reviews page keeps too, for the conversation that asked.
+    pub async fn post_review(
+        &self,
+        id: &str,
+        card: Value,
+        folders: &crate::folders::Folders,
+        m: &crate::config::Machine,
+    ) {
+        if !self.shared.lock().contains_key(id) {
+            return;
+        }
+        let card = review::gather(card, &self.evidence_dir(id), folders, m).await;
+        self.shared.push(id, card);
+        self.shared.save(id);
+    }
+
+    // Nothing came of a review, so the step that asked for it failed after all.
+    pub fn review_failed(&self, id: &str, review: &str, why: &str) {
+        let at = now();
+        let failed = self.shared.edit(id, |s| {
+            let asked = |e: &&mut Value| e["role"] == "action" && e["result"]["review"] == review;
+            for step in s.events.iter_mut().filter(asked) {
+                step["result"] = actions::result(&Err(format!("no review came: {why}")), &at);
+                step["result"]["review"] = json!(review);
+                step["told"] = json!(false);
+            }
+            Ok(())
+        });
+        if let Err(e) = failed {
+            tracing::debug!("a failed review has no conversation left: {}", e.message());
+        }
+    }
+
+    // The same decision, made on the Reviews page.
+    pub fn review_settled(&self, id: &str, review: &str, outcome: &Value) {
+        let card = self.shared.lock().get(id).and_then(|c| {
+            let is_open = |e: &Value| {
+                e["role"] == "review" && e["review"] == review && e["outcome"].is_null()
+            };
+            c.stored.events.iter().position(is_open)
+        });
+        if let Some(card) = card {
+            let _ = self.review_outcome(id, card, outcome.clone());
+        }
+    }
+
     fn evidence_dir(&self, id: &str) -> PathBuf {
         self.shared.dir.join("evidence").join(id)
     }
@@ -1111,6 +1163,7 @@ mod tests {
             proposals: 0,
             waiting: 0,
             runs_waiting: 0,
+            reviews_waiting: 0,
         }
     }
 

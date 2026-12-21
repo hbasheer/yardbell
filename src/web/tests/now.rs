@@ -357,6 +357,47 @@ async fn a_review_is_yours_until_you_decided_about_it() {
 }
 
 #[tokio::test]
+async fn a_review_from_the_reviews_page_is_yours_until_you_decided_about_it() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let asked = crate::reviews::Review {
+        machine: "hp".into(),
+        name: "hp-eng-1301".into(),
+        path: "/r/slots/slot2".into(),
+        branch: "eng-1301-inbox".into(),
+        ..Default::default()
+    };
+    let id = r.app.reviews.ask(asked, Local::now()).unwrap().id;
+    let finding =
+        json!({ "severity": "high", "place": "src/inbox.rs:40", "text": "The count is wrong." });
+    let report = json!({ "verdict": "changes", "summary": "One.", "findings": [finding] });
+    let pin = crate::dispatch::ReviewPin {
+        head: PIN_A.into(),
+        top: "/r/slots/slot2".into(),
+        ..Default::default()
+    };
+    let done = |review: &mut crate::reviews::Review| {
+        review.stage = crate::reviews::Stage::Done;
+        review.done = Local::now().to_rfc3339();
+        review.pin = Some(pin);
+        review.report = Some(report);
+    };
+    r.app.reviews.edit(&id, done).unwrap();
+    with_merge_request(&r, PIN_A);
+    let listed = now(&r, &c).await;
+    assert_eq!(kinds(&listed), ["review"]);
+    let card = &listed["cards"][0];
+    assert_eq!(card["text"], "1 high to fix");
+    assert_eq!(card["conversation"].as_str().unwrap_or_default(), "");
+
+    r.app
+        .reviews
+        .edit(&id, |review| review.dismissed = true)
+        .unwrap();
+    assert_eq!(kinds(&now(&r, &c).await), Vec::<&str>::new());
+}
+
+#[tokio::test]
 async fn a_stuck_session_says_for_how_long_nothing_moved() {
     let r = rig();
     let c = cookie(&r.app).await;

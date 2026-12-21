@@ -8,7 +8,9 @@ import {
   canEdit,
   clock,
   diffRows,
+  editForm,
   editNote,
+  editedFields,
   editedInput,
   isLong,
   memoryRows,
@@ -332,5 +334,31 @@ describe('where, trail and outcome', () => {
     const failed = step('remove_worktree', {}, { status: 'auto', result: { ok: false, text: 'Uncommitted changes' } })
     expect(outcomeOf(failed, 'failed')).toEqual({ tone: 'error', text: 'Uncommitted changes' })
     expect(outcomeOf(step('stop_session', {}), 'pending')).toBeNull()
+  })
+})
+
+describe('a review that the Reviews screen keeps', () => {
+  const asked = (input: Record<string, unknown>, extra = {}) => step('review_session', { machine: 'hp', name: 'a-1', path: '/p', ...input }, { review: { name: 'a-1', branch: 'eng-1' }, ...extra })
+
+  it('says who reads the branch', () => {
+    expect(stepTitle(asked({}))).toBe('Start a review')
+    expect(whereLine(asked({}))).toBe('of a-1 on hp · eng-1 · the session at work')
+    expect(whereLine(asked({ separate: true }))).toBe('of a-1 on hp · eng-1 · a new session')
+    expect(whereLine(asked({ agent: 'codex' }))).toBe('of a-1 on hp · eng-1 · a new codex session')
+    expect(JSON.stringify(bodyBlocks(asked({ focus: 'the login' })))).toContain('the login')
+  })
+
+  it('lets the reader and the focus be changed', () => {
+    const before = asked({ agent: 'codex' })
+    expect(canEdit(before)).toBe(true)
+    expect(editForm(before)).toBe('reviewer')
+    const input = editedInput(before, { ...startDraft(before), separate: false, agent: '', focus: 'the login' })
+    expect(input).toEqual({ machine: 'hp', name: 'a-1', path: '/p', agent: '', focus: 'the login' })
+    expect(editedFields(asked(input, { status: 'edited', original: before.input }))).toBe('agent (was codex) and focus')
+  })
+
+  it('was asked for once it ran', () => {
+    const done = asked({}, { status: 'approved', result: { ok: true, text: '{}' } })
+    expect(outcomeOf(done, 'done')).toEqual({ tone: 'ok', text: 'Asked for' })
   })
 })

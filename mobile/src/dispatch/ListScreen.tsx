@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router'
-import { Ellipsis, History, Inbox, MessagesSquare, Plus, Search, Server, Trash2, Workflow } from 'lucide-react-native'
+import { Ellipsis, Eye, History, Inbox, MessagesSquare, Plus, Search, Server, Trash2, Workflow } from 'lucide-react-native'
 import { useRef, useState } from 'react'
 import { RefreshControl, ScrollView, Text, View, type HostInstance } from 'react-native'
 import { activityHref } from '@/activity/model'
@@ -9,6 +9,7 @@ import { HeaderIconButton, HomeHeader } from '@/home/HomeHeader'
 import { HomeSectionHeading } from '@/home/HomeSectionHeading'
 import { inboxHref } from '@/inbox/model'
 import { pipelinesHref } from '@/pipelines/screenModel'
+import { reviewsHref } from '@/reviews/model'
 import type { PairedServer } from '@/servers/store'
 import { ActionSheet, type ActionSheetAction } from '@/ui/ActionSheet'
 import { ConfirmModal } from '@/ui/ConfirmModal'
@@ -127,6 +128,11 @@ export function ListScreen({ servers, rows, ready, errors, refresh, bottomPad }:
       label: 'Pipelines',
       icon: Workflow,
       onPress: () => onServer('Which server for pipelines?', (s) => router.push(pipelinesHref(s.id) as never))
+    },
+    {
+      label: 'Reviews',
+      icon: Eye,
+      onPress: () => onServer('Which server for reviews?', (s) => router.push(reviewsHref(s.id) as never))
     },
     {
       label: 'Activity',

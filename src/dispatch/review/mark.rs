@@ -27,7 +27,11 @@ pub struct Mark {
     // did not change while it read. Empty when it read anything else.
     #[serde(skip)]
     pub read: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub conversation: String,
+    // A review outside Dispatch, by its id on the Reviews page.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub review: String,
     pub at: String,
 }
 
@@ -82,6 +86,7 @@ fn mark(of: &Value, state: &'static str, conversation: &str, at: &str) -> Option
         commit: commit_of(of),
         read: String::new(),
         conversation: conversation.to_string(),
+        review: String::new(),
         at: at.to_string(),
     })
 }
@@ -107,8 +112,10 @@ fn from_step(e: &Value, conversation: &str, alive: &dyn Fn(&str, &str) -> bool) 
     }
 }
 
+// A card of a review that the Reviews page keeps too has its mark from there, which knows whether
+// the session read its own work.
 fn from_card(e: &Value, conversation: &str) -> Option<Mark> {
-    if e["role"] != "review" {
+    if e["role"] != "review" || e["review"].is_string() {
         return None;
     }
     let ready = e["verdict"] == "ready";

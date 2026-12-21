@@ -24,6 +24,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/settings/machines/{name}", post(machine))
         .route("/api/settings/phone", post(phone_save))
         .route("/api/settings/health", post(health_save))
+        .route("/api/settings/activity-log", post(activity_log_save))
         .route("/api/settings/pull-requests", post(pull_requests_save))
         .route("/api/settings/pull-requests/folders", get(pull_folders))
         .route("/api/settings/linear", post(linear_save))
@@ -116,6 +117,7 @@ async fn show(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
             "limit_reset": phone.limit_reset,
         },
         "health_checks": cfg.health_checks,
+        "activity_log": cfg.activity_log,
         "mcp_servers": cfg.mcp_servers,
         "mcp_auth": mcp_auth,
         "secrets": secrets,
@@ -445,6 +447,14 @@ async fn health_save(
     Json(edit): Json<crate::config::HealthChecks>,
 ) -> Result<Response, ApiError> {
     app.settings.update_health(&edit).map_err(bad)?;
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+async fn activity_log_save(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(edit): Json<crate::config::ActivityLog>,
+) -> Result<Response, ApiError> {
+    app.settings.set_activity_log(&edit).map_err(bad)?;
     Ok(Json(json!({ "ok": true })).into_response())
 }
 

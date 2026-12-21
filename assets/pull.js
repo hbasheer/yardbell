@@ -39,10 +39,9 @@
     return `${[head, ...details(p)].join(". ")}.`;
   }
 
-  // Starts a review of a session's pull request, in the Dispatch conversation that follows the
-  // session, and gives back that conversation.
+  // Asks for a review of a session's branch and gives back the page that shows it.
   async function review(machine, name) {
-    const res = await fetch("/dispatch/reviews", {
+    const res = await fetch("/api/reviews", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ machine, name }),
@@ -53,21 +52,22 @@
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-    return data.conversation;
+    return `/ui/reviews?r=${encodeURIComponent(data.id)}`;
   }
 
   // Where the newest review of a session's branch stands, shown beside its pull request badge.
   function reviewMark(s) {
     const r = s?.review;
     if (!r) return null;
-    const href = `/dispatch?c=${encodeURIComponent(r.conversation)}`;
+    const href = r.review ? `/ui/reviews?r=${encodeURIComponent(r.review)}` : `/dispatch?c=${encodeURIComponent(r.conversation)}`;
     const head = s.pull?.head;
     if (["ready", "changes"].includes(r.state) && head && r.commit && r.commit !== head) {
       return { word: "reviewed an older commit", tone: "", href, title: `The newest review was of ${r.commit.slice(0, 7)}. ${noun(s.pull)} ${ref(s.pull)} is now at ${head.slice(0, 7)}.` };
     }
     switch (r.state) {
-      case "asking": return { word: "review waiting", tone: "pending", href, title: "A review of this branch waits for you in Dispatch." };
-      case "reviewing": return { word: "reviewing", tone: "pending", href, title: "A reviewer is reading this branch and running its tests." };
+      case "asking": return { word: "review waiting", tone: "pending", href, title: r.review ? "There are new commits. A review of them waits for your yes." : "A review of this branch waits for you in Dispatch." };
+      case "queued": return { word: "review queued", tone: "pending", href, title: "Yardbell asks the session for a review as soon as it is idle." };
+      case "reviewing": return { word: "reviewing", tone: "pending", href, title: "This branch is being read and its tests are run." };
       case "ready": return { word: "review: ready", tone: "ok", href, title: "The newest review found nothing that needs changing." };
       default: {
         const word = r.counted ? `review: ${r.counted}` : "review: changes needed";

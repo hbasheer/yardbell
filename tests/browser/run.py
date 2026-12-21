@@ -55,6 +55,7 @@ SHORT_CHAT = "browsertestshort"
 LONG_CHAT = "browsertestlong0"
 REVIEW_CHAT = "browserreview001"
 REVIEW_AGAIN_CHAT = "browserreagain01"
+REVIEW_ASK_CHAT = "browserrevask001"
 SCAN_CHAT = "browserscan00001"
 SHOT_FILE = "shotbrowsertest1.png"
 PULL_CHAT = "browsertestpull0"
@@ -261,6 +262,28 @@ def review_branch(repo):
     write(os.path.join(repo, "notes.txt"), "not committed\n")
     out = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
     return {"base": "main", "merge_base": out("merge-base", "HEAD", "main"), "head": out("rev-parse", "HEAD")}
+
+
+# Reviews outside Dispatch: an earlier and a later one of fix-login, and one of a branch that is gone.
+def own_reviews(repo):
+    def one(id, day, branch, path, report, **more):
+        at = f"2025-12-{day:02d}T10:00:00+00:00"
+        return {"id": id, "machine": MACHINE, "name": PULL_SESSION, "path": path, "branch": branch, "ticket": "-", "stage": "done", "asked": at,
+                "started": at, "done": at, "standing": "same", "pin": {"head": "abc1230", "top": path}, "report": report, **more}
+
+    pull = {"forge": "github", "number": 12, "url": FAKE_PR["url"], "base": "main", "head": FAKE_PR["headRefOid"]}
+    found = [
+        {"severity": "high", "place": "src/login.js:42", "title": "An old link signs in", "problem": "The expiry is read too late.",
+         "fix": "Read it first.", "text": "An old link signs in. Problem: The expiry is read too late. Fix: Read it first."},
+        {"severity": "medium", "place": "src/login.js:50", "text": "Nothing tests a link with capitals."},
+        {"severity": "low", "place": "docs/new-name.md:1", "text": "The note names the old setting."},
+    ]
+    change = {"problem": "Nobody could log in on a phone.", "now": "The link works on a phone.", "how": "The address is kept with the link."}
+    return [
+        one("reviewgone", 1, "eng-7-old-login", "/gone/app", {"verdict": "ready", "summary": "It does what it should.", "findings": []}, ticket="ENG-7"),
+        one("reviewfirst", 2, "fix-login", repo, {"verdict": "ready", "summary": "Reads well.", "findings": []}),
+        one("reviewlast", 3, "fix-login", repo, {"verdict": "changes", "summary": "It works, but an old link still opens the account.", "change": change, "findings": found}, pull=pull),
+    ]
 
 
 def review_card(repo, anchor):
@@ -1005,6 +1028,8 @@ cookie_key: {base64.b64encode(os.urandom(64)).decode()}
     def seed_dispatch(self):
         folder = os.path.join(self.state, "dispatch", "conversations")
         os.makedirs(folder)
+        with open(os.path.join(self.state, "reviews.json"), "w") as f:
+            json.dump(own_reviews(os.path.join(self.root, "demo-app")), f)
         short = conversation(
             SHORT_CHAT,
             "Fix the login redirect",
@@ -1105,6 +1130,18 @@ cookie_key: {base64.b64encode(os.urandom(64)).decode()}
              "review": {"machine": MACHINE, "name": "hp-demo-app", "path": repo, "branch": "fix-login"},
              "already": {"text": "Commit ab12cd3 already has a finished review, which said ready, by hp-demo-app-2.", "conversation": REVIEW_CHAT}},
         ])
+        of_login = {"machine": MACHINE, "name": "hp-demo-app", "path": repo, "branch": "fix-login"}
+        review_ask = conversation(REVIEW_ASK_CHAT, "Review the login fix in its session", [
+            {"role": "user", "text": "Review the login fix"},
+            {"role": "action", "id": "revask01", "tool": "review_session", "by": "you", "status": "approved",
+             "at": "2026-01-01T10:06:00+00:00", "decided": "2026-01-01T10:06:00+00:00",
+             "input": {"machine": MACHINE, "name": "hp-demo-app", "path": repo}, "review": of_login,
+             "result": {"ok": True, "text": "{}", "review": "browserrev", "at": "2026-01-01T10:06:01+00:00"}},
+            {"role": "action", "id": "revask02", "tool": "review_session", "by": "dispatch", "status": "pending",
+             "at": "2026-01-01T10:07:00+00:00",
+             "input": {"machine": MACHINE, "name": "hp-demo-app", "path": repo, "focus": "the redirect after login"},
+             "review": of_login},
+        ])
         merged = conversation(MERGED_CHAT, "Pull request #34: Ready", [{
             "role": "pull", "kind": "merged", "key": "merged:browser", "merged": True, "error": None,
             "machine": MACHINE, "name": PULL_SESSION, "path": os.path.join(self.root, "demo-app"), "branch": MERGE_BRANCH,
@@ -1113,7 +1150,7 @@ cookie_key: {base64.b64encode(os.urandom(64)).decode()}
                      "risk": {"level": "low"}},
             "checks": [], "notes": [], "more": 0, "instruction": "", "at": "2026-01-01T11:00:00+00:00",
         }])
-        for chat in (short, long, review, review_again, pull, merge_request, limit, merged, scan, group_chat(self.root), results_chat(self.root), memory_chat(), insight, progress_chat(repo),
+        for chat in (short, long, review, review_again, review_ask, pull, merge_request, limit, merged, scan, group_chat(self.root), results_chat(self.root), memory_chat(), insight, progress_chat(repo),
                      settings_chat(SETTINGS_CHAT, "setstep1", 7), settings_chat(SETTINGS_EDIT_CHAT, "setstep2", 9), task_chat(),
                      review_card_chat(), run_steps_chat(), integration_chat(),
                      proposed_pipeline(PROPOSAL_CHAT, (("propstp1", "Built in the builder"),
@@ -5558,6 +5595,67 @@ class Suite:
         b.wait(kept, "the file and the text back in the composer after a failed read")
         b.js("localStorage.removeItem('yardbell.dispatch.drafts')")
 
+    def test_reviews_page_shows_a_branch_and_sends_what_to_fix(self):
+        b = self.b
+        self.pull_session()
+        row = "[...document.querySelectorAll('[data-review-row=fix-login]')].find((r) => r.querySelector('[aria-label^=\"Open \"]'))"
+        b.goto(self.url("/ui/reviews"))
+        b.wait(f"{row}?.querySelector('[data-standing]')?.textContent === '1 high, 1 medium, 1 low'", "where the branch stands", timeout=30)
+        b.wait(f"{row}.innerText.includes('#12')", "its pull request", timeout=45)
+        if b.js("document.querySelector('[data-review-row=eng-7-old-login]') !== null"):
+            raise Failure("a branch that is gone is listed with the others")
+        b.click("section[aria-label='Without a session'] > button")
+        b.wait("document.querySelector('[data-review-row=eng-7-old-login] button[disabled]')?.textContent === 'Review again'", "a branch that cannot be reviewed now")
+        b.js(f"{row}.querySelector('button[aria-expanded]').click()")
+        text = b.wait(f"{row}.querySelector('[data-verdict=bad]') && {row}.innerText", "the newest report")
+        for part in ("Nobody could log in on a phone.", "2 to fix: 1 high, 1 medium", "1 small note", "An old link signs in", "Fix: Read it first.", "src/login.js:42", "Earlier reviews", "No problems found"):
+            if part not in text:
+                raise Failure(f"the report does not show {part!r}:\n{text}")
+        picked = b.js(f"[...{row}.querySelectorAll('input[type=checkbox]')].map((c) => c.checked)")
+        if picked != [True, True, False]:
+            raise Failure(f"what needs a fix is not chosen at first: {picked}")
+        for width in (390, 1280):
+            b.viewport(width, 900)
+            if b.js("document.documentElement.scrollWidth > innerWidth"):
+                raise Failure(f"the page scrolls sideways at {width}")
+        b.js(f"[...{row}.querySelectorAll('button')].find((x) => x.textContent === 'Fix 2 findings').click()")
+        b.wait(f"{row}.querySelector('[data-standing]').textContent === '2 sent to fix'", "the findings sent", timeout=20)
+        screen = self.y.tmux("capture-pane", "-p", "-J", "-t", f"={PULL_SESSION}:").stdout
+        if "An old link signs in" not in screen or "names the old setting" in screen:
+            raise Failure(f"the session did not get just the chosen findings:\n{screen}")
+        b.js(f"[...{row}.querySelectorAll('button')].find((x) => x.textContent === 'Review again').click()")
+        b.wait(f"{row}.querySelector('[data-standing]').textContent === 'Review queued'", "the next review in line")
+        b.js(f"[...{row}.querySelectorAll('button')].find((x) => x.textContent === 'Cancel').click()")
+        b.wait(f"{row}.querySelector('[data-standing]').textContent !== 'Review queued'", "the review taken back")
+
+    def test_reviews_page_offers_a_review_of_new_commits(self):
+        b = self.b
+        self.pull_session()
+        row = "[...document.querySelectorAll('[data-review-row=fix-login]')].find((r) => r.querySelector('[aria-label^=\"Open \"]'))"
+        b.goto(self.url("/ui/activity?tab=numbers"))
+        b.js("""(() => {
+          const real = window.fetch;
+          window.__sent = [];
+          window.fetch = async (url, how) => {
+            const path = String(url.url || url);
+            if (!path.startsWith('/api/reviews')) return real(url, how);
+            if (how?.method === 'POST') { window.__sent.push(path); return new Response('{}'); }
+            const body = await (await real(url, how)).json();
+            const at = body.rows.find((r) => r.branch === 'fix-login' && r.sessions.length);
+            if (at) at.reviews.unshift({machine: at.machine, path: at.path, branch: at.branch, ticket: '-', asked: new Date().toISOString(), note: '', standing: '', pull: null, pin: null, id: 'offered1', stage: 'offered', by_itself: true, report: null, sent: null, started: '', done: ''});
+            return new Response(JSON.stringify(body), {headers: {'Content-Type': 'application/json'}});
+          };
+          [...document.querySelectorAll('nav a, nav button')].find((x) => x.textContent.trim() === 'Reviews').click();
+          return true;
+        })()""")
+        b.wait(f"{row}?.querySelector('[data-standing]')?.textContent === 'Review offered'", "the offered review", timeout=30)
+        press = lambda name: b.js(f"[...{row}.querySelectorAll('button')].find((x) => x.textContent === '{name}').click()")
+        press("Dismiss")
+        b.wait("window.__sent.includes('/api/reviews/offered1/cancel')", "the dismissal")
+        press("Review")
+        b.wait("window.__sent.includes('/api/reviews')", "the start")
+        self.check_errors("an offered review")
+
     def test_a_review_of_reviewed_code_offers_review_again(self):
         b = self.b
         b.goto(self.url(f"/dispatch?c={REVIEW_AGAIN_CHAT}"))
@@ -5565,6 +5663,30 @@ class Suite:
         b.wait(f"document.querySelector('{card} .review-commit')?.textContent.includes('already has a finished review')", "the note that this code has a review")
         if b.js(f"document.querySelector('{card} .step-card-actions .btn.primary').textContent.trim()") != "Review again":
             raise Failure("the button does not say Review again")
+
+    def test_a_review_dispatch_asks_for_goes_to_the_working_session(self):
+        b = self.b
+        b.goto(self.url(f"/dispatch?c={REVIEW_ASK_CHAT}"))
+        card = "#dispatch-log .step-card.pending"
+        b.wait(f"document.querySelector('{card}')?.textContent.includes('The session that works on the branch reviews')", "the step that asks the session at work")
+        told = b.js(f"""(() => {{
+          const c = document.querySelector('{card}');
+          return {{where: c.querySelector('.step-card-where').textContent.trim().replace(/\\s+/g, ' '), focus: c.textContent.includes('the redirect after login'),
+                   reviews: c.querySelector('.step-card-body a[href="/ui/reviews"]') !== null}};
+        }})()""")
+        if told != {"where": "of hp-demo-app on hp · fix-login · the session at work", "focus": True, "reviews": True}:
+            raise Failure(f"the step does not say who reviews and what it looks at: {told}")
+        b.click(f"{card} .step-card-actions .btn:not(.primary):not(.danger)")
+        b.wait(f"document.querySelector('{card} .step-card-form select')", "the editor")
+        labels = b.js(f"[...document.querySelectorAll('{card} .step-card-form label')].map((l) => l.firstChild.textContent.trim())")
+        if labels != ["Who reviews", "Look closely at"]:
+            raise Failure(f"the editor asks for something else: {labels}")
+        first = b.js(f"document.querySelector('{card} .step-card-form select').selectedOptions[0].textContent")
+        if first != "The session that works on the branch":
+            raise Failure(f"the editor does not start with the session at work: {first}")
+        b.click(f"{card} .step-card-actions .btn.quiet")
+        done = "#dispatch-log .step-card.done"
+        b.wait(f"document.querySelector('{done} .step-card-outcome a')?.getAttribute('href') === '/ui/reviews?r=browserrev'", "Open in Reviews on the step that ran")
 
     def test_dispatch_review_card_diff_and_evidence(self):
         b = self.b
@@ -5660,8 +5782,9 @@ class Suite:
         b.click(f"{card} .diff-file-head[id$='missing.yml']")
         b.wait(f"document.querySelector('{card} .diff-msg.error')?.textContent.includes('config/missing.yml is not in the scanned folder')", "the missing file's error")
         b.wait(f"document.querySelector('{card} .step-card-foot .btn.primary')?.textContent.trim() === (document.querySelector('{card} .scan-target') ? 'Send 2 findings' : 'Fix 2 in a new session')", "the send button once the sessions are read")
-        if self.session and b.js(f"[...document.querySelectorAll('{card} .scan-target option')].map((o) => o.value).join()") != f"{self.session},":
-            raise Failure("the shell session in demo-app is not offered")
+        offered = b.js(f"[...document.querySelectorAll('{card} .scan-target option')].map((o) => o.value)")
+        if self.session and (self.session not in offered or offered[-1] != ""):
+            raise Failure(f"the shell session in demo-app is not offered: {offered}")
         b.js(f"(() => {{ const s = document.querySelector('{card} .scan-target select'); if (s) {{ s.value = ''; s.dispatchEvent(new Event('change')); }} }})()")
         b.wait(f"document.querySelector('{card} .step-card-foot .btn.primary')?.textContent.trim() === 'Fix 2 in a new session'", "the new session choice")
         b.click(f"{card} .step-card-foot .btn.primary")
@@ -10055,7 +10178,7 @@ class Suite:
                  "run": "run-c", "pipeline": "review"}),
         )
         try:
-            b.goto(self.url("/ui/activity?tab=log&q=quokka"))
+            b.goto(self.url("/ui/activity?tab=log&by=day&q=quokka"))
             b.wait("document.querySelector('li[data-what=\"pull.merged\"]')", "the log")
             lines = self.log_lines()
             if [what for what, _ in lines[:3]] != ["run.finished", "trigger.fired", "pull.merged"]:
@@ -10084,15 +10207,79 @@ class Suite:
             b.wait("document.querySelector('li[data-what=\"session.idle\"]') && location.search.includes('all=1')", "what says little")
             b.js("[...document.querySelectorAll('[aria-label=Kind] button')].find((x) => x.textContent === 'Pull requests').click()")
             b.wait("location.search.includes('kind=pulls') && document.querySelectorAll('main li[data-what]').length === 1", "only pull requests")
-            b.goto(self.url("/ui/activity?tab=log&q=quokka&kind=runs"))
+            b.goto(self.url("/ui/activity?tab=log&by=day&q=quokka&kind=runs"))
             b.wait("document.querySelector('li[data-what=\"run.finished\"] a')", "the run's line")
             b.click("li[data-what='run.finished'] a")
             b.wait("location.pathname === '/ui/pipeline' && new URLSearchParams(location.search).get('run') === 'run-c'", "the run's page")
-            b.goto(self.url("/ui/activity?tab=log&q=quokka&who=you&kind=runs"))
+            b.goto(self.url("/ui/activity?tab=log&by=day&q=quokka&who=you&kind=runs"))
             b.wait("document.querySelector('main').innerText.includes('Nothing matches')", "what an empty filter says")
         finally:
             shutil.rmtree(os.path.join(self.y.state, "activity"))
         self.check_errors("the activity log")
+
+    def test_activity_log_by_ticket_and_its_setting(self):
+        b = self.b
+        of = lambda branch, what, text, **more: {"who": "yardbell", "what": what, "text": text, "machine": MACHINE, "branch": branch, **more}
+        pull = {"forge": "gitlab", "number": 88, "url": "https://git.example.com/acme/quokka/-/merge_requests/88", "title": "Collect invites", "repo": "acme/quokka"}
+        self.seed_log(
+            (20 * 24 * 60, of("eng-9-quokka-old", "session.started", "Started the quokka long ago")),
+            (9, of("eng-7-quokka-invites", "session.started", "Started on the quokka invites")),
+            (8, of("eng-8-quokka-inbox", "session.started", "Started on the quokka inbox")),
+            (6, of("eng-7-quokka-invites", "review.finished", "Reviewed the quokka invites: 1 high")),
+            (5, of("eng-7-quokka-invites", "pull.ready", "Merge request !88 in acme/quokka is ready for your approval", pull=pull)),
+            (4, of("eng-7-quokka-invites", "session.idle", "quokka went idle")),
+            (3, {"who": "you", "what": "settings.changed", "text": "Changed notifications for the quokka", "area": "phone"}),
+        )
+        rows = "[...document.querySelectorAll('main li[data-group]')].map((x) => [x.dataset.group, x.innerText.replace(/\\s+/g, ' ').trim()])"
+        before = self.api("GET", "/api/settings")["activity_log"]
+        try:
+            b.goto(self.url("/ui/activity?tab=log&q=quokka"))
+            b.wait("document.querySelectorAll('main li[data-group]').length === 3", "a row for each ticket")
+            shown = b.js(rows)
+            if [name for name, _ in shown] != ["", "eng-7-quokka-invites", "eng-8-quokka-inbox"]:
+                raise Failure(f"the rows are {shown}")
+            for want in ("Ready for you", "Collect invites", "!88", "Reviewed the quokka invites"):
+                if want not in shown[1][1]:
+                    raise Failure(f"the ticket does not say {want!r}: {shown[1]}")
+            b.click("li[data-group='eng-7-quokka-invites'] button[aria-expanded]")
+            b.wait("document.querySelectorAll(\"li[data-group='eng-7-quokka-invites'] li[data-what]\").length === 2", "its steps")
+            if [what for what, _ in self.log_lines()] != ["session.started", "review.finished"]:
+                raise Failure(f"the steps are {self.log_lines()}")
+            b.js("[...document.querySelectorAll('main button')].find((x) => x.textContent === 'Show the last 30 days').click()")
+            b.wait("document.querySelector(\"li[data-group='eng-9-quokka-old']\")", "older tickets")
+            b.js("[...document.querySelectorAll('[aria-label=\"Show the log\"] button')].find((x) => x.textContent === 'By day').click()")
+            b.wait("location.search.includes('by=day') && document.querySelector('main section h2')", "the log by day")
+
+            b.goto(self.url("/ui/settings#activity"))
+            b.wait("document.querySelector('[role=switch][aria-label=Settings]')", "the setting")
+            b.click("[role=switch][aria-label=Settings]")
+            b.js("[...document.querySelectorAll('main button')].find((x) => x.textContent === 'Save').click()")
+            b.wait("document.querySelector('main').innerText.includes('Activity log updated.')", "the saved setting")
+            b.goto(self.url("/ui/activity?tab=log&q=quokka"))
+            b.wait("document.querySelector('main').innerText.includes('Left out: Settings.')", "what is left out")
+            if "" in [name for name, _ in b.js(rows)]:
+                raise Failure("changed settings are still shown")
+        finally:
+            self.api("POST", "/api/settings/activity-log", before)
+            shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.check_errors("the log by ticket")
+
+    def test_activity_lists_open_requests_and_branches_without_one(self):
+        b = self.b
+        self.pull_session()
+        b.goto(self.url("/ui/activity"))
+        b.wait("document.querySelector('section[aria-label=\"Needs a fix\"] [data-open=\"fix-login\"]')", "the open pull request", timeout=45)
+        text = b.js("document.querySelector('[data-open=\"fix-login\"]').innerText.replace(/\\s+/g, ' ')")
+        for want in ("Fix the login redirect", "#12", "CI failing", MACHINE):
+            if want not in text:
+                raise Failure(f"the open pull request does not say {want!r}: {text}")
+        for width in (390, 1280):
+            b.viewport(width, 900)
+            if b.js("document.documentElement.scrollWidth > innerWidth"):
+                raise Failure(f"the page scrolls sideways at {width}")
+        b.click("[data-open='fix-login'] button[aria-label^='Open the session ']")
+        b.wait("!location.pathname.includes('/activity')", "the session")
+        self.check_errors("the open pull requests")
 
     def test_activity_shows_what_shipped_and_copies_it(self):
         b = self.b
@@ -10114,7 +10301,7 @@ class Suite:
             *merged(12, 60, "Old quokka change", "acme/quokka"),
         )
         try:
-            b.goto(self.url("/ui/activity"))
+            b.goto(self.url("/ui/activity?tab=shipped"))
             b.wait("document.querySelector('[data-pull=\"#75\"]')", "what shipped")
             line = b.js("document.querySelector('[data-pull=\"#75\"]').innerText.replace(/\\s+/g, ' ')")
             for want in ("#75 Dedup imports", "Live in v2.7.3", "An import that runs twice shows each entry once."):

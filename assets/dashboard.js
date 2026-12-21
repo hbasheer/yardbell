@@ -895,8 +895,7 @@ document.addEventListener("click", async (e) => {
   if (act === "review-pull") {
     b.disabled = true;
     try {
-      const conversation = await window.YardbellPull.review(machine, name);
-      location.href = `/dispatch?c=${encodeURIComponent(conversation)}`;
+      location.href = await window.YardbellPull.review(machine, name);
     } catch (err) {
       b.disabled = false;
       toast(err.message);

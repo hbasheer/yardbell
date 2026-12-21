@@ -86,4 +86,10 @@ describe('routeForLink', () => {
     expect(routeForLink('http://100.64.0.10:4000/pipelines?run=1', [s])).toBe('/')
     expect(routeForLink('http://100.64.0.10:40000/pipeline?run=1', [s])).toBe('/')
   })
+
+  it('opens the review a notification names, and the list without one', () => {
+    expect(routeForLink('http://100.64.0.10:4000/ui/reviews?r=abc123', [s])).toBe('/reviews/http%3A%2F%2F100.64.0.10%3A4000?r=abc123')
+    expect(routeForLink('http://100.64.0.10:4000/ui/reviews', [s])).toBe('/reviews/http%3A%2F%2F100.64.0.10%3A4000')
+    expect(routeForLink('http://100.64.0.10:4000/ui/reviewers?r=1', [s])).toBe('/')
+  })
 })

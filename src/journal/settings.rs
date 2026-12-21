@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 // Yardbell's own credentials, each with a line of its own where it changes.
 const OWN: [&str; 3] = ["passcode_hash", "cookie_key", "mcp_token"];
 
-const AREAS: [(&str, &str); 15] = [
+const AREAS: [(&str, &str); 16] = [
     ("dispatch", "Dispatch"),
     ("triggers", "triggers"),
     ("worktree_setup", "worktree setup"),
@@ -14,6 +14,7 @@ const AREAS: [(&str, &str); 15] = [
     ("session_mcp_servers", "MCP servers"),
     ("phone", "notifications"),
     ("health_checks", "health checks"),
+    ("activity_log", "activity log"),
     ("machines", "machines"),
     ("pipelines", "pipelines"),
     ("pull_requests", "pull requests"),
@@ -40,6 +41,7 @@ fn section(cfg: &Config, key: &str) -> Value {
         "dispatch" => serde_json::to_value(&cfg.dispatch),
         "phone_notifications" => serde_json::to_value(&cfg.phone_notifications),
         "health_checks" => serde_json::to_value(&cfg.health_checks),
+        "activity_log" => serde_json::to_value(&cfg.activity_log),
         "voice" => serde_json::to_value(&cfg.voice),
         "pull_requests" => serde_json::to_value(&cfg.pull_requests),
         "pipelines" => serde_json::to_value(&cfg.pipelines),

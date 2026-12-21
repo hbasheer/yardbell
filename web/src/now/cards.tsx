@@ -93,7 +93,7 @@ function SessionCard({ card, a }: { card: Card; a: Acts }) {
   const answer = (key: string) => a.decide(card, () => api('POST', '/api/now/answer', { machine: card.machine, name: card.name, state: card.state, key }))
   const main: [string, () => void] | null =
     kind === 'review'
-      ? ['Open the review', () => follow(`/dispatch?c=${enc(card.conversation)}`)]
+      ? ['Open the review', () => follow(card.conversation ? `/dispatch?c=${enc(card.conversation)}` : '/ui/reviews')]
       : (kind === 'ready' || kind === 'merge') && card.name && pull
         ? ['Merge', () => a.decide(card, () => merge(card))]
         : kind === 'pull' && card.event !== undefined

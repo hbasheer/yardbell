@@ -5,6 +5,34 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Now shows reviews from the Reviews page too.** A review with something to fix is a card on **Now**
+  until you send its findings or dismiss them, and **Open the review** opens the **Reviews** page.
+- **Reviews that Dispatch asks for run in the working session too.** Dispatch and **Review branch** on a
+  session's card ask the session that works on the branch, once it is idle, and no longer open a
+  second session beside it. You can still ask for a separate read-only session, or name its agent. The
+  result comes back to the conversation and is on the **Reviews** page, and what you send or dismiss
+  in one place counts in the other.
+- **Reviews in the phone app.** **Review branch** asks the session that works on the branch, as on the
+  computer, and no longer opens a Dispatch chat. A new **Reviews** screen lists each branch with its
+  newest review, shows the report, and sends the findings you choose back to the session. The Feed says
+  how many branches need you, and a notification about a review opens it.
+- **Automatic reviews run in the working session too.** **Review my sessions' pull requests** asks the
+  session that works on the branch, or offers the review on the **Reviews** page when it is set to ask
+  you first. They no longer open a Dispatch conversation. A request that could merge by itself is still
+  read by a separate read-only session.
+- **Open pull requests in Activity.** **Activity** opens with the open pull and merge requests of your
+  sessions, what is ready to merge first. It also shows requests whose session ended, and branches
+  that have no request yet. **Shipped** is the tab beside it.
+- **The log is grouped by ticket.** **Activity, Log** has one row for each ticket with where it stands
+  and the last thing that happened, and opens to its steps in order. **By day** is the list as it was.
+  **Settings, Activity log** chooses which kinds of entries show.
+- **Reviews run in the session that works on the ticket, and have a page of their own.** **Reviews** in
+  the sidebar lists each branch with its ticket, its pull or merge request and where its newest review
+  stands. **Review** asks the branch's own session once it is idle, and starts a read-only session only
+  when there is none. **Fix** sends the findings you choose back to it, and earlier reviews stay with
+  the branch. **Review #12** on the dashboard and in the Workspace opens this page now, and not a
+  Dispatch conversation.
+
 ## [0.11.118] - 2026-12-22
 
 - **Follow-ups can be deleted.** **Delete** under a follow-up's card on the Proposals page and in the

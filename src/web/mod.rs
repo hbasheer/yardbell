@@ -97,6 +97,7 @@ pub struct AppState {
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
+    pub reviews: Arc<crate::reviews::Reviews>,
     tasks: std::sync::Mutex<HashMap<(String, String), String>>,
     installed: std::sync::Mutex<HashMap<String, (Instant, Vec<String>)>>,
     models: std::sync::Mutex<HashMap<(String, String), ListedModels>>,
@@ -136,6 +137,7 @@ pub struct Services {
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
+    pub reviews: Arc<crate::reviews::Reviews>,
     pub refresh: Refresh,
     pub releases: crate::about::Fetch,
 }
@@ -201,6 +203,7 @@ impl AppState {
             journal,
             automatic,
             now,
+            reviews,
             refresh,
             releases,
         } = services;
@@ -246,6 +249,7 @@ impl AppState {
             journal,
             automatic,
             now,
+            reviews,
             tasks: std::sync::Mutex::new(HashMap::new()),
             installed: std::sync::Mutex::new(HashMap::new()),
             models: std::sync::Mutex::new(HashMap::new()),
@@ -852,6 +856,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(proposals_api::routes())
         .merge(followups_api::routes())
         .merge(now_api::routes())
+        .merge(reviews_api::routes())
         .merge(projects_api::routes())
         .merge(agent_mode_api::routes())
         .merge(ai_pause_api::routes())
@@ -1075,6 +1080,7 @@ async fn state_json(
     view.proposals = app.proposals.waiting() + noticed.urgent;
     view.waiting = app.dispatch.waiting();
     view.runs_waiting = app.pipelines.waiting_for_person();
+    view.reviews_waiting = reviews_api::waiting_for_person(&app);
     with_reviews(&app, &mut view);
     let lines = agent_mode_api::with_drivers(&app, &cfg, &mut view);
     let now = now_api::count(&app, &cfg, &view);
@@ -1115,7 +1121,8 @@ fn with_reviews(app: &AppState, view: &mut crate::state::StateView) {
         .collect();
     let alive =
         |machine: &str, name: &str| running.contains(&(machine.to_string(), name.to_string()));
-    let marks = app.dispatch.review_marks(&alive);
+    let mut marks = app.dispatch.review_marks(&alive);
+    marks.extend(app.reviews.marks());
     for s in &mut view.sessions {
         s.review = crate::dispatch::review_mark_for(&marks, &s.machine, &s.path, &s.branch)
             .and_then(|m| serde_json::to_value(m).ok());
@@ -1874,9 +1881,11 @@ async fn decide(
                     let text = |k: &str| of[k].as_str().unwrap_or_default();
                     let m = find_machine(&app.config()?, text("machine"))?;
                     let pin = crate::dispatch::read_pin(&app.folders, &m, text("path")).await;
+                    let outside = app.reviews.earlier(&m.name, &pin);
+                    let outside = outside.as_ref();
                     match app
                         .dispatch
-                        .approve_review(id, action, req.input.clone(), &pin, req.again)
+                        .approve_review(id, action, req.input.clone(), &pin, outside, req.again)
                         .map_err(refused)?
                     {
                         Ok(claimed) => claimed,
@@ -1897,6 +1906,7 @@ async fn decide(
                 input["read_only"] = json!(true);
             }
             let input = app.dispatch.run_input(id, action, input);
+            let input = crate::mcp::for_conversation(&tool, input, id);
             let (app, id, action) = (app.clone(), id.to_string(), action.to_string());
             detached(async move {
                 let outcome = crate::mcp::perform(&app, &tool, input)
@@ -2026,21 +2036,27 @@ async fn propose_review(
     path: &str,
 ) -> Result<Value, ApiError> {
     let cfg = app.config()?;
-    let (input, of) = crate::mcp::review_plan(app, &cfg, machine, name, path, "", "")?;
+    let asked = crate::mcp::ReviewArgs {
+        machine: machine.to_string(),
+        name: name.to_string(),
+        path: path.to_string(),
+        ..Default::default()
+    };
+    let (input, of) = crate::mcp::review_step(app, &cfg, asked)?;
     let m = find_machine(&cfg, &of.machine)?;
     let pin = crate::dispatch::read_pin(&app.folders, &m, &of.path).await;
     let event = app
         .dispatch
         .propose(
             id,
-            "start_session",
+            "review_session",
             input,
             crate::dispatch::By::You,
             Some(of),
             None,
         )
         .map_err(refused)?;
-    match app.dispatch.earlier_review(&m.name, &pin) {
+    match crate::mcp::earlier_review(app, &m.name, &pin) {
         Some(earlier) => app
             .dispatch
             .note_already(id, event["id"].as_str().unwrap_or_default(), earlier)
@@ -2130,6 +2146,9 @@ async fn dispatch_review_outcome(
         ));
     }
     let scan = review["of"]["scan"].is_string();
+    // The Reviews page keeps it too, so a decision here is one there.
+    let kept = review["review"].as_str();
+    let kept = kept.filter(|kept| app.reviews.get(kept).is_some());
     let outcome = match req.decision.as_str() {
         "dismiss" => json!({ "decision": "dismissed" }),
         "send" | "start" if scan || req.decision == "send" => {
@@ -2148,6 +2167,10 @@ async fn dispatch_review_outcome(
                     scan_api::settle(&app, id, card, &review, &req.decision, picked, req.to)
                         .await?;
                 return Ok(Json(settled).into_response());
+            }
+            if let Some(kept) = kept {
+                reviews_api::send_findings(&app, kept, picked).await?;
+                return Ok(Json(card_of(&app, id, card, "review")?).into_response());
             }
             let chosen = crate::dispatch::review_picked(&review, &picked);
             let of = &review["of"];
@@ -2184,6 +2207,13 @@ async fn dispatch_review_outcome(
             ))
         }
     };
+    if let Some(kept) = kept {
+        reviews_api::dismiss(&app, kept)?;
+        let card = card_of(&app, id, card, "review")?;
+        if card["outcome"].is_object() {
+            return Ok(Json(card).into_response());
+        }
+    }
     let event = app
         .dispatch
         .review_outcome(id, card, outcome)
@@ -3124,6 +3154,7 @@ pub(crate) mod insights_api;
 pub mod limits;
 mod mcp_auth_api;
 pub mod now_api;
+mod open_api;
 pub(crate) mod pipeline_api;
 mod projects_api;
 mod proposals_api;
@@ -3131,6 +3162,7 @@ mod pulls_api;
 pub mod repairs;
 mod review_api;
 pub mod review_pulls;
+pub(crate) mod reviews_api;
 mod scan_api;
 mod settings_api;
 mod stop_api;

@@ -162,6 +162,8 @@ pub async fn serve(
             usage_check.refresh(&usage_dispatch).await;
         }
     });
+    let reviews = Arc::new(crate::reviews::Reviews::load(dir.join("reviews.json")));
+    let after_reviews = reviews.clone();
     let after_dispatch = dispatch.clone();
     let after_sessions = Arc::new(Sessions::new(runner.clone(), ssh.clone()));
     let after_folders = Arc::new(crate::folders::Folders::new(runner.clone(), ssh.clone()));
@@ -238,8 +240,14 @@ pub async fn serve(
                 });
                 continue;
             }
+            let reviews = after_reviews.clone();
             tokio::spawn(async move {
                 let heard = Heard::of(&sessions, &m, &change.name, lines).await;
+                let report = heard.review();
+                let idle = change.state == "idle" && change.review.is_none();
+                if idle && reviews.told_by(&m.name, &change.name, report.as_ref()) {
+                    return;
+                }
                 dispatch.report_from(&change, heard, &folders, &m).await;
                 // The session card lands after the check that found the change, so open
                 // Dispatch pages are told again.
@@ -294,11 +302,13 @@ pub async fn serve(
             .with_follow_ups(dispatch.follow_ups().clone()),
     );
     let _ = runs_later.set(pipelines.clone());
-    let (runs, reviews) = (pipelines.clone(), dispatch.clone());
+    let (runs, asked, own) = (pipelines.clone(), dispatch.clone(), reviews.clone());
     insights.log_to(
         journal.clone(),
         Box::new(move |machine, name| {
-            runs.has_session(machine, name) || reviews.is_reviewer(machine, name)
+            runs.has_session(machine, name)
+                || asked.is_reviewer(machine, name)
+                || own.is_reviewer(machine, name)
         }),
     );
     let owners = pipelines.clone();
@@ -405,6 +415,7 @@ pub async fn serve(
         journal: journal.clone(),
         automatic,
         now,
+        reviews: reviews.clone(),
         releases: crate::about::github(),
         refresh: Arc::new(move |machine: Option<String>| {
             let poller = poller.clone();
@@ -422,6 +433,7 @@ pub async fn serve(
     crate::health::Ledger::load(dir.join("health.json")).start_loop(app.clone());
     crate::web::review_pulls::start(app.clone(), pulls);
     crate::web::repairs::start(app.clone());
+    crate::web::reviews_api::start(app.clone());
     crate::web::stuck::start(app.clone());
     crate::web::limits::start_loop(app.clone());
     crate::web::now_api::start_loop(app.clone());

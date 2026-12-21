@@ -1920,24 +1920,12 @@ function paneMenu(button, leaf) {
   showMenu(button.getBoundingClientRect(), items, button);
 }
 
-// The review runs in Dispatch, so the conversation it went to opens in the Dispatch pane, or on
-// a phone as the Dispatch page.
 async function reviewPull(machine, name) {
-  let conversation;
   try {
-    conversation = await window.YardbellPull.review(machine, name);
+    location.href = await window.YardbellPull.review(machine, name);
   } catch (err) {
     toast(err.message);
-    return;
   }
-  if (phone.matches) {
-    location.href = dispatchSrc(conversation);
-    return;
-  }
-  const shown = findDispatch()?.leaf.conversation === conversation;
-  openDispatch(conversation);
-  const frame = dispatchFrame();
-  if (shown && frame) frame.src = dispatchSrc(conversation);
 }
 
 // The Dispatch pane takes the request; on a phone the Dispatch page does.

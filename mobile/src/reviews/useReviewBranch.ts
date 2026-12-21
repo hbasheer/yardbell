@@ -2,8 +2,8 @@ import { useRouter } from 'expo-router'
 import { useCallback, useRef, useState } from 'react'
 import { routeIfSignedOut } from '../api/signedOut'
 import type { PairedServer } from '../servers/store'
-import { reviewSession } from './api'
-import { dispatchHref } from './listModel'
+import { askReview } from './api'
+import { reviewsHref } from './model'
 
 export type ReviewFailure = { title: string; message: string }
 
@@ -18,8 +18,8 @@ export function useReviewBranch(server: PairedServer, onFailure: (failure: Revie
       working.current = true
       setBusy(true)
       try {
-        const { conversation } = await reviewSession(server, machine, name)
-        router.push(dispatchHref(server.id, conversation) as never)
+        const { id } = await askReview(server, { machine, name })
+        router.push(reviewsHref(server.id, id) as never)
       } catch (error) {
         if (!routeIfSignedOut(error, server.id)) {
           onFailure({ title: 'Could not start the review', message: error instanceof Error ? error.message : String(error) })

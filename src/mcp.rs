@@ -1,5 +1,5 @@
 use crate::config::{Approval, Config};
-use crate::dispatch::{By, ChildStart, MemoryChange, ReviewOf, ReviewedPull, Rule, Step};
+use crate::dispatch::{By, ChildStart, MemoryChange, ReviewOf, Rule, Step};
 use crate::journal::{self, Who};
 use crate::web::{find_machine, start_session, ApiError, AppState, NewSession};
 use axum::extract::State as AxState;
@@ -17,7 +17,7 @@ const INSTRUCTIONS: &str = "Yardbell runs AI coding agents in tmux sessions on s
 Use list_machines to see which machines are up and how much memory and load they have, \
 list_folders to see which git checkouts each machine has, and start_session to start an agent \
 in a folder with a task. read_session shows what a session's terminal shows now, \
-send_to_session types a reply into it, review_session starts a reviewer for a session's work, \
+send_to_session types a reply into it, review_session has a session's work reviewed, \
 scan_folder starts a read-only scan of a folder for dead code, test gaps or security problems, \
 start_group starts several sessions as one group whose results Dispatch gathers, \
 integrate_branches merges several branches into a new one, push_branch pushes a branch after a \
@@ -268,12 +268,14 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "review_session",
-            "Start a reviewer for a session's work: a new session in the same folder that reviews its branch against the branch it was made from (or, when the branch has an open pull or merge request, against that request's base, and the review records the request), runs the tests, changes no files, and ends with a report of findings. name is the session to review. It is refused when the same commit and uncommitted changes already have a finished review or one running; say so to the user, and set again only if they ask to run it again.",
+            "Review a session's work. The session that works on the branch reads it itself, as soon as it is idle, with a fresh helper where its agent has one; without a session on the branch a new read-only one does it. It reviews the branch against the branch it was made from (or, when the branch has an open pull or merge request, against that request's base, and the review records the request), runs the tests, changes no files, and ends with a report of findings. name is the session whose branch to review, and path its folder when that session has ended. A branch has one open review at a time, so asking again joins it. It is refused when the same commit and uncommitted changes already have a finished review; say so to the user, and set again only if they ask to run it again.",
             json!({
                 "machine": machine,
                 "name": session,
-                "agent": { "type": "string", "description": "Agent for the reviewer; empty uses the default" },
-                "focus": { "type": "string", "description": "Anything the reviewer should look at closely" },
+                "path": { "type": "string", "description": "The folder of a session that has ended" },
+                "separate": { "type": "boolean", "description": "Let a new read-only session review it instead of the one that wrote it. Only when the user asks for that" },
+                "agent": { "type": "string", "description": "Agent for a new read-only session that reviews it, only when the user names one; empty leaves it to the session at work" },
+                "focus": { "type": "string", "description": "Anything the review should look at closely" },
                 "again": { "type": "boolean", "description": "Review code that already has a review. Only when the user asked for that" },
             }),
             &["machine", "name"],
@@ -639,7 +641,10 @@ pipelines, runs or anything in an integration. Report what you found instead."
         (Approval::Allow, conversation) => {
             // Only a session that a conversation follows has someone to list them for.
             let asked = match conversation {
-                Some(_) => crate::followups::task(&tool, review.is_some(), input.clone()),
+                Some(id) => {
+                    let task = crate::followups::task(&tool, review.is_some(), input.clone());
+                    for_conversation(&tool, task, id)
+                }
                 None => input.clone(),
             };
             let outcome = perform(app, &tool, asked).await;
@@ -653,6 +658,15 @@ pipelines, runs or anything in an integration. Report what you found instead."
     }
 }
 
+pub(crate) fn earlier_review(
+    app: &AppState,
+    machine: &str,
+    pin: &crate::dispatch::ReviewPin,
+) -> Option<Value> {
+    let outside = || app.reviews.earlier(machine, pin).map(|e| e.told(pin));
+    app.dispatch.earlier_review(machine, pin).or_else(outside)
+}
+
 // Notes the code a reviewer is about to read, and refuses when that code has a review already. A
 // scan looks at a whole folder, not at a branch's work, so it is not tied to a commit.
 async fn pin_review(app: &AppState, cfg: &Config, of: &mut ReviewOf) -> Result<(), ApiError> {
@@ -662,7 +676,7 @@ async fn pin_review(app: &AppState, cfg: &Config, of: &mut ReviewOf) -> Result<(
     let m = find_machine(cfg, &of.machine)?;
     let pin = crate::dispatch::read_pin(&app.folders, &m, &of.path).await;
     if !of.again {
-        if let Some(earlier) = app.dispatch.earlier_review(&m.name, &pin) {
+        if let Some(earlier) = earlier_review(app, &m.name, &pin) {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 format!(
@@ -675,6 +689,14 @@ true only if they ask to run it again.",
     }
     of.pin = Some(pin);
     Ok(())
+}
+
+// A review outlives the step that asks for it, so it has to know where its result goes.
+pub(crate) fn for_conversation(tool: &str, mut input: Value, conversation: &str) -> Value {
+    if tool == "review_session" {
+        input["conversation"] = json!(conversation);
+    }
+    input
 }
 
 fn refusal(rule: Option<&Rule>, step: &Step) -> String {
@@ -942,20 +964,35 @@ struct ScanArgs {
     focus: String,
 }
 
-#[derive(Deserialize)]
-struct ReviewArgs {
-    machine: String,
-    name: String,
-    #[serde(default)]
-    agent: String,
-    #[serde(default)]
-    focus: String,
-    #[serde(default)]
-    again: bool,
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ReviewArgs {
+    pub machine: String,
+    pub name: String,
+    pub path: String,
+    pub agent: String,
+    pub focus: String,
+    pub separate: bool,
+    pub again: bool,
+    // Set as the step runs, for where its result goes.
+    pub conversation: String,
 }
 
-// What a step will run: review_session and scan_folder become the start_session that starts the
-// reviewer or the scanner.
+impl From<ReviewArgs> for crate::web::reviews_api::Wanted {
+    fn from(r: ReviewArgs) -> Self {
+        Self {
+            machine: r.machine,
+            name: r.name,
+            path: r.path,
+            separate: r.separate,
+            agent: r.agent,
+            focus: r.focus,
+            conversation: r.conversation,
+        }
+    }
+}
+
+// What a step will run: scan_folder becomes the start_session that starts the scanner.
 pub(crate) fn plan(
     app: &AppState,
     cfg: &Config,
@@ -963,10 +1000,8 @@ pub(crate) fn plan(
     args: Value,
 ) -> Result<(String, Value, Option<ReviewOf>), ApiError> {
     if name == "review_session" {
-        let r: ReviewArgs = arg(args)?;
-        let (input, mut of) = review_plan(app, cfg, &r.machine, &r.name, "", &r.agent, &r.focus)?;
-        of.again = r.again;
-        return Ok(("start_session".into(), input, Some(of)));
+        let (input, of) = review_step(app, cfg, arg(args)?)?;
+        return Ok((name.to_string(), input, Some(of)));
     }
     if name == "scan_folder" {
         let s: ScanArgs = arg(args)?;
@@ -1109,6 +1144,7 @@ pub fn check(app: &AppState, cfg: &Config, tool: &str, input: &Value) -> Result<
             }
             Ok(())
         }
+        "review_session" => review_step(app, cfg, arg(input.clone())?).map(|_| ()),
         "remember" => check_memory(app, &arg(input.clone())?),
         "change_settings" => check_settings(app, cfg, &arg(input.clone())?),
         "save_task" => check_task(&arg(input.clone())?),
@@ -1128,84 +1164,57 @@ pub fn check(app: &AppState, cfg: &Config, tool: &str, input: &Value) -> Result<
     }
 }
 
-// The reviewer runs in the reviewed session's own folder, so it sees the branch as that session
-// left it, uncommitted changes included. A session that has ended is found by its folder.
-pub fn review_plan(
+// A session that has ended is found by its folder.
+pub fn review_step(
     app: &AppState,
     cfg: &Config,
-    machine: &str,
-    name: &str,
-    path: &str,
-    agent: &str,
-    focus: &str,
+    asked: ReviewArgs,
 ) -> Result<(Value, ReviewOf), ApiError> {
-    let m = find_machine(cfg, machine)?;
-    let snap = app.state.snapshot(&m.name).unwrap_or_default();
-    let running = snap
-        .sessions
-        .iter()
-        .find(|s| s.tmux.as_deref() == Some(name));
-    let path = running
-        .map(|s| s.cwd.clone())
-        .filter(|cwd| !cwd.is_empty())
-        .unwrap_or_else(|| path.to_string());
-    if path.is_empty() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            format!("no session named {name} on {machine}"),
-        ));
+    let again = asked.again;
+    let name = asked.name.clone();
+    let review = crate::web::reviews_api::review_of(app, cfg, asked.into())?;
+    let mut input = json!({ "machine": review.machine, "name": name, "path": review.path });
+    for (key, text) in [("agent", &review.agent), ("focus", &review.focus)] {
+        if !text.is_empty() {
+            input[key] = json!(text);
+        }
     }
-    let branch = running.map(|s| s.branch.clone()).unwrap_or_else(|| {
-        snap.folder_paths
-            .iter()
-            .find(|(_, p)| **p == path)
-            .and_then(|(label, _)| snap.folders.get(label).cloned())
-            .unwrap_or_default()
-    });
-    let agent = if agent.is_empty() {
-        cfg.dispatch.agent.clone()
-    } else {
-        agent.to_string()
-    };
-    let shots = screenshots(&snap, running.map(|s| s.folder.as_str()), &path);
-    let folder = running.map(|s| s.folder.clone()).or_else(|| {
-        snap.folder_paths
-            .iter()
-            .find(|(_, p)| **p == path)
-            .map(|(label, _)| label.clone())
-    });
-    let pull = folder
-        .and_then(|folder| app.state.pull_of(&m.name, &folder, &branch))
-        .filter(|p| p.state == "open" && !branch.is_empty())
-        .map(|p| ReviewedPull {
-            forge: p.forge,
-            number: p.number,
-            url: p.url,
-            base: p.base,
-            head: p.head,
-        });
-    let prompt = crate::dispatch::review_prompt(&branch, pull.as_ref(), focus, shots.as_ref());
-    let mut input = json!({
-        "machine": m.name,
-        "path": path,
-        "prompt": read_only_prompt(cfg, &agent, prompt),
-        "read_only": true,
-    });
-    if !agent.is_empty() {
-        input["agent"] = json!(agent);
+    if review.separate {
+        input["separate"] = json!(true);
     }
     let of = ReviewOf {
-        machine: m.name.clone(),
-        name: name.to_string(),
-        path,
-        branch,
-        evidence: shots.map(|s| s.folder).unwrap_or_default(),
+        machine: review.machine,
+        name,
+        path: review.path,
+        branch: review.branch,
+        evidence: String::new(),
         scan: String::new(),
         pin: None,
-        again: false,
-        pull,
+        again,
+        pull: review.pull,
     };
     Ok((input, of))
+}
+
+async fn review_session(app: &AppState, cfg: &Config, args: Value) -> Result<Value, ApiError> {
+    let asked: ReviewArgs = arg(args)?;
+    if asked.conversation.is_empty() {
+        let (_, mut of) = review_step(app, cfg, asked.clone())?;
+        pin_review(app, cfg, &mut of).await?;
+    }
+    let told = match asked.conversation.as_str() {
+        "" => "Its findings come to Yardbell's Reviews page.",
+        _ => "Its findings come to this conversation and to Yardbell's Reviews page.",
+    };
+    let review = crate::web::reviews_api::review_of(app, cfg, asked.into())?;
+    let stored = crate::web::reviews_api::ask_for(app, review)?;
+    Ok(json!({
+        "review": stored.id,
+        "machine": stored.machine,
+        "branch": stored.branch,
+        "stage": stored.stage,
+        "note": told,
+    }))
 }
 
 pub struct ScanTarget<'a> {
@@ -1290,7 +1299,7 @@ pub fn scan_plan(
 
 // Claude Code and Codex start unable to edit files; any other agent is only asked not to, and is
 // told so.
-fn read_only_prompt(cfg: &Config, agent: &str, mut prompt: String) -> String {
+pub(crate) fn read_only_prompt(cfg: &Config, agent: &str, mut prompt: String) -> String {
     let name = if agent.is_empty() {
         cfg.default_agent()
     } else {
@@ -1309,20 +1318,14 @@ pub const READ_ONLY_BY_INSTRUCTION: &str = "This session is read-only by instruc
 cannot turn off this agent's file editing, so it relies on you to change no files.";
 
 // The reviewer runs on the reviewed session's machine, so it opens the app's ports there.
-fn screenshots(
+pub(crate) fn screenshots(
     snap: &crate::snapshot::Snapshot,
-    folder: Option<&str>,
     path: &str,
 ) -> Option<crate::dispatch::Screenshots> {
-    let folder = folder.map(str::to_string).or_else(|| {
-        snap.folder_paths
-            .iter()
-            .find(|(_, p)| **p == path)
-            .map(|(label, _)| label.clone())
-    })?;
+    let (folder, _) = snap.folder_paths.iter().find(|(_, p)| **p == path)?;
     let apps: Vec<String> = snap
         .ports
-        .get(&folder)?
+        .get(folder)?
         .iter()
         .filter(|p| p.listening)
         .map(|p| {
@@ -1532,11 +1535,9 @@ async fn run_tool(app: &AppState, name: &str, args: Value) -> Result<Value, ApiE
             app.check(&machine).await;
             Ok(started)
         }
-        "review_session" | "scan_folder" => {
-            let (_, input, of) = plan(app, &cfg, name, args)?;
-            if let Some(mut of) = of {
-                pin_review(app, &cfg, &mut of).await?;
-            }
+        "review_session" => review_session(app, &cfg, args).await,
+        "scan_folder" => {
+            let (_, input, _) = plan(app, &cfg, name, args)?;
             let started = start_session(app, arg(input)?).await?;
             app.refresh().await;
             Ok(started)

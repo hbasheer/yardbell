@@ -1,3 +1,5 @@
+import { pullStatus, ready, type PullInfo } from '@/dashboard/model'
+
 export type Who = 'you' | 'dispatch' | 'pipeline' | 'trigger' | 'yardbell' | 'outside tool'
 export type PullNote = { forge: string; number: number; url: string; title?: string; repo?: string }
 export type Entry = {
@@ -28,8 +30,27 @@ export type Entry = {
   since: string
 }
 export type Problem = { since: string; why: string; waiting: number; lost: number }
-export type Page = { entries: Entry[]; cursor?: string | null; unread?: string[]; problem?: Problem | null }
+export type Page = { entries: Entry[]; cursor?: string | null; unread?: string[]; problem?: Problem | null; hidden?: string[] }
+export type Group = {
+  id: string
+  sort: 'ticket' | 'branch' | 'folder' | 'other'
+  name: string
+  at: string
+  stands?: string
+  pull?: PullNote
+  machine: string
+  session: string
+  folder: string
+  branch: string
+  steps: Entry[]
+  left_out: number
+}
+export type Tickets = { groups: Group[]; older: boolean; unread?: string[]; problem?: Problem | null; hidden?: string[] }
 export type Places = { machines: string[]; repositories: string[] }
+export type Opened = { pull: PullInfo; machine: string; branch: string; ticket: string; session: string; review?: unknown }
+export type LeftPull = { pull: PullNote; machine: string; branch: string; ticket: string; seen: string }
+export type Without = { machine: string; branch: string; ticket: string; session: string; why?: string }
+export type OpenPulls = { pulls: Opened[]; left: LeftPull[]; without: Without[]; enabled: boolean }
 export type Merged = PullNote & { merged: string; says?: string; release?: string; release_url?: string }
 export type Shipped = { pulls: Merged[]; older?: string | null }
 export type Share = { label: string; count: number }
@@ -59,6 +80,44 @@ export const KINDS: [string, string][] = [
 export const FORGES: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab' }
 export const refOf = (p: PullNote) => `${p.forge === 'gitlab' ? '!' : '#'}${p.number}`
 
+type Tone = 'good' | 'bad' | 'busy' | 'quiet'
+const STANDS: Record<string, [string, Tone]> = {
+  live: ['Live', 'good'],
+  merged: ['Merged', 'good'],
+  closed: ['Closed', 'quiet'],
+  merge_failed: ['Merge failed', 'bad'],
+  approved: ['Approved', 'good'],
+  ready: ['Ready for you', 'good'],
+  sent_back: ['Changes asked for', 'bad'],
+  checks_failed: ['Checks failed', 'bad'],
+  checks_passed: ['Checks passed', 'good'],
+  open: ['Open', 'quiet'],
+  reviewing: ['Reviewing', 'busy'],
+  reviewed: ['Reviewed', 'quiet'],
+  review_failed: ['Review failed', 'bad'],
+  fixing: ['Fixing', 'busy'],
+  needs_you: ['Needs you', 'bad'],
+  stuck: ['Stuck', 'bad'],
+  running: ['Running', 'busy'],
+  run_finished: ['Run finished', 'quiet'],
+  working: ['Started', 'quiet'],
+  ended: ['Session ended', 'quiet']
+}
+export const standsOf = (g: Group) => (g.stands ? STANDS[g.stands] : undefined)
+export const titleOf = (g: Group) => (g.sort === 'other' ? 'Yardbell' : g.name)
+export function aboutOf(g: Group): string {
+  if (g.pull?.title) return g.pull.title
+  if (g.sort === 'ticket') return g.branch
+  if (g.sort === 'other') return 'Settings and other things that belong to no branch'
+  return g.machine
+}
+
+// The day is in the line only when it is not today.
+export function whenOf(at: string, now = new Date()): string {
+  const day = dayOf(at)
+  return day === dayOf(now.toISOString()) ? timeOf(at) : `${new Date(at).toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${timeOf(at)}`
+}
+
 const ACTED: Record<Who, string> = { you: 'You', dispatch: 'Dispatch', pipeline: 'Pipeline', trigger: 'Trigger', yardbell: 'Yardbell', 'outside tool': 'Outside tool' }
 export const actor = (e: Entry) => (e.who === 'outside tool' && e.from ? e.from : ACTED[e.who] || e.who)
 
@@ -81,6 +140,7 @@ const SECTIONS: Record<string, string> = {
   session_mcp_servers: 'integrations',
   phone: 'phone',
   health_checks: 'health',
+  activity_log: 'activity',
   machines: 'machines',
   pull_requests: 'integrations',
   connectors: 'integrations',
@@ -97,6 +157,7 @@ const SECTIONS: Record<string, string> = {
 export function linkOf(e: Entry): string {
   if (e.run) return `/pipeline?${new URLSearchParams({ p: e.pipeline || '', run: e.run })}`
   if (e.conversation) return `/dispatch?c=${encodeURIComponent(e.conversation)}`
+  if (e.what.startsWith('review.')) return '/ui/reviews'
   if (e.area === 'pipelines') return e.pipeline ? `/pipeline?p=${encodeURIComponent(e.pipeline)}` : '/pipeline'
   if (e.area && SECTIONS[e.area]) return `/settings#${SECTIONS[e.area]}`
   return ''
@@ -158,6 +219,15 @@ export function refreshed(old: Page | null, fresh: Page): Page {
   const kept = old.entries.filter((e) => older(e.id, last.id))
   const joined = kept.length > 0 && old.entries.some((e) => !older(e.id, last.id))
   return joined ? { ...fresh, entries: [...fresh.entries, ...kept], cursor: old.cursor } : fresh
+}
+
+export const repoOf = (url: string) => url.replace(/^https?:\/\/[^/]+\//, '').replace(/\/(-\/merge_requests|pull)\/\d+.*$/, '')
+
+// What waits for the person first, then what is broken, then what waits for something else.
+export function openGroups(pulls: Opened[]): [string, Opened[]][] {
+  const broken = (p: PullInfo) => ['CI failing', 'conflicts', 'changes requested'].includes(pullStatus(p).word)
+  const groupOf = ({ pull }: Opened) => (ready(pull) ? 'Ready to merge' : broken(pull) ? 'Needs a fix' : 'In progress')
+  return ['Ready to merge', 'Needs a fix', 'In progress'].map((title): [string, Opened[]] => [title, pulls.filter((o) => groupOf(o) === title)]).filter(([, of]) => of.length > 0)
 }
 
 export function byRepo(pulls: Merged[]): [string, Merged[]][] {

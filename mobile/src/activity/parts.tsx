@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react'
-import { Pressable, RefreshControl, ScrollView, Text } from 'react-native'
+import { useState, type ReactNode, type Ref } from 'react'
+import { Pressable, RefreshControl, ScrollView, Text, type ScrollViewInstance } from 'react-native'
 import { colors, feedback, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { timeOf } from './model'
 
@@ -8,7 +8,7 @@ const CLOCK_WIDTH = timeOf(new Date().toISOString()).length > 5 ? 56 : 38
 
 export const messageOf = (error: unknown) => (error instanceof Error ? error.message : 'Yardbell did not answer.')
 
-export function TabScroll({ bottom, refresh, children }: { bottom: number; refresh: () => Promise<unknown>; children: ReactNode }) {
+export function TabScroll({ ref, bottom, refresh, children }: { ref?: Ref<ScrollViewInstance>; bottom: number; refresh: () => Promise<unknown>; children: ReactNode }) {
   useColorScheme()
   const [pulling, setPulling] = useState(false)
   const pull = async () => {
@@ -18,6 +18,7 @@ export function TabScroll({ bottom, refresh, children }: { bottom: number; refre
   }
   return (
     <ScrollView
+      ref={ref}
       style={styles.fill}
       contentContainerStyle={[styles.content, { paddingBottom: bottom }]}
       keyboardShouldPersistTaps="handled"

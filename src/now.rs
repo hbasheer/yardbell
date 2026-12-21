@@ -690,6 +690,7 @@ mod tests {
                 proposals: 0,
                 waiting: 0,
                 runs_waiting: 0,
+                reviews_waiting: 0,
             },
             screens: HashMap::new(),
             steps: vec![],
@@ -818,6 +819,7 @@ mod tests {
             commit: commit.into(),
             read: String::new(),
             conversation: "c9".into(),
+            review: String::new(),
             at: AT.into(),
         }
     }

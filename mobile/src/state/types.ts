@@ -103,6 +103,7 @@ export type StateView = {
   waiting?: number
   runs_waiting?: number
   now?: number
+  reviews_waiting?: number
   stop?: StopView | null
   ai?: AiView | null
   server?: ServerView | null

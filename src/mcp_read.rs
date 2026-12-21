@@ -773,6 +773,7 @@ async fn activity(app: &AppState, args: &Value) -> Result<Value, ApiError> {
         all: args["all"] == true,
         from: Some(from),
         to,
+        ..Filter::default()
     };
     let limit = args["limit"].as_u64().unwrap_or(ACTIVITY_SHOWN as u64);
     let limit = limit.clamp(1, ACTIVITY_MOST) as usize;

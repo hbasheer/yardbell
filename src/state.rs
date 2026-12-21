@@ -25,6 +25,7 @@ struct Inner {
     setups: HashMap<(String, String), SetupRun>,
     pulls: HashMap<crate::pulls::Key, crate::pulls::PullView>,
     pull_whys: HashMap<crate::pulls::Key, String>,
+    left_pulls: Vec<crate::shipped::Left>,
     pull_health: crate::pulls::PullHealth,
     problems: Vec<crate::health::Problem>,
     // Where each session's asked merge was found, or why it was not, by session id.
@@ -207,6 +208,9 @@ pub struct StateView {
     // Pipeline runs asking for the person, for the sidebar's badge.
     #[serde(default)]
     pub runs_waiting: usize,
+    // Branches whose newest review wants a decision, for the badge of Reviews.
+    #[serde(default)]
+    pub reviews_waiting: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -399,6 +403,14 @@ impl State {
         self.touch();
     }
 
+    pub fn left_pulls(&self) -> Vec<crate::shipped::Left> {
+        self.inner.read().expect("state lock").left_pulls.clone()
+    }
+
+    pub fn set_left_pulls(&self, left: Vec<crate::shipped::Left>) {
+        self.inner.write().expect("state lock").left_pulls = left;
+    }
+
     pub fn unread_pulls(&self) -> Vec<crate::pulls::Key> {
         let inner = self.inner.read().expect("state lock");
         inner.pull_whys.keys().cloned().collect()
@@ -565,6 +577,7 @@ impl State {
             proposals: 0,
             waiting: 0,
             runs_waiting: 0,
+            reviews_waiting: 0,
         };
         for m in &cfg.machines {
             let status = inner.statuses.get(&m.name);
@@ -801,6 +814,17 @@ mod tests {
             snapshot: Some(snap),
             checked_at: chrono::Local::now(),
         }
+    }
+
+    #[test]
+    fn the_desktop_app_reads_the_state_of_an_older_server() {
+        let state = State::default();
+        let mut view = serde_json::to_value(state.view(&cfg(), &FakePorts, "localhost")).unwrap();
+        let fields = view.as_object_mut().unwrap();
+        fields.remove("runs_waiting");
+        fields.remove("reviews_waiting");
+        let read: StateView = serde_json::from_value(view).unwrap();
+        assert_eq!((read.runs_waiting, read.reviews_waiting), (0, 0));
     }
 
     #[test]

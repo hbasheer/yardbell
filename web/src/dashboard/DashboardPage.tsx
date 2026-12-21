@@ -1027,8 +1027,8 @@ export function DashboardPage({
       icon: GitPullRequest,
       onSelect: () =>
         run(async () => {
-          const res = await api('POST', '/dispatch/reviews', { machine: s.machine, name: s.tmux })
-          follow(`/dispatch?c=${enc(res.conversation)}`)
+          const res = await api('POST', '/api/reviews', { machine: s.machine, name: s.tmux })
+          follow(`/ui/reviews?r=${enc(res.id)}`)
         })
     },
     { label: 'Insights', onSelect: () => insights(s.machine, s.tmux!) },
