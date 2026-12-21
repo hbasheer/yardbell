@@ -1,3 +1,4 @@
+import { AiPauseBanner } from '@/mode/AiPauseBanner'
 import * as Clipboard from 'expo-clipboard'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import {
@@ -321,6 +322,7 @@ function Machine({ server, machine, multipleServers }: { server: PairedServer; m
         }
       />
       <StopBanner server={server} stop={live.state?.stop} />
+      <AiPauseBanner server={server} ai={live.state?.ai} />
       <Animated.SectionList<Row, Section>
         ref={listRef as never}
         sections={listSections}

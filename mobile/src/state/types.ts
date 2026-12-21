@@ -56,6 +56,8 @@ export type SessionView = {
   path?: string
   cwd?: string
   worktree?: boolean
+  driver?: 'ai' | 'you' | null
+  line?: string
 }
 
 export type EndedView = {
@@ -87,6 +89,8 @@ export type FolderView = {
 
 export type StopView = { since: string; why?: string }
 
+export type AiView = { projects: number; paused?: StopView | null }
+
 export type StateView = {
   agents?: AgentView[]
   default_agent?: string
@@ -100,5 +104,6 @@ export type StateView = {
   runs_waiting?: number
   now?: number
   stop?: StopView | null
+  ai?: AiView | null
   server?: ServerView | null
 }

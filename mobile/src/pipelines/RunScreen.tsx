@@ -1,3 +1,4 @@
+import { AiPauseBanner } from '@/mode/AiPauseBanner'
 import { useQueryClient } from '@tanstack/react-query'
 import { useIsFocused, useRouter } from 'expo-router'
 import { ChevronLeft, ChevronRight, ExternalLink, MessageSquare, MoreHorizontal, Server, Square, SquareTerminal, Trash2, Workflow } from 'lucide-react-native'
@@ -290,6 +291,7 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
         }
       />
       <StopBanner server={server} stop={state?.stop} />
+      <AiPauseBanner server={server} ai={state?.ai} />
       <View style={styles.fill}>{body}</View>
       <PullDownMenu visible={menuOpen} anchorRef={menuRef} groups={[menu]} onClose={() => setMenuOpen(false)} />
       {r && d ? (

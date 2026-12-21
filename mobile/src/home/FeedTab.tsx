@@ -1,3 +1,4 @@
+import { PauseAiButton } from '@/mode/PauseAiButton'
 import { Bell, History, Inbox, Plus, Settings, Workflow } from 'lucide-react-native'
 import { RefreshControl, ScrollView, Text, View } from 'react-native'
 import { ChatRow } from '@/dispatch/ChatRow'
@@ -49,6 +50,7 @@ export function FeedTab(props: Props) {
   return (
     <View style={styles.fill}>
       <HomeHeader title="Feed">
+        <PauseAiButton servers={props.servers} />
         <HeaderIconButton icon={History} label="Activity" onPress={props.onOpenActivity} />
         <HeaderIconButton icon={Settings} label="Settings" onPress={props.onOpenSettings} />
       </HomeHeader>

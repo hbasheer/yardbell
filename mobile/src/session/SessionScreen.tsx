@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router'
-import { Activity, ChevronLeft, Eraser, ExternalLink, FileDiff, FolderTree, Info, MoreHorizontal, Search, Square, Terminal, Type } from 'lucide-react-native'
+import { Activity, Bot, ChevronLeft, Eraser, ExternalLink, FileDiff, FolderTree, Hand, Info, MoreHorizontal, Search, Square, Terminal, Type } from 'lucide-react-native'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppState, Keyboard, KeyboardAvoidingView, Linking, Pressable, StyleSheet, Text, View, type HostInstance } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -37,6 +37,9 @@ import { terminalHtml } from '@/terminal/terminalHtml'
 import { isListedLive, shouldReconnectOnForeground } from '@/terminal/reconnect'
 import { useTerminalSocket } from '@/terminal/useTerminalSocket'
 import { ActionSheet, type ActionSheetAction } from '@/ui/ActionSheet'
+import { handToAi, takeOver } from '@/mode/api'
+import { modeActions } from '@/mode/model'
+import { HandSheet } from '@/mode/HandSheet'
 import { ConfirmModal } from '@/ui/ConfirmModal'
 import { bottomBarPadding } from '@/ui/bottomInset'
 import { NAV_BAR_HEIGHT, NavBar } from '@/ui/NavBar'
@@ -377,6 +380,23 @@ function Session({ server, machine, name }: { server: PairedServer; machine: str
     disabled: !stoppable,
     onPress: () => session && stopSession.ask(session)
   }
+  const [handOpen, setHandOpen] = useState(false)
+  const refreshState = () => queryClient.refetchQueries({ queryKey: stateKey(serverId) }).catch(() => {})
+  const modeItems: ActionSheetAction[] = session
+    ? modeActions(session).map((action) =>
+        action === 'take-over'
+          ? {
+              label: 'Take over',
+              icon: Hand,
+              onPress: () => {
+                takeOver(server, machine, name)
+                  .then(() => refreshState())
+                  .catch(report('Could not take it over'))
+              }
+            }
+          : { label: 'Hand to the AI…', icon: Bot, closeBeforePress: true, onPress: () => setHandOpen(true) }
+      )
+    : []
   const pullUrl = session?.pull?.url
   const sessionRoot = [session?.path, session?.cwd].find((p) => p?.startsWith('/'))
   const menuGroups: ActionSheetAction[][] = [
@@ -412,6 +432,7 @@ function Session({ server, machine, name }: { server: PairedServer; machine: str
       { label: 'Review branch', icon: Search, disabled: review.busy, loading: review.busy, onPress: () => void review.start(machine, name) },
       { label: 'Text size', icon: Type, status: `${fontSize}`, closeBeforePress: true, onPress: () => setSizeOpen(true) }
     ],
+    ...(modeItems.length ? [modeItems] : []),
     [stop]
   ]
   const tabActions: ActionSheetAction[] = [
@@ -602,6 +623,16 @@ function Session({ server, machine, name }: { server: PairedServer; machine: str
         onClose={() => setActionsOpen(false)}
       />
       <ActionSheet visible={sizeOpen} title="Text size" actions={sizeActions} onClose={() => setSizeOpen(false)} />
+      <HandSheet
+        name={name}
+        visible={handOpen}
+        onClose={() => setHandOpen(false)}
+        onHand={(line) => {
+          handToAi(server, machine, name, line)
+            .then(() => refreshState())
+            .catch(report('Could not hand it to the AI'))
+        }}
+      />
       <InsightsSheet
         server={server}
         target={insightsOpen ? { machine, name } : null}

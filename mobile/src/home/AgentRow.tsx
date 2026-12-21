@@ -1,6 +1,7 @@
 import { Text } from 'react-native'
 import { stateWord, statusOf, type ServerSession, type SessionStatus } from '@/state/views'
 import { previewParts } from './presentation'
+import { markOf } from '@/mode/model'
 import { AgentGlyph } from '@/ui/AgentGlyph'
 import { ListRow } from '@/ui/ListRow'
 import { colors, spacing, themedStyleSheet, useColorScheme } from '@/ui/theme'
@@ -17,6 +18,7 @@ export function AgentRow({ session, onOpen }: { session: ServerSession; onOpen: 
   const openable = session.attachable && Boolean(session.tmux)
   const rest = previewParts(session)
   const title = session.folder || session.tmux || session.id
+  const mark = markOf(session)
   return (
     <ListRow
       title={title}
@@ -30,8 +32,8 @@ export function AgentRow({ session, onOpen }: { session: ServerSession; onOpen: 
             <Text style={[styles.word, { color: stateColor(status) }]}>{stateWord(session)}</Text>
             {rest ? ` · ${rest}` : ''}
           </Text>
-          <Text style={styles.footer} numberOfLines={1}>
-            {[session.agent, session.machine].filter(Boolean).join(' · ')}
+          <Text style={styles.footer} numberOfLines={1} accessibilityHint={mark?.hint}>
+            {[mark?.word, session.agent, session.machine].filter(Boolean).join(' · ')}
           </Text>
         </>
       }

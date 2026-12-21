@@ -1,3 +1,4 @@
+import { PauseAiButton } from '@/mode/PauseAiButton'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Gauge, RefreshCw, Settings, Sparkles } from 'lucide-react-native'
 import { useState } from 'react'
@@ -157,6 +158,7 @@ export function UsageTab(props: { servers: ServerState[]; bottomPad: number; onO
   return (
     <View style={styles.fill}>
       <HomeHeader title="Usage">
+        <PauseAiButton servers={props.servers} />
         <HeaderIconButton icon={RefreshCw} label="Check usage now" onPress={() => void refresh()} active={busy} />
         <HeaderIconButton icon={Settings} label="Settings" onPress={props.onOpenSettings} />
       </HomeHeader>

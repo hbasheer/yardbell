@@ -1,3 +1,4 @@
+import { PauseAiButton } from '@/mode/PauseAiButton'
 import { Search, Settings, SlidersHorizontal } from 'lucide-react-native'
 import { useRef, useState } from 'react'
 import { ScrollView, View, type HostInstance } from 'react-native'
@@ -84,6 +85,7 @@ export function SessionsTab(props: Props) {
   return (
     <View style={styles.fill}>
       <HomeHeader title="Sessions">
+        <PauseAiButton servers={props.servers} />
         <HeaderIconButton icon={Search} label="Search sessions" onPress={toggleSearch} active={searching} />
         <HeaderIconButton
           icon={SlidersHorizontal}
