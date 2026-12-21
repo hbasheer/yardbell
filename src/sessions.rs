@@ -519,9 +519,6 @@ impl Sessions {
             let file = self.write_mcp_config(m, config).await?;
             run = format!("{run} --mcp-config {}", quote(&file));
         }
-        if let Start::Task(prompt) = start {
-            self.write_task(m, &task, prompt).await?;
-        }
         let env = match fence {
             Some(fence) => {
                 let folder = self.install_fence(m).await?;
@@ -529,6 +526,9 @@ impl Sessions {
             }
             None => String::new(),
         };
+        if let Start::Task(prompt) = start {
+            self.write_task(m, &task, prompt).await?;
+        }
         let script = start_script(m, &name, folder_path, &env, &run, agent);
         let out = self.output(m, &login_shell(&script)).await?;
         let started = out.lines().map(str::trim).rfind(|line| !line.is_empty());
@@ -1822,6 +1822,7 @@ mod tests {
         for protect_main in [false, true] {
             let fake = Arc::new(FakeRunner::default());
             fake.stub("tmux new", Output::ok_with(""));
+            fake.stub("yardbell/tasks", Output::ok_with(""));
             fake.stub(".yardbell-fence", Output::ok_with(&format!("{FENCE}\n")));
             sessions(fake.clone())
                 .create(
@@ -1832,7 +1833,11 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 fake.inputs(),
-                vec![Some(crate::fence::SCRIPT.to_string()), None]
+                vec![
+                    Some(crate::fence::SCRIPT.to_string()),
+                    Some("fix login".to_string()),
+                    None
+                ]
             );
             let env = format!("{} ", crate::fence::prefix(FENCE, protect_main));
             let script = start_script(
@@ -1840,7 +1845,7 @@ mod tests {
                 "hp-app",
                 "/r/app",
                 &env,
-                "claude 'fix login'",
+                &format!("claude {}", read_task(&task_id(&fake))),
                 &claude(),
             );
             assert!(last_command(&fake).ends_with(&crate::shell::login_shell(&script)));
