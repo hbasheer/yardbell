@@ -23,7 +23,10 @@ The cards come in this order, and inside a group the one that has waited longest
    for it. A review by Yardbell that found something to fix in the current commit, with **Open the
    review**.
 4. **Ready to merge.** Approved, or within the risk that **Merge with one tap** allows, with checks
-   green and no conflict. **Merge** asks first, as on the Dashboard.
+   green and no conflict. **Merge** asks first, as on the Dashboard. A pull request that an agent asked
+   to merge comes first, as **hp-app asks to merge #12: Fix the redirect**, with its risk and why, its
+   checks and its review, and **Merge**, **Not now** and **Open session**. See [Agents ask, you
+   merge](#agents-ask-you-merge).
 5. **Proposals** from other MCP clients: **Approve**, **Edit** and **Reject**.
 6. **Urgent follow-ups:** **Do it now**, **Linear ticket**, **Later** and **Drop**, with **Undo** for a
    few seconds after a drop. Follow-ups that are not urgent stay on the Proposals page.
@@ -519,6 +522,61 @@ asks what it leaves unclear.
 
 Dispatch can read diagrams with `list_diagrams` and `read_diagram`, start a run on one, and propose a drawing with
 `draw_diagram`, which your rules decide like any other session.
+
+#### Agents ask, you merge
+
+A session that Yardbell starts cannot merge by itself. When its agent runs `gh pr merge`,
+`glab mr merge`, a GitHub or GitLab API call that merges, or a merge tool of a GitHub or GitLab MCP
+server, it is refused with:
+
+```
+Yardbell: agents do not merge. The person was asked to merge it, so stop here and say that it is ready.
+```
+
+Yardbell notes what it asked for: its own branch, a number such as `#12` or `!12`, or a pull request
+URL. Now shows a card for it, with the risk, the checks and the review as the forge reads them, and
+**Merge** merges it with your own tap. A pull request of another repository is not merged: the card
+says which one it named. Once it is merged, a session that is idle is told **Pull request #12 is
+merged.** so it can go on. The Activity log has a line for each request.
+
+**Merge** on a pull request that nobody approved, and whose risk is above what **Merge with one tap**
+allows, asks once more, such as
+**This is high risk: payments. Merge it anyway?**, with **Merge it** and **Cancel**. The Dashboard,
+the classic pages and the phone ask the same. That second tap stands in for the approval and for a
+risk that is not known, and for nothing else: failing or running checks, a conflict, a draft,
+changes requested and commits pushed since you looked still stop it, and the forge's own rules
+still count. No tool can give it: Dispatch's `merge_pull` and a pipeline never pass this question.
+
+**No pushes to main in** lists folders, one pattern per line as in Dispatch's rules. An agent in one
+of them cannot push to `main`, `master` or the remote's default branch, and is told:
+
+```
+Yardbell: agents do not push to main here. Push a branch and open a pull request.
+```
+
+Folders not listed push as they always did, because many projects push straight to `main`.
+
+Dispatch always asks you before it merges, whatever its rules or a "go ahead" say. **Let agents
+merge** in Settings turns all of this off, for sessions started from then on.
+
+It is a fence, not a wall. What it does not cover:
+
+- **Sessions that were running** before the switch was turned off, or before this version, until
+  they start again.
+- **Codex on a Mac.** On a Mac the shell puts Homebrew and the system's own folders in front, so
+  `glab` and `git` can slip past. Claude Code keeps the fence in front through its own hook; Codex
+  has no such hook, so its sessions there are only partly covered. Settings says so.
+- **A command written to get around it**, such as calling the forge's API another way. The agent
+  works with your login, so an agent set on merging could.
+
+To be sure, give the agents a login that cannot merge, so that the forge refuses:
+
+- **GitLab:** a user with the Developer role, with the main branch protected so that only
+  Maintainers merge. Sign in `glab`, or use its token, on the machines where agents run.
+- **GitHub:** a second account with write access to the repository, and a branch rule on main that
+  needs a pull request with an approval. Sign in `gh` with it on the machines where agents run.
+
+Keep your own login for Yardbell's **Merge**, under **Settings, Connections**.
 
 #### Linear, GitHub and GitLab
 

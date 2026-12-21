@@ -573,6 +573,8 @@ pull_requests:
   merge_method: merge  # how Merge merges: merge, squash or rebase
   auto_merge_low: false  # true: merge a low-risk, green pull request whose review found nothing
   tap_merges_up_to: low  # medium or high: Merge works without an approval up to that risk
+  agents_merge: false  # true: sessions start without the merge fence, and Dispatch may merge by its rules
+  protect_main: []     # folder patterns where an agent cannot push to main, master or the default branch
   risk:                # optional; leave it out for the built-in list, shown in Settings
     big_lines: 600     # more changed lines of code than this is medium risk
     high:
@@ -615,6 +617,14 @@ built-in list; set it and only your rules count. A pull request up to the risk i
 counts as ready to merge and merges with one tap without an approval. `auto_merge_low` merges a
 low-risk one without the tap once CI passed and Yardbell's review of that commit found nothing, and
 it stays low risk only whatever `tap_merges_up_to` says. Dispatch never changes any of these alone. See [Risk levels](usage.md#risk-levels).
+
+`agents_merge` is **Let agents merge** in Settings. Off, the default, a session Yardbell starts has
+a small check in front of `gh`, `glab` and `git` that refuses a merge and tells Yardbell, which shows
+it on Now for you to merge, and Dispatch's `merge_pull` always waits for you. `protect_main` takes
+folder patterns as in Dispatch's rules, such as `commslayer/*` or `/srv/shop`; it does nothing while
+`agents_merge` is on. Both hold for sessions started after the change. The check is a fence, not a
+wall: see [Agents ask, you merge](usage.md#agents-ask-you-merge) for what it does not cover, and for
+a login that cannot merge. Dispatch cannot change either.
 
 A GitLab token needs only the `read_api` scope to show badges and cards. Merging from Yardbell
 (**Merge** on a ready session, or Dispatch's `merge_pull`) needs the `api` scope, and so does a

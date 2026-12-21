@@ -17,6 +17,20 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **A step that cannot start says so.** It used to wait as if its agent had gone quiet, and asked you
   to look at a terminal that never opened. Now the run says the step **could not start** and shows
   why.
+- **Agents ask, you merge.** A session Yardbell starts can no longer merge by itself. `gh pr merge`,
+  `glab mr merge`, the API calls that merge and the merge tools of GitHub and GitLab MCP servers are
+  refused in it, and the agent is told that you were asked. Now shows a card such as **hp-app asks to
+  merge #12: Fix the redirect**, with the risk, the checks and the review, and **Merge** merges it with
+  your tap. An idle session then hears that it was merged. Dispatch always asks before it merges.
+  **Let agents merge** in Settings turns it off. It is a fence, not a wall: sessions already running,
+  Codex on a Mac and a command written to get around it can pass, so the docs say how to give agents a
+  login that cannot merge.
+- **No pushes to main where you say so.** Under **No pushes to main in**, list the folders where an
+  agent must push a branch and open a pull request. Other folders push as they always did.
+- **A second tap merges what nobody approved.** **Merge** on a pull request that nobody approved, and
+  whose risk is above what **Merge with one tap** allows, asks once more, such as **This is high risk: payments. Merge it anyway?**, on Now,
+  the Dashboard, the classic pages and the phone. It never passes over failing checks, a conflict, a
+  draft, changes requested or new commits.
 
 ## [0.11.117] - 2026-12-21
 
