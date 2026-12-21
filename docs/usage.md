@@ -525,9 +525,9 @@ Dispatch can read diagrams with `list_diagrams` and `read_diagram`, start a run 
 
 #### Agents ask, you merge
 
-A session that Yardbell starts cannot merge by itself. When its agent runs `gh pr merge`,
+When the agent of a session Yardbell starts tries to merge, it is refused. When it runs `gh pr merge`,
 `glab mr merge`, a GitHub or GitLab API call that merges, or a merge tool of a GitHub or GitLab MCP
-server, it is refused with:
+server, it is told:
 
 ```
 Yardbell: agents do not merge. The person was asked to merge it, so stop here and say that it is ready.
@@ -535,8 +535,8 @@ Yardbell: agents do not merge. The person was asked to merge it, so stop here an
 
 Yardbell notes what it asked for: its own branch, a number such as `#12` or `!12`, or a pull request
 URL. Now shows a card for it, with the risk, the checks and the review as the forge reads them, and
-**Merge** merges it with your own tap. A pull request of another repository is not merged: the card
-says which one it named. Once it is merged, a session that is idle is told **Pull request #12 is
+**Merge** asks first, as on the Dashboard, then merges it. A pull request of another repository, or
+one asked for from a folder outside the session's, is not merged: the card says what it named. Once it is merged, a session that is idle is told **Pull request #12 is
 merged.** so it can go on. The Activity log has a line for each request.
 
 **Merge** on a pull request that nobody approved, and whose risk is above what **Merge with one tap**
@@ -566,6 +566,8 @@ It is a fence, not a wall. What it does not cover:
 - **Codex on a Mac.** On a Mac the shell puts Homebrew and the system's own folders in front, so
   `glab` and `git` can slip past. Claude Code keeps the fence in front through its own hook; Codex
   has no such hook, so its sessions there are only partly covered. Settings says so.
+- **Codex's MCP merge tools.** Only Claude Code refuses the merge tools of GitHub and GitLab MCP
+  servers.
 - **A command written to get around it**, such as calling the forge's API another way. The agent
   works with your login, so an agent set on merging could.
 
@@ -576,7 +578,10 @@ To be sure, give the agents a login that cannot merge, so that the forge refuses
 - **GitHub:** a second account with write access to the repository, and a branch rule on main that
   needs a pull request with an approval. Sign in `gh` with it on the machines where agents run.
 
-Keep your own login for Yardbell's **Merge**, under **Settings, Connections**.
+Yardbell's own **Merge** then needs your login, not theirs. With **Local gh** or **Local glab**
+under **Settings, Connections**, Yardbell merges with the same `gh` or `glab` the agents use, so
+switch that service to **A token** (GitHub) or **A token for each host** (GitLab) with a token of
+your own.
 
 #### Linear, GitHub and GitLab
 

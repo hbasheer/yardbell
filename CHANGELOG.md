@@ -17,7 +17,7 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **A step that cannot start says so.** It used to wait as if its agent had gone quiet, and asked you
   to look at a terminal that never opened. Now the run says the step **could not start** and shows
   why.
-- **Agents ask, you merge.** A session Yardbell starts can no longer merge by itself. `gh pr merge`,
+- **Agents ask, you merge.** An agent in a session Yardbell starts is refused when it tries to merge. `gh pr merge`,
   `glab mr merge`, the API calls that merge and the merge tools of GitHub and GitLab MCP servers are
   refused in it, and the agent is told that you were asked. Now shows a card such as **hp-app asks to
   merge #12: Fix the redirect**, with the risk, the checks and the review, and **Merge** merges it with
