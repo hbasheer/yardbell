@@ -167,6 +167,7 @@ impl World for Fake {
                 .iter()
                 .map(|(machine, name, branch, activity)| SessionView {
                     merge_asked: None,
+                    driver: None,
                     cwd: String::new(),
                     pull_why: None,
                     id: name.clone(),

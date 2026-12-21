@@ -95,6 +95,8 @@ export type StepState = {
 }
 export type Run = {
   id: string
+  driver?: import('@/lib/mode').Driver | null
+  line?: string
   pipeline: string
   pipeline_name?: string
   version?: number

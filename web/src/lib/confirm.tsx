@@ -4,7 +4,17 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 
 type Choice = { value: string; label: string; danger?: boolean; primary?: boolean }
-type Ask = { title: string; body?: string; confirm?: string; danger?: boolean; input?: string; choices?: Choice[]; resolve: (v: string | null) => void }
+type Ask = {
+  title: string
+  body?: string
+  confirm?: string
+  danger?: boolean
+  input?: string
+  optional?: boolean
+  max?: number
+  choices?: Choice[]
+  resolve: (v: string | null) => void
+}
 
 let current: Ask | null = null
 const listeners = new Set<() => void>()
@@ -18,8 +28,11 @@ export function confirmAction(o: { title: string; body?: string; confirm?: strin
   return new Promise((resolve) => set({ ...o, resolve: (v) => resolve(v !== null) }))
 }
 
-export function askText(o: { title: string; body?: string; confirm?: string; value: string }): Promise<string | null> {
-  return new Promise((resolve) => set({ title: o.title, body: o.body, confirm: o.confirm, input: o.value, resolve }))
+// With optional, an empty field is an answer too and resolves to ''.
+export function askText(o: { title: string; body?: string; confirm?: string; value: string; optional?: boolean; max?: number }): Promise<string | null> {
+  return new Promise((resolve) =>
+    set({ title: o.title, body: o.body, confirm: o.confirm, input: o.value, optional: o.optional, max: o.max, resolve })
+  )
 }
 
 // Resolves to the picked choice's value, or null when the dialog is closed without a pick.
@@ -52,7 +65,7 @@ function Body({ ask }: { ask: Ask }) {
           className="grid gap-4"
           onSubmit={(e) => {
             e.preventDefault()
-            if (ask.input === undefined || value.trim()) done(ask.input === undefined ? '' : value.trim())
+            if (ask.input === undefined || ask.optional || value.trim()) done(ask.input === undefined ? '' : value.trim())
           }}
         >
           {ask.input !== undefined && (
@@ -60,7 +73,7 @@ function Body({ ask }: { ask: Ask }) {
               autoFocus
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              maxLength={80}
+              maxLength={ask.max ?? 80}
               className="h-8 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             />
           )}

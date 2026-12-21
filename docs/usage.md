@@ -1361,6 +1361,42 @@ machines. When the phone is paired with more than one server, the button on the 
 one to stop, and the menus stop the one you are looking at. The others go on. The banner names the
 server and is on the home screen, a machine, a chat, Now, the inbox and the pipelines.
 
+### Agent mode
+
+Each project in the sidebar is **Human** or **AI**, set in Settings, **Agent mode**. New projects are
+Human, and a Human project works as Yardbell always has: you follow each session and decide. In an
+AI project, Yardbell's AI is meant to follow the work and make a card for what it cannot decide.
+Only you merge, in both.
+
+The AI does not decide anything yet. For now the mode sets who each session belongs to, so that the
+AI knows where it may act once it can:
+
+- Every session and pipeline run in an AI project carries a mark: **AI** while the AI has it, **You**
+  while it is yours. The project's header in the sidebar has an **AI** mark too. A session outside
+  any project is always yours and has no mark.
+- When you switch a project to AI, the sessions and runs already going on in it stay yours. Only what
+  starts after the switch is the AI's. The page says how many stay yours.
+- **Take over**, in a session's or a run's menu, makes it yours. **Hand to the AI…** gives it back,
+  with a line for the AI if you want one, such as "keep the tests green". The line shows on the mark.
+  A session that works for a pipeline run hands over the whole run.
+- Typing into a session of the AI takes it over: its terminal in Yardbell, the keys and text you send
+  from the phone, and the session's text box. Typing in a terminal you attached outside Yardbell
+  cannot be seen, so it takes nothing over. Answering a card on **Now** does not take a session over,
+  and neither does a message from Dispatch or a pipeline.
+- **Pause the AI**, at the bottom of the sidebar while a project is in AI mode, or in Settings, holds
+  every decision of the AI until you press **Resume the AI** on the banner. The sessions go on, and
+  nothing is stopped or typed. It stays on after a restart.
+
+Taking over, handing back, pausing and resuming each have a line on the Activity page. A project
+inside another follows its own mode, and a worktree follows the mode of its repository. The same
+folder on two machines is two projects with a mode each. Dispatch can read the modes and the pause,
+but only you change them.
+
+In the phone app a session's row starts with its mark, as in "AI · claude · hp", and **More** in a
+session offers **Take over** or **Hand to the AI…**. **Pause the AI** is at the top of the Feed,
+Sessions and Usage tabs, and the amber banner with **Resume the AI** shows where the stop banner does.
+The mode itself is switched in Settings on the web.
+
 ### Activity
 
 **Activity** in the sidebar (under **More** on a phone) keeps a permanent record of what Yardbell

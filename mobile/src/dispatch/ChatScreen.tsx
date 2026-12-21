@@ -1,3 +1,4 @@
+import { AiPauseBanner } from '@/mode/AiPauseBanner'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'expo-router'
 import { AlarmClock, ChevronLeft, Ellipsis, MessagesSquare, OctagonX, Plus, Trash2, X } from 'lucide-react-native'
@@ -266,6 +267,7 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
         }
       />
       <StopBanner server={server} stop={state?.stop} />
+      <AiPauseBanner server={server} ai={state?.ai} />
       {body}
       {notice ? (
         <View style={styles.notice} accessibilityRole="alert">

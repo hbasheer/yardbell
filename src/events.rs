@@ -515,6 +515,7 @@ mod tests {
     fn session(id: &str, machine: &str, activity: Activity) -> SessionView {
         SessionView {
             merge_asked: None,
+            driver: None,
             cwd: String::new(),
             pull_why: None,
             id: id.into(),

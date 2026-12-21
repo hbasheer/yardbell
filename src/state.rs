@@ -142,6 +142,8 @@ pub struct SessionView {
     pub resets: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_asked: Option<AskedView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<crate::agent_mode::Driver>,
 }
 
 // What the session's agent asked to merge and was refused. The pull request is the forge's own
@@ -650,6 +652,7 @@ impl State {
                     worktree: snap.linked.contains(&s.folder),
                     setup: inner.setups.get(&(m.name.clone(), path.clone())).cloned(),
                     merge_asked: asked_view(&inner, snap.merge_asked.get(&s.id()), &s.id()),
+                    driver: None,
                     path,
                     review: None,
                 });

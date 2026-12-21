@@ -12,6 +12,7 @@ use std::path::Path;
 use tower::ServiceExt;
 
 mod activity;
+mod agent_mode;
 mod auto_merge;
 mod changes;
 mod connectors;
@@ -226,6 +227,13 @@ fn rig() -> Rig {
         )),
         awake: Arc::new(crate::awake::Awake::new(Box::new(crate::awake::Pretend))),
         stop,
+        hands: Arc::new(crate::agent_mode::Hands::load(
+            dir.path().join("agent_mode.json"),
+        )),
+        ai_pause: Arc::new(crate::stop::Stop::load_as(
+            dir.path().join("ai_pause.json"),
+            "the AI pause",
+        )),
         journal,
         automatic: Arc::new(crate::automatic::Automatic::load(
             dir.path().join("automatic.json"),
@@ -4125,6 +4133,7 @@ async fn an_old_reset_or_a_working_agent_gets_no_card() {
     let now = chrono::Utc::now();
     let session = |activity, resets: chrono::DateTime<chrono::Utc>| crate::state::SessionView {
         merge_asked: None,
+        driver: None,
         cwd: String::new(),
         id: "hp:t".into(),
         machine: "hp".into(),

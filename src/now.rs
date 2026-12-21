@@ -708,6 +708,7 @@ mod tests {
     fn session(name: &str, activity: Activity) -> SessionView {
         SessionView {
             merge_asked: None,
+            driver: None,
             id: format!("hp:{name}"),
             machine: "hp".into(),
             agent: "claude".into(),

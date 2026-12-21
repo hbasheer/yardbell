@@ -342,6 +342,7 @@ mod tests {
     fn session(name: &str, stale: bool) -> SessionView {
         SessionView {
             merge_asked: None,
+            driver: None,
             cwd: String::new(),
             pull_why: None,
             id: format!("hp:{name}"),

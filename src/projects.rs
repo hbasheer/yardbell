@@ -1,3 +1,4 @@
+use crate::agent_mode::Mode;
 use crate::state::SessionView;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,6 +18,8 @@ pub struct Added {
     pub path: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "Mode::is_human")]
+    pub mode: Mode,
 }
 
 // 0.11.103 also kept hidden project ids, which no longer mean anything and are dropped, and display
@@ -48,6 +51,7 @@ pub struct Project {
     pub path: String,
     pub name: String,
     pub repo: String,
+    pub mode: Mode,
     // Ids of the sessions running in the folder, below it or in one of its worktrees.
     pub sessions: Vec<String>,
 }
@@ -79,8 +83,17 @@ impl Projects {
             machine: machine.to_string(),
             path: path.to_string(),
             name: String::new(),
+            mode: Mode::Human,
         });
         true
+    }
+
+    pub fn set_mode(&mut self, id: &str, mode: Mode) -> Result<(), String> {
+        let i = self
+            .position(id)
+            .ok_or_else(|| "there is no such project".to_string())?;
+        self.added[i].mode = mode;
+        Ok(())
     }
 
     pub fn delete(&mut self, id: &str) -> bool {
@@ -169,6 +182,10 @@ pub fn owner<'a>(added: &'a [Added], machine: &str, path: &str) -> Option<&'a Ad
         .max_by_key(|a| a.path.len())
 }
 
+pub fn of_session<'a>(added: &'a [Added], s: &SessionView) -> Option<&'a Added> {
+    owner(added, &s.machine, place(s))
+}
+
 pub fn group(sessions: &[SessionView], machines: &[&str], settings: &Projects) -> Vec<Project> {
     let mut projects: Vec<Project> = settings
         .added
@@ -186,6 +203,7 @@ pub fn group(sessions: &[SessionView], machines: &[&str], settings: &Projects) -
                     a.name.clone()
                 },
                 repo,
+                mode: a.mode,
                 sessions: Vec::new(),
             }
         })
@@ -233,6 +251,51 @@ mod tests {
     }
 
     const MACHINES: &[&str] = &["hp", "mini"];
+
+    #[test]
+    fn a_project_is_human_until_set() {
+        let p = settings(&[("hp", "/r/web")]);
+        assert_eq!(p.added[0].mode, crate::agent_mode::Mode::Human);
+        let text = serde_yaml::to_string(&p).unwrap();
+        assert!(!text.contains("mode"), "{text}");
+    }
+
+    #[test]
+    fn set_mode_saves_ai_and_human_drops_it() {
+        use crate::agent_mode::Mode;
+        let mut p = settings(&[("hp", "/r/web"), ("hp", "/r/app")]);
+        p.set_mode("hp:/r/web", Mode::Ai).unwrap();
+        let text = serde_yaml::to_string(&p).unwrap();
+        assert_eq!(text.matches("mode: ai").count(), 1, "{text}");
+        let back: Projects = serde_yaml::from_str(&text).unwrap();
+        assert_eq!(back.added[0].mode, Mode::Ai);
+        assert_eq!(back.added[1].mode, Mode::Human);
+        p.set_mode("hp:/r/web", Mode::Human).unwrap();
+        assert!(!serde_yaml::to_string(&p).unwrap().contains("mode"));
+        assert_eq!(
+            p.set_mode("hp:/r/none", Mode::Ai),
+            Err("there is no such project".to_string())
+        );
+        let shown = group(&[], MACHINES, &{
+            let mut q = p.clone();
+            q.set_mode("hp:/r/app", Mode::Ai).unwrap();
+            q
+        });
+        let app = shown.iter().find(|x| x.path == "/r/app").unwrap();
+        assert_eq!(app.mode, Mode::Ai);
+    }
+
+    #[test]
+    fn a_session_finds_its_project() {
+        let p = settings(&[("hp", "/r/web"), ("hp", "/r/web/docs")]);
+        let s = session("hp", "hp-docs", "/r/web/docs/guide");
+        assert_eq!(
+            of_session(&p.added, &s).map(|a| a.path.as_str()),
+            Some("/r/web/docs")
+        );
+        let s = session("mini", "mini-web", "/r/web");
+        assert_eq!(of_session(&p.added, &s), None);
+    }
 
     fn settings(list: &[(&str, &str)]) -> Projects {
         let mut p = Projects::default();

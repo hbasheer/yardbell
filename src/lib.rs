@@ -1,4 +1,5 @@
 pub mod about;
+pub mod agent_mode;
 pub mod agents;
 pub mod auth;
 pub mod automatic;

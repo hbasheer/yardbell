@@ -42,6 +42,8 @@ export type Sess = {
   setup?: Setup
   path: string
   worktree?: boolean
+  driver?: import('@/lib/mode').Driver | null
+  line?: string
 }
 export type Ended = { id: string; machine: string; folder: string; ticket: string; branch?: string; agent: string; path?: string; worktree?: boolean }
 export type Health = {

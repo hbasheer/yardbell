@@ -33,6 +33,13 @@ and the project uses [Semantic Versioning](https://semver.org).
   whose risk is above what **Merge with one tap** allows, asks once more, such as **This is high risk: payments. Merge it anyway?**, on Now,
   the Dashboard, the classic pages and the phone. It never passes over failing checks, a conflict, a
   draft, changes requested or new commits.
+- **Agent mode: Human or AI, for each project.** Settings, **Agent mode** sets each project to
+  **Human**, as Yardbell always worked, or **AI**. In an AI project each session and pipeline run
+  carries an **AI** or **You** mark. **Take over** makes one yours, typing into it in Yardbell does
+  too, and **Hand to the AI…** gives it back with a line for the AI if you want. Sessions already
+  running when a project turns AI stay yours. **Pause the AI** holds the AI until you resume, and the
+  sessions go on. The AI does not decide anything yet: this sets who each session belongs to, on the
+  web, the desktop tray and the phone.
 
 ## [0.11.117] - 2026-12-21
 

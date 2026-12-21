@@ -1,3 +1,4 @@
+import { AiPauseBanner } from '@/mode/AiPauseBanner'
 import { useIsFocused, useRouter } from 'expo-router'
 import { ArrowRight, Check, ChevronLeft, Repeat } from 'lucide-react-native'
 import { useMemo, useState } from 'react'
@@ -133,6 +134,7 @@ export function PipelinesScreen({ server, multipleServers }: { server: PairedSer
         refreshing={(list.isFetching || brief.isFetching) && !list.isPending}
       />
       <StopBanner server={server} stop={state?.stop} />
+      <AiPauseBanner server={server} ai={state?.ai} />
       <Segmented<Tab>
         segments={[
           {

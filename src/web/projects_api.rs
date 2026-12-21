@@ -18,6 +18,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/projects/import", post(import))
         .route("/api/projects/delete", post(delete))
         .route("/api/projects/rename", post(rename))
+        .route("/api/projects/mode", post(mode))
 }
 
 pub(super) fn group(cfg: &Config, view: &StateView) -> Vec<Project> {
@@ -157,4 +158,32 @@ async fn rename(
         .map(|p| p.name)
         .ok_or_else(missing)?;
     Ok(Json(json!({ "name": name })).into_response())
+}
+
+#[derive(Deserialize)]
+struct ModeReq {
+    id: String,
+    mode: crate::agent_mode::Mode,
+}
+
+async fn mode(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<ModeReq>,
+) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    if cfg.projects.get(&req.id).is_none() {
+        return Err(missing());
+    }
+    let was = cfg.projects.get(&req.id).map(|a| a.mode);
+    let kept = if req.mode == crate::agent_mode::Mode::Ai && was != Some(req.mode) {
+        let view = app.state.view(&cfg, app.ports.as_ref(), "");
+        let keys = super::agent_mode_api::running_in(&app, &cfg, &req.id, &view);
+        app.hands
+            .take_all(&keys, chrono::Local::now())
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    } else {
+        0
+    };
+    saved(&app, |cfg| cfg.projects.set_mode(&req.id, req.mode))?;
+    Ok(Json(json!({ "mode": req.mode, "kept": kept })).into_response())
 }

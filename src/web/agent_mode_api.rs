@@ -1,0 +1,281 @@
+use super::{find_machine, ApiError, AppState};
+use crate::agent_mode::{self, Driver, Mode};
+use crate::config::Config;
+use crate::journal::mode;
+use crate::pipeline::record::Run;
+use crate::state::{SessionView, StateView};
+use axum::extract::{Path, State as AxState};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::sync::Arc;
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/sessions/{machine}/{name}/take-over", post(take_session))
+        .route("/sessions/{machine}/{name}/hand-to-ai", post(hand_session))
+        .route("/api/runs/{id}/take-over", post(take_run))
+        .route("/api/runs/{id}/hand-to-ai", post(hand_run))
+}
+
+#[derive(Serialize)]
+pub(super) struct AiView {
+    pub projects: usize,
+    pub paused: Option<crate::stop::Stopped>,
+}
+
+pub(super) fn ai_view(cfg: &Config, paused: Option<crate::stop::Stopped>) -> AiView {
+    let projects = cfg
+        .projects
+        .added
+        .iter()
+        .filter(|a| a.mode == Mode::Ai && cfg.machine(&a.machine).is_some())
+        .count();
+    AiView { projects, paused }
+}
+
+// The line the person gave the AI comes back by session id, for the mark's title.
+pub(super) fn with_drivers(
+    app: &AppState,
+    cfg: &Config,
+    view: &mut StateView,
+) -> Vec<(String, String)> {
+    if !cfg.projects.added.iter().any(|a| a.mode == Mode::Ai) {
+        return Vec::new();
+    }
+    let runs = app.pipelines.runs();
+    let mut lines = Vec::new();
+    for s in &mut view.sessions {
+        s.driver = agent_mode::session_driver(cfg, &app.hands, s, &runs);
+        if s.driver != Some(Driver::Ai) {
+            continue;
+        }
+        let key = agent_mode::key_for(&s.machine, s.tmux.as_deref().unwrap_or_default(), &runs);
+        if let Some(hand) = app.hands.get(&key).filter(|h| !h.line.is_empty()) {
+            lines.push((s.id.clone(), hand.line));
+        }
+    }
+    lines
+}
+
+pub(super) fn with_lines(reply: &mut serde_json::Value, lines: &[(String, String)]) {
+    for s in reply["sessions"].as_array_mut().into_iter().flatten() {
+        let id = s["id"].as_str().unwrap_or_default();
+        if let Some((_, line)) = lines.iter().find(|(of, _)| of == id) {
+            s["line"] = json!(line);
+        }
+    }
+}
+
+// The keys of what runs in a project now, which stay the person's when it turns AI.
+pub(super) fn running_in(app: &AppState, cfg: &Config, id: &str, view: &StateView) -> Vec<String> {
+    let mine = |a: &crate::projects::Added| crate::projects::id_of(&a.machine, &a.path) == id;
+    let runs: Vec<Run> = app
+        .pipelines
+        .runs()
+        .into_iter()
+        .filter(|r| r.state.active())
+        .collect();
+    let sessions = view.sessions.iter().filter(|s| {
+        s.tmux.is_some() && crate::projects::of_session(&cfg.projects.added, s).is_some_and(mine)
+    });
+    let mut keys: Vec<String> = sessions
+        .map(|s| agent_mode::key_for(&s.machine, s.tmux.as_deref().unwrap_or_default(), &runs))
+        .collect();
+    keys.extend(
+        runs.iter()
+            .filter(|r| agent_mode::run_project(&cfg.projects.added, r).is_some_and(mine))
+            .map(|r| agent_mode::run_key(&r.id)),
+    );
+    keys
+}
+
+impl AppState {
+    // Typing that reaches a session through Yardbell takes it from the AI; any other typing
+    // cannot be seen.
+    pub fn typed_in(&self, cfg: &Config, machine: &str, name: &str) {
+        let Some(cwd) = self.state.snapshot(machine).and_then(|snap| {
+            snap.sessions
+                .into_iter()
+                .find(|s| s.tmux.as_deref() == Some(name))
+                .map(|s| s.cwd)
+        }) else {
+            return;
+        };
+        let in_ai = crate::projects::owner(&cfg.projects.added, machine, &cwd)
+            .is_some_and(|a| a.mode == Mode::Ai);
+        if !in_ai {
+            return;
+        }
+        let runs = self.pipelines.runs();
+        let key = agent_mode::key_for(machine, name, &runs);
+        if self
+            .hands
+            .get(&key)
+            .is_some_and(|h| h.driver == Driver::You)
+        {
+            return;
+        }
+        match self.hands.take_over(&key, chrono::Local::now()) {
+            Ok(true) => {
+                self.journal.record(mode::taken(machine, name, true));
+                self.state.touch();
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, session = %name, "could not take the session over")
+            }
+        }
+    }
+}
+
+fn not_ai(name: &str) -> ApiError {
+    ApiError(
+        StatusCode::CONFLICT,
+        format!("{name} is not in a project in AI mode. Switch its project to AI in Settings, Agent mode."),
+    )
+}
+
+fn failed(e: String) -> ApiError {
+    ApiError(StatusCode::INTERNAL_SERVER_ERROR, e)
+}
+
+#[derive(Deserialize, Default)]
+struct HandReq {
+    #[serde(default)]
+    line: String,
+}
+
+struct Target {
+    key: String,
+    machine: String,
+    name: String,
+    run: Option<Run>,
+}
+
+fn session_target(app: &AppState, machine: &str, name: &str) -> Result<Target, ApiError> {
+    let cfg = app.config()?;
+    let m = find_machine(&cfg, machine)?;
+    let view = app.state.view(&cfg, app.ports.as_ref(), "");
+    let s: &SessionView = view
+        .sessions
+        .iter()
+        .find(|s| s.machine == m.name && s.tmux.as_deref() == Some(name))
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("{name} is not a session on {}", m.name),
+            )
+        })?;
+    let runs = app.pipelines.runs();
+    agent_mode::session_driver(&cfg, &app.hands, s, &runs).ok_or_else(|| not_ai(name))?;
+    let key = agent_mode::key_for(&m.name, name, &runs);
+    let run = key
+        .strip_prefix("run:")
+        .and_then(|id| runs.iter().find(|r| r.id == id).cloned());
+    Ok(Target {
+        key,
+        machine: m.name.clone(),
+        name: name.to_string(),
+        run,
+    })
+}
+
+fn run_target(app: &AppState, id: &str) -> Result<Target, ApiError> {
+    let cfg = app.config()?;
+    let run = app
+        .pipelines
+        .run(id)
+        .filter(|r| !r.deleting && r.state.active())
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("there is no run {id} going on"),
+            )
+        })?;
+    let name = agent_mode::run_name(&run).to_string();
+    agent_mode::run_driver(&cfg, &app.hands, &run).ok_or_else(|| not_ai(&name))?;
+    let machine = run
+        .steps
+        .get(&run.step)
+        .map(|st| st.machine.clone())
+        .unwrap_or_else(|| run.place.machine.clone());
+    Ok(Target {
+        key: agent_mode::run_key(&run.id),
+        machine,
+        name,
+        run: Some(run),
+    })
+}
+
+fn noted(entry: crate::journal::Entry, run: &Option<Run>) -> crate::journal::Entry {
+    match run {
+        Some(r) => entry.run(&r.id, &r.pipeline_name),
+        None => entry,
+    }
+}
+
+fn take(app: &AppState, t: Target) -> Result<Response, ApiError> {
+    if app
+        .hands
+        .take_over(&t.key, chrono::Local::now())
+        .map_err(failed)?
+    {
+        app.journal
+            .record(noted(mode::taken(&t.machine, &t.name, false), &t.run));
+        app.state.touch();
+    }
+    Ok(Json(json!({ "driver": Driver::You })).into_response())
+}
+
+fn hand(app: &AppState, t: Target, line: &str) -> Result<Response, ApiError> {
+    app.hands
+        .hand_to_ai(&t.key, line, chrono::Local::now())
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    let line = app.hands.get(&t.key).map(|h| h.line).unwrap_or_default();
+    app.journal
+        .record(noted(mode::handed(&t.machine, &t.name, &line), &t.run));
+    app.state.touch();
+    Ok(Json(json!({ "driver": Driver::Ai })).into_response())
+}
+
+fn body(raw: Option<Json<HandReq>>) -> HandReq {
+    raw.map(|Json(r)| r).unwrap_or_default()
+}
+
+async fn take_session(
+    AxState(app): AxState<Arc<AppState>>,
+    Path((machine, name)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let t = session_target(&app, &machine, &name)?;
+    take(&app, t)
+}
+
+async fn hand_session(
+    AxState(app): AxState<Arc<AppState>>,
+    Path((machine, name)): Path<(String, String)>,
+    req: Option<Json<HandReq>>,
+) -> Result<Response, ApiError> {
+    let t = session_target(&app, &machine, &name)?;
+    hand(&app, t, &body(req).line)
+}
+
+async fn take_run(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let t = run_target(&app, &id)?;
+    take(&app, t)
+}
+
+async fn hand_run(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(id): Path<String>,
+    req: Option<Json<HandReq>>,
+) -> Result<Response, ApiError> {
+    let t = run_target(&app, &id)?;
+    hand(&app, t, &body(req).line)
+}

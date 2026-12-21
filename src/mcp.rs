@@ -207,7 +207,7 @@ pub(crate) fn tool(name: &str, description: &str, properties: Value, required: &
     })
 }
 
-fn tools() -> Vec<Value> {
+pub(crate) fn tools() -> Vec<Value> {
     let machine = json!({ "type": "string", "description": "Machine name from list_machines" });
     let session = json!({ "type": "string", "description": "tmux session name from list_sessions or start_session" });
     let mut all = vec![
@@ -1492,6 +1492,7 @@ async fn run_tool(app: &AppState, name: &str, args: Value) -> Result<Value, ApiE
             .collect::<Vec<_>>())),
         "list_sessions" => {
             let f: MachineFilter = arg(args)?;
+            let runs = app.pipelines.runs();
             Ok(json!(view
                 .sessions
                 .iter()
@@ -1505,6 +1506,7 @@ async fn run_tool(app: &AppState, name: &str, args: Value) -> Result<Value, ApiE
                     "activity": s.activity,
                     "tmux": s.tmux,
                     "last_known": s.stale,
+                    "driver": crate::agent_mode::session_driver(&cfg, &app.hands, s, &runs),
                 }))
                 .collect::<Vec<_>>()))
         }

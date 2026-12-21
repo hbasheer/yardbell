@@ -1,0 +1,559 @@
+use super::*;
+use crate::agent_mode::Mode;
+
+async fn post(r: &Rig, url: &str, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+    let c = cookie(&r.app).await;
+    let (status, _, text) = post_json(&r.app, &c, url, &body.to_string()).await;
+    (status, serde_json::from_str(&text).unwrap_or(json!(text)))
+}
+
+fn yml(r: &Rig) -> std::path::PathBuf {
+    r._dir.path().join("yardbell.yml")
+}
+
+fn with_projects(r: &Rig, paths: &[&str]) {
+    let mut cfg = Config::load(&yml(r)).unwrap();
+    for p in paths {
+        cfg.projects.add("hp", p);
+    }
+    cfg.save(&yml(r)).unwrap();
+}
+
+fn answer(result: &serde_json::Value) -> serde_json::Value {
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    serde_json::from_str(text).unwrap_or(json!(text))
+}
+
+#[tokio::test]
+async fn the_mode_is_saved_for_one_project() {
+    let r = rig();
+    with_projects(&r, &["/r/web", "/r/app"]);
+    let (status, body) = post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/web", "mode": "ai" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], "ai");
+    assert_eq!(body["kept"], 0);
+    let text = std::fs::read_to_string(yml(&r)).unwrap();
+    assert_eq!(text.matches("mode: ai").count(), 1, "{text}");
+    let cfg = Config::load(&yml(&r)).unwrap();
+    let web = cfg.projects.get("hp:/r/web").unwrap();
+    assert_eq!(web.mode, Mode::Ai);
+    assert_eq!(cfg.projects.get("hp:/r/app").unwrap().mode, Mode::Human);
+
+    let (status, body) = post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/web", "mode": "human" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], "human");
+    assert!(!std::fs::read_to_string(yml(&r)).unwrap().contains("mode:"));
+}
+
+#[tokio::test]
+async fn an_unknown_project_or_mode_is_refused() {
+    let r = rig();
+    with_projects(&r, &["/r/web"]);
+    let (status, body) = post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/none", "mode": "ai" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(
+        body.to_string().contains("there is no such project"),
+        "{body}"
+    );
+    let (status, body) = post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/web", "mode": "robot" }),
+    )
+    .await;
+    assert!(status.is_client_error(), "{status} {body}");
+    assert!(!std::fs::read_to_string(yml(&r)).unwrap().contains("mode:"));
+}
+
+#[tokio::test]
+async fn dispatch_cannot_change_a_mode() {
+    let r = rig();
+    with_projects(&r, &["/r/web"]);
+    for area in ["projects", "agent_mode"] {
+        let value = json!({ "added": [{ "machine": "hp", "path": "/r/web", "mode": "ai" }] });
+        let err = crate::mcp_change::apply(&r.app.settings, area, value, &[]).unwrap_err();
+        assert!(
+            err.contains("cannot be changed through tools"),
+            "{area}: {err}"
+        );
+    }
+    assert!(!std::fs::read_to_string(yml(&r)).unwrap().contains("mode:"));
+}
+
+#[tokio::test]
+async fn dispatch_reads_the_modes() {
+    let r = rig();
+    with_projects(&r, &["/r/web", "/r/app"]);
+    post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/web", "mode": "ai" }),
+    )
+    .await;
+    mcp_on(&r);
+    let result = tool_call(&r, "read_settings", json!({ "area": "agent_mode" })).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let value = &answer(&result)["value"];
+    let projects = value["projects"].as_array().unwrap();
+    let web = projects.iter().find(|p| p["path"] == "/r/web").unwrap();
+    assert_eq!(web["mode"], "ai");
+    assert_eq!(web["machine"], "hp");
+    assert_eq!(web["name"], "web");
+    let app = projects.iter().find(|p| p["path"] == "/r/app").unwrap();
+    assert_eq!(app["mode"], "human");
+    assert_eq!(value["paused"], false);
+    assert_eq!(
+        value["change_in"],
+        "Settings, Agent mode. Only the person changes it."
+    );
+}
+
+#[test]
+fn dispatch_has_no_tool_that_hands_over_or_pauses() {
+    for tool in crate::mcp::tools() {
+        let name = tool["name"].as_str().unwrap();
+        for word in ["take_over", "hand", "pause", "mode", "resume"] {
+            assert!(!name.contains(word), "{name} has {word}");
+        }
+    }
+}
+
+const SLOT: &str = "hp-eng-1301";
+
+// The session already running stays the person's after the switch, so it is handed back.
+async fn ai_slots(r: &Rig) {
+    with_projects(r, &["/r/slots"]);
+    let (status, body) = post(
+        r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/slots", "mode": "ai" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    r.app
+        .hands
+        .hand_to_ai(&format!("session:hp:{SLOT}"), "", chrono::Local::now())
+        .unwrap();
+}
+
+async fn state(r: &Rig) -> serde_json::Value {
+    let c = cookie(&r.app).await;
+    get_json(r, "/state".into(), c).await.1
+}
+
+fn driver_of<'a>(state: &'a serde_json::Value, tmux: &str) -> &'a serde_json::Value {
+    let sessions = state["sessions"].as_array().unwrap();
+    &sessions
+        .iter()
+        .find(|s| s["tmux"] == tmux)
+        .unwrap_or_else(|| panic!("no {tmux} in {state}"))["driver"]
+}
+
+fn hands_file(r: &Rig) -> std::path::PathBuf {
+    r._dir.path().join("agent_mode.json")
+}
+
+fn mode_lines(r: &Rig) -> Vec<crate::journal::Entry> {
+    super::activity::logged(r)
+        .into_iter()
+        .filter(|e| e.what.starts_with("mode."))
+        .collect()
+}
+
+fn a_run(id: &str, session: &str) -> crate::pipeline::record::Run {
+    use crate::pipeline::record::{Run, RunState, StepState};
+    let def = crate::pipeline::templates::all().remove(0);
+    let mut run = Run {
+        id: id.into(),
+        pipeline: def.id.clone(),
+        pipeline_name: def.name.clone(),
+        definition: Some(def),
+        state: RunState::Running,
+        step: "build".into(),
+        ..Run::default()
+    };
+    run.steps.insert(
+        "build".into(),
+        StepState {
+            session: session.into(),
+            machine: "hp".into(),
+            path: "/r/slots/slot2".into(),
+            ..StepState::default()
+        },
+    );
+    run
+}
+
+#[tokio::test]
+async fn state_marks_sessions_only_in_ai_projects() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    let before = state(&r).await;
+    assert!(driver_of(&before, SLOT).is_null(), "{before}");
+    assert_eq!(before["ai"]["projects"], 0);
+    ai_slots(&r).await;
+    let after = state(&r).await;
+    assert_eq!(driver_of(&after, SLOT), "ai");
+    assert_eq!(after["ai"]["projects"], 1);
+    let shown = after["projects"].as_array().unwrap();
+    assert_eq!(shown[0]["mode"], "ai");
+}
+
+#[tokio::test]
+async fn running_sessions_stay_yours_when_a_project_turns_ai() {
+    let r = rig();
+    r.app.pipelines.put(a_run("r9", "hp-other"));
+    with_projects(&r, &["/r/slots"]);
+    let (status, body) = post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/slots", "mode": "ai" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kept"], 2, "the session and the run: {body}");
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+    assert_eq!(
+        r.app.hands.get("run:r9").map(|h| h.driver),
+        Some(crate::agent_mode::Driver::You)
+    );
+}
+
+#[tokio::test]
+async fn typing_takes_over_and_journals_it_once() {
+    let r = rig();
+    ai_slots(&r).await;
+    let c = cookie(&r.app).await;
+    r.fake.stub("send-keys", Output::ok_with(""));
+    let url = format!("/sessions/hp/{SLOT}/keys");
+    for _ in 0..3 {
+        let (status, _, body) = post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+    let lines = mode_lines(&r);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].what, "mode.taken");
+    assert_eq!(lines[0].text, format!("Took over {SLOT} by typing in it"));
+    assert_eq!(lines[0].who, crate::journal::Who::You);
+    assert_eq!(lines[0].session, SLOT);
+
+    r.app
+        .hands
+        .hand_to_ai(&format!("session:hp:{SLOT}"), "", chrono::Local::now())
+        .unwrap();
+    r.fake.stub("load-buffer", Output::ok_with(""));
+    let text = format!("/sessions/hp/{SLOT}/text");
+    let (status, _, body) = post_json(&r.app, &c, &text, r#"{"text":"go on"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+    assert_eq!(mode_lines(&r).len(), 2);
+
+    r.app
+        .hands
+        .hand_to_ai(&format!("session:hp:{SLOT}"), "", chrono::Local::now())
+        .unwrap();
+    let cfg = r.app.config().unwrap();
+    r.app.typed_in(&cfg, "hp", SLOT);
+    assert_eq!(
+        driver_of(&state(&r).await, SLOT),
+        "you",
+        "the terminal's typing"
+    );
+}
+
+#[tokio::test]
+async fn typing_where_nothing_changes_writes_nothing() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    let c = cookie(&r.app).await;
+    let url = format!("/sessions/hp/{SLOT}/keys");
+    post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+    assert!(!hands_file(&r).exists(), "a Human project writes nothing");
+
+    ai_slots(&r).await;
+    post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+    let first = std::fs::metadata(hands_file(&r))
+        .unwrap()
+        .modified()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for _ in 0..5 {
+        post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+    }
+    let after = std::fs::metadata(hands_file(&r))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(first, after);
+    assert_eq!(mode_lines(&r).len(), 1);
+}
+
+#[tokio::test]
+async fn a_dispatch_message_or_a_now_answer_does_not_take_over() {
+    let r = rig();
+    ai_slots(&r).await;
+    let id = dispatch_conversation(&r).await;
+    let send = json!({ "machine": "hp", "name": SLOT, "text": "go on" });
+    dispatch_tool(&r, Some(&id), "send_to_session", send).await;
+    let step = last_event(&r, &id)["id"].as_str().unwrap().to_string();
+    let c = cookie(&r.app).await;
+    let url = format!("/dispatch/conversations/{id}/actions/{step}");
+    let (status, _) = step_post(&r, &c, &url, json!({ "decision": "approve" })).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = json!({ "machine": "hp", "name": SLOT, "state": "x", "key": "1" });
+    step_post(&r, &c, "/api/now/answer", body).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+    assert!(mode_lines(&r).is_empty());
+}
+
+#[tokio::test]
+async fn a_session_of_a_run_hands_over_the_run() {
+    let r = rig();
+    ai_slots(&r).await;
+    r.app.pipelines.put(a_run("r1", SLOT));
+    let c = cookie(&r.app).await;
+    let take = format!("/sessions/hp/{SLOT}/take-over");
+    let (status, _, body) = post_json(&r.app, &c, &take, "{}").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("\"you\""), "{body}");
+    assert_eq!(
+        r.app.hands.get("run:r1").map(|h| h.driver),
+        Some(crate::agent_mode::Driver::You)
+    );
+    let line = mode_lines(&r).pop().unwrap();
+    assert_eq!(line.text, format!("Took over {SLOT}"));
+
+    let (status, _, body) = post_json(
+        &r.app,
+        &c,
+        "/api/runs/r1/hand-to-ai",
+        r#"{"line":"finish the tests"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let hand = r.app.hands.get("run:r1").unwrap();
+    assert_eq!(hand.driver, crate::agent_mode::Driver::Ai);
+    assert_eq!(hand.line, "finish the tests");
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+    let shown = state(&r).await;
+    let slot = shown["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tmux"] == SLOT)
+        .unwrap()
+        .clone();
+    assert_eq!(slot["line"], "finish the tests", "{slot}");
+    let (_, one) = get_json(&r, "/api/runs/r1".into(), c.clone()).await;
+    assert_eq!(one["line"], "finish the tests", "{one}");
+    let line = mode_lines(&r).pop().unwrap();
+    assert_eq!(line.what, "mode.handed");
+    assert_eq!(
+        line.text,
+        format!("Handed {SLOT} to the AI: finish the tests")
+    );
+
+    let (status, _, body) = post_json(&r.app, &c, "/api/runs/r1/take-over", "{}").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let long = json!({ "line": "x".repeat(501) }).to_string();
+    let hand = format!("/sessions/hp/{SLOT}/hand-to-ai");
+    let (status, _, body) = post_json(&r.app, &c, &hand, &long).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.contains("Keep the line under 500 characters."),
+        "{body}"
+    );
+    let (status, _, _) = post_json(&r.app, &c, "/api/runs/nope/take-over", "{}").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn hand_to_ai_outside_an_ai_project_is_refused() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    let c = cookie(&r.app).await;
+    for route in ["hand-to-ai", "take-over"] {
+        let url = format!("/sessions/hp/{SLOT}/{route}");
+        let (status, _, body) = post_json(&r.app, &c, &url, "{}").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{route}: {body}");
+        assert!(
+            body.contains(&format!(
+                "{SLOT} is not in a project in AI mode. Switch its project to AI in Settings, Agent mode."
+            )),
+            "{body}"
+        );
+    }
+    assert!(!hands_file(&r).exists());
+}
+
+#[tokio::test]
+async fn runs_and_list_sessions_say_who_drives() {
+    let r = rig();
+    ai_slots(&r).await;
+    r.app.pipelines.put(a_run("r1", SLOT));
+    let c = cookie(&r.app).await;
+    let (_, runs) = get_json(&r, "/api/runs".into(), c.clone()).await;
+    let run = runs["runs"]
+        .as_array()
+        .or(runs.as_array())
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "r1")
+        .unwrap()
+        .clone();
+    assert_eq!(run["driver"], "ai", "{run}");
+    mcp_on(&r);
+    let listed = tool_call(&r, "list_sessions", json!({})).await;
+    let listed = answer(&listed);
+    let slot = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tmux"] == SLOT)
+        .unwrap();
+    assert_eq!(slot["driver"], "ai", "{slot}");
+}
+
+async fn delete(r: &Rig, url: &str) -> (StatusCode, serde_json::Value) {
+    let c = cookie(&r.app).await;
+    let req = Request::delete(url)
+        .header(header::COOKIE, c)
+        .header(header::ACCEPT, "application/json")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, text) = send(&r.app, req).await;
+    (status, serde_json::from_str(&text).unwrap_or(json!(text)))
+}
+
+#[tokio::test]
+async fn pause_and_resume_are_kept_and_journaled() {
+    let r = rig();
+    ai_slots(&r).await;
+    let (status, body) = post(&r, "/api/ai-pause", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["since"].as_str().is_some_and(|s| !s.is_empty()),
+        "{body}"
+    );
+    let shown = state(&r).await;
+    assert_eq!(shown["ai"]["paused"]["since"], body["since"]);
+    let file = r._dir.path().join("ai_pause.json");
+    assert!(
+        crate::stop::Stop::load_as(file.clone(), "the AI pause").is_on(),
+        "the pause is kept on disk"
+    );
+    let (status, again) = post(&r, "/api/ai-pause", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        again["since"], body["since"],
+        "a second pause keeps the first time"
+    );
+
+    let (status, body) = delete(&r, "/api/ai-pause").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["resumed"], true);
+    assert!(state(&r).await["ai"]["paused"].is_null());
+    assert!(!file.exists());
+    let said: Vec<(String, String)> = mode_lines(&r)
+        .into_iter()
+        .map(|e| (e.what, e.text))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("mode.paused".to_string(), "Paused the AI".to_string()),
+            ("mode.resumed".to_string(), "Resumed the AI".to_string()),
+        ]
+    );
+    for e in mode_lines(&r) {
+        assert_eq!(e.who, crate::journal::Who::You);
+    }
+    delete(&r, "/api/ai-pause").await;
+    assert_eq!(
+        mode_lines(&r).len(),
+        2,
+        "resuming what is not paused says nothing"
+    );
+}
+
+#[tokio::test]
+async fn the_pause_stops_no_session() {
+    let r = rig();
+    ai_slots(&r).await;
+    let before = r.fake.calls().len();
+    post(&r, "/api/ai-pause", json!({})).await;
+    delete(&r, "/api/ai-pause").await;
+    let after: Vec<String> = r.fake.calls()[before..]
+        .iter()
+        .map(|c| c.join(" "))
+        .collect();
+    assert!(
+        !after
+            .iter()
+            .any(|c| c.contains("kill-session") || c.contains("send-keys") || c.contains("kill ")),
+        "{after:?}"
+    );
+    assert!(!r.app.stop.is_on(), "the emergency stop is not the pause");
+}
+
+#[tokio::test]
+async fn dispatch_reads_the_pause() {
+    let r = rig();
+    mcp_on(&r);
+    post(&r, "/api/ai-pause", json!({})).await;
+    let result = tool_call(&r, "read_settings", json!({ "area": "agent_mode" })).await;
+    assert_eq!(answer(&result)["value"]["paused"], true, "{result}");
+}
+
+#[tokio::test]
+async fn a_terminal_reads_the_mode_when_typed_in_not_when_opened() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    r.fake.stub("tmux", Output::ok_with(""));
+    let m = r.app.config().unwrap().machine("hp").unwrap().clone();
+    let terminal = crate::web::control(r.app.clone(), m, SLOT.into(), "v".into());
+    ai_slots(&r).await;
+    terminal.send(crate::web::term::Job::Typed).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        driver_of(&state(&r).await, SLOT),
+        "you",
+        "typing after the switch to AI"
+    );
+    assert_eq!(mode_lines(&r).len(), 1);
+
+    let (status, body) = post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/slots", "mode": "human" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    r.app
+        .hands
+        .hand_to_ai(&format!("session:hp:{SLOT}"), "", chrono::Local::now())
+        .unwrap();
+    terminal.send(crate::web::term::Job::Typed).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        mode_lines(&r).len(),
+        1,
+        "typing in a Human project writes nothing"
+    );
+}

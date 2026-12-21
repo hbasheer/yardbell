@@ -353,6 +353,8 @@ Compact and bevelled; the Brand button is the only filled one in a region.
 - **Style:** 12px/500 text in a pill with a 1px Rule border, Ink 2 text, 2px by 8px padding.
 - **State:** Working is a Blue Wash pill with Blue Ink text and a 6px pulsing dot (1.6s, disabled under reduced motion). Idle, Outside tmux and Last known are plain outline pills. Error (an idle agent whose last turn ended on an error) is a Fault Red tinted pill with the error line in its tooltip. The header count is a muted 13px outline pill.
 
+- **Agent mode:** in an AI project a session row, a run and the project header carry an **AI** or **You** chip, 10px/500 in a 16px-tall 4px-radius box like the sidebar's **primary** chip. **AI** is Sky tinted (a 10% wash, a 40% border, Sky 700 text, Sky 300 in dark), **You** is the plain Ink 2 outline. Its tooltip says who has it ("The AI follows this. Typing in it makes it yours.", with "Your line: ..." when there is one). The desktop tray adds " · AI" or " · You" after a session's label. While the AI is paused, an amber banner sits under the red stop banner: a 16px pause icon, "The AI is paused since 10:42." in bold and the rest of the sentence, and an outline **Resume the AI** button. The phone draws the same banner as a bordered card like its stop banner, in Caution Amber.
+
 ### Cards / Containers
 - **Corner Style:** 12px; 8px for nested lists inside a card.
 - **Background:** Paper; header rows and code blocks use Side.

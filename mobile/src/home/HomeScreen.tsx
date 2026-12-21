@@ -1,7 +1,8 @@
+import { AiPauseBanner } from '@/mode/AiPauseBanner'
 import { useQueryClient } from '@tanstack/react-query'
 import { useIsFocused, useRouter } from 'expo-router'
 import { Gauge, LayoutList, MessagesSquare, Server, SquareTerminal } from 'lucide-react-native'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, BackHandler, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { activityHref } from '@/activity/model'
@@ -177,7 +178,10 @@ export function HomeScreen() {
         <ServerFeed key={server.id} server={server} onChange={report} onReconnect={registerReconnect} />
       ))}
       {entries.map(({ server, state }) => (
-        <StopBanner key={server.id} server={server} stop={state?.stop} />
+        <Fragment key={server.id}>
+          <StopBanner server={server} stop={state?.stop} />
+          <AiPauseBanner server={server} ai={state?.ai} />
+        </Fragment>
       ))}
       <View style={[styles.pane, tab !== 'feed' && styles.hidden]}>
         <FeedTab

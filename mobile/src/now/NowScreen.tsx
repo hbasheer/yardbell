@@ -1,3 +1,4 @@
+import { AiPauseBanner } from '@/mode/AiPauseBanner'
 import { useFocusEffect, useRouter } from 'expo-router'
 import { Check, ChevronLeft } from 'lucide-react-native'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -297,6 +298,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
         }
       />
       <StopBanner server={server} stop={state?.stop} />
+      <AiPauseBanner server={server} ai={state?.ai} />
       {list === null ? (
         loadError ? (
           <LoadErrorState message={loadError} onRetry={() => void load()} bottomInset={insets.bottom} />

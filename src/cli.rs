@@ -143,6 +143,7 @@ pub async fn serve(
     });
     let phone = Arc::new(Phone::default());
     let stop = Arc::new(crate::stop::Stop::load(dir.join("stop.json")));
+    let hands = Arc::new(crate::agent_mode::Hands::load(dir.join("agent_mode.json")));
     let automatic = Arc::new(crate::automatic::Automatic::load(
         dir.join("automatic.json"),
     ));
@@ -171,6 +172,10 @@ pub async fn serve(
     awake.set_mode(cfg.keep_awake);
     let after_awake = awake.clone();
     let after_stop = stop.clone();
+    let after_hands = hands.clone();
+    // The pipelines are made after this check is, so it finds them here once they exist.
+    let runs_later: Arc<std::sync::OnceLock<Arc<crate::pipeline::Pipelines>>> = Arc::default();
+    let after_runs = runs_later.clone();
     let after_ends = crate::ended::Ends {
         state: state.clone(),
         dispatch: dispatch.clone(),
@@ -192,6 +197,17 @@ pub async fn serve(
                 && cfg.machine(&s.machine).is_some_and(|m| m.is_local())
         });
         after_awake.observe(cfg.keep_awake, working);
+        if let Some(pipelines) = after_runs.get() {
+            let up: Vec<&str> = view
+                .machines
+                .iter()
+                .filter(|m| m.up)
+                .map(|m| m.name.as_str())
+                .collect();
+            if let Err(e) = after_hands.observe(&view.sessions, &up, &pipelines.runs()) {
+                tracing::warn!(error = %e, "could not let go of ended sessions");
+            }
+        }
         let changes = after_dispatch.observe(&view);
         let pushes = after_phone.observe(
             &cfg.phone_notifications,
@@ -277,6 +293,7 @@ pub async fn serve(
             .with_journal(journal.clone())
             .with_follow_ups(dispatch.follow_ups().clone()),
     );
+    let _ = runs_later.set(pipelines.clone());
     let (runs, reviews) = (pipelines.clone(), dispatch.clone());
     insights.log_to(
         journal.clone(),
@@ -380,6 +397,11 @@ pub async fn serve(
         pulls: pulls.clone(),
         awake: awake.clone(),
         stop: stop.clone(),
+        hands: hands.clone(),
+        ai_pause: Arc::new(crate::stop::Stop::load_as(
+            dir.join("ai_pause.json"),
+            "the AI pause",
+        )),
         journal: journal.clone(),
         automatic,
         now,

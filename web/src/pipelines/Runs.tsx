@@ -1,7 +1,9 @@
 import { useRef, useState } from 'react'
-import { AlertCircle, Check, ChevronLeft, ChevronRight, Clock, ExternalLink, Loader2, MessageSquare, MoreHorizontal, Server, Square, Trash2, X } from 'lucide-react'
+import { AlertCircle, Check, ChevronLeft, ChevronRight, Bot, Clock, ExternalLink, Hand, Loader2, MessageSquare, MoreHorizontal, Server, Square, Trash2, X } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { later } from '@/components/ui/menu-items'
+import { AiMark } from '@/shell/AiMark'
+import { handToAi, runBase, takeOver } from '@/lib/mode'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/class-names'
 import { Markdown } from '@/lib/markdown'
@@ -450,6 +452,7 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
           <span className={cn('inline-flex h-5 items-center gap-1.5 rounded-full border px-2 text-[11px] font-medium', RUN_TONE[tone])}>
             <RunDot run={run} /> {runWord(run)}
           </span>
+          <AiMark driver={run.driver} line={run.line} />
           <span className="flex-1" />
           {(['queued', 'running'].includes(run.state) || ended) && (
             <DropdownMenu modal={false}>
@@ -464,9 +467,21 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
                     <Trash2 /> Delete this run
                   </DropdownMenuItem>
                 ) : (
-                  <DropdownMenuItem variant="destructive" disabled={a.busy} onSelect={() => later(() => a.act(run, 'drop'))}>
-                    <Square /> Stop this run
-                  </DropdownMenuItem>
+                  <>
+                    {run.driver === 'ai' && (
+                      <DropdownMenuItem disabled={a.busy} onSelect={() => later(() => takeOver(runBase(run.id)).then(a.reload))}>
+                        <Hand /> Take over
+                      </DropdownMenuItem>
+                    )}
+                    {run.driver === 'you' && (
+                      <DropdownMenuItem disabled={a.busy} onSelect={() => later(() => handToAi(runBase(run.id), runLabel(run)).then(a.reload))}>
+                        <Bot /> Hand to the AI…
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem variant="destructive" disabled={a.busy} onSelect={() => later(() => a.act(run, 'drop'))}>
+                      <Square /> Stop this run
+                    </DropdownMenuItem>
+                  </>
                 )}
               </DropdownMenuContent>
             </DropdownMenu>

@@ -1,3 +1,4 @@
+import { AiPauseBanner } from '@/mode/AiPauseBanner'
 import { useQuery } from '@tanstack/react-query'
 import { useIsFocused, useRouter } from 'expo-router'
 import { ChevronLeft, MessageSquare, MoreHorizontal, Play, Trash2 } from 'lucide-react-native'
@@ -166,6 +167,7 @@ export function PipelineScreen({ server, id, multipleServers }: { server: Paired
         }
       />
       <StopBanner server={server} stop={state?.stop} />
+      <AiPauseBanner server={server} ai={state?.ai} />
       {d ? (
         <View style={styles.header}>
           <Text style={styles.trigger} numberOfLines={2}>
