@@ -432,6 +432,8 @@ pub struct Run {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held: Option<Held>,
     pub teardown_problem: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ended: String,
     pub deleting: bool,
     pub questions: Vec<Question>,
     pub pull: Option<PullRef>,

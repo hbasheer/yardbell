@@ -264,6 +264,8 @@ pub struct Definition {
     pub steps: Vec<Step>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_on_now: Option<crate::config::EndedOnNow>,
 }
 
 impl Definition {
@@ -915,6 +917,7 @@ pub(crate) mod tests {
             start: steps[0].id.clone(),
             steps,
             token_limit: None,
+            ended_on_now: None,
         }
     }
 

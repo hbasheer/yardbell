@@ -297,6 +297,7 @@ fn follow(mut run: Run, outcome: Outcome, now: &DateTime<Local>) -> (Run, Vec<Ef
     match step.next.of(outcome) {
         END => {
             run.state = RunState::Done;
+            run.ended = now.to_rfc3339();
             run.step = String::new();
             run.slot = None;
             run.waiting = None;
@@ -953,6 +954,7 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
     match seen {
         Seen::Drop => {
             run.state = RunState::Dropped;
+            run.ended = now.to_rfc3339();
             run.slot = None;
             run.held = None;
             (run, vec![Effect::StopSessions])
@@ -3146,6 +3148,16 @@ pub(crate) mod tests {
             next_day + chrono::Duration::minutes(5),
         );
         assert_eq!(run.state, RunState::Running, "{:?}", run.waiting);
+    }
+
+    #[test]
+    fn a_run_keeps_when_it_ended_or_was_dropped() {
+        let run = at_step("Review my merge requests", "report");
+        assert_eq!(run.ended, "");
+        let (done, _) = step(run.clone(), ended("report", Outcome::Pass), &cfg(), at(9));
+        assert_eq!(done.ended, at(9).to_rfc3339());
+        let (dropped, _) = step(run, Seen::Drop, &cfg(), at(7));
+        assert_eq!(dropped.ended, at(7).to_rfc3339());
     }
 
     #[test]
