@@ -380,6 +380,7 @@ mod tests {
                 .into_iter()
                 .map(|(name, activity)| SessionView {
                     merge_asked: None,
+                    driver: None,
                     cwd: String::new(),
                     pull_why: None,
                     id: name.into(),

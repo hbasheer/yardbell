@@ -14,11 +14,16 @@ pub struct Stopped {
 
 pub struct Stop {
     path: PathBuf,
+    noun: &'static str,
     on: Mutex<Option<Stopped>>,
 }
 
 impl Stop {
     pub fn load(path: PathBuf) -> Stop {
+        Stop::load_as(path, "the emergency stop")
+    }
+
+    pub fn load_as(path: PathBuf, noun: &'static str) -> Stop {
         let on = match std::fs::read(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             // A stop nobody can read stays on: resuming is one click, an agent left running is not.
@@ -27,12 +32,16 @@ impl Stop {
                     .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
                     .unwrap_or_else(|e| Stopped {
                         since: String::new(),
-                        why: format!("The stop file {} could not be read: {e}", path.display()),
+                        why: format!(
+                            "The file of {noun}, {}, could not be read: {e}",
+                            path.display()
+                        ),
                     }),
             ),
         };
         Stop {
             path,
+            noun,
             on: Mutex::new(on),
         }
     }
@@ -53,7 +62,7 @@ impl Stop {
         });
         let bytes = serde_json::to_vec_pretty(&stopped).map_err(|e| e.to_string())?;
         crate::dispatch::write_private(&self.path, &bytes)
-            .map_err(|e| format!("cannot save the emergency stop: {e}"))?;
+            .map_err(|e| format!("cannot save {}: {e}", self.noun))?;
         *on = Some(stopped.clone());
         Ok(stopped)
     }
@@ -120,6 +129,19 @@ mod tests {
         assert!(!path.exists());
         assert!(!Stop::load(path).is_on());
         stop.clear().unwrap();
+    }
+
+    #[test]
+    fn the_pause_file_names_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ai_pause.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        let on = Stop::load_as(path, "the AI pause").now().unwrap();
+        assert!(on.why.contains("the AI pause"), "{}", on.why);
+        std::fs::write(dir.path().join("a-file"), "").unwrap();
+        let stop = Stop::load_as(dir.path().join("a-file/ai_pause.json"), "the AI pause");
+        let err = stop.set("", at(5)).unwrap_err();
+        assert!(err.starts_with("cannot save the AI pause"), "{err}");
     }
 
     #[test]

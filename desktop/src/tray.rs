@@ -1070,6 +1070,7 @@ mod tests {
     fn session(machine: &str, tmux: Option<&str>, folder: &str, activity: Activity) -> SessionView {
         SessionView {
             merge_asked: None,
+            driver: None,
             cwd: String::new(),
             pull_why: None,
             id: format!("{machine}-{}", tmux.unwrap_or("loose")),

@@ -117,6 +117,7 @@ mod tests {
         view(
             vec![SessionView {
                 merge_asked: None,
+                driver: None,
                 cwd: String::new(),
                 pull_why: None,
                 id: "s1".into(),

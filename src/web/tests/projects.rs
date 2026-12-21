@@ -84,6 +84,7 @@ async fn an_added_project_is_saved_checked_and_lists_its_sessions() {
             machine: "hp".into(),
             path: "/r/app".into(),
             name: String::new(),
+            mode: crate::agent_mode::Mode::Human,
         }]
     );
     let (_, again) = post(

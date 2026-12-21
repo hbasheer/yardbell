@@ -4125,6 +4125,7 @@ async fn an_old_reset_or_a_working_agent_gets_no_card() {
     let now = chrono::Utc::now();
     let session = |activity, resets: chrono::DateTime<chrono::Utc>| crate::state::SessionView {
         merge_asked: None,
+        driver: None,
         cwd: String::new(),
         id: "hp:t".into(),
         machine: "hp".into(),

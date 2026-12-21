@@ -1376,6 +1376,24 @@ mod tests {
     const BASE: &str = "machines:\n  - name: mini\n    local: true\n    root: /r\n";
 
     #[test]
+    fn an_unknown_mode_names_the_two_words() {
+        for mode in ["AI", "robot"] {
+            let yaml = format!(
+                "{BASE}projects:\n  added:\n    - machine: mini\n      path: /r/web\n      mode: {mode}\n"
+            );
+            let err = load_str(&yaml).unwrap_err().to_string();
+            assert!(err.contains("`human`") && err.contains("`ai`"), "{err}");
+        }
+        let yaml = format!(
+            "{BASE}projects:\n  added:\n    - machine: mini\n      path: /r/web\n      mode: ai\n"
+        );
+        assert_eq!(
+            load_str(&yaml).unwrap().projects.added[0].mode,
+            crate::agent_mode::Mode::Ai
+        );
+    }
+
+    #[test]
     fn loads_fixture() {
         let cfg = fixture();
         assert_eq!(cfg.machines.len(), 3);
