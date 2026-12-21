@@ -41,6 +41,7 @@ async fn a_session_started_and_stopped_from_a_page_is_the_persons() {
     let r = rig();
     let c = cookie(&r.app).await;
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301-2\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     r.fake.stub("kill-session", Output::ok_with(""));
     let body =
         json!({ "machine": "hp", "folder": "slot2", "prompt": "Fix the inbox\nthen test it" });
@@ -87,6 +88,7 @@ async fn a_step_the_person_approves_is_one_visible_line() {
     let c = cookie(&r.app).await;
     let id = dispatch_conversation(&r).await;
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let start = json!({ "machine": "hp", "folder": "slot2", "prompt": "fix the inbox" });
     dispatch_tool(&r, Some(&id), "start_session", start).await;
     assert!(visible(&r).is_empty(), "asking is not deciding");

@@ -585,6 +585,7 @@ async fn only_a_session_that_a_conversation_starts_is_asked_for_follow_ups() {
     mcp_on(&r);
     set_rules(&r, "allow", json!([]));
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let start = json!({ "machine": "hp", "folder": "slot2", "prompt": "fix the inbox" });
     for result in [
         tool_call(&r, "start_session", start.clone()).await,

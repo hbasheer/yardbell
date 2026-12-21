@@ -607,6 +607,15 @@ wait, to finish what is still open and give its result. It does not get its task
 run waits and says **ended without a result**, and **Show terminal** shows what the agent did. Your
 **Retry step** starts a reviewer afresh.
 
+A step that cannot start, for example because its agent is not installed on that machine or its ticket
+cannot be read, is tried once more. After that the run waits and says **could not start**, with the
+reason under it.
+
+A step's task can be long, since it quotes the ticket with its comments. So it reaches the machine on
+its own, in a file under `~/.cache/yardbell/tasks`, and tmux's limit on the length of a command does
+not apply to it. The agent still gets the task as its argument when it starts, and the file is
+removed as soon as it has it.
+
 ### The card
 
 A run that waits for your approval shows what you need for the decision on one card, in this order:
@@ -860,7 +869,7 @@ A run waits under **Waiting for me**, with a phone notification, when:
 - a step's line goes to Wait for me, such as a step that says it needs you;
 - a step needs something only you can do outside of Yardbell, see [below](#when-a-run-waits-for-something-else);
 - Plan has questions, or an agent asks something or waits on a prompt (its screen is shown);
-- a step reached its `max_runs`, ran past its minutes, or ended without a result;
+- a step reached its `max_runs`, ran past its minutes, ended without a result, or could not start;
 - the run passed its token limit, or cannot tell what a step used;
 - a wait for CI ran out of time, saw the same failure on two commits or failures on four in a row,
   found no checks at all, or found a check that was cancelled, went stale or waits for someone to act;

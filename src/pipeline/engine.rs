@@ -565,17 +565,27 @@ fn look_again(mut run: Run, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
     (run, vec![Effect::Look { step }])
 }
 
-// A step that ended without a usable result runs once more before the run waits.
-fn again(mut run: Run, screen: &str, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
+#[derive(Clone, Copy, PartialEq)]
+enum Ended {
+    WithoutResult,
+    NotStarted,
+}
+
+// A step that ended without a usable result runs once more before the run waits. One whose
+// session never started has no terminal to look at, so its wait gives the reason instead.
+fn again(mut run: Run, ended: Ended, screen: &str, now: &DateTime<Local>) -> (Run, Vec<Effect>) {
     let id = run.step.clone();
     let kind = current(&run).map(|s| s.kind);
     if run.retried {
-        if matches!(kind, Some(StepKind::Command { .. })) {
-            let reason = format!("{} could not run", name_of(&run, &id));
-            return wait(run, WaitKind::Stopped, &id, reason, screen);
-        }
-        let reason = format!("{} ended without a result", name_of(&run, &id));
-        return wait(run, WaitKind::NoResult, &id, reason, screen);
+        let name = name_of(&run, &id);
+        let (wait_kind, reason) = match (&kind, ended) {
+            (Some(StepKind::Command { .. }), _) => {
+                (WaitKind::Stopped, format!("{name} could not run"))
+            }
+            (_, Ended::NotStarted) => (WaitKind::Stopped, format!("{name} could not start")),
+            _ => (WaitKind::NoResult, format!("{name} ended without a result")),
+        };
+        return wait(run, wait_kind, &id, reason, screen);
     }
     let spends = current(&run).is_none_or(|s| tokens::uses_tokens(&s.kind));
     if let Some((kind, reason)) = held(&run).filter(|_| spends) {
@@ -1196,7 +1206,7 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             run.next_try = Some((*now + Duration::minutes(RETRY_MINUTES[at])).to_rfc3339());
             (run, vec![])
         }
-        Seen::Planned(Err(e)) => again(run, &e, now),
+        Seen::Planned(Err(e)) => again(run, Ended::WithoutResult, &e, now),
         Seen::Started {
             step,
             result: Ok((session, machine, path)),
@@ -1211,7 +1221,7 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             }
             (run, vec![])
         }
-        Seen::Started { result: Err(e), .. } => again(run, &e, now),
+        Seen::Started { result: Err(e), .. } => again(run, Ended::NotStarted, &e, now),
         Seen::Busy {
             step,
             at: (session, machine, path),
@@ -1227,9 +1237,9 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             if !run.state_of(&id).typed {
                 run.retried = false;
             }
-            again(run, &screen, now)
+            again(run, Ended::WithoutResult, &screen, now)
         }
-        Seen::Sent(Err(e)) => again(run, &e, now),
+        Seen::Sent(Err(e)) => again(run, Ended::WithoutResult, &e, now),
         Seen::PersonStopped(name) if run.steps.get(&id).is_some_and(|s| s.session == name) => wait(
             run,
             WaitKind::Stopped,
@@ -1811,6 +1821,23 @@ pub(crate) mod tests {
         }
         assert_eq!(run.state, RunState::Queued);
         assert!(run.steps["fix"].typed, "it has its task already");
+    }
+
+    #[test]
+    fn a_step_whose_session_cannot_start_says_so_and_why() {
+        let mut run = at_step("Implement my tickets", "fix");
+        run.state_of("fix").typed = false;
+        let refused = || Seen::Started {
+            step: "fix".into(),
+            result: Err("command too long".into()),
+        };
+        run = feed(run, refused());
+        assert_eq!(run.state, RunState::Queued, "it tries once more first");
+        run = feed(feed(run, Seen::Admitted), refused());
+        let (kind, step, reason) = waiting(&run);
+        assert_eq!((kind, step.as_str()), (WaitKind::Stopped, "fix"));
+        assert!(reason.ends_with(" could not start"), "{reason}");
+        assert_eq!(run.waiting.unwrap().screen, "command too long");
     }
 
     #[test]

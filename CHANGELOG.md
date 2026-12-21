@@ -10,6 +10,13 @@ and the project uses [Semantic Versioning](https://semver.org).
   when the agent lists them again. **Clear decided** clears decided follow-ups too, except those of
   work that is still going. The Activity log has each delete, and Numbers counts one that nobody had
   decided, or that was kept for later, as dropped.
+- **A step with a long task starts.** A step's task quotes its ticket with its comments. Once that
+  made the command that starts its session longer than tmux takes, about 16 KB, the step failed with
+  "command too long". The task now reaches the machine in a file of its own, and the agent reads it
+  from there as it starts. Every session started with a task gets the same fix.
+- **A step that cannot start says so.** It used to wait as if its agent had gone quiet, and asked you
+  to look at a terminal that never opened. Now the run says the step **could not start** and shows
+  why.
 
 ## [0.11.117] - 2026-12-21
 
