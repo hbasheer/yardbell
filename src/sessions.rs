@@ -6,6 +6,7 @@ use crate::shell::{expand_home, login_shell, quote, without_shell_noise, Duratio
 use crate::ssh::Ssh;
 use crate::turns::{self, Turn};
 use crate::viewers::Plan;
+use rand::Rng;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -361,6 +362,31 @@ fn mcp_config_script(config: &str) -> String {
     )
 }
 
+const TASKS: &str = "$HOME/.cache/yardbell/tasks";
+
+// tmux refuses a command line of about 16 KB, and a task that quotes a ticket with its comments
+// can be longer, so the task reaches the machine on stdin, in a file only the account can read.
+fn task_script(id: &str) -> String {
+    format!(
+        "umask 077; d=\"{TASKS}\"; f=\"$d/{id}\"; \
+         {{ mkdir -p \"$d\" && chmod 700 \"$d\" && cat > \"$f\"; }} || {{ rm -f \"$f\"; exit 1; }}; \
+         find \"$d\" -type f -mtime +1 -exec rm -f '{{}}' + 2>/dev/null; true"
+    )
+}
+
+fn task_name() -> String {
+    let id: String = rand::thread_rng()
+        .sample_iter(&rand::distributions::Alphanumeric)
+        .take(8)
+        .map(|b| char::from(b).to_ascii_lowercase())
+        .collect();
+    format!("task-{id}")
+}
+
+fn read_task(id: &str) -> String {
+    format!("\"$(cat \"{TASKS}/{id}\" && rm -f \"{TASKS}/{id}\")\"")
+}
+
 // What is typed can be sensitive, so it reaches tmux on stdin through a buffer of its own instead
 // of on a command line, which ps shows to every account on the machine. Copy mode would take the
 // keys as commands, so it is left first. The paste is bracketed when the program asked for that,
@@ -441,11 +467,12 @@ impl Sessions {
             read_only,
         } = launch;
         let name = session_name(&m.name, ticket, folder_label);
+        let task = task_name();
         let mut run = match start {
             Start::New => agent.command.clone(),
             Start::Resume => agent.resume.clone(),
             Start::ResumeId(id) => format!("{} --resume {}", agent.command, quote(id)),
-            Start::Task(prompt) => agent.with_prompt(prompt)?,
+            Start::Task(_) => agent.with_task(&read_task(&task))?,
         };
         // --disallowed-tools and --mcp-config take several values, so they go after the task or
         // they would swallow it.
@@ -456,10 +483,23 @@ impl Sessions {
             let file = self.write_mcp_config(m, config).await?;
             run = format!("{run} --mcp-config {}", quote(&file));
         }
+        if let Start::Task(prompt) = start {
+            self.write_task(m, &task, prompt).await?;
+        }
         let script = start_script(m, &name, folder_path, &run, agent);
         let out = self.output(m, &login_shell(&script)).await?;
         let started = out.lines().map(str::trim).rfind(|line| !line.is_empty());
         Ok(started.map_or(name, str::to_string))
+    }
+
+    async fn write_task(&self, m: &Machine, id: &str, task: &str) -> Result<(), String> {
+        self.output_with_input(m, &task_script(id), Some(task.to_string()))
+            .await
+            .map(|_| ())
+            .map_err(|e| match e.trim() {
+                "" => format!("cannot write the task on {}", m.name),
+                e => format!("cannot write the task on {}: {e}", m.name),
+            })
     }
 
     async fn write_mcp_config(&self, m: &Machine, config: &str) -> Result<String, String> {
@@ -1551,10 +1591,28 @@ mod tests {
         assert_eq!(err, "Claude Code is not installed on hp");
     }
 
+    fn task_id(fake: &FakeRunner) -> String {
+        let calls = fake.calls().concat().join(" ");
+        let at = calls.find("/task-").expect("a task file") + 1;
+        calls[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect()
+    }
+
+    #[test]
+    fn the_new_sessions_shell_reads_the_task_and_removes_its_file() {
+        assert_eq!(
+            read_task("task-ab12cd34"),
+            r#""$(cat "$HOME/.cache/yardbell/tasks/task-ab12cd34" && rm -f "$HOME/.cache/yardbell/tasks/task-ab12cd34")""#
+        );
+    }
+
     #[tokio::test]
     async fn a_task_is_passed_to_the_agent_when_it_starts() {
         let fake = Arc::new(FakeRunner::default());
         fake.stub("tmux new", Output::ok_with(""));
+        fake.stub("yardbell/tasks", Output::ok_with(""));
         sessions(fake.clone())
             .create(
                 &machine(false),
@@ -1570,11 +1628,12 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(fake.inputs(), vec![Some("fix login".to_string()), None]);
         let script = start_script(
             &machine(false),
             "hp-app",
             "/r/app",
-            "claude 'fix login'",
+            &format!("claude {}", read_task(&task_id(&fake))),
             &claude(),
         );
         assert_eq!(
@@ -1585,6 +1644,33 @@ mod tests {
                 crate::shell::login_shell(&script)
             )
         );
+    }
+
+    #[tokio::test]
+    async fn a_long_task_never_goes_on_the_tmux_command_line() {
+        let task = "Fix the login redirect and say how you proved it. ".repeat(400);
+        let fake = Arc::new(FakeRunner::default());
+        fake.stub("tmux new", Output::ok_with(""));
+        fake.stub("yardbell/tasks", Output::ok_with(""));
+        sessions(fake.clone())
+            .create(
+                &machine(false),
+                Launch {
+                    folder_path: "/r/app",
+                    ticket: "-",
+                    folder_label: "app",
+                    agent: &claude(),
+                    start: Start::Task(&task),
+                    mcp_config: None,
+                    read_only: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(fake.inputs()[0].as_deref(), Some(task.as_str()));
+        let start = last_command(&fake);
+        assert!(!start.contains("Fix the login redirect"), "{start}");
+        assert!(start.len() < 4000, "{} characters", start.len());
     }
 
     const MCP_CONFIG: &str = r#"{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp","headers":{"Authorization":"Bearer lin_api_secret"}}}}"#;
@@ -1606,6 +1692,7 @@ mod tests {
         for local in [true, false] {
             let fake = Arc::new(FakeRunner::default());
             fake.stub("tmux new", Output::ok_with(""));
+            fake.stub("yardbell/tasks", Output::ok_with(""));
             fake.stub(
                 "yardbell/mcp",
                 Output::ok_with("/home/u/.cache/yardbell/mcp/mcp-1.json\n"),
@@ -1617,12 +1704,22 @@ mod tests {
             for call in fake.calls() {
                 assert!(!call.join(" ").contains("lin_api_secret"), "{call:?}");
             }
-            assert_eq!(fake.inputs(), vec![Some(MCP_CONFIG.to_string()), None]);
+            assert_eq!(
+                fake.inputs(),
+                vec![
+                    Some(MCP_CONFIG.to_string()),
+                    Some("fix login".to_string()),
+                    None
+                ]
+            );
             let script = start_script(
                 &machine(local),
                 "hp-app",
                 "/r/app",
-                "claude 'fix login' --mcp-config '/home/u/.cache/yardbell/mcp/mcp-1.json'",
+                &format!(
+                    "claude {} --mcp-config '/home/u/.cache/yardbell/mcp/mcp-1.json'",
+                    read_task(&task_id(&fake))
+                ),
                 &claude(),
             );
             assert!(last_command(&fake).ends_with(&crate::shell::login_shell(&script)));
@@ -1645,6 +1742,148 @@ mod tests {
             "cannot write the MCP config on hp: mkdir: cannot create directory: Permission denied"
         );
         assert_eq!(fake.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_does_not_start_when_its_task_cannot_be_written() {
+        let fake = Arc::new(FakeRunner::default());
+        fake.stub(
+            "yardbell/tasks",
+            Output::failed(1, "No space left on device\n"),
+        );
+        let err = sessions(fake.clone())
+            .create(
+                &machine(false),
+                Launch {
+                    folder_path: "/r/app",
+                    ticket: "-",
+                    folder_label: "app",
+                    agent: &claude(),
+                    start: Start::Task("fix login"),
+                    mcp_config: None,
+                    read_only: false,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, "cannot write the task on hp: No space left on device");
+        assert_eq!(fake.calls().len(), 1, "no session was started");
+    }
+
+    #[test]
+    fn the_task_file_is_readable_only_by_the_account() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".cache/yardbell/tasks");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let stale = dir.join("task-old00000");
+        std::fs::File::create(&stale)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 24 * 3600))
+            .unwrap();
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("umask 000; {}", task_script("task-new11111")))
+            .env("HOME", home.path())
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"fix login").unwrap();
+        assert!(child.wait().unwrap().success());
+        let file = dir.join("task-new11111");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "fix login");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(&dir), 0o700);
+        assert!(!stale.exists(), "a task left behind days ago is removed");
+    }
+
+    #[test]
+    fn a_long_task_reaches_the_agent_of_a_real_session_whole() {
+        use std::io::Write;
+        if std::process::Command::new("tmux")
+            .arg("-V")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let sock = home.path().join("tmux.sock");
+        let got = home.path().join("got.txt");
+        let task = "Say 'why', quote \"this\", keep $HOME and `date` as they are;\n"
+            .repeat(400)
+            .trim_end()
+            .to_string();
+        let shell = |script: &str, input: &str| {
+            let mut child = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(script)
+                .env("HOME", home.path())
+                .env_remove("TMUX")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+            child.wait_with_output().unwrap()
+        };
+        assert!(shell(&task_script("task-long2222"), &task).status.success());
+        let writes = format!(
+            "printf %s \"$1\" > {}; sleep 5",
+            quote(&got.display().to_string())
+        );
+        let agent = Agent {
+            command: format!("sh -c {} agent", quote(&writes)),
+            prompt_arg: Some(String::new()),
+            ..claude()
+        };
+        let run = agent.with_task(&read_task("task-long2222")).unwrap();
+        let script = start_script(
+            &machine(true),
+            "yb-long-task",
+            &home.path().display().to_string(),
+            &run,
+            &agent,
+        )
+        .replace(
+            "tmux ",
+            &format!(
+                "tmux -S {} -f /dev/null ",
+                quote(&sock.display().to_string())
+            ),
+        );
+        let started = shell(&script, "");
+        let whole = || std::fs::metadata(&got).is_ok_and(|m| m.len() == task.len() as u64);
+        let mut waited = 0;
+        while !whole() && waited < 50 {
+            std::thread::sleep(Duration::from_millis(100));
+            waited += 1;
+        }
+        let _ = std::process::Command::new("tmux")
+            .arg("-S")
+            .arg(&sock)
+            .arg("kill-server")
+            .env_remove("TMUX")
+            .output();
+        assert!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), task);
+        assert!(!home
+            .path()
+            .join(".cache/yardbell/tasks/task-long2222")
+            .exists());
     }
 
     #[test]
@@ -1917,6 +2156,7 @@ mod tests {
         let started = |agent: Agent, start: Start<'static>, read_only: bool, mcp: bool| async move {
             let fake = Arc::new(FakeRunner::default());
             fake.stub("tmux new", Output::ok_with(""));
+            fake.stub("yardbell/tasks", Output::ok_with(""));
             fake.stub("yardbell/mcp", Output::ok_with("/c/mcp-1.json\n"));
             sessions(fake.clone())
                 .create(
@@ -1933,7 +2173,8 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            last_command(&fake)
+            let task = matches!(start, Start::Task(_)).then(|| read_task(&task_id(&fake)));
+            (last_command(&fake), task.unwrap_or_default())
         };
         let ran = |agent: &str, run: &str| {
             crate::shell::login_shell(&start_script(
@@ -1946,16 +2187,17 @@ mod tests {
         };
         let task = Start::Task("review it");
         for (agent, start, read_only, mcp, run) in [
-            ("claude", task, true, true, "claude 'review it' --disallowed-tools 'Edit,Write,NotebookEdit' --mcp-config '/c/mcp-1.json'"),
-            ("codex", task, true, false, "codex 'review it' --sandbox read-only"),
+            ("claude", task, true, true, "claude TASK --disallowed-tools 'Edit,Write,NotebookEdit' --mcp-config '/c/mcp-1.json'"),
+            ("codex", task, true, false, "codex TASK --sandbox read-only"),
             ("claude", Start::Resume, true, false, "claude --continue --disallowed-tools 'Edit,Write,NotebookEdit'"),
             ("codex", Start::Resume, true, false, "codex resume --last --sandbox read-only"),
-            ("claude", task, false, true, "claude 'review it' --mcp-config '/c/mcp-1.json'"),
-            ("codex", task, false, false, "codex 'review it'"),
-            ("gemini", task, true, false, "gemini -i 'review it'"),
+            ("claude", task, false, true, "claude TASK --mcp-config '/c/mcp-1.json'"),
+            ("codex", task, false, false, "codex TASK"),
+            ("gemini", task, true, false, "gemini -i TASK"),
         ] {
-            let cmd = started(by(agent), start, read_only, mcp).await;
-            assert!(cmd.ends_with(&ran(agent, run)), "{run}: {cmd}");
+            let (cmd, task) = started(by(agent), start, read_only, mcp).await;
+            let run = run.replace("TASK", &task);
+            assert!(cmd.ends_with(&ran(agent, &run)), "{run}: {cmd}");
         }
     }
 

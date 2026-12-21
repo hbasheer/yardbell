@@ -20,12 +20,9 @@ async fn post(r: &Rig, c: &str, url: &str, body: serde_json::Value) -> (StatusCo
 }
 
 fn commands(r: &Rig) -> String {
-    r.fake
-        .calls()
-        .iter()
-        .map(|c| c.join(" "))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let calls = r.fake.calls().into_iter().map(|c| c.join(" "));
+    let sent = r.fake.inputs().into_iter().flatten();
+    calls.chain(sent).collect::<Vec<_>>().join("\n")
 }
 
 fn installed(r: &Rig) {
@@ -174,6 +171,7 @@ async fn drawing_keeps_diagrams_out_of_git_and_starts_a_session() {
     installed(&r);
     r.fake.stub("info/exclude", Output::ok_with(""));
     r.fake.stub("tmux new", Output::ok_with(""));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let body = json!({ "machine": "hp", "folder": "slot2", "focus": "the inbox" });
     let (status, text) = post(&r, &c, "/api/diagrams/draw", body).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -373,6 +371,7 @@ fn drawing_can_start(r: &Rig) {
     installed(r);
     r.fake.stub("info/exclude", Output::ok_with(""));
     r.fake.stub("tmux new", Output::ok_with(""));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
 }
 
 #[tokio::test]

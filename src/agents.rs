@@ -111,17 +111,17 @@ impl Agent {
         }
     }
 
-    pub fn with_prompt(&self, prompt: &str) -> Result<String, String> {
+    // The word is shell code, so the new session's shell can read a task too long for tmux.
+    pub fn with_task(&self, word: &str) -> Result<String, String> {
         let Some(arg) = &self.prompt_arg else {
             return Err(format!(
                 "{} cannot start with a task, set prompt_arg for it in the config",
                 self.display()
             ));
         };
-        let quoted = crate::shell::quote(prompt);
         Ok(match arg.as_str() {
-            "" => format!("{} {quoted}", self.command),
-            flag => format!("{} {flag} {quoted}", self.command),
+            "" => format!("{} {word}", self.command),
+            flag => format!("{} {flag} {word}", self.command),
         })
     }
 }
@@ -528,16 +528,20 @@ mod tests {
     }
 
     #[test]
-    fn with_prompt_quotes_the_task_as_an_argument_or_after_a_flag() {
+    fn with_task_puts_the_task_as_an_argument_or_after_a_flag() {
         let all = builtin();
         let by = |n: &str| all.iter().find(|a| a.name == n).unwrap();
+        let word = r#""$(cat "$HOME/task")""#;
         assert_eq!(
-            by("claude").with_prompt("fix the 'login' bug").unwrap(),
-            r"claude 'fix the '\''login'\'' bug'"
+            by("claude").with_task(word).unwrap(),
+            format!("claude {word}")
         );
-        assert_eq!(by("gemini").with_prompt("hi").unwrap(), "gemini -i 'hi'");
         assert_eq!(
-            by("aider").with_prompt("hi").unwrap_err(),
+            by("gemini").with_task(word).unwrap(),
+            format!("gemini -i {word}")
+        );
+        assert_eq!(
+            by("aider").with_task(word).unwrap_err(),
             "Aider cannot start with a task, set prompt_arg for it in the config"
         );
     }

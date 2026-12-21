@@ -1983,6 +1983,7 @@ async fn mcp_start_session_passes_the_task_and_refreshes() {
     let r = rig();
     mcp_on(&r);
     r.fake.stub("tmux new", Output::ok_with(""));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let result = tool_call(
         &r,
         "start_session",
@@ -1993,8 +1994,7 @@ async fn mcp_start_session_passes_the_task_and_refreshes() {
     let started: serde_json::Value =
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(started["name"], "hp-eng-1301");
-    let call = r.fake.calls().pop().unwrap();
-    assert!(call.last().unwrap().contains("fix the inbox"), "{call:?}");
+    assert_eq!(last_task(&r), "fix the inbox");
     assert_eq!(r.refreshed(), [Some("hp".to_string())]);
 }
 
@@ -2279,10 +2279,9 @@ fn last_event(r: &Rig, id: &str) -> serde_json::Value {
 }
 
 fn ran(r: &Rig, command: &str) -> bool {
-    r.fake
-        .calls()
-        .iter()
-        .any(|call| call.join(" ").contains(command))
+    let calls = r.fake.calls().into_iter().map(|call| call.join(" "));
+    let sent = r.fake.inputs().into_iter().flatten();
+    calls.chain(sent).any(|text| text.contains(command))
 }
 
 #[tokio::test]
@@ -2338,6 +2337,7 @@ async fn dispatch_steps_wait_for_approval_then_run_once() {
     );
 
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let url = format!("/dispatch/conversations/{id}/actions/{step_id}");
     let (status, done) = step_post(&r, &c, &url, json!({ "decision": "approve" })).await;
     assert_eq!(status, StatusCode::OK, "{done}");
@@ -2408,6 +2408,7 @@ async fn dispatch_steps_can_be_edited_rejected_or_approved_together() {
     );
 
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let edited =
         json!({ "machine": "hp", "folder": "slot2", "prompt": "fix the inbox and add a test" });
     let (status, done) = step_post(
@@ -2464,6 +2465,7 @@ async fn with_approval_off_dispatch_steps_run_at_once_and_are_recorded() {
         })
         .unwrap();
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let result = dispatch_tool(
         &r,
         Some(&id),
@@ -2509,6 +2511,7 @@ async fn dispatch_rules_allow_prompt_or_deny_a_step() {
         ]),
     );
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let start = json!({ "machine": "hp", "folder": "slot2", "prompt": "fix the inbox" });
     let allowed = dispatch_tool(&r, Some(&id), "start_session", start).await;
     assert_eq!(allowed["isError"], false, "{allowed}");
@@ -2621,6 +2624,7 @@ async fn a_group_starts_each_child_as_the_rules_say() {
         ]),
     );
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let result = dispatch_tool(
         &r,
         Some(&id),
@@ -2879,6 +2883,7 @@ async fn a_review_is_requested_approved_and_its_findings_sent_back() {
     );
 
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301-2\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let (status, started) = step_post(
         &r,
         &c,
@@ -4484,6 +4489,7 @@ async fn scan_folder_is_checked_and_follows_the_rules() {
     assert!(!ran(&r, "tmux new"));
 
     r.fake.stub("tmux new", Output::ok_with("hp-other\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let allowed = dispatch_tool(
         &r,
         Some(&id),
@@ -4811,6 +4817,13 @@ async fn a_scan_card_shows_the_files_its_findings_name_and_sends_them() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+fn last_task(r: &Rig) -> String {
+    let calls = r.fake.calls();
+    let start = calls.iter().rposition(|c| c.join(" ").contains("tmux new"));
+    let written = start.expect("a session was started") - 1;
+    r.fake.inputs()[written].clone().unwrap_or_default()
+}
+
 fn last_start(r: &Rig) -> String {
     r.fake
         .calls()
@@ -4828,6 +4841,7 @@ async fn reviewers_and_scanners_start_unable_to_edit_files() {
     let id = dispatch_conversation(&r).await;
     set_rules(&r, "auto", json!([]));
     r.fake.stub("tmux new", Output::ok_with("hp-x\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let claude_off =
         |cmd: &str| cmd.contains("--disallowed-tools") && cmd.contains("Edit,Write,NotebookEdit");
 
@@ -4841,7 +4855,7 @@ async fn reviewers_and_scanners_start_unable_to_edit_files() {
     assert_eq!(review["isError"], false, "{review}");
     let cmd = last_start(&r);
     assert!(claude_off(&cmd), "{cmd}");
-    assert!(!cmd.contains("read-only by instruction"));
+    assert!(!last_task(&r).contains("read-only by instruction"));
 
     let scan = dispatch_tool(
         &r,
@@ -4877,10 +4891,8 @@ async fn reviewers_and_scanners_start_unable_to_edit_files() {
     .await;
     assert_eq!(normal["isError"], false, "{normal}");
     let cmd = last_start(&r);
-    assert!(
-        cmd.contains("fix the inbox") && !cmd.contains("--sandbox"),
-        "{cmd}"
-    );
+    assert!(!cmd.contains("--sandbox"), "{cmd}");
+    assert!(last_task(&r).contains("fix the inbox"));
     let (status, _) = step_post(
         &r,
         &c,
@@ -4946,6 +4958,7 @@ async fn an_approved_review_stays_read_only_even_when_edited() {
     edited.as_object_mut().unwrap().remove("read_only");
     edited["prompt"] = json!("scan, and also fix what you find");
     r.fake.stub("tmux new", Output::ok_with("hp-x\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let (status, ran) = step_post(
         &r,
         &c,
@@ -5134,6 +5147,7 @@ async fn an_approved_review_notes_its_commit_and_a_second_is_refused_while_it_ru
     let c = cookie(&r.app).await;
     let id = dispatch_conversation(&r).await;
     r.fake.stub("tmux new", Output::ok_with("hp-x\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     stub_pin(&r, PIN_A, "");
     let args = json!({ "machine": "hp", "name": "hp-eng-1301" });
     let first = dispatch_tool(&r, Some(&id), "review_session", args.clone()).await;
@@ -5185,6 +5199,7 @@ async fn review_branch_on_reviewed_code_waits_until_the_person_asks_again() {
     let c = cookie(&r.app).await;
     let id = dispatch_conversation(&r).await;
     r.fake.stub("tmux new", Output::ok_with("hp-x\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     stub_pin(&r, PIN_A, "hash");
     finished_review(
         &r,
@@ -5386,6 +5401,7 @@ async fn review_pull_request_starts_against_its_base_in_the_conversation_that_fo
     let c = cookie(&r.app).await;
     with_merge_request(&r, PIN_A);
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301-2\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     stub_pin(&r, PIN_B, "");
     let ask = json!({ "machine": "hp", "name": "hp-eng-1301" });
     let (status, body) = step_post(&r, &c, "/dispatch/reviews", ask.clone()).await;
