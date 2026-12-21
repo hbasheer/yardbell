@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.116] - 2026-12-21
+
 - **One page shows everything that waits for you.** **Now** is the first page in the sidebar and the
   first row of the phone's Feed. A question from an agent, a step or a run to approve, a session that
   stopped or is stuck, a pull request that failed or is ready to merge, a proposal and an urgent
