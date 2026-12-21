@@ -235,6 +235,31 @@ pub struct Launch<'a> {
     pub start: Start<'a>,
     pub mcp_config: Option<&'a str>,
     pub read_only: bool,
+    pub fence: Option<Fence>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fence {
+    pub protect_main: bool,
+}
+
+impl Fence {
+    pub fn for_folder(
+        pulls: &crate::config::PullRequests,
+        label: &str,
+        path: &str,
+    ) -> Option<Fence> {
+        if pulls.agents_merge {
+            return None;
+        }
+        let folders = [label.to_string(), path.to_string()];
+        Some(Fence {
+            protect_main: pulls
+                .protect_main
+                .iter()
+                .any(|glob| crate::dispatch::folder_matches(glob, &folders)),
+        })
+    }
 }
 
 fn exact(name: &str) -> String {
@@ -317,7 +342,15 @@ pub fn applescript(term: HostTerminal, argv: &[String]) -> Option<String> {
 
 // tmux new succeeds even when the agent's command is missing or exits at once, and the
 // session is then gone before anyone attaches, so both cases are checked here.
-fn start_script(m: &Machine, name: &str, folder_path: &str, run: &str, agent: &Agent) -> String {
+// env goes in front of the agent's command inside tmux, and is not taken for the program.
+fn start_script(
+    m: &Machine,
+    name: &str,
+    folder_path: &str,
+    env: &str,
+    run: &str,
+    agent: &Agent,
+) -> String {
     let program = run.split_whitespace().next().unwrap_or_default();
     let missing = quote(&format!(
         "{} is not installed on {}",
@@ -342,7 +375,7 @@ fn start_script(m: &Machine, name: &str, folder_path: &str, run: &str, agent: &A
         quote(program),
         turns::clear_script(),
         quote(folder_path),
-        turns::start_word(agent, run),
+        turns::start_word(agent, &format!("{env}{run}")),
     )
 }
 
@@ -465,6 +498,7 @@ impl Sessions {
             start,
             mcp_config,
             read_only,
+            fence,
         } = launch;
         let name = session_name(&m.name, ticket, folder_label);
         let task = task_name();
@@ -486,7 +520,14 @@ impl Sessions {
         if let Start::Task(prompt) = start {
             self.write_task(m, &task, prompt).await?;
         }
-        let script = start_script(m, &name, folder_path, &run, agent);
+        let env = match fence {
+            Some(fence) => {
+                let folder = self.install_fence(m).await?;
+                format!("{} ", crate::fence::prefix(&folder, fence.protect_main))
+            }
+            None => String::new(),
+        };
+        let script = start_script(m, &name, folder_path, &env, &run, agent);
         let out = self.output(m, &login_shell(&script)).await?;
         let started = out.lines().map(str::trim).rfind(|line| !line.is_empty());
         Ok(started.map_or(name, str::to_string))
@@ -500,6 +541,29 @@ impl Sessions {
                 "" => format!("cannot write the task on {}", m.name),
                 e => format!("cannot write the task on {}: {e}", m.name),
             })
+    }
+
+    async fn install_fence(&self, m: &Machine) -> Result<String, String> {
+        let failed = format!(
+            "cannot put the merge fence on {}, so the session did not start",
+            m.name
+        );
+        let out = self
+            .output_with_input(
+                m,
+                &crate::fence::install_script(),
+                Some(crate::fence::SCRIPT.to_string()),
+            )
+            .await
+            .map_err(|e| match e.trim() {
+                "" => failed.clone(),
+                e => format!("{failed}: {e}"),
+            })?;
+        out.lines()
+            .map(str::trim)
+            .rfind(|line| line.starts_with('/'))
+            .map(str::to_string)
+            .ok_or(failed)
     }
 
     async fn write_mcp_config(&self, m: &Machine, config: &str) -> Result<String, String> {
@@ -1517,6 +1581,7 @@ mod tests {
                     start: Start::New,
                     mcp_config: None,
                     read_only: false,
+                    fence: None,
                 },
             )
             .await
@@ -1528,6 +1593,7 @@ mod tests {
             &machine(false),
             "hp-eng-1301",
             "/r/my slots/slot2",
+            "",
             "claude",
             &claude(),
         );
@@ -1548,6 +1614,7 @@ mod tests {
                 &machine(false),
                 "hp-app",
                 "/r/my app",
+                "",
                 "claude --continue",
                 &claude()
             ),
@@ -1584,6 +1651,7 @@ mod tests {
                     start: Start::New,
                     mcp_config: None,
                     read_only: false,
+                    fence: None,
                 },
             )
             .await
@@ -1624,6 +1692,7 @@ mod tests {
                     start: Start::Task("fix login"),
                     mcp_config: None,
                     read_only: false,
+                    fence: None,
                 },
             )
             .await
@@ -1633,6 +1702,7 @@ mod tests {
             &machine(false),
             "hp-app",
             "/r/app",
+            "",
             &format!("claude {}", read_task(&task_id(&fake))),
             &claude(),
         );
@@ -1663,6 +1733,7 @@ mod tests {
                     start: Start::Task(&task),
                     mcp_config: None,
                     read_only: false,
+                    fence: None,
                 },
             )
             .await
@@ -1684,6 +1755,7 @@ mod tests {
             start: Start::Task("fix login"),
             mcp_config: Some(MCP_CONFIG),
             read_only: false,
+            fence: None,
         }
     }
 
@@ -1716,6 +1788,7 @@ mod tests {
                 &machine(local),
                 "hp-app",
                 "/r/app",
+                "",
                 &format!(
                     "claude {} --mcp-config '/home/u/.cache/yardbell/mcp/mcp-1.json'",
                     read_task(&task_id(&fake))
@@ -1724,6 +1797,109 @@ mod tests {
             );
             assert!(last_command(&fake).ends_with(&crate::shell::login_shell(&script)));
         }
+    }
+
+    const FENCE: &str = "/home/u/.cache/yardbell/bin-1";
+
+    fn task_behind_the_fence(agent: &Agent, protect_main: bool) -> Launch<'_> {
+        Launch {
+            folder_path: "/r/app",
+            ticket: "-",
+            folder_label: "app",
+            agent,
+            start: Start::Task("fix login"),
+            mcp_config: None,
+            read_only: false,
+            fence: Some(Fence { protect_main }),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_starts_behind_the_block() {
+        for protect_main in [false, true] {
+            let fake = Arc::new(FakeRunner::default());
+            fake.stub("tmux new", Output::ok_with(""));
+            fake.stub(".yardbell-fence", Output::ok_with(&format!("{FENCE}\n")));
+            sessions(fake.clone())
+                .create(
+                    &machine(false),
+                    task_behind_the_fence(&claude(), protect_main),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                fake.inputs(),
+                vec![Some(crate::fence::SCRIPT.to_string()), None]
+            );
+            let env = format!("{} ", crate::fence::prefix(FENCE, protect_main));
+            let script = start_script(
+                &machine(false),
+                "hp-app",
+                "/r/app",
+                &env,
+                "claude 'fix login'",
+                &claude(),
+            );
+            assert!(last_command(&fake).ends_with(&crate::shell::login_shell(&script)));
+            assert!(
+                last_command(&fake).contains(r"command -v '\''claude'\''"),
+                "the fence is not taken for the agent: {}",
+                last_command(&fake)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_does_not_start_when_the_block_cannot_be_written() {
+        let fake = Arc::new(FakeRunner::default());
+        fake.stub(
+            ".yardbell-fence",
+            Output::failed(
+                1,
+                "mkdir: cannot create directory: No space left on device\n",
+            ),
+        );
+        let err = sessions(fake.clone())
+            .create(&machine(false), task_behind_the_fence(&claude(), false))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "cannot put the merge fence on hp, so the session did not start: mkdir: cannot create directory: No space left on device"
+        );
+        assert_eq!(fake.calls().len(), 1);
+    }
+
+    #[test]
+    fn no_block_when_agents_may_merge() {
+        let mut pulls = crate::config::PullRequests::default();
+        assert_eq!(
+            Fence::for_folder(&pulls, "app", "/r/app"),
+            Some(Fence {
+                protect_main: false
+            })
+        );
+        pulls.agents_merge = true;
+        pulls.protect_main = vec!["**".into()];
+        assert_eq!(Fence::for_folder(&pulls, "app", "/r/app"), None);
+    }
+
+    #[test]
+    fn main_is_protected_only_in_the_folders_named() {
+        let pulls = crate::config::PullRequests {
+            protect_main: vec!["commslayer/*".into(), "/srv/shop".into()],
+            ..Default::default()
+        };
+        let protects =
+            |label: &str, path: &str| Fence::for_folder(&pulls, label, path).unwrap().protect_main;
+        assert!(protects("commslayer/app", "/r/commslayer/app"));
+        assert!(protects(
+            "commslayer/slots/slot2",
+            "/r/commslayer/slots/slot2"
+        ));
+        assert!(protects("shop", "/srv/shop"));
+        assert!(!protects("mahalli/accounts", "/r/mahalli/accounts"));
+        assert!(!protects("commslayer", "/r/commslayer"));
     }
 
     #[tokio::test]
@@ -1762,6 +1938,7 @@ mod tests {
                     start: Start::Task("fix login"),
                     mcp_config: None,
                     read_only: false,
+                    fence: None,
                 },
             )
             .await
@@ -1851,6 +2028,7 @@ mod tests {
             &machine(true),
             "yb-long-task",
             &home.path().display().to_string(),
+            "",
             &run,
             &agent,
         )
@@ -2169,6 +2347,7 @@ mod tests {
                         start,
                         mcp_config: mcp.then_some(MCP_CONFIG),
                         read_only,
+                        fence: None,
                     },
                 )
                 .await
@@ -2181,6 +2360,7 @@ mod tests {
                 &machine(true),
                 "hp-app",
                 "/r/app",
+                "",
                 run,
                 &by(agent),
             ))
@@ -2216,6 +2396,7 @@ mod tests {
                     start: Start::Resume,
                     mcp_config: None,
                     read_only: false,
+                    fence: None,
                 },
             )
             .await
@@ -2242,6 +2423,7 @@ mod tests {
                 start: Start::New,
                 mcp_config: None,
                 read_only: false,
+                fence: None,
             },
         )
         .await
@@ -2257,6 +2439,7 @@ mod tests {
                 start: Start::Resume,
                 mcp_config: None,
                 read_only: false,
+                fence: None,
             },
         )
         .await
@@ -2309,6 +2492,7 @@ mod tests {
                     start: Start::New,
                     mcp_config: None,
                     read_only: false,
+                    fence: None,
                 },
             )
             .await
@@ -2333,6 +2517,7 @@ mod tests {
                     start: Start::New,
                     mcp_config: None,
                     read_only: false,
+                    fence: None,
                 },
             )
             .await

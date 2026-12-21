@@ -59,7 +59,7 @@ write_down() {
 refuse_merge() {
 	write_down "$1" "$2"
 	echo 'Yardbell: agents do not merge. The person was asked to merge it, so stop here and say that it is ready.' >&2
-	exit 1
+	exit "${refused_with:-1}"
 }
 
 # A merge endpoint read with GET only says whether it was merged.
@@ -194,6 +194,22 @@ check_push() {
 $out
 EOF
 }
+
+# Claude Code's hook for the merge tools of MCP servers runs this copy with the call on stdin, and
+# exit code 2 is what blocks a tool there.
+if [ "$me" = merge-tool ]; then
+	call=$(tr -d '\n')
+	field() {
+		printf '%s' "$call" | sed -n -E "s/.*\"($1)\" *: *\"?([^\",}]*).*/\\2/p"
+	}
+	what=$(field 'pull_number|pullNumber|merge_request_iid|mergeRequestIid|iid')
+	owner=$(field owner)
+	name=$(field repo)
+	repo=$(field 'project_id|projectId')
+	[ -z "$owner" ] || [ -z "$name" ] || repo=$owner/$name
+	refused_with=2
+	refuse_merge "$what" "$repo"
+fi
 
 find_real
 case $me in

@@ -8,6 +8,8 @@ pub const SCRIPT: &str = include_str!("fence.sh");
 // that variable can differ.
 pub const FOLDER: &str = "$HOME/.cache/yardbell";
 const MAX: usize = 600;
+pub const REFUSED: &str =
+    "Yardbell: agents do not merge. The person was asked to merge it, so stop here and say that it is ready.";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MergeAsked {
@@ -27,6 +29,7 @@ pub fn install_script() -> String {
          if [ -f \"$d/.yardbell-fence\" ]; then cat >/dev/null; else \
          t=\"$d.$$\"; rm -rf \"$t\"; \
          {{ mkdir -p \"$t\" && cat >\"$t/gh\" && chmod 700 \"$t/gh\" && cp \"$t/gh\" \"$t/glab\" && cp \"$t/gh\" \"$t/git\" \
+         && cp \"$t/gh\" \"$t/merge-tool\" \
          && : >\"$t/.yardbell-fence\"; }} || {{ rm -rf \"$t\"; exit 1; }}; \
          if [ -d \"$d\" ]; then rm -rf \"$t\"; else mv \"$t\" \"$d\" || {{ rm -rf \"$t\"; exit 1; }}; fi; \
          fi; echo \"$d\"",

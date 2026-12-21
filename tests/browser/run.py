@@ -9427,6 +9427,46 @@ class Suite:
         self.api("POST", "/api/settings/pull-requests", {**self.api("GET", "/api/settings")["pull_requests"]["value"], "auto_merge_low": False, "tap_merges_up_to": "low"})
         self.check_errors("the risk settings")
 
+    def test_let_agents_merge_is_saved(self):
+        b = self.b
+
+        def saved(words, there=True):
+            deadline = time.time() + 10
+            while True:
+                with open(self.y.config) as f:
+                    config = f.read()
+                if all((w in config) == there for w in words):
+                    return
+                if time.time() > deadline:
+                    raise Failure(f"yardbell.yml should {'' if there else 'not '}hold {words!r}:\n{config}")
+                b.pump(0.3)
+
+        switch = "[aria-label=\"Let agents merge\"]"
+        folders = "document.querySelector('textarea[aria-label=\"No pushes to main in\"]')"
+        b.goto(self.url("/ui/settings#integrations"))
+        b.wait(f"document.querySelector('{switch}')?.getAttribute('aria-checked') === 'false'", "Let agents merge, off from the start")
+        if not b.js("document.body.textContent.includes('It is a fence, not a wall')"):
+            raise Failure("the switch does not say that it is a fence, not a wall")
+        b.js(f"{folders}.focus()")
+        b.type("commslayer/*")
+        b.wait("document.querySelector('button[aria-label=\"Save the folders without pushes to main\"]')", "Save after typing a folder")
+        b.click("button[aria-label='Save the folders without pushes to main']")
+        saved(["protect_main:", "commslayer/*"])
+        b.js(f"document.querySelector('{switch}').click()")
+        b.wait(f"document.querySelector('{switch}').getAttribute('aria-checked') === 'true'", "Let agents merge on")
+        saved(["agents_merge: true", "commslayer/*"])
+
+        b.goto(self.url("/settings#pull-requests"))
+        b.wait("document.querySelector('#pr-form [name=auto_repair]')?.checked === true", "the older Settings page")
+        b.click("#pr-form [name=auto_repair]")
+        b.wait("!document.getElementById('pr-save').hidden", "the Save button")
+        b.click("#pr-save button[type=submit]")
+        saved(["auto_repair: false", "agents_merge: true", "commslayer/*"])
+
+        self.api("POST", "/api/settings/pull-requests", {**self.api("GET", "/api/settings")["pull_requests"]["value"], "agents_merge": False, "protect_main": [], "auto_repair": True})
+        saved(["agents_merge", "protect_main", "auto_repair"], there=False)
+        self.check_errors("Let agents merge")
+
     def stub_sign_in(self, reply):
         self.b.js("""window.__real = window.__real || window.fetch; window.__posted = []; window.fetch = (u, o) => {
           if (String(u).includes('/sign-in') || String(u).endsWith('/finish')) {

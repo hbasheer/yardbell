@@ -92,6 +92,10 @@ fn rig() -> Rig {
     cfg.passcode_hash = Some(crate::auth::hash("pw"));
     cfg.save(&cfg_path).unwrap();
     let fake = Arc::new(FakeRunner::default());
+    fake.stub(
+        ".yardbell-fence",
+        Output::ok_with("/home/u/.cache/yardbell/bin-1\n"),
+    );
     let ssh = Ssh::new(dir.path().join("state"));
     let state = State::default();
     let mut snap = Snapshot::default();
@@ -985,7 +989,11 @@ async fn new_session_starts_the_requested_agent() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let call = r.fake.calls().pop().unwrap();
     assert!(
-        call.last().unwrap().contains(r"'\''gemini'\'' || exit $?"),
+        call.last().unwrap().contains(r" gemini'\'' || exit $?"),
+        "{call:?}"
+    );
+    assert!(
+        call.last().unwrap().contains(r"command -v '\''gemini'\''"),
         "{call:?}"
     );
 }
@@ -998,7 +1006,7 @@ async fn new_session_defaults_to_claude_and_rejects_unknown_agents() {
     assert_eq!(status, StatusCode::OK);
     let call = r.fake.calls().pop().unwrap();
     assert!(
-        call.last().unwrap().contains(r"'\''claude --settings "),
+        call.last().unwrap().contains(r" claude --settings "),
         "{call:?}"
     );
     let (status, body) =

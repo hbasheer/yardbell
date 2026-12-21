@@ -587,6 +587,9 @@ pipelines, runs or anything in an integration. Report what you found instead."
         "save_pipeline" | "save_connector" => {
             crate::dispatch::decide_always_wait(default, rules, &step)
         }
+        "merge_pull" if !cfg.pull_requests.agents_merge => {
+            crate::dispatch::decide_always_wait(default, rules, &step)
+        }
         "change_settings"
             if input["area"] == "dispatch"
                 || input["secrets"].as_array().is_some_and(|s| !s.is_empty())

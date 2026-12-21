@@ -2,7 +2,7 @@ use super::{asset, find_machine, label_of, mcp_config, ApiError, AppState};
 use crate::config::{Config, Machine};
 use crate::journal::{self, Entry, How};
 use crate::pulls::MergeAt;
-use crate::sessions::{Launch, Start};
+use crate::sessions::{Fence, Launch, Start};
 use crate::worktrees::cleanup::RemoveError;
 use crate::worktrees::integrate::Integration;
 use crate::worktrees::setup::SetupRun;
@@ -554,6 +554,7 @@ pub async fn move_session(app: &AppState, r: &MoveSession) -> Result<Value, ApiE
                 start: Start::Task(&prompt),
                 mcp_config: mcp.as_deref(),
                 read_only: r.read_only,
+                fence: Fence::for_folder(&cfg.pull_requests, &label_of(&landed.path), &landed.path),
             },
         )
         .await
