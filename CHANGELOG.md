@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.118] - 2026-12-22
+
 - **Follow-ups can be deleted.** **Delete** under a follow-up's card on the Proposals page and in the
   phone's Inbox deletes the ones you ticked, or every one on the card, and they do not come back, even
   when the agent lists them again. **Clear decided** clears decided follow-ups too, except those of
