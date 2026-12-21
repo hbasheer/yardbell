@@ -217,6 +217,9 @@ export function heldWord(h: RunHeld): string {
   return 'next start on this machine is within a minute'
 }
 
+// Each wait gets its own answer box, so a draft does not carry over to the next question.
+export const waitKey = (run: Pick<Run, 'id' | 'step_since'>) => `${run.id} ${run.step_since ?? ''}`
+
 export function stateWord(run: Pick<Run, 'state' | 'step' | 'step_since' | 'waiting' | 'held' | 'history'>, d: Definition): string {
   const step = stepName(d, run.step)
   switch (run.state) {

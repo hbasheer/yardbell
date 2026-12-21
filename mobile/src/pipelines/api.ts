@@ -1,6 +1,7 @@
 import { ApiClient } from '../api/client'
 import type { PairedServer } from '../servers/store'
 import type { BriefRun, ConnectorInfo, Definition, Outcome, Run, RunCounts } from './model'
+import type { NeedAction } from './NeedBox'
 
 export type ListedPipeline = { definition: Definition; runs: RunCounts; problem?: string }
 
@@ -135,6 +136,16 @@ export function continueRun(server: PairedServer, id: string, outcome: Exclude<O
 
 export function setTokenLimit(server: PairedServer, id: string, limit: number): Promise<Run> {
   return client(server).post(runPath(id, '/token-limit'), { limit })
+}
+
+export function actOnRun(server: PairedServer, id: string, action: NeedAction, value?: string | number, head?: string): Promise<Run> {
+  if (action === 'answer') return answerRun(server, id, String(value ?? ''))
+  if (action === 'retry') return retryRun(server, id)
+  if (action === 'accept-tool') return acceptTool(server, id)
+  if (action === 'token-limit') return setTokenLimit(server, id, Number(value))
+  if (action === 'go-on' || action === 'did-it') return goOnRun(server, id, String(value ?? ''), action === 'did-it')
+  if (action === 'start-next') return startNext(server, id)
+  return continueRun(server, id, action, { head, read: Number(value) })
 }
 
 export function stopRunSession(server: PairedServer, id: string, name: string): Promise<{ ok: boolean }> {

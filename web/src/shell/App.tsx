@@ -20,9 +20,10 @@ import { SettingsPage } from '@/settings/SettingsPage'
 import { DispatchPage } from '@/dispatch/DispatchPage'
 import { DashboardPage } from '@/dashboard/DashboardPage'
 import { ActivityPage } from '@/activity/ActivityPage'
+import { NowPage } from '@/now/NowPage'
 import { applyDisplayPrefs } from '@/settings/General'
 
-const NATIVE: PageId[] = ['dashboard', 'workspace', 'pipeline', 'diagrams', 'settings', 'dispatch', 'activity']
+const NATIVE: PageId[] = ['now', 'dashboard', 'workspace', 'pipeline', 'diagrams', 'settings', 'dispatch', 'activity']
 import { pageOfLegacy, useRoute, type PageId } from './pages'
 import { Sidebar, SIDEBAR_WIDTH } from './Sidebar'
 import { StatusBar } from './StatusBar'
@@ -206,6 +207,11 @@ export function App() {
               </button>
             )}
             <PageHost page={page} pending={pending} native={NATIVE} onFrames={(f) => (frames.current = f)}>
+              {page === 'now' && (
+                <div className="absolute inset-0 flex flex-col">
+                  <NowPage state={state} updated={updated} collapsed={collapsed} onOpenSession={(machine, name) => openKey(`${machine}/${name}`)} />
+                </div>
+              )}
               {page === 'dashboard' && (
                 <div className="absolute inset-0 flex flex-col">
                   <DashboardPage

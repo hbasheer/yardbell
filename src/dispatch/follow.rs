@@ -280,7 +280,7 @@ fn is_rule(line: &str) -> bool {
 }
 
 // What an agent asks, whole, with its choices. A list of steps further up is not among them.
-pub(super) fn question(screen: &str) -> (String, Vec<(String, String)>) {
+pub(crate) fn question(screen: &str) -> (String, Vec<(String, String)>) {
     let lines = written(screen);
     let end = |count: usize| lines.len().saturating_sub(count);
     let is_first = |l: &&str| choice(l).is_some_and(|(key, _)| key == "1");

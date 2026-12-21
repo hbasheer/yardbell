@@ -453,6 +453,15 @@ impl Automatic {
         })
     }
 
+    pub fn stuck_now(&self) -> Vec<(String, String)> {
+        let kept = self.kept.lock().expect("automatic lock");
+        let cards = kept.sessions.iter().filter_map(|(session, talk)| {
+            let card = &talk.quiet.as_ref()?.card;
+            (!card.is_empty()).then(|| (session.clone(), card.clone()))
+        });
+        cards.collect()
+    }
+
     // The card of a session that was stuck on another screen than this one. A nudge still
     // counts, so if it stops again a person is told at once.
     pub fn moves(&self, session: &str, screen: &str) -> Option<String> {

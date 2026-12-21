@@ -12,6 +12,20 @@ fn is_pull(e: &Value) -> bool {
     e["role"] == "pull"
 }
 
+// A send whose step was rejected or withdrawn can be tried again, and so can one that Yardbell
+// made by itself when that did not help.
+pub(super) fn is_sent(events: &[Value], card: &Value) -> bool {
+    let step = card["sent"]["step"].as_str();
+    let undone = step.is_some_and(|step| {
+        events.iter().any(|e| {
+            e["role"] == "action"
+                && e["id"] == step
+                && (e["status"] == "rejected" || e["status"] == "withdrawn")
+        })
+    });
+    card["sent"].is_object() && !undone && card["repair"]["state"] != "needs_you"
+}
+
 pub struct Place<'a> {
     pub machine: &'a str,
     pub session: &'a str,
@@ -142,31 +156,18 @@ impl Dispatch {
         id
     }
 
-    // Claims the card for one send, so a second click or a second device cannot type it twice. A
-    // send whose step was rejected or withdrawn can be tried again, and so can one that Yardbell
-    // made by itself when that did not help.
+    // Claims the card for one send, so a second click or a second device cannot type it twice.
     pub fn pull_claim(&self, id: &str, index: usize) -> Result<Value, Refusal> {
         let at = now();
         self.shared.edit(id, |s| {
-            let step = s
-                .events
-                .get(index)
-                .and_then(|card| card["sent"]["step"].as_str())
-                .map(str::to_string);
-            let undone = step.is_some_and(|step| {
-                s.events.iter().any(|e| {
-                    e["role"] == "action"
-                        && e["id"] == step.as_str()
-                        && (e["status"] == "rejected" || e["status"] == "withdrawn")
-                })
-            });
+            let card = s.events.get(index);
+            let sent = card.is_some_and(|card| is_sent(&s.events, card));
             let card = s
                 .events
                 .get_mut(index)
                 .filter(|e| is_pull(e))
                 .ok_or_else(|| missing("pull request card"))?;
-            let in_vain = card["repair"]["state"] == "needs_you";
-            if card["sent"].is_object() && !undone && !in_vain {
+            if sent {
                 return Err(Refusal::Taken(
                     "this was already sent to the session".into(),
                 ));

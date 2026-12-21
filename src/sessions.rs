@@ -642,6 +642,18 @@ impl Sessions {
             .map(|out| moment::was_sent(&out))
     }
 
+    // Types the keys only while the screen is still as the look saw it, and says whether it did.
+    pub async fn keys_as_seen(
+        &self,
+        m: &Machine,
+        name: &str,
+        keys: &str,
+        look: &Look,
+    ) -> Result<bool, String> {
+        let out = self.output(m, &moment::keys_script(name, look, keys)).await;
+        out.map(|out| moment::was_sent(&out))
+    }
+
     // Text pasted into the prompt, left there for the user to finish unless `enter` sends it.
     pub async fn paste(
         &self,

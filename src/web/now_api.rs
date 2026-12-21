@@ -1,0 +1,341 @@
+use super::{detached, find_machine, followups_api, pipeline_api, ApiError, AppState};
+use crate::config::{Config, Machine};
+use crate::detect;
+use crate::moment::Look;
+use crate::now::{self, kept::Sorted, Card, Facts, Kind, Stuck};
+use crate::pipeline::{self, record::Run};
+use crate::snapshot::{Activity, Session};
+use crate::state::{SessionView, StateView};
+use axum::extract::State as AxState;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, Local};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+const ROUND: Duration = Duration::from_secs(30);
+// A screen can move between the look and the keys without the question being another one.
+const TRIES: usize = 3;
+const CHANGED: &str = "The question changed. Nothing was typed.";
+const ASKS_NOTHING: &str = "It does not ask anything any more. Nothing was typed.";
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/now", get(list))
+        .route("/api/now/answer", post(answer))
+        .route("/api/now/hide", post(hide))
+        .route("/api/now/show", post(show))
+}
+
+fn bad(message: &str) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, message.into())
+}
+
+fn conflict(message: &str) -> ApiError {
+    ApiError(StatusCode::CONFLICT, message.into())
+}
+
+fn named<'a>(view: &'a StateView, machine: &str, name: &str) -> Option<&'a SessionView> {
+    let mut sessions = view.sessions.iter();
+    sessions.find(|s| s.machine == machine && s.tmux.as_deref() == Some(name))
+}
+
+struct Waiting {
+    steps: Vec<(String, Value)>,
+    runs: Vec<Run>,
+    proposals: Vec<Value>,
+}
+
+impl Waiting {
+    fn read(app: &AppState) -> Waiting {
+        Waiting {
+            steps: app.dispatch.pending_steps(),
+            runs: app.pipelines.runs(),
+            proposals: app.proposals.list(),
+        }
+    }
+
+    fn sort(&self, app: &AppState, cfg: &Config, view: &StateView) -> Sorted {
+        let now = Local::now();
+        let pulls = &cfg.pull_requests;
+        let works = pulls.enabled && !app.stop.is_on();
+        let repairs = |machine: &str, name: &str| {
+            let session = named(view, machine, name);
+            works
+                && pulls.cards
+                && pulls.auto_repair
+                && session.is_some_and(|s| detect::knows_input(&s.agent))
+        };
+        let blocked = |s: &&SessionView| s.activity == Activity::Blocked;
+        let screen = |s: &SessionView| Some((s.id.clone(), app.state.screen(&s.machine, &s.id)?));
+        let reads = |s: &&SessionView| {
+            let name = s.tmux.as_deref();
+            name.is_some_and(|name| app.dispatch.is_reviewer(&s.machine, name))
+        };
+        let owned = |s: &SessionView| {
+            let url = &s.pull.as_ref()?.url;
+            pipeline::owns_pull(&self.runs, url, &s.machine, &s.path).then(|| url.clone())
+        };
+        let sessions = || view.sessions.iter();
+        let facts = Facts {
+            view,
+            screens: &sessions().filter(blocked).filter_map(screen).collect(),
+            steps: &self.steps,
+            runs: &self.runs,
+            proposals: &self.proposals,
+            follow_ups: &app.dispatch.follow_ups().all(),
+            marks: &app
+                .dispatch
+                .review_marks_open(&|machine, name| named(view, machine, name).is_some()),
+            pull_cards: &app.dispatch.pull_cards(&repairs),
+            stuck: &stuck(app, now),
+            reviewers: &sessions()
+                .filter(reads)
+                .map(|s| s.id.clone())
+                .collect::<Vec<_>>(),
+            owned: &sessions().filter_map(owned).collect::<Vec<_>>(),
+            merges_alone: works && pulls.auto_merge_low,
+        };
+        app.now.sort(now::cards(&facts), &now::over(view), now)
+    }
+}
+
+fn stuck(app: &AppState, now: DateTime<Local>) -> Vec<Stuck> {
+    let all = app.automatic.stuck_now().into_iter();
+    all.map(|(session, card)| Stuck {
+        text: unmoved(app, &card, now),
+        session,
+        card,
+    })
+    .collect()
+}
+
+// The card counts the minutes until it was made, and nothing has moved since.
+fn unmoved(app: &AppState, key: &str, now: DateTime<Local>) -> String {
+    let card = app.dispatch.pull_card(key).map(|(_, _, card)| card);
+    let card = card.unwrap_or_default();
+    let Some(minutes) = card["minutes"].as_i64() else {
+        return "Nothing has moved for a while".into();
+    };
+    let at = DateTime::parse_from_rfc3339(card["at"].as_str().unwrap_or_default());
+    let since = at.map_or(0, |at| now.signed_duration_since(at).num_minutes());
+    format!("Nothing has moved for {} minutes", minutes + since.max(0))
+}
+
+fn sorted(app: &AppState) -> Result<Sorted, ApiError> {
+    let cfg = app.config()?;
+    let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
+    Ok(Waiting::read(app).sort(app, &cfg, &view))
+}
+
+pub(super) fn count(app: &AppState, cfg: &Config, view: &StateView) -> usize {
+    Waiting::read(app).sort(app, cfg, view).shown.len()
+}
+
+#[derive(Serialize)]
+struct Listed {
+    cards: Vec<Card>,
+    hidden: Vec<Card>,
+    steps: HashMap<String, Value>,
+    runs: HashMap<String, Value>,
+    proposals: HashMap<String, Value>,
+    followups: HashMap<String, followups_api::Group>,
+}
+
+async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
+    let waiting = Waiting::read(&app);
+    let Sorted { mut shown, hidden } = waiting.sort(&app, &cfg, &view);
+    let about = |kinds: &[Kind]| -> HashSet<String> {
+        let of = shown.iter().filter(|c| kinds.contains(&c.kind));
+        of.map(|c| c.about.clone()).collect()
+    };
+    let asking = about(&[Kind::Run, Kind::Approval]);
+    let proposed = about(&[Kind::Proposal]);
+    let mut runs = waiting.runs;
+    runs.retain(|r| asking.contains(&r.id));
+    let ids: Vec<String> = runs.iter().map(|r| r.id.clone()).collect();
+    let id_of = |p: &Value| p["id"].as_str().unwrap_or_default().to_string();
+    let mut followups = HashMap::new();
+    for group in followups_api::pressing(&app, &view) {
+        let key = now::source_key(&group.from);
+        let is_it = |c: &&mut Card| c.kind == Kind::Followup && c.about == key;
+        if let Some(card) = shown.iter_mut().find(is_it) {
+            card.text = group.words();
+            followups.insert(card.id.clone(), group);
+        }
+    }
+    let listed = Listed {
+        steps: waiting
+            .steps
+            .into_iter()
+            .map(|(conversation, step)| (format!("{conversation}:{}", id_of(&step)), step))
+            .collect(),
+        runs: ids
+            .into_iter()
+            .zip(pipeline_api::with_terminals(&app, runs)?)
+            .collect(),
+        proposals: waiting
+            .proposals
+            .into_iter()
+            .map(|p| (id_of(&p), p))
+            .filter(|(id, _)| proposed.contains(id))
+            .collect(),
+        followups,
+        cards: shown,
+        hidden,
+    };
+    Ok(Json(listed).into_response())
+}
+
+fn done(app: &AppState) -> Response {
+    app.state.touch();
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    machine: String,
+    name: String,
+    state: String,
+    key: String,
+}
+
+async fn answer(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<Answer>,
+) -> Result<Response, ApiError> {
+    let m = find_machine(&app.config()?, &req.machine)?;
+    let mut sessions = app
+        .state
+        .snapshot(&m.name)
+        .unwrap_or_default()
+        .sessions
+        .into_iter();
+    let session = sessions.find(|s| s.tmux.as_deref() == Some(req.name.as_str()));
+    let Some(session) = session else {
+        let why = format!("{} does not run on {} any more", req.name, m.name);
+        return Err(ApiError(StatusCode::NOT_FOUND, why));
+    };
+    detached(async move {
+        for _ in 0..TRIES {
+            let look = app.sessions.look(&m, &req.name, session.pid).await;
+            let look = look.ok_or_else(|| {
+                let why = format!(
+                    "Could not read {} on {}. Nothing was typed.",
+                    req.name, m.name
+                );
+                ApiError::gateway(why)
+            })?;
+            if type_choice(&app, &m, &session, &req, &look).await? {
+                return Ok(done(&app));
+            }
+        }
+        Err(conflict(CHANGED))
+    })
+    .await
+}
+
+async fn type_choice(
+    app: &AppState,
+    m: &Machine,
+    session: &Session,
+    req: &Answer,
+    look: &Look,
+) -> Result<bool, ApiError> {
+    if !look.is_asking(&session.agent) {
+        return Err(conflict(ASKS_NOTHING));
+    }
+    let screen = look.plain();
+    if now::asked(&screen).1 != req.state {
+        return Err(conflict(CHANGED));
+    }
+    let choices = detect::prompt(&session.agent, &screen).map(|p| p.choices);
+    let mut choices = choices.unwrap_or_default().into_iter();
+    let choice = choices
+        .find(|c| c.number.to_string() == req.key)
+        .ok_or_else(|| bad("not one of its choices"))?;
+    app.state.hand_on(&m.name, &req.name);
+    let typed = app
+        .sessions
+        .keys_as_seen(m, &req.name, &choice.keys, look)
+        .await
+        .map_err(|e| ApiError::gateway(format!("could not send to {}: {e}", req.name)))?;
+    if typed {
+        let is_it = |question: &str| now::state_of(question) == req.state;
+        if let Some((id, card)) = app.dispatch.open_question(&m.name, &req.name, &is_it) {
+            let _ = app
+                .dispatch
+                .answered(&id, card, &choice.keys, &choice.label);
+        }
+        app.recheck(&m.name);
+    }
+    Ok(typed)
+}
+
+#[derive(Deserialize)]
+struct Hide {
+    id: String,
+    state: String,
+}
+
+async fn hide(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<Hide>,
+) -> Result<Response, ApiError> {
+    let now = sorted(&app)?;
+    let card = now.shown.iter().find(|c| c.id == req.id);
+    if card.is_some_and(|c| !c.can_hide) {
+        return Err(bad("this one has a refusal of its own"));
+    }
+    let hidden = app.now.hide(&req.id, &req.state);
+    match hidden.map_err(ApiError::internal)? {
+        true => Ok(done(&app)),
+        false => Err(conflict("It changed since, so look at it again")),
+    }
+}
+
+#[derive(Deserialize)]
+struct Show {
+    id: String,
+}
+
+async fn show(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<Show>,
+) -> Result<Response, ApiError> {
+    app.now.show(&req.id).map_err(ApiError::internal)?;
+    Ok(done(&app))
+}
+
+type Shown = Vec<(String, String)>;
+
+// A card can begin to show, or go, when only time passed, and no check tells the pages of that.
+pub(super) fn round(app: &AppState, last: &mut Option<Shown>) {
+    let Ok(now) = sorted(app) else {
+        return;
+    };
+    let shown: Shown = now.shown.into_iter().map(|c| (c.id, c.state)).collect();
+    if last.as_ref() != Some(&shown) {
+        *last = Some(shown);
+        app.state.touch();
+    }
+}
+
+pub fn start_loop(app: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last = None;
+        let mut every = tokio::time::interval(ROUND);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            round(&app, &mut last);
+        }
+    })
+}

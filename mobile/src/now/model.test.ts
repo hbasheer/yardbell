@@ -1,0 +1,128 @@
+import { describe, expect, it } from 'vitest'
+import type { PullView } from '../state/types'
+import type { ServerState } from '../state/views'
+import { mergeConfirm, nowHref, nowRows, nowRowSubtitle, sayWhere, sectionsOf, settled, visible, type Card } from './model'
+
+const server = (id: string, machine: string, now?: number): ServerState =>
+  ({ server: { id, machine }, state: { now }, connection: 'connected' }) as unknown as ServerState
+
+const card = (id: string, kind: Card['kind'] = 'question', state = 's1'): Card => ({
+  id,
+  kind,
+  state,
+  title: id,
+  text: '',
+  machine: 'hp',
+  name: 'hp-app',
+  since: '2026-12-20T10:00:00Z',
+  can_hide: true,
+  choices: [],
+  conversation: '',
+  about: ''
+})
+
+describe('now rows', () => {
+  it('has one row per server with something waiting', () => {
+    const rows = nowRows([server('s1', 'hp', 3), server('s2', 'mini', 0), server('s3', 'pro'), server('s4', 'box', 1)])
+    expect(rows).toEqual([
+      { serverId: 's1', machine: 'hp', waiting: 3 },
+      { serverId: 's4', machine: 'box', waiting: 1 }
+    ])
+  })
+
+  it('has no row for a server without a state', () => {
+    expect(nowRows([{ server: { id: 's1', machine: 'hp' }, state: undefined, connection: 'offline' } as unknown as ServerState])).toEqual([])
+  })
+
+  it('says how many wait, and names the server only when there are several', () => {
+    const row = { serverId: 's1', machine: 'hp', waiting: 3 }
+    expect(nowRowSubtitle(row, 1)).toBe('3 wait for you')
+    expect(nowRowSubtitle({ ...row, waiting: 1 }, 2)).toBe('1 waits for you · hp')
+  })
+
+  it('encodes the server id in the route', () => {
+    expect(nowHref('http://hp:4210')).toBe('/now/http%3A%2F%2Fhp%3A4210')
+  })
+})
+
+describe('cards someone acted on', () => {
+  const at = Date.parse('2026-12-20T10:00:00Z')
+
+  it('leaves out a card for 30 seconds after someone acted on it', () => {
+    const cards = [card('a'), card('b')]
+    const acted = [{ id: 'a', state: 's1', at }]
+    expect(visible(cards, acted, at + 29_000).map((c) => c.id)).toEqual(['b'])
+    expect(visible(cards, acted, at + 30_000).map((c) => c.id)).toEqual(['a', 'b'])
+  })
+
+  it('shows the card again at once when its state changed', () => {
+    expect(visible([card('a', 'question', 's2')], [{ id: 'a', state: 's1', at }], at + 1000).map((c) => c.id)).toEqual(['a'])
+  })
+
+  it('marks an act done once the list came without its card', () => {
+    const acted = [
+      { id: 'a', state: 's1', at },
+      { id: 'b', state: 's1', at }
+    ]
+    expect(settled([card('a'), card('b', 'question', 's2')], acted, at + 1000)).toEqual([
+      { id: 'a', state: 's1', at, done: false },
+      { id: 'b', state: 's1', at, done: true }
+    ])
+  })
+
+  it('keeps a done card away while the screen still holds it, even after 30 seconds', () => {
+    const acted = settled([card('b')], [{ id: 'a', state: 's1', at }], at + 1000)
+    expect(visible([card('a'), card('b')], acted, at + 60_000).map((c) => c.id)).toEqual(['b'])
+  })
+
+  it('waits the 30 seconds again when a later list has the card once more', () => {
+    const done = settled([card('b')], [{ id: 'a', state: 's1', at }], at + 1000)
+    const back = settled([card('a'), card('b')], done, at + 2000)
+    expect(visible([card('a'), card('b')], back, at + 29_000).map((c) => c.id)).toEqual(['b'])
+    expect(visible([card('a'), card('b')], back, at + 30_000).map((c) => c.id)).toEqual(['a', 'b'])
+  })
+
+  it('forgets an act after 10 minutes', () => {
+    expect(settled([card('a')], [{ id: 'a', state: 's1', at }], at + 600_000)).toEqual([])
+  })
+})
+
+describe('sayWhere', () => {
+  it('says why a tap failed inside its card while the card is listed, and at the top once it went', () => {
+    expect(sayWhere([card('a')], card('a'))).toBe('card')
+    expect(sayWhere([card('b')], card('a'))).toBe('notice')
+    expect(sayWhere(null, card('a'))).toBe('card')
+  })
+})
+
+describe('sections', () => {
+  it('names the groups in the order of the cards, with their counts', () => {
+    const cards = [card('q'), card('r', 'run'), card('s', 'step'), card('p', 'pull'), card('m', 'ready'), card('f', 'followup')]
+    expect(sectionsOf(cards).map((s) => [s.title, s.cards.map((c) => c.id)])).toEqual([
+      ['An agent stands still', ['q', 'r']],
+      ['To approve', ['s']],
+      ['Something went wrong', ['p']],
+      ['Ready to merge', ['m']],
+      ['Urgent follow-ups', ['f']]
+    ])
+  })
+})
+
+describe('merging', () => {
+  const pull = { forge: 'github', number: 34, url: 'u', title: 'Add the button', state: 'open', draft: false, review: 'approved', base: 'main', head: 'b2' } as PullView
+
+  it('says what merges where, and that the branch is kept', () => {
+    expect(mergeConfirm(pull)).toEqual({
+      title: 'Merge #34?',
+      message:
+        'Add the button. It merges into main on GitHub, the way Settings says, and only if nothing was pushed to the pull request since this page showed it. The branch is kept.'
+    })
+  })
+
+  it('says that the tap approves a low-risk one that nobody approved', () => {
+    const asked = mergeConfirm({ ...pull, forge: 'gitlab', review: '', risk: { level: 'low' } })
+    expect(asked.title).toBe('Merge !34?')
+    expect(asked.message).toContain('pushed to the merge request since')
+    expect(asked.message.endsWith('The branch is kept. Nobody approved it on GitLab. It is low risk, so your tap approves it.')).toBe(true)
+  })
+})

@@ -1,0 +1,1325 @@
+pub mod kept;
+
+use crate::detect;
+use crate::dispatch::{self, ReviewMark};
+use crate::events;
+use crate::followups::{FollowUp, Source};
+use crate::pipeline::record::{Run, RunState, WaitKind};
+use crate::pulls::{Ci, Mergeable, PullView};
+use crate::snapshot::{still, Activity};
+use crate::state::{SessionView, StateView};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Question,
+    Run,
+    Step,
+    Approval,
+    Stopped,
+    Stuck,
+    Pull,
+    Review,
+    Ready,
+    Proposal,
+    Followup,
+}
+
+impl Kind {
+    // Where it stands on the page: the lower, the more urgent.
+    pub fn group(self) -> u8 {
+        match self {
+            Kind::Question | Kind::Run => 1,
+            Kind::Step | Kind::Approval => 2,
+            Kind::Stopped | Kind::Stuck | Kind::Pull | Kind::Review => 3,
+            Kind::Ready => 4,
+            Kind::Proposal => 5,
+            Kind::Followup => 6,
+        }
+    }
+
+    // The others have a refusal of their own.
+    fn can_hide(self) -> bool {
+        matches!(self.group(), 1 | 3 | 4) && self != Kind::Run
+    }
+
+    // A run keeps its card when it goes from a question to its approval.
+    fn id(self, about: &str) -> String {
+        let word = match self {
+            Kind::Question => "question",
+            Kind::Run | Kind::Approval => "run",
+            Kind::Step => "step",
+            Kind::Stopped => "stopped",
+            Kind::Stuck => "stuck",
+            Kind::Pull => "pull",
+            Kind::Review => "review",
+            Kind::Ready => "ready",
+            Kind::Proposal => "proposal",
+            Kind::Followup => "followups",
+        };
+        format!("{word}:{about}")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Choice {
+    pub key: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Card {
+    pub id: String,
+    pub kind: Kind,
+    // Not now lasts until this is another one.
+    pub state: String,
+    pub title: String,
+    pub text: String,
+    pub machine: String,
+    pub name: String,
+    pub since: String,
+    pub can_hide: bool,
+    pub choices: Vec<Choice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull: Option<PullView>,
+    pub conversation: String,
+    // Which card of the conversation can be sent to the session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<usize>,
+    pub about: String,
+    // Yardbell may merge it by itself, so the person is asked only when it did not.
+    #[serde(skip)]
+    pub waits_first: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PullCard {
+    pub machine: String,
+    pub name: String,
+    pub conversation: String,
+    pub index: usize,
+    pub url: String,
+    pub head: String,
+    pub repairing: bool,
+    // The step that would send it waits for the person, and speaks for it.
+    pub asks: bool,
+    pub sent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stuck {
+    pub session: String,
+    pub card: String,
+    pub text: String,
+}
+
+pub struct Facts<'a> {
+    pub view: &'a StateView,
+    pub screens: &'a HashMap<String, String>,
+    pub steps: &'a [(String, Value)],
+    pub runs: &'a [Run],
+    pub proposals: &'a [Value],
+    pub follow_ups: &'a [FollowUp],
+    pub marks: &'a [ReviewMark],
+    pub pull_cards: &'a [PullCard],
+    pub stuck: &'a [Stuck],
+    pub reviewers: &'a [String],
+    // The pull requests that a pipeline run looks after, by url.
+    pub owned: &'a [String],
+    pub merges_alone: bool,
+}
+
+// What a session asks, and what tells it from another question. Moving the selection in its
+// terminal does not make it another one.
+pub fn asked(screen: &str) -> (String, String) {
+    let text = dispatch::question(screen).0;
+    let state = state_of(&text);
+    (text, state)
+}
+
+pub fn state_of(question: &str) -> String {
+    still(&question.replace(['❯', '›'], " "))
+}
+
+pub fn cards(facts: &Facts) -> Vec<Card> {
+    let mut all: Vec<Card> = Vec::new();
+    all.extend(facts.runs.iter().filter_map(of_run));
+    all.extend(facts.steps.iter().map(|(id, step)| of_step(id, step)));
+    let pending = |p: &&Value| p["status"] == "pending";
+    all.extend(facts.proposals.iter().filter(pending).map(of_proposal));
+    all.extend(of_follow_ups(facts.follow_ups));
+    all.extend(of_sessions(facts));
+    all.sort_by_key(|c| c.kind.group());
+    all
+}
+
+// The cards whose wait has ended for certain, because the agent works again.
+pub fn over(view: &StateView) -> Vec<String> {
+    let works = |s: &&SessionView| !s.stale && s.activity == Activity::Active;
+    let sessions = view.sessions.iter().filter(works);
+    sessions
+        .flat_map(|s| [Kind::Question, Kind::Stopped].map(|kind| kind.id(&s.id)))
+        .collect()
+}
+
+fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+
+fn card(kind: Kind, about: &str, state: String, title: String, text: String) -> Card {
+    Card {
+        id: kind.id(about),
+        kind,
+        state,
+        title,
+        text,
+        machine: String::new(),
+        name: String::new(),
+        since: String::new(),
+        can_hide: kind.can_hide(),
+        choices: Vec::new(),
+        pull: None,
+        conversation: String::new(),
+        event: None,
+        about: String::new(),
+        waits_first: false,
+    }
+}
+
+fn of_run(run: &Run) -> Option<Card> {
+    if !run.asks_for_person() {
+        return None;
+    }
+    let waiting = run.waiting.as_ref();
+    let waiting = waiting.filter(|_| run.state == RunState::Waiting);
+    let held = run.held.as_ref().filter(|_| waiting.is_none());
+    let kind = match waiting {
+        Some(w) if w.kind == WaitKind::WaitStep => Kind::Approval,
+        _ => Kind::Run,
+    };
+    let reason = waiting
+        .map(|w| &w.reason)
+        .or(held.map(|h| &h.reason))
+        .cloned()
+        .unwrap_or_default();
+    let began = held.map_or(&run.step_since, |h| &h.since);
+    let state = [&run.step, began, &reason].map(String::as_str).join(":");
+    // A wait keeps no time of its own, and its step may have worked for an hour before it asked, so the keeper stamps when it first sees the wait.
+    let since = held.map(|h| h.since.clone()).unwrap_or_default();
+    Some(Card {
+        since,
+        conversation: run.conversation.clone(),
+        about: run.id.clone(),
+        ..card(kind, &run.id, state, run.subject.label(), reason)
+    })
+}
+
+fn of_step(conversation: &str, step: &Value) -> Card {
+    let id = text(step, "id");
+    let about = format!("{conversation}:{id}");
+    let title = format!("Dispatch proposes {}", dispatch::step_subject(step));
+    Card {
+        since: text(step, "at").into(),
+        conversation: conversation.into(),
+        about: id.into(),
+        ..card(Kind::Step, &about, String::new(), title, String::new())
+    }
+}
+
+fn of_proposal(proposal: &Value) -> Card {
+    let id = text(proposal, "id");
+    let from = match text(proposal, "from") {
+        "" => "An MCP client",
+        from => from,
+    };
+    let title = format!("{from} proposes {}", dispatch::step_subject(proposal));
+    Card {
+        since: text(proposal, "at").into(),
+        about: id.into(),
+        ..card(Kind::Proposal, id, String::new(), title, String::new())
+    }
+}
+
+pub fn source_key(from: &Source) -> String {
+    match from {
+        Source::Run { run, .. } => format!("run:{run}"),
+        Source::Session {
+            conversation,
+            machine,
+            name,
+            since,
+        } => format!("session:{conversation}:{machine}:{name}:{since}"),
+    }
+}
+
+fn of_follow_ups(all: &[FollowUp]) -> Vec<Card> {
+    let mut groups: Vec<(String, Vec<&FollowUp>)> = Vec::new();
+    for f in all.iter().filter(|f| f.presses()) {
+        let key = source_key(&f.from);
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, group)) => group.push(f),
+            None => groups.push((key, vec![f])),
+        }
+    }
+    let of_group = |(key, group): (String, Vec<&FollowUp>)| {
+        let first = group[0];
+        let (name, conversation) = match &first.from {
+            Source::Run { name, .. } => (name, ""),
+            Source::Session {
+                name, conversation, ..
+            } => (name, conversation.as_str()),
+        };
+        let from = match first.work.label.as_str() {
+            "" => name,
+            label => label,
+        };
+        let title = match group.len() {
+            1 => format!("1 urgent follow-up from {from}"),
+            n => format!("{n} urgent follow-ups from {from}"),
+        };
+        let ids: Vec<&str> = group.iter().map(|f| f.id.as_str()).collect();
+        let words: Vec<&str> = group.iter().map(|f| f.text.as_str()).collect();
+        Card {
+            since: first.at.clone(),
+            conversation: conversation.into(),
+            about: key.clone(),
+            ..card(Kind::Followup, &key, ids.join(" "), title, words.join("\n"))
+        }
+    };
+    groups.into_iter().map(of_group).collect()
+}
+
+// Whom the sessions and pull requests belong to: a run speaks for its own, an agent at work has
+// not finished with its pull request, and a reviewer only reads somebody else's.
+struct Owners<'a> {
+    facts: &'a Facts<'a>,
+    runs: HashSet<(&'a str, &'a str)>,
+    pulls: HashSet<&'a str>,
+}
+
+fn name_of(s: &SessionView) -> &str {
+    s.tmux.as_deref().unwrap_or_default()
+}
+
+impl<'a> Owners<'a> {
+    fn of(facts: &'a Facts<'a>) -> Owners<'a> {
+        let active = || facts.runs.iter().filter(|r| r.state.active());
+        let mut owners = Owners {
+            facts,
+            runs: active()
+                .flat_map(|r| r.steps.values())
+                .filter(|st| !st.session.is_empty())
+                .map(|st| (st.machine.as_str(), st.session.as_str()))
+                .collect(),
+            pulls: facts.owned.iter().map(String::as_str).collect(),
+        };
+        owners
+            .pulls
+            .extend(active().filter_map(Run::pull_url).map(String::as_str));
+        let busy = facts.view.sessions.iter().filter(|s| {
+            owners.is_of_a_run(s)
+                || (s.activity == Activity::Active && !s.stale && !owners.only_reads(s))
+        });
+        let busy: Vec<&str> = busy
+            .filter_map(|s| s.pull.as_ref())
+            .map(|p| p.url.as_str())
+            .collect();
+        owners.pulls.extend(busy);
+        owners
+    }
+
+    fn is_of_a_run(&self, s: &SessionView) -> bool {
+        self.runs.contains(&(s.machine.as_str(), name_of(s)))
+    }
+
+    fn only_reads(&self, s: &SessionView) -> bool {
+        self.facts.reviewers.contains(&s.id)
+    }
+
+    fn has_pull<'s>(&self, s: &'s SessionView) -> Option<&'s PullView> {
+        s.pull.as_ref().filter(|_| !self.only_reads(s))
+    }
+
+    fn is_done(&self, s: &SessionView) -> bool {
+        s.activity == Activity::Idle && !self.only_reads(s)
+    }
+
+    fn told_of<'s>(&'s self, p: &'s PullView) -> impl DoubleEndedIterator<Item = &'s PullCard> {
+        let about = |c: &&PullCard| c.url == p.url && c.head == p.head;
+        self.facts.pull_cards.iter().filter(about)
+    }
+
+    fn free_pull<'s>(&self, s: &'s SessionView) -> Option<&'s PullView> {
+        let p = self.has_pull(s).filter(|_| self.is_done(s))?;
+        let spoken_for = |c: &PullCard| c.repairing || c.asks;
+        let held = self.pulls.contains(p.url.as_str()) || self.told_of(p).any(spoken_for);
+        (p.state == "open" && !held).then_some(p)
+    }
+}
+
+type Find = fn(&Owners, &SessionView) -> Option<Card>;
+
+fn of_sessions(facts: &Facts) -> Vec<Card> {
+    let owners = Owners::of(facts);
+    let alone = facts.view.sessions.iter();
+    let alone: Vec<&SessionView> = alone
+        .filter(|s| !s.stale && !owners.is_of_a_run(s))
+        .collect();
+    let mut all = Vec::new();
+    let mut taken: HashSet<&str> = HashSet::new();
+    let finds: [(bool, Find); 6] = [
+        (false, question),
+        (false, stopped),
+        (false, stuck),
+        (true, trouble),
+        (true, review),
+        (true, ready),
+    ];
+    for (about_pull, find) in finds {
+        for s in &alone {
+            let url = owners.has_pull(s).map(|p| p.url.as_str());
+            let given = about_pull && url.is_some_and(|url| taken.contains(url));
+            if given || taken.contains(s.id.as_str()) {
+                continue;
+            }
+            let Some(card) = find(&owners, s) else {
+                continue;
+            };
+            taken.extend([Some(s.id.as_str()), url].into_iter().flatten());
+            all.push(card);
+        }
+    }
+    all
+}
+
+fn of_session(kind: Kind, s: &SessionView, state: String, title: String, text: String) -> Card {
+    Card {
+        machine: s.machine.clone(),
+        name: name_of(s).into(),
+        ..card(kind, &s.id, state, title, text)
+    }
+}
+
+fn question(owners: &Owners, s: &SessionView) -> Option<Card> {
+    if s.activity != Activity::Blocked {
+        return None;
+    }
+    let screen = owners.facts.screens.get(&s.id);
+    let screen = screen.map(String::as_str).unwrap_or_default();
+    let (text, state) = asked(screen);
+    let prompt = detect::prompt(&s.agent, screen);
+    let choices = prompt.map(|p| p.choices).unwrap_or_default();
+    let title = format!("{} asks a question", s.folder);
+    Some(Card {
+        choices: choices
+            .into_iter()
+            .map(|c| Choice {
+                key: c.number.to_string(),
+                label: c.label,
+            })
+            .collect(),
+        ..of_session(Kind::Question, s, state, title, text)
+    })
+}
+
+fn stopped(_: &Owners, s: &SessionView) -> Option<Card> {
+    let error = s.stopped.clone().filter(|_| s.activity == Activity::Idle)?;
+    let title = format!("{} stopped on an error", s.folder);
+    Some(of_session(Kind::Stopped, s, error.clone(), title, error))
+}
+
+fn stuck(owners: &Owners, s: &SessionView) -> Option<Card> {
+    let found = owners.facts.stuck.iter().find(|x| x.session == s.id)?;
+    let title = format!("{} is stuck", s.folder);
+    let (state, text) = (found.card.clone(), found.text.clone());
+    Some(of_session(Kind::Stuck, s, state, title, text))
+}
+
+fn titled(p: &PullView) -> String {
+    let mark = if p.forge == "gitlab" { '!' } else { '#' };
+    format!("{mark}{} {}", p.number, p.title)
+}
+
+// GitHub does not know for a while whether it can merge each time the base branch moves, which
+// is no news about the pull request.
+fn standing(p: &PullView) -> String {
+    let ci = match p.ci {
+        Ci::None => "none",
+        Ci::Pending => "pending",
+        Ci::Passing => "passing",
+        Ci::Failing => "failing",
+    };
+    let merge = match p.mergeable {
+        Mergeable::Conflicting => "conflicting",
+        Mergeable::Clean | Mergeable::Unknown => "clean",
+    };
+    [p.head.as_str(), ci, merge, &p.review].join(":")
+}
+
+fn of_pull(kind: Kind, s: &SessionView, p: &PullView, text: String) -> Card {
+    Card {
+        id: kind.id(&p.url),
+        pull: Some(p.clone()),
+        ..of_session(kind, s, standing(p), titled(p), text)
+    }
+}
+
+fn trouble(owners: &Owners, s: &SessionView) -> Option<Card> {
+    let p = owners.free_pull(s)?;
+    let card = of_pull(Kind::Pull, s, p, dispatch::trouble(p)?);
+    let takes = |c: &PullCard, s: &SessionView| {
+        let on_it = s.pull.as_ref().is_some_and(|on| on.url == p.url);
+        on_it && !s.stale && s.machine == c.machine && name_of(s) == c.name
+    };
+    let there = |c: &PullCard| owners.facts.view.sessions.iter().any(|s| takes(c, s));
+    let Some(offer) = owners.told_of(p).rfind(|c| !c.sent && there(c)) else {
+        return Some(card);
+    };
+    Some(Card {
+        machine: offer.machine.clone(),
+        name: offer.name.clone(),
+        conversation: offer.conversation.clone(),
+        event: Some(offer.index),
+        ..card
+    })
+}
+
+fn review(owners: &Owners, s: &SessionView) -> Option<Card> {
+    let facts = owners.facts;
+    let pull = owners.free_pull(s);
+    if (s.pull.is_some() && pull.is_none()) || !owners.is_done(s) {
+        return None;
+    }
+    let mark = dispatch::review_mark_for(facts.marks, &s.machine, &s.path, &s.branch)?;
+    let current = pull.is_none_or(|p| p.head == mark.commit);
+    if mark.state != "changes" || mark.commit.is_empty() || !current {
+        return None;
+    }
+    let state = format!("{}:{}", mark.commit, mark.at);
+    let title = format!("Review of {}", mark.branch);
+    let text = match mark.counted.as_str() {
+        "" => format!("{} to fix", mark.findings),
+        counted => format!("{counted} to fix"),
+    };
+    Some(Card {
+        id: Kind::Review.id(pull.map_or(&s.id, |p| &p.url)),
+        since: mark.at.clone(),
+        pull: pull.cloned(),
+        conversation: mark.conversation.clone(),
+        ..of_session(Kind::Review, s, state, title, text)
+    })
+}
+
+fn ready(owners: &Owners, s: &SessionView) -> Option<Card> {
+    let p = owners.free_pull(s).filter(|p| events::ready(p))?;
+    let why = match p.review.as_str() {
+        "approved" => "Approved",
+        _ => "Low risk",
+    };
+    let checks = match p.ci {
+        Ci::None => "no checks",
+        _ => "checks passed",
+    };
+    Some(Card {
+        waits_first: owners.facts.merges_alone && p.tap_approves(),
+        ..of_pull(Kind::Ready, s, p, format!("{why}, {checks}"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::HostTerminal;
+    use crate::followups::{Source, Work};
+    use crate::pipeline::record::{
+        Held, HoldKind, PrRef, RunState, StepState, Subject, WaitKind, Waiting,
+    };
+    use crate::pulls::risk::{Level, Risk};
+    use crate::pulls::{Ci, Mergeable};
+    use crate::snapshot::{still, Activity};
+    use crate::state::SessionView;
+    use serde_json::json;
+
+    const URL: &str = "https://github.com/acme/app/pull/12";
+    const AT: &str = "2026-12-20T10:00:00+03:00";
+    const PROCEED: &str = "Do you want to proceed?\n❯ 1. Yes\n  2. No";
+
+    struct World {
+        view: StateView,
+        screens: HashMap<String, String>,
+        steps: Vec<(String, Value)>,
+        runs: Vec<Run>,
+        proposals: Vec<Value>,
+        follow_ups: Vec<FollowUp>,
+        marks: Vec<ReviewMark>,
+        pull_cards: Vec<PullCard>,
+        stuck: Vec<Stuck>,
+        reviewers: Vec<String>,
+        owned: Vec<String>,
+        merges_alone: bool,
+    }
+
+    impl World {
+        fn cards(&self) -> Vec<Card> {
+            cards(&Facts {
+                view: &self.view,
+                screens: &self.screens,
+                steps: &self.steps,
+                runs: &self.runs,
+                proposals: &self.proposals,
+                follow_ups: &self.follow_ups,
+                marks: &self.marks,
+                pull_cards: &self.pull_cards,
+                stuck: &self.stuck,
+                reviewers: &self.reviewers,
+                owned: &self.owned,
+                merges_alone: self.merges_alone,
+            })
+        }
+
+        fn kinds(&self) -> Vec<Kind> {
+            self.cards().iter().map(|c| c.kind).collect()
+        }
+
+        fn only(&self) -> Card {
+            let mut all = self.cards();
+            assert_eq!(all.len(), 1, "{all:?}");
+            all.remove(0)
+        }
+
+        fn asks(mut self, name: &str, screen: &str) -> World {
+            self.screens.insert(format!("hp:{name}"), screen.into());
+            self
+        }
+    }
+
+    fn world(sessions: Vec<SessionView>) -> World {
+        World {
+            view: StateView {
+                agents: vec![],
+                default_agent: "claude".into(),
+                machines: vec![],
+                folders: vec![],
+                sessions,
+                ended: vec![],
+                host_terminal: HostTerminal::None,
+                mesh: None,
+                server: None,
+                proposals: 0,
+                waiting: 0,
+                runs_waiting: 0,
+            },
+            screens: HashMap::new(),
+            steps: vec![],
+            runs: vec![],
+            proposals: vec![],
+            follow_ups: vec![],
+            marks: vec![],
+            pull_cards: vec![],
+            stuck: vec![],
+            reviewers: vec![],
+            owned: vec![],
+            merges_alone: false,
+        }
+    }
+
+    fn session(name: &str, activity: Activity) -> SessionView {
+        SessionView {
+            id: format!("hp:{name}"),
+            machine: "hp".into(),
+            agent: "claude".into(),
+            pid: 1,
+            folder: "app".into(),
+            ticket: "-".into(),
+            branch: "eng-1".into(),
+            activity,
+            attachable: true,
+            tmux: Some(name.into()),
+            stale: false,
+            ports: vec![],
+            pull: None,
+            pull_why: None,
+            path: "/r/app".into(),
+            cwd: String::new(),
+            worktree: false,
+            setup: None,
+            stopped: None,
+            review: None,
+            resets: None,
+        }
+    }
+
+    fn with_pull(name: &str, activity: Activity, pull: PullView) -> SessionView {
+        SessionView {
+            pull: Some(pull),
+            ..session(name, activity)
+        }
+    }
+
+    fn pull(ci: Ci, review: &str) -> PullView {
+        PullView {
+            forge: "github".into(),
+            number: 12,
+            url: URL.into(),
+            title: "Fix the redirect".into(),
+            state: "open".into(),
+            draft: false,
+            review: review.into(),
+            ci,
+            failed: if ci == Ci::Failing {
+                vec!["test".into()]
+            } else {
+                vec![]
+            },
+            head: "a1".into(),
+            base: "main".into(),
+            mergeable: Mergeable::Clean,
+            risk: None,
+            risk_why: None,
+        }
+    }
+
+    fn low_risk(pull: PullView) -> PullView {
+        PullView {
+            risk: Some(Risk {
+                level: Level::Low,
+                reasons: vec![],
+            }),
+            ..pull
+        }
+    }
+
+    fn run(kind: WaitKind, reason: &str) -> Run {
+        let mut run = Run {
+            id: "r1".into(),
+            pipeline_name: "Implement my tickets".into(),
+            subject: Subject {
+                ticket: None,
+                pr: PrRef::parse("https://github.com/acme/app/pull/90"),
+            },
+            state: RunState::Waiting,
+            step: "look".into(),
+            step_since: AT.into(),
+            waiting: Some(Waiting {
+                kind,
+                step: "look".into(),
+                reason: reason.into(),
+                screen: String::new(),
+                tool_hash: String::new(),
+            }),
+            ..Run::default()
+        };
+        run.steps.insert(
+            "look".into(),
+            StepState {
+                session: "hp-app".into(),
+                machine: "hp".into(),
+                ..StepState::default()
+            },
+        );
+        run
+    }
+
+    fn mark(commit: &str) -> ReviewMark {
+        ReviewMark {
+            machine: "hp".into(),
+            path: "/r/app".into(),
+            branch: "eng-1".into(),
+            state: "changes",
+            findings: 3,
+            top: "high".into(),
+            counted: "1 high, 2 medium".into(),
+            commit: commit.into(),
+            read: String::new(),
+            conversation: "c9".into(),
+            at: AT.into(),
+        }
+    }
+
+    fn sendable(name: &str, head: &str) -> PullCard {
+        PullCard {
+            machine: "hp".into(),
+            name: name.into(),
+            conversation: "c1".into(),
+            index: 4,
+            url: URL.into(),
+            head: head.into(),
+            repairing: false,
+            asks: false,
+            sent: false,
+        }
+    }
+
+    fn follow_up(id: &str, urgent: bool, run: &str) -> FollowUp {
+        FollowUp {
+            id: id.into(),
+            text: format!("Do {id}"),
+            urgent,
+            from: Source::Run {
+                run: run.into(),
+                pipeline: "implement".into(),
+                name: "Implement".into(),
+            },
+            work: Work {
+                label: "COM-1 Fix the login".into(),
+                ..Work::default()
+            },
+            at: AT.into(),
+            choice: None,
+            was: None,
+            decided: String::new(),
+            busy: false,
+            made: None,
+            note: String::new(),
+        }
+    }
+
+    fn step(id: &str) -> (String, Value) {
+        let step = json!({
+            "role": "action", "id": id, "status": "pending", "tool": "start_session",
+            "input": { "machine": "hp", "folder": "app", "prompt": "Fix it" }, "at": AT,
+        });
+        ("c1".into(), step)
+    }
+
+    fn proposal(id: &str) -> Value {
+        json!({
+            "role": "action", "id": id, "status": "pending", "tool": "send_to_session",
+            "input": { "machine": "hp", "name": "hp-app", "text": "Go on" },
+            "from": "claude-code", "at": AT,
+        })
+    }
+
+    #[test]
+    fn a_blocked_session_asks_with_its_choices() {
+        let card = world(vec![session("hp-app", Activity::Blocked)])
+            .asks("hp-app", PROCEED)
+            .only();
+        assert_eq!(
+            (card.id.as_str(), card.kind),
+            ("question:hp:hp-app", Kind::Question)
+        );
+        assert_eq!(card.title, "app asks a question");
+        assert_eq!(card.text, PROCEED);
+        assert_eq!(card.state, still(&PROCEED.replace('❯', " ")));
+        assert_eq!(
+            (card.machine.as_str(), card.name.as_str()),
+            ("hp", "hp-app")
+        );
+        let choices: Vec<_> = card
+            .choices
+            .iter()
+            .map(|c| (c.key.as_str(), c.label.as_str()))
+            .collect();
+        assert_eq!(choices, [("1", "Yes"), ("2", "No")]);
+        assert!(card.can_hide);
+    }
+
+    #[test]
+    fn a_question_without_numbers_has_no_choices() {
+        let card = world(vec![session("hp-app", Activity::Blocked)])
+            .asks("hp-app", "Overwrite config.yml? (y/n)")
+            .only();
+        assert!(card.choices.is_empty());
+        assert_eq!(card.text, "Overwrite config.yml? (y/n)");
+    }
+
+    #[test]
+    fn moving_the_selection_is_not_another_question() {
+        let state = |screen: &str| {
+            let one = world(vec![session("hp-app", Activity::Blocked)]);
+            one.asks("hp-app", screen).only().state
+        };
+        let down = "Do you want to proceed?\n  1. Yes\n❯ 2. No";
+        assert_eq!(state(PROCEED), state(down));
+        assert_ne!(state(PROCEED), state(&PROCEED.replace("proceed", "delete")));
+    }
+
+    #[test]
+    fn a_session_of_an_active_run_leaves_it_to_the_run() {
+        let mut w = world(vec![with_pull(
+            "hp-app",
+            Activity::Blocked,
+            pull(Ci::Failing, ""),
+        )])
+        .asks("hp-app", PROCEED);
+        w.runs = vec![run(WaitKind::Asking, "Look asks something")];
+        let card = w.only();
+        assert_eq!(
+            (card.kind, card.id.as_str(), card.about.as_str()),
+            (Kind::Run, "run:r1", "r1")
+        );
+        assert_eq!(card.title, "#90");
+        assert_eq!(card.text, "Look asks something");
+        assert!(!card.can_hide);
+
+        w.runs[0].state = RunState::Done;
+        assert_eq!(
+            w.kinds(),
+            [Kind::Question],
+            "a run that is over speaks for nobody"
+        );
+    }
+
+    #[test]
+    fn a_step_without_a_session_speaks_for_no_session() {
+        let outside = SessionView {
+            tmux: None,
+            ..session("1", Activity::Blocked)
+        };
+        let mut w = world(vec![outside]);
+        w.runs = vec![run(WaitKind::WaitsFor, "Waits for COM-2")];
+        w.runs[0].state_of("look").session = String::new();
+        assert_eq!(w.kinds(), [Kind::Question]);
+    }
+
+    #[test]
+    fn a_run_at_its_approval_is_an_approval() {
+        let kinds = |run: Run| {
+            let mut w = world(vec![]);
+            w.runs = vec![run];
+            w.kinds()
+        };
+        let waits = |kind| kinds(run(kind, "Look waits for you to continue"));
+        assert_eq!(waits(WaitKind::WaitStep), [Kind::Approval]);
+        assert_eq!(waits(WaitKind::Questions), [Kind::Run]);
+        assert_eq!(waits(WaitKind::YourStep), [Kind::Run]);
+        assert_eq!(waits(WaitKind::WaitsFor), []);
+
+        let held = |told| {
+            let held = Held {
+                since: AT.into(),
+                told,
+                ..Held::new(HoldKind::Memory, "hp", "hp is short of memory".into())
+            };
+            Run {
+                state: RunState::Queued,
+                waiting: None,
+                held: Some(held),
+                ..run(WaitKind::WaitStep, "")
+            }
+        };
+        assert_eq!(kinds(held(true)), [Kind::Run]);
+        assert_eq!(kinds(held(false)), []);
+    }
+
+    #[test]
+    fn a_run_waits_from_when_it_asked_not_from_when_its_step_began() {
+        let mut w = world(vec![]);
+        w.runs = vec![Run {
+            step_since: "2026-12-20T08:00:00+03:00".into(),
+            ..run(WaitKind::Questions, "Look asks 2 questions")
+        }];
+        assert_eq!(
+            w.only().since,
+            "",
+            "the keeper stamps when it first sees the wait"
+        );
+
+        let held = Held {
+            since: AT.into(),
+            told: true,
+            ..Held::new(HoldKind::Memory, "hp", "hp is short of memory".into())
+        };
+        w.runs = vec![Run {
+            state: RunState::Queued,
+            waiting: None,
+            held: Some(held),
+            ..run(WaitKind::WaitStep, "")
+        }];
+        assert_eq!(w.only().since, AT, "a hold knows when it began");
+    }
+
+    #[test]
+    fn a_session_has_one_card() {
+        let stopped = |activity| SessionView {
+            stopped: Some("API Error: 529 Overloaded".into()),
+            ..with_pull("hp-app", activity, pull(Ci::Failing, ""))
+        };
+        let mut w = world(vec![stopped(Activity::Blocked)]).asks("hp-app", PROCEED);
+        w.stuck = vec![Stuck {
+            session: "hp:hp-app".into(),
+            card: "stuck:hp:hp-app:1".into(),
+            text: "Nothing has moved for 20 minutes".into(),
+        }];
+        assert_eq!(w.kinds(), [Kind::Question]);
+
+        w.view.sessions = vec![stopped(Activity::Idle)];
+        let card = w.only();
+        assert_eq!(
+            (card.kind, card.title.as_str(), card.text.as_str()),
+            (
+                Kind::Stopped,
+                "app stopped on an error",
+                "API Error: 529 Overloaded"
+            )
+        );
+
+        w.view.sessions = vec![with_pull("hp-app", Activity::Active, pull(Ci::Failing, ""))];
+        let card = w.only();
+        assert_eq!(
+            (card.kind, card.title.as_str(), card.state.as_str()),
+            (Kind::Stuck, "app is stuck", "stuck:hp:hp-app:1")
+        );
+        assert_eq!(card.text, "Nothing has moved for 20 minutes");
+
+        w.stuck.clear();
+        w.view.sessions = vec![with_pull("hp-app", Activity::Idle, pull(Ci::Failing, ""))];
+        assert_eq!(w.kinds(), [Kind::Pull]);
+    }
+
+    #[test]
+    fn two_sessions_of_one_pull_request_can_both_ask() {
+        let one = |name: &str| with_pull(name, Activity::Blocked, pull(Ci::Failing, ""));
+        let w = world(vec![one("hp-app"), one("hp-app-2")])
+            .asks("hp-app", PROCEED)
+            .asks("hp-app-2", PROCEED);
+        assert_eq!(w.kinds(), [Kind::Question, Kind::Question]);
+    }
+
+    #[test]
+    fn sessions_that_share_a_pull_request_give_one_card() {
+        let one = |name: &str| with_pull(name, Activity::Idle, pull(Ci::Failing, ""));
+        let mut w = world(vec![one("hp-app"), one("hp-app-2")]);
+        assert_eq!(w.only().name, "hp-app");
+
+        w.pull_cards = vec![sendable("hp-app-2", "a1")];
+        let card = w.only();
+        assert_eq!(
+            (card.name.as_str(), card.conversation.as_str(), card.event),
+            ("hp-app-2", "c1", Some(4)),
+            "the session that Yardbell would send it to"
+        );
+    }
+
+    #[test]
+    fn a_failed_pull_request_shows_once_its_agent_is_idle() {
+        let at = |activity| world(vec![with_pull("hp-app", activity, pull(Ci::Failing, ""))]);
+        assert_eq!(at(Activity::Active).kinds(), []);
+        let card = at(Activity::Idle).only();
+        assert_eq!(
+            (card.id.clone(), card.kind),
+            (format!("pull:{URL}"), Kind::Pull)
+        );
+        assert_eq!(card.state, "a1:failing:clean:");
+        assert_eq!(
+            (card.title.as_str(), card.text.as_str()),
+            ("#12 Fix the redirect", "CI failed: test")
+        );
+        assert_eq!(card.pull.unwrap().url, URL);
+
+        let shared = world(vec![
+            with_pull("hp-app", Activity::Idle, pull(Ci::Failing, "")),
+            with_pull("hp-app-2", Activity::Active, pull(Ci::Failing, "")),
+        ]);
+        assert_eq!(shared.kinds(), [], "another agent works on it");
+    }
+
+    #[test]
+    fn a_merge_state_that_is_not_known_yet_is_no_change() {
+        let at = |mergeable| {
+            let pull = PullView {
+                mergeable,
+                ..pull(Ci::Failing, "changes_requested")
+            };
+            world(vec![with_pull("hp-app", Activity::Idle, pull)])
+                .only()
+                .state
+        };
+        assert_eq!(at(Mergeable::Clean), "a1:failing:clean:changes_requested");
+        assert_eq!(at(Mergeable::Unknown), at(Mergeable::Clean));
+        assert_eq!(
+            at(Mergeable::Conflicting),
+            "a1:failing:conflicting:changes_requested"
+        );
+    }
+
+    #[test]
+    fn what_yardbell_repairs_is_not_yours_yet() {
+        let mut w = world(vec![with_pull(
+            "hp-app",
+            Activity::Idle,
+            pull(Ci::Failing, ""),
+        )]);
+        w.pull_cards = vec![PullCard {
+            repairing: true,
+            ..sendable("hp-app", "a1")
+        }];
+        w.marks = vec![mark("a1")];
+        assert_eq!(w.kinds(), [], "its review waits for the repair too");
+        w.marks.clear();
+        w.pull_cards[0].head = "older".into();
+        assert_eq!(w.kinds(), [Kind::Pull], "a repair of an earlier commit");
+
+        w.pull_cards.clear();
+        w.owned = vec![URL.into()];
+        assert_eq!(w.kinds(), []);
+
+        w.owned.clear();
+        w.runs = vec![Run {
+            steps: Default::default(),
+            subject: Subject {
+                ticket: None,
+                pr: PrRef::parse(URL),
+            },
+            ..run(WaitKind::WaitStep, "Look waits for you to continue")
+        }];
+        assert_eq!(
+            w.kinds(),
+            [Kind::Approval],
+            "the run asks about the same pull request"
+        );
+    }
+
+    #[test]
+    fn a_sent_card_cannot_be_sent_twice() {
+        let mut w = world(vec![with_pull(
+            "hp-app",
+            Activity::Idle,
+            pull(Ci::Failing, ""),
+        )]);
+        w.pull_cards = vec![sendable("hp-app", "a1")];
+        assert_eq!(w.only().event, Some(4));
+        w.pull_cards[0].sent = true;
+        assert_eq!((w.only().event, w.only().name), (None, "hp-app".into()));
+        w.pull_cards = vec![sendable("hp-app", "older")];
+        assert_eq!(w.only().event, None, "it is about an earlier commit");
+        let other = PullView {
+            url: "https://github.com/acme/app/pull/13".into(),
+            ..pull(Ci::Pending, "")
+        };
+        w.view
+            .sessions
+            .push(with_pull("hp-moved", Activity::Idle, other));
+        for name in ["hp-gone", "hp-moved"] {
+            w.pull_cards = vec![sendable(name, "a1")];
+            let card = w.only();
+            assert_eq!(
+                (card.event, card.name.as_str()),
+                (None, "hp-app"),
+                "{name} does not work on it any more"
+            );
+        }
+    }
+
+    #[test]
+    fn a_review_with_something_to_fix_shows_for_the_current_commit() {
+        let with = |ci, commit: &str| {
+            let mut w = world(vec![with_pull(
+                "hp-app",
+                Activity::Idle,
+                pull(ci, "review_required"),
+            )]);
+            w.marks = vec![mark(commit)];
+            w
+        };
+        let card = with(Ci::Passing, "a1").only();
+        assert_eq!(
+            (card.id.clone(), card.kind, card.conversation.as_str()),
+            (format!("review:{URL}"), Kind::Review, "c9")
+        );
+        assert_eq!(
+            (card.title.as_str(), card.text.as_str()),
+            ("Review of eng-1", "1 high, 2 medium to fix")
+        );
+        assert_eq!(card.since, AT);
+        assert_eq!(with(Ci::Passing, "older").kinds(), []);
+        assert_eq!(with(Ci::Passing, "").kinds(), []);
+        assert_eq!(with(Ci::Failing, "a1").kinds(), [Kind::Pull]);
+
+        let mut fine = with(Ci::Passing, "a1");
+        fine.marks[0].state = "ready";
+        assert_eq!(fine.kinds(), []);
+    }
+
+    #[test]
+    fn a_review_of_a_branch_without_a_pull_request_shows_too() {
+        let mut w = world(vec![session("hp-app", Activity::Idle)]);
+        w.marks = vec![mark("a1")];
+        assert_eq!(w.only().id, "review:hp:hp-app");
+        w.view.sessions[0].activity = Activity::Active;
+        assert_eq!(w.kinds(), [], "its agent works");
+    }
+
+    #[test]
+    fn ready_to_merge_follows_the_notice() {
+        let at = |pull: PullView, merges_alone| {
+            let mut w = world(vec![with_pull("hp-app", Activity::Idle, pull)]);
+            w.merges_alone = merges_alone;
+            w.cards()
+        };
+        let approved = || pull(Ci::Passing, "approved");
+        let card = at(approved(), false).remove(0);
+        assert_eq!(
+            (card.id.clone(), card.kind),
+            (format!("ready:{URL}"), Kind::Ready)
+        );
+        assert_eq!(
+            (card.title.as_str(), card.text.as_str()),
+            ("#12 Fix the redirect", "Approved, checks passed")
+        );
+        assert_eq!(
+            at(low_risk(pull(Ci::None, "")), false)[0].text,
+            "Low risk, no checks"
+        );
+
+        for (pull, shows) in [
+            (pull(Ci::Passing, ""), false),
+            (pull(Ci::Pending, "approved"), false),
+            (
+                PullView {
+                    draft: true,
+                    ..approved()
+                },
+                false,
+            ),
+            (
+                PullView {
+                    state: "merged".into(),
+                    ..approved()
+                },
+                false,
+            ),
+            (approved(), true),
+        ] {
+            assert_eq!(crate::events::ready(&pull), shows);
+            assert_eq!(!at(pull, false).is_empty(), shows);
+        }
+
+        let waits = |pull, alone| at(pull, alone)[0].waits_first;
+        assert!(waits(low_risk(approved()), true));
+        assert!(!waits(low_risk(approved()), false));
+        assert!(!waits(approved(), true), "Yardbell merges only a low risk");
+    }
+
+    #[test]
+    fn a_reviewer_has_no_pull_request_card() {
+        let mut w = world(vec![with_pull(
+            "hp-app-2",
+            Activity::Idle,
+            pull(Ci::Failing, ""),
+        )]);
+        w.reviewers = vec!["hp:hp-app-2".into()];
+        assert_eq!(w.kinds(), []);
+
+        w.view.sessions = vec![
+            with_pull("hp-app-2", Activity::Blocked, pull(Ci::Failing, "")),
+            with_pull("hp-app", Activity::Idle, pull(Ci::Failing, "")),
+        ];
+        let w = w.asks("hp-app-2", PROCEED);
+        assert_eq!(
+            w.kinds(),
+            [Kind::Question, Kind::Pull],
+            "it asks for itself, and the pull request is not its work"
+        );
+    }
+
+    #[test]
+    fn a_stale_session_has_no_card() {
+        let away = SessionView {
+            stale: true,
+            ..with_pull("hp-app", Activity::Blocked, pull(Ci::Failing, ""))
+        };
+        assert_eq!(world(vec![away]).asks("hp-app", PROCEED).kinds(), []);
+    }
+
+    #[test]
+    fn a_question_is_over_once_its_agent_works_again() {
+        let w = world(vec![
+            session("hp-app", Activity::Active),
+            session("hp-asks", Activity::Blocked),
+            session("hp-idle", Activity::Idle),
+            SessionView {
+                stale: true,
+                ..session("hp-away", Activity::Active)
+            },
+        ]);
+        assert_eq!(
+            over(&w.view),
+            ["question:hp:hp-app", "stopped:hp:hp-app"],
+            "a machine that is away says nothing"
+        );
+    }
+
+    #[test]
+    fn a_step_and_a_proposal_wait_until_they_are_decided() {
+        let mut w = world(vec![]);
+        w.steps = vec![step("s1")];
+        w.proposals = vec![proposal("p1")];
+        w.proposals
+            .push(json!({ "id": "p0", "status": "approved" }));
+        let cards = w.cards();
+        let of = |i: usize| {
+            let c: &Card = &cards[i];
+            (c.id.as_str(), c.kind, c.about.as_str(), c.since.as_str())
+        };
+        assert_eq!(cards.len(), 2);
+        assert_eq!(of(0), ("step:c1:s1", Kind::Step, "s1", AT));
+        assert_eq!(of(1), ("proposal:p1", Kind::Proposal, "p1", AT));
+        assert_eq!(cards[0].conversation, "c1");
+        assert!(
+            cards[0].title.starts_with("Dispatch proposes starting "),
+            "{}",
+            cards[0].title
+        );
+        assert!(
+            cards[1].title.starts_with("claude-code proposes "),
+            "{}",
+            cards[1].title
+        );
+        assert!(cards.iter().all(|c| !c.can_hide));
+    }
+
+    #[test]
+    fn an_urgent_follow_up_shows_until_it_is_decided() {
+        let mut w = world(vec![]);
+        w.follow_ups = vec![
+            follow_up("f1", true, "r1"),
+            follow_up("f2", false, "r1"),
+            follow_up("f3", true, "r1"),
+            follow_up("f4", true, "r2"),
+        ];
+        let cards = w.cards();
+        let ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["followups:run:r1", "followups:run:r2"]);
+        assert_eq!(cards[0].kind, Kind::Followup);
+        assert_eq!(
+            (cards[0].title.as_str(), cards[0].text.as_str()),
+            (
+                "2 urgent follow-ups from COM-1 Fix the login",
+                "Do f1\nDo f3"
+            )
+        );
+        assert_eq!(
+            cards[1].title,
+            "1 urgent follow-up from COM-1 Fix the login"
+        );
+        assert!(!cards[0].can_hide);
+
+        for f in &mut w.follow_ups {
+            f.choice = Some(crate::followups::Choice::Later);
+        }
+        assert_eq!(w.kinds(), []);
+    }
+
+    #[test]
+    fn the_order_is_the_order_of_the_page() {
+        let mut w = world(vec![
+            with_pull("hp-app", Activity::Idle, pull(Ci::Passing, "approved")),
+            SessionView {
+                stopped: Some("API Error".into()),
+                ..session("hp-web", Activity::Idle)
+            },
+            session("hp-api", Activity::Blocked),
+        ])
+        .asks("hp-api", PROCEED);
+        w.follow_ups = vec![follow_up("f1", true, "r9")];
+        w.proposals = vec![proposal("p1")];
+        w.steps = vec![step("s1")];
+        let groups: Vec<u8> = w.cards().iter().map(|c| c.kind.group()).collect();
+        assert_eq!(groups, [1, 2, 3, 4, 5, 6]);
+    }
+}

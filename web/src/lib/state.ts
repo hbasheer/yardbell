@@ -30,9 +30,9 @@ export type YardbellState = {
   sessions: Session[]
   projects: Project[]
   agents: Agent[]
+  now?: number
   proposals?: number
   follow_ups?: number
-  runs_waiting?: number
 }
 
 export async function getJson<T>(url: string): Promise<T> {

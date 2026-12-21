@@ -61,6 +61,13 @@ pub(super) struct Group {
     items: Vec<Item>,
 }
 
+impl Group {
+    pub(super) fn words(&self) -> String {
+        let words: Vec<&str> = self.items.iter().map(|i| i.text.as_str()).collect();
+        words.join("\n")
+    }
+}
+
 struct Origins<'a> {
     app: &'a AppState,
     view: &'a StateView,
@@ -171,6 +178,17 @@ pub(super) fn on_cards(
     origins.groups(all)
 }
 
+pub(super) fn pressing(app: &AppState, view: &StateView) -> Vec<Group> {
+    let origins = Origins {
+        app,
+        view,
+        at: Local::now(),
+    };
+    let mut all = app.dispatch.follow_ups().all();
+    all.retain(FollowUp::presses);
+    origins.groups(all)
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Counts {
     pub(super) listed: usize,
@@ -187,10 +205,7 @@ pub(super) fn counts(app: &AppState, view: &StateView) -> Counts {
     open.retain(FollowUp::open);
     Counts {
         listed: open.iter().filter(|f| origins.listed(f)).count(),
-        urgent: open
-            .iter()
-            .filter(|f| f.urgent && f.choice.is_none())
-            .count(),
+        urgent: open.iter().filter(|f| f.presses()).count(),
     }
 }
 

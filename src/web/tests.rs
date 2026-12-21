@@ -27,6 +27,7 @@ mod mcp_change;
 mod mcp_pipeline;
 mod mcp_read;
 mod memory;
+mod now;
 mod pipeline;
 mod progress;
 mod projects;
@@ -224,6 +225,7 @@ fn rig() -> Rig {
         automatic: Arc::new(crate::automatic::Automatic::load(
             dir.path().join("automatic.json"),
         )),
+        now: Arc::new(crate::now::kept::Kept::load(dir.path().join("now.json"))),
         refresh: {
             let refreshes = refreshes.clone();
             Arc::new(move |machine: Option<String>| {

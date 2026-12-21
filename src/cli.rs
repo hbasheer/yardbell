@@ -146,6 +146,7 @@ pub async fn serve(
     let automatic = Arc::new(crate::automatic::Automatic::load(
         dir.join("automatic.json"),
     ));
+    let now = Arc::new(crate::now::kept::Kept::load(dir.join("now.json")));
     let dispatch = Arc::new(
         crate::dispatch::Dispatch::new(runner.clone(), dir.join("dispatch"))
             .with_journal(journal.clone()),
@@ -380,6 +381,7 @@ pub async fn serve(
         stop: stop.clone(),
         journal: journal.clone(),
         automatic,
+        now,
         releases: crate::about::github(),
         refresh: Arc::new(move |machine: Option<String>| {
             let poller = poller.clone();
@@ -399,6 +401,7 @@ pub async fn serve(
     crate::web::repairs::start(app.clone());
     crate::web::stuck::start(app.clone());
     crate::web::limits::start_loop(app.clone());
+    crate::web::now_api::start_loop(app.clone());
     crate::shipped::Shipped::load(dir.join("shipped.json")).start_loop(app.clone());
     crate::web::ticket_mover::start_loop(
         app.clone(),

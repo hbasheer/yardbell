@@ -47,9 +47,10 @@ export function deleteCopy(proposal: Proposal): { title: string; message?: strin
   return { title: 'Delete this proposal?' }
 }
 
+// A server with a Now row shows there what waits, so its Inbox row is only for follow-ups.
 export function inboxRows(servers: ServerState[]): InboxRow[] {
   return servers.flatMap(({ server, state }) => {
-    const waiting = state?.proposals ?? 0
+    const waiting = state?.now === undefined ? (state?.proposals ?? 0) : 0
     const followUps = state?.follow_ups ?? 0
     return waiting + followUps > 0 ? [{ serverId: server.id, machine: server.machine, waiting, followUps }] : []
   })

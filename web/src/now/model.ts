@@ -1,0 +1,87 @@
+import type { PullInfo } from '@/dashboard/model'
+import type { Event } from '@/dispatch/model'
+import type { FollowUpGroup } from '@/followups/model'
+import type { Run } from '@/pipelines/model'
+
+export type Kind = 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'ready' | 'proposal' | 'followup'
+
+export type Card = {
+  id: string
+  kind: Kind
+  state: string
+  title: string
+  text: string
+  machine: string
+  name: string
+  since: string
+  can_hide: boolean
+  choices: { key: string; label: string }[]
+  pull?: PullInfo
+  conversation: string
+  event?: number
+  about: string
+}
+
+export type Now = {
+  cards: Card[]
+  hidden: Card[]
+  steps: Record<string, Event>
+  runs: Record<string, Run>
+  proposals: Record<string, Event>
+  followups: Record<string, FollowUpGroup>
+}
+
+export type Item = { card: Card; step?: Event; run?: Run; group?: FollowUpGroup }
+
+export const GROUP: Record<Kind, string> = {
+  question: 'An agent stands still',
+  run: 'An agent stands still',
+  step: 'To approve',
+  approval: 'To approve',
+  stopped: 'Something went wrong',
+  stuck: 'Something went wrong',
+  pull: 'Something went wrong',
+  review: 'Something went wrong',
+  ready: 'Ready to merge',
+  proposal: 'Proposals',
+  followup: 'Urgent follow-ups'
+}
+
+function withData(now: Now, card: Card): Item {
+  if (card.kind === 'step') return { card, step: now.steps[`${card.conversation}:${card.about}`] }
+  if (card.kind === 'proposal') return { card, step: now.proposals[card.about] }
+  if (card.kind === 'run' || card.kind === 'approval') return { card, run: now.runs[card.about] }
+  if (card.kind === 'followup') return { card, group: now.followups[card.id] }
+  return { card }
+}
+
+export const itemsOf = (now: Now): Item[] => now.cards.map((card) => withData(now, card))
+
+export function arrange(shown: Item[], fresh: Item[], inUse: string): Item[] {
+  const at = shown.findIndex((i) => i.card.id === inUse)
+  if (at < 0) return fresh
+  const mine = fresh.find((i) => i.card.id === inUse) ?? shown[at]
+  const kept = [...shown.slice(0, at), mine]
+  const ids = new Set(kept.map((i) => i.card.id))
+  return [...kept, ...fresh.filter((i) => !ids.has(i.card.id))]
+}
+
+export type Acted = Map<string, { at: number; done: boolean }>
+
+const GIVE_UP = 30_000
+const FORGET = 600_000
+
+export const pairOf = (card: Card) => `${card.id}\n${card.state}`
+
+// A card someone acted on stays away while the server's list still has it, but not for ever.
+export const visible = (items: Item[], acted: Acted, at: number) =>
+  items.filter(({ card }) => {
+    const act = acted.get(pairOf(card))
+    return !act || (!act.done && at - act.at >= GIVE_UP)
+  })
+
+// A list without the card makes the act done, so the card stays away even where the page still holds it above a card in use.
+export function settled(cards: Card[], acted: Acted, at: number): Acted {
+  const there = new Set(cards.map(pairOf))
+  return new Map([...acted].filter(([, act]) => at - act.at < FORGET).map(([pair, act]) => [pair, { at: act.at, done: !there.has(pair) }]))
+}

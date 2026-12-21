@@ -76,6 +76,15 @@ COMMAND_CHAT = "browsercommands1"
 RUNS_CHAT = "browserpiperuns1"
 INTEGRATION_CHAT = "browserintegrat1"
 PROPOSAL_CHAT = "browserproposal1"
+NOW_CHAT = "browsernowpage01"
+# An agent that asks, reads one key and writes it down. Yardbell knows it by the name of its file.
+ASKING_AGENT = r"""#!/bin/sh
+stty -icanon -echo
+printf '\033[2J\033[H Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently (esc)\n\n Esc to cancel · Tab to amend\n'
+dd bs=1 count=1 2>/dev/null > "$0.key"
+printf '\033[2J\033[H'
+sleep 600
+"""
 REFUSED = "the user's Dispatch rule \"deny start_session on pro\" refuses it"
 PULL_SESSION = "hp-pull-test"
 FAKE_PR = {
@@ -401,6 +410,16 @@ def task_chat():
         {"role": "user", "text": "Save my standup question as a task"},
         step,
     ])
+
+
+# Three steps that wait, for the Now page.
+def now_chat():
+    def step(n):
+        text = f"Say what changed in area {n}."
+        return {"role": "action", "id": f"nowstep{n}", "tool": "save_task", "by": "dispatch", "status": "pending",
+                "at": f"2026-01-01T11:0{n}:00+00:00",
+                "input": {"name": f"Now task {n}", "text": text, "before": "", "diff": [{"op": "add", "text": text}]}}
+    return conversation(NOW_CHAT, "Three tasks to keep", [{"role": "user", "text": "Save these three as tasks"}, step(1), step(2), step(3)])
 
 
 # Dispatch proposed new pipelines: ask the person, then fix.
@@ -1099,7 +1118,7 @@ cookie_key: {base64.b64encode(os.urandom(64)).decode()}
                      review_card_chat(), run_steps_chat(), integration_chat(),
                      proposed_pipeline(PROPOSAL_CHAT, (("propstp1", "Built in the builder"),
                                                        ("propstp2", "Broken in the builder"))),
-                     review_change_chat(), command_card_chat()):
+                     review_change_chat(), command_card_chat(), now_chat()):
             with open(os.path.join(folder, chat["id"] + ".json"), "w") as f:
                 json.dump(chat, f)
 
@@ -1158,6 +1177,8 @@ class Suite:
         b.type(PASSCODE)
         b.key("Enter")
         b.wait("location.pathname === '/ui/' && document.getElementById('root')?.children.length", "the app after logging in", timeout=30)
+        # Later tests answer run-a, and an answered run no longer asks, so the Now tests keep it as it was at the start.
+        self.asking_run = self.now_run("run-a")
 
     def test_every_page_loads(self):
         for path in PAGES:
@@ -11054,6 +11075,457 @@ class Suite:
         b.wait("document.body.textContent.includes('No phone is paired with this server.')", "the empty state")
         if b.js("document.querySelector(\"button[aria-label='Remove Browser test phone']\")"):
             raise Failure("the removed phone is still listed")
+
+    NOW_GROUPS = ["An agent stands still", "To approve", "Something went wrong", "Ready to merge", "Proposals", "Urgent follow-ups"]
+    NOW_GROUP = {"question": 0, "run": 0, "step": 1, "approval": 1, "stopped": 2, "stuck": 2, "pull": 2, "review": 2, "ready": 3, "proposal": 4, "followup": 5}
+
+    def now_card(self, id):
+        return f'[data-now="{id}"]'
+
+    def shown(self, card):
+        return f"document.querySelector({json.dumps(card)})"
+
+    def now_page(self):
+        self.b.goto(self.url("/ui/now"))
+        self.b.wait("document.querySelector('[data-now]')", "the cards of the Now page")
+
+    # A click is let go while the cards have just moved, and a person needs longer than this anyway.
+    def now_press(self, box, name):
+        self.b.wait(f"[...document.querySelectorAll('{box} button')].some((x) => x.textContent.trim() === {json.dumps(name)})", f"the button {name}")
+        self.b.pump(0.6)
+        self.press_named(box, name)
+
+    def now_ids(self):
+        return self.b.js("[...document.querySelectorAll('[data-now]')].map((x) => x.dataset.now)")
+
+    def menu_numbers(self):
+        rows = self.b.js("[...document.querySelectorAll('nav[aria-label=Pages] button')].map((x) => x.innerText.trim().split(/\\s+/))")
+        return {row[0]: int(row[1]) if len(row) > 1 else 0 for row in rows}
+
+    def now_step(self, n):
+        return self.now_card(f"step:{NOW_CHAT}:nowstep{n}")
+
+    def now_step_status(self, n):
+        events = self.api("GET", f"/dispatch/conversations/{NOW_CHAT}")["events"]
+        return next(e["status"] for e in events if e.get("id") == f"nowstep{n}")
+
+    def asking_session(self, name):
+        agent = os.path.join(self.y.home, name, "claude")
+        write(agent, ASKING_AGENT)
+        os.chmod(agent, 0o755)
+        r = self.y.tmux("new", "-d", "-s", name, "-c", os.path.dirname(agent), agent)
+        if r.returncode:
+            raise Failure(f"tmux new failed: {r.stderr}")
+        self.api("POST", "/refresh")
+        return self.now_card(f"question:{MACHINE}:{name}")
+
+    def end_asking_session(self, name):
+        self.y.tmux("kill-session", "-t", f"={name}")
+        shutil.rmtree(os.path.join(self.y.home, name), ignore_errors=True)
+        self.api("POST", "/refresh")
+
+    def propose_a_task(self, name):
+        token = self.api("POST", "/api/settings/mcp/on", {})["token"]
+        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "save_task", "arguments": {"name": name, "text": "Sum up my day."}}}
+        asked = urllib.request.Request(self.y.base + "/mcp", data=json.dumps(body).encode(), headers={
+            "Content-Type": "application/json", "Authorization": f"Bearer {token}", "User-Agent": "claude-code/2.1.0 (linux)"})
+        said = json.load(urllib.request.urlopen(asked, timeout=10))
+        self.api("POST", "/api/settings/mcp/off", {})
+        made = [p["id"] for p in self.api("GET", "/api/proposals")["proposals"] if p["input"].get("name") == name]
+        if len(made) != 1:
+            raise Failure(f"the proposal was not made: {said}")
+        return made[0]
+
+    # Hands the page a list of its own and keeps what the page sends.
+    def hand_now(self, cards, **more):
+        self.b.js("""((list) => {
+          window.__now = list;
+          if (!window.__sent) {
+            window.__sent = [];
+            const real = window.fetch;
+            const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+            window.fetch = async (url, init) => {
+              const path = String(url);
+              if (path === '/api/now') return reply(window.__now);
+              if (init?.method === 'POST') {
+                window.__sent.push([path, JSON.parse(init.body || 'null')]);
+                return window.__refuse ? reply({ error: window.__refuse }, 409) : reply({ ok: true });
+              }
+              const got = await real(url, init);
+              return path === '/state' && got.ok ? reply({ ...(await got.json()), now: window.__now.cards.length }) : got;
+            };
+          }
+          document.dispatchEvent(new Event('visibilitychange'));
+        })(%s)""" % json.dumps({"cards": cards, "hidden": [], "steps": {}, "runs": {}, "proposals": {}, "followups": {}, **more}))
+
+    def now_run(self, id):
+        got = self.api("GET", "/api/now")
+        return {"cards": [c for c in got["cards"] if c["id"] == f"run:{id}"], "runs": {id: got["runs"][id]}}
+
+    def keep_run_a_asking(self):
+        self.b.js("""((asking) => {
+          const real = window.fetch;
+          window.fetch = async (url, init) => {
+            const got = await real(url, init);
+            if (String(url) !== '/api/now' || !got.ok) return got;
+            const list = await got.json();
+            if (!list.cards.some((c) => c.id === 'run:run-a')) {
+              list.cards = [...asking.cards, ...list.cards];
+              list.runs = { ...list.runs, ...asking.runs };
+            }
+            return new Response(JSON.stringify(list), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          };
+          document.dispatchEvent(new Event('visibilitychange'));
+        })(%s)""" % json.dumps(self.asking_run))
+
+    def now_made(self, kind, about, title, **more):
+        return {"id": f"{kind}:{about}", "kind": kind, "state": "s1", "title": title, "text": "", "machine": "", "name": "",
+                "since": ago_stamp(12), "can_hide": True, "choices": [], "conversation": "", "about": "", **more}
+
+    def test_now_lists_what_waits(self):
+        b = self.b
+        self.now_page()
+        b.wait("(async () => (await (await fetch('/api/now')).json()).cards.length === document.querySelectorAll('[data-now]').length)()", "a card for each thing that waits")
+        cards = self.api("GET", "/api/now")["cards"]
+        if self.now_ids() != [c["id"] for c in cards]:
+            raise Failure(f"the page shows {self.now_ids()}, not {[c['id'] for c in cards]}")
+        heads = b.js("[...document.querySelectorAll('[data-now-page] h2')].map((x) => x.childNodes[0].textContent.trim())")
+        want = [self.NOW_GROUPS[n] for n in sorted({self.NOW_GROUP[c["kind"]] for c in cards})]
+        if heads != want or not {"An agent stands still", "To approve"} <= set(heads):
+            raise Failure(f"the groups are {heads}, not {want}")
+        b.wait(f"document.querySelector('nav[aria-label=Pages] button')?.innerText.trim().split(/\\s+/).join() === 'Now,{len(cards)}'", "the number beside Now, the first page")
+        others = {name: n for name, n in self.menu_numbers().items() if n and name != "Now"}
+        if others:
+            raise Failure(f"the menu also counts {others}")
+        self.check_errors("the Now page")
+
+    def test_now_answers_a_question(self):
+        b = self.b
+        name = "hp-now-asks"
+        card = self.asking_session(name)
+        try:
+            self.now_page()
+            b.wait(self.shown(card), "the question", timeout=45)
+            text = self.said(card)
+            for want in (f"{name} asks a question", "Do you want to proceed?", MACHINE):
+                if want not in text:
+                    raise Failure(f"the question does not say {want!r}: {text}")
+            names = self.buttons(card)
+            if names != ["Yes", "No, and tell Claude what to do differently (esc)", "Not now", "Open session"]:
+                raise Failure(f"the question offers {names}")
+            self.now_press(card, "Yes")
+            b.wait(f"!{self.shown(card)}", "the answered question gone", timeout=2)
+            for _ in range(15):
+                b.pump(0.2)
+                if b.js(f"Boolean({self.shown(card)})"):
+                    raise Failure("the answered question came back")
+            with open(os.path.join(self.y.home, name, "claude.key")) as f:
+                typed = f.read()
+            if typed != "1":
+                raise Failure(f"the session was typed {typed!r}")
+        finally:
+            self.end_asking_session(name)
+        self.check_errors("answering a question")
+
+    def test_now_approves_a_step_and_a_proposal(self):
+        b = self.b
+        self.now_page()
+        step = self.now_step(1)
+        b.wait(self.shown(step), "the step")
+        self.now_press(step, "Approve")
+        b.wait(f"!{self.shown(step)}", "the approved step gone", timeout=3)
+        if self.now_step_status(1) != "approved":
+            raise Failure(f"the step is {self.now_step_status(1)}")
+
+        proposal = self.propose_a_task("Now proposal")
+        card = self.now_card(f"proposal:{proposal}")
+        b.wait(self.shown(card), "the proposal")
+        if "claude-code" not in self.said(card):
+            raise Failure(f"the proposal does not say who asks: {self.said(card)}")
+        self.now_press(card, "Approve")
+        b.wait(f"!{self.shown(card)}", "the approved proposal gone", timeout=3)
+        status = self.api("GET", f"/api/proposals/{proposal}")["status"]
+        if status != "approved":
+            raise Failure(f"the proposal is {status}")
+        self.check_errors("approving on the Now page")
+
+    def test_now_keeps_what_you_type(self):
+        b = self.b
+        name = "hp-now-later"
+        self.now_page()
+        self.keep_run_a_asking()
+        answer = f"{self.now_card('run:run-a')} textarea"
+        b.wait(self.shown(answer), "the run's answer")
+        b.click(answer)
+        b.type("Use the old export")
+        step = self.now_step(2)
+        self.now_press(step, "Edit")
+        edit = f"{step} textarea"
+        b.wait(self.shown(edit), "the step's editor")
+        b.click(edit)
+        b.type("Only area two. ")
+        at = f"Math.round({self.shown(edit)}.getBoundingClientRect().top)"
+        before, typed = b.js(at), b.js(f"{self.shown(edit)}.value")
+        card = self.asking_session(name)
+        try:
+            b.wait(self.shown(card), "the new question", timeout=45)
+            if b.js(f"{self.shown(edit)} !== document.activeElement"):
+                raise Failure("the editor lost the focus")
+            if b.js(at) != before:
+                raise Failure(f"the editor moved from {before} to {b.js(at)}")
+            if b.js(f"{self.shown(edit)}.value") != typed or "Only area two." not in typed:
+                raise Failure(f"the editor holds {b.js(f'{self.shown(edit)}.value')!r}, not {typed!r}")
+            if b.js(f"{self.shown(answer)}.value") != "Use the old export":
+                raise Failure("the run's answer lost its text")
+            b.js("document.activeElement.blur()")
+            above = f"Boolean({self.shown(card)}.compareDocumentPosition({self.shown(step)}) & Node.DOCUMENT_POSITION_FOLLOWING)"
+            b.wait(above, "the question above the step once nobody types")
+            if b.js(f"{self.shown(edit)}.value") != typed:
+                raise Failure("the editor lost its text when the question moved up")
+        finally:
+            self.end_asking_session(name)
+            b.js(f"[...document.querySelectorAll({json.dumps(step + ' button')})].find((x) => x.textContent.trim() === 'Cancel')?.click()")
+        self.check_errors("typing on the Now page")
+
+    def test_now_keeps_an_answered_card_away_while_you_type(self):
+        b = self.b
+        self.now_page()
+        self.keep_run_a_asking()
+        b.js("(async () => { window.__real = await (await fetch('/api/now')).json(); return true })()")
+        question = self.now_made("question", "hp:hp-now-typing", "typing asks a question", text="Do you want to proceed?", machine=MACHINE,
+                                 name="hp-now-typing", choices=[{"key": "1", "label": "Yes"}, {"key": "2", "label": "No"}])
+        hand = """((cards) => {
+          window.__now = { ...window.__real, hidden: [], cards: cards.map((c) => (typeof c === 'string' ? window.__real.cards.find((x) => x.id === c) : c)) };
+          document.dispatchEvent(new Event('visibilitychange'));
+        })(%s)"""
+        self.hand_now([])
+        b.js(hand % json.dumps([question, "run:run-a"]))
+        asked = self.now_card(question["id"])
+        answer = f"{self.now_card('run:run-a')} textarea"
+        b.wait(f"{self.shown(asked)} && {self.shown(answer)}", "a question above a run that asks")
+        self.now_press(asked, "Yes")
+        b.wait(f"!{self.shown(asked)}", "the answered question gone")
+        b.click(answer)
+        b.type("The 60 second window")
+        top = f"Math.round({self.shown(answer)}.getBoundingClientRect().top)"
+        before = b.js(top)
+        b.js(hand % json.dumps(["run:run-a"]))
+        b.pump(1.5)
+        if b.js(f"Boolean({self.shown(asked)})"):
+            raise Failure("the answered question came back above the card in use")
+        if b.js(top) != before or b.js(f"{self.shown(answer)}.value") != "The 60 second window":
+            raise Failure(f"the run's answer moved from {before} to {b.js(top)} or lost its text")
+        self.check_errors("typing below an answered card")
+
+    def test_now_says_when_it_was_decided_elsewhere(self):
+        b = self.b
+        self.now_page()
+        toast = "[...document.querySelectorAll('[data-sonner-toast]')].map((x) => x.textContent).join(' ')"
+        press = "[...%s.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Approve').click()"
+        pipeline, run = self.waiting_for_approval()
+        try:
+            card = self.now_card(f"run:{run}")
+            b.wait(self.shown(card), "the run's approval")
+            b.pump(0.6)
+            b.js(f"fetch('/api/runs/{run}/drop', {{ method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: '{{}}' }}).then(() => {press % self.shown(card)})")
+            b.wait(f"{toast}.includes('not waiting')", "the page saying that the run no longer waits")
+            b.wait(f"!{self.shown(card)}", "the run's card gone")
+        finally:
+            self.api("DELETE", f"/api/runs/{run}")
+            b.wait(f"(async () => (await fetch('/api/pipelines/{pipeline}', {{ method: 'DELETE' }})).ok)()", "the test's pipeline gone", timeout=30)
+
+        step = self.now_step(3)
+        b.wait(self.shown(step), "the step")
+        b.pump(0.6)
+        b.js(f"""fetch('/dispatch/conversations/{NOW_CHAT}/actions/nowstep3', {{ method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: '{{"decision":"reject"}}' }})
+          .then(() => {press % self.shown(step)})""")
+        b.wait(f"{toast}.includes('already')", "the page saying that the step was decided")
+        b.wait(f"!{self.shown(step)}", "the step gone")
+        if self.now_step_status(3) != "rejected":
+            raise Failure(f"the step is {self.now_step_status(3)}")
+        self.b.errors = [e for e in b.errors if "409" not in e]
+        self.check_errors("a card decided elsewhere")
+
+    def test_now_hides_and_shows_again(self):
+        b = self.b
+        name = "hp-now-hides"
+        card = self.asking_session(name)
+        foot = "[data-now-hidden]"
+        try:
+            self.now_page()
+            b.wait(self.shown(card), "the question", timeout=45)
+            count = self.menu_numbers()["Now"]
+            self.now_press(card, "Not now")
+            b.wait(f"!{self.shown(card)} && {self.shown(foot)}?.innerText.includes('1 hidden')", "the question hidden")
+            b.wait(f"document.querySelector('nav[aria-label=Pages] button').innerText.trim().split(/\\s+/)[1] === '{count - 1}'", "one less in the menu")
+            self.now_press(foot, "Show")
+            b.wait(f"{self.shown(foot)}.innerText.includes('{name} asks a question')", "the hidden question by name")
+            self.now_press(foot, "Show again")
+            b.wait(f"{self.shown(card)} && !{self.shown(foot)}", "the question back and nothing hidden")
+        finally:
+            self.end_asking_session(name)
+        self.check_errors("hiding a card")
+
+    def test_now_is_empty(self):
+        b = self.b
+        self.now_page()
+        self.hand_now([])
+        b.wait("document.querySelector('[data-now-page]').innerText.includes('Nothing waits for you')", "the empty page")
+        b.wait("document.querySelector('nav[aria-label=Pages] button').innerText.trim() === 'Now'", "no number beside Now", timeout=20)
+        if self.now_ids() or b.js("document.querySelectorAll('[data-now-page] h2').length"):
+            raise Failure("the empty page still has cards or groups")
+        self.check_errors("the empty Now page")
+
+    def test_now_merges_and_sends_to_the_agent(self):
+        b = self.b
+        pull = {"forge": "github", "number": 12, "url": "https://github.com/acme/app/pull/12", "title": "Fix the redirect", "state": "open", "draft": False,
+                "review": "", "ci": "failing", "failed": ["CI / test"], "head": "a1", "base": "main", "mergeable": "clean", "risk": None}
+        ready = {**pull, "number": 34, "url": "https://github.com/acme/app/pull/34", "title": "Add the button", "review": "approved", "ci": "passing", "failed": [], "head": "b2",
+                 "risk": {"level": "low", "reasons": []}}
+        cards = [
+            self.now_made("pull", pull["url"], "#12 Fix the redirect", text="CI failing: CI / test", machine=MACHINE, name="hp-app", pull=pull, conversation=PULL_CHAT, event=0),
+            self.now_made("review", "hp:hp-app", "Review of eng-1", text="2 to fix", machine=MACHINE, name="hp-app", conversation=REVIEW_CHAT),
+            self.now_made("ready", ready["url"], "#34 Add the button", text="Approved, checks passed", machine=MACHINE, name="hp-ready", pull=ready),
+        ]
+        self.now_page()
+        self.hand_now(cards)
+        failing, review, merge = (self.now_card(c["id"]) for c in cards)
+        b.wait(self.shown(merge), "the cards handed over")
+        if self.now_ids() != [c["id"] for c in cards]:
+            raise Failure(f"the page shows {self.now_ids()}")
+        for card, want in ((failing, ["Not now", "Open session", "Send to the agent"]), (review, ["Not now", "Open the review"]), (merge, ["Not now", "Open session", "Merge"])):
+            if self.buttons(card) != want:
+                raise Failure(f"{card} offers {self.buttons(card)}, not {want}")
+        if b.js(f"{self.shown(merge)}.querySelector('a[target=_blank]')?.href") != ready["url"]:
+            raise Failure("the ready card does not link to its pull request")
+
+        self.now_press(failing, "Send to the agent")
+        b.wait(f"!{self.shown(failing)}", "the sent card gone")
+        self.now_press(merge, "Merge")
+        b.wait("document.querySelector('[role=dialog]')?.innerText.includes('Merge #34?')", "the question before merging")
+        if b.js("window.__sent.length") != 1:
+            raise Failure("it merged before asking")
+        self.press_named("[role=dialog]", "Merge")
+        b.wait(f"!{self.shown(merge)}", "the merged card gone")
+        sent = b.js("window.__sent")
+        want = [[f"/dispatch/conversations/{PULL_CHAT}/pulls", {"card": 0}], [f"/sessions/{MACHINE}/hp-ready/merge", {"head": "b2"}]]
+        if sent != want:
+            raise Failure(f"the page sent {sent}, not {want}")
+        self.now_press(review, "Open the review")
+        b.wait(f"location.pathname === '/ui/dispatch' && new URLSearchParams(location.search).get('c') === '{REVIEW_CHAT}'", "the review's conversation")
+        self.check_errors("pull requests on the Now page")
+
+    # The next card moves up under the pointer, so the second click must not land on it.
+    def test_now_a_double_click_decides_one_card(self):
+        b = self.b
+        asks = lambda n: self.now_made("question", f"hp:hp-{n}", f"app{n} asks a question", text="Go on?", machine=MACHINE, name=f"hp-{n}", choices=[{"key": "1", "label": "Yes"}])
+        cards = [asks(1), asks(2), asks(3)]
+        self.now_page()
+        self.hand_now(cards)
+        b.wait("document.querySelectorAll('[data-now]').length === 3", "the three questions")
+        b.pump(0.6)
+        yes = "document.querySelector('[data-now] button')"
+        b.js(f"(async () => {{ {yes}.click(); await new Promise((r) => setTimeout(r, 120)); {yes}.click(); }})()")
+        b.pump(0.8)
+        names = [body["name"] for path, body in b.js("window.__sent") if path == "/api/now/answer"]
+        if names != ["hp-1"] or self.now_ids() != [c["id"] for c in cards[1:]]:
+            raise Failure(f"a double click answered {names} and left {self.now_ids()}")
+        b.js(f"{yes}.click()")
+        b.wait("window.__sent.length === 2 && document.querySelectorAll('[data-now]').length === 1", "the next one answered by its own click")
+        self.check_errors("a double click on the Now page")
+
+    def test_now_keeps_an_answer_that_was_refused(self):
+        b = self.b
+        self.now_page()
+        self.keep_run_a_asking()
+        card = self.now_card("run:run-a")
+        answer = f"{card} textarea"
+        b.wait(self.shown(answer), "the run's answer")
+        self.hand_now(**self.asking_run)
+        b.wait("document.querySelectorAll('[data-now]').length === 1", "only the run")
+        b.js("window.__refuse = 'could not reach hp'")
+        b.click(answer)
+        b.type("Use the old export")
+        self.now_press(card, "Send answer")
+        b.wait("[...document.querySelectorAll('[data-sonner-toast]')].some((x) => x.textContent.includes('could not reach hp'))", "why the answer was refused")
+        if b.js(f"{self.shown(answer)}?.value") != "Use the old export":
+            raise Failure(f"the refused answer is gone: {b.js(f'{self.shown(answer)}?.value')!r}")
+        b.js("window.__refuse = ''")
+        self.now_press(card, "Send answer")
+        b.wait(f"!{self.shown(card)}", "the answered run gone")
+        sent = b.js("window.__sent.at(-1)")
+        if sent != ["/api/runs/run-a/answer", {"text": "Use the old export"}]:
+            raise Failure(f"the page sent {sent}")
+        self.check_errors("a refused answer on the Now page")
+
+    def test_now_takes_back_a_dropped_follow_up(self):
+        b = self.b
+        card = self.now_made("followup", "session:c1:hp:hp-app:s", "1 urgent follow-up from ENG-1", text="Renew the certificate", can_hide=False)
+        group = {"from": {"kind": "session", "conversation": "c1", "machine": "hp", "name": "hp-app", "since": ""}, "now": True,
+                 "items": [{"id": "f1", "text": "Renew the certificate", "urgent": True, "choice": None, "busy": False}]}
+        self.now_page()
+        self.hand_now([card], followups={card["id"]: group})
+        box = self.now_card(card["id"])
+        b.wait(self.shown(box), "the follow-up")
+        self.now_press(box, "Drop")
+        self.hand_now([])
+        b.wait(f"!{self.shown(box)}", "the dropped follow-up gone")
+        undo = "[...document.querySelectorAll('[data-sonner-toast]')].find((x) => x.textContent.includes('Dropped'))?.querySelector('button')"
+        b.wait(undo, "a way to take it back")
+        b.js(f"{undo}.click()")
+        b.wait("window.__sent.length === 2", "the undo")
+        want = [["/api/follow-ups/decide", {"ids": ["f1"], "choice": "drop"}], ["/api/follow-ups/undo", {"ids": ["f1"]}]]
+        if b.js("window.__sent") != want:
+            raise Failure(f"the page sent {b.js('window.__sent')}, not {want}")
+        self.check_errors("taking back a dropped follow-up")
+
+    def test_now_opens_the_session_and_the_run(self):
+        b = self.b
+        key, made = self.demo_api_session()
+        machine, name = key.split("/", 1)
+        before = self.ui_storage({"yardbell.ui.layouts.v1": None, "yardbell.ui.workspaceMode": "shared"})
+        try:
+            self.now_page()
+            self.keep_run_a_asking()
+            run = self.now_card("run:run-a")
+            b.wait(self.shown(run), "the run")
+            self.hand_now([self.now_made("stopped", f"{machine}:{name}", "demo-api stopped on an error", text="API Error: 529", machine=machine, name=name)])
+            card = self.now_card(f"stopped:{machine}:{name}")
+            b.wait(self.shown(card), "the stopped session")
+            self.now_press(card, "Open session")
+            b.wait("location.pathname === '/ui/workspace'", "the Workspace")
+            self.now_page()
+            self.keep_run_a_asking()
+            b.wait(self.shown(run), "the run again")
+            b.pump(0.6)
+            b.js(f"{self.shown(run)}.querySelector('a').click()")
+            b.wait("location.pathname === '/ui/pipeline' && new URLSearchParams(location.search).get('run') === 'run-a'", "the run's page")
+        finally:
+            self.ui_storage(before)
+            self.drop_demo_api_session(key, made)
+        self.check_errors("opening things from the Now page")
+
+    def test_now_on_a_phone_width(self):
+        b = self.b
+        b.goto(self.url("/ui/now"))
+        rail = b.js("localStorage.getItem('yardbell.side')")
+        b.js("localStorage.setItem('yardbell.side', 'rail')")
+        b.viewport(390, 844, 3)
+        try:
+            self.now_page()
+            b.wait("document.querySelectorAll('[data-now] .step-card').length > 0", "the steps")
+            wide = b.js("""(() => {
+              const page = document.querySelector('[data-now-page]');
+              const over = [...page.querySelectorAll('[data-now]')].filter((x) => x.getBoundingClientRect().right > innerWidth).map((x) => x.dataset.now);
+              return { page: document.scrollingElement.scrollWidth > innerWidth, list: page.scrollWidth > page.clientWidth, over };
+            })()""")
+            if wide != {"page": False, "list": False, "over": []}:
+                raise Failure(f"the page scrolls sideways at 390 px: {wide}")
+        finally:
+            b.js("localStorage.removeItem('yardbell.side')" if rail is None else f"localStorage.setItem('yardbell.side', {json.dumps(rail)})")
+            b.viewport(1280, 800)
+        self.check_errors("the Now page on a phone")
 
     def check_errors(self, where):
         if self.b.errors:

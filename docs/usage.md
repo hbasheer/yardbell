@@ -4,6 +4,48 @@ A tour of the pages: dashboard, new sessions, Workspace, the terminal, adding ma
 
 ## Using Yardbell
 
+### Now
+
+**Now** is the first page in the sidebar. It holds every card that waits for you, and the number
+beside its name counts them. You answer on the card itself. With nothing to show, it says
+**Nothing waits for you**. In the phone app, **Now** is the first row of the Feed, one row for each
+server, with the same number.
+
+The cards come in this order, and inside a group the one that has waited longest comes first:
+
+1. **An agent stands still.** A session asks a question: its choices are buttons, next to **Open
+   session** and **Not now**. A pipeline run that asks something, or a step that needs you, has the
+   same box as on the Pipelines page.
+2. **To approve.** A Dispatch step that waits, with **Approve**, **Edit** and **Reject** as in
+   Dispatch, and a pipeline run that waits for your approval, with its report.
+3. **Something went wrong.** A session that stopped on an error or is stuck. A pull request with
+   failed checks, a conflict or changes requested, with **Send to the agent** when Dispatch has a card
+   for it. A review by Yardbell that found something to fix in the current commit, with **Open the
+   review**.
+4. **Ready to merge.** Approved or low risk, checks green and no conflict. **Merge** asks first, as on
+   the Dashboard.
+5. **Proposals** from other MCP clients: **Approve**, **Edit** and **Reject**.
+6. **Urgent follow-ups:** **Do it now**, **Linear ticket**, **Later** and **Drop**, with **Undo** for a
+   few seconds after a drop. Follow-ups that are not urgent stay on the Proposals page.
+
+One thing is one card. A session that belongs to a running pipeline has no card of its own, because
+the run speaks for it, and a session has at most one card: a question before an error, an error
+before stuck, stuck before its pull request. A pull request is not on the page while its agent works
+on it, while a pipeline run looks after it, or while Yardbell is about to fix it by itself. With
+**Merge low-risk pull requests by themselves** on, a ready one that Yardbell may merge shows after 5
+minutes, in case it was not merged.
+
+**Not now** hides a card until something about it changes: a new question, error, commit, check
+result or review. It is kept on the server, so the browser and the phone agree. The end of the page
+says how many are hidden, and **Show** lists them with **Show again**. Steps, runs, proposals and
+follow-ups have their own way to say no, so they have no **Not now**.
+
+An answer goes only to the question you saw. Before it types, Yardbell reads the session again, and
+if it asks something else or nothing, it types nothing and says so. A card you are typing in keeps
+its place and its text when the page updates. A machine that is away takes its cards with it; when
+it is back within a day, a card keeps its age and stays hidden if it was. The **Pipelines** and
+**Proposals** entries in the menu have no number of their own. `/ui/` still opens the Dashboard.
+
 ### Dashboard
 
 The page is grouped by machine. Each machine gets a section: its health on top (connection, load,
@@ -248,7 +290,7 @@ previous one. The back arrow still returns to the list.
 it starts or links to open in a pane. Hide or show it with the speech bubble before the tabs or the
 button at the top of the panel; the Workspace remembers whether it was open. **Dispatch** in the
 sidebar menu opens the full Dispatch page. The sidebar menu is the same as on every other page,
-with **Dashboard** first, and the sidebar folds to icons the same way. The panel is too narrow for
+with **Now** first and **Dashboard** after it, and the sidebar folds to icons the same way. The panel is too narrow for
 the lists beside the chat, so it shows one at a time under three tabs, **Chat**, **Chats** and
 **Tasks**, with **+** for a new conversation; picking a conversation or running a task goes back to
 **Chat**. The Dispatch page does the same on a phone.
@@ -695,10 +737,10 @@ The page has two lists. One is the proposals of other MCP clients, described bel
 **Follow-ups**: work that your agents noticed but did not do, left over from runs and sessions that are
 done, kept for later, or urgent. Choose one or several, then make a **Linear ticket** from them or
 **Drop** them. [Follow-ups](automation.md#follow-ups) says where they come from and what else you can do.
-The badge counts the proposals and the urgent follow-ups. In the phone app this page is the **Inbox**.
+Proposals and urgent follow-ups are on the [Now](#now) page too. In the phone app this page is the **Inbox**.
 
 Other MCP clients, such as Claude Code with Yardbell added, can ask for the same changes. They wait
-on the **Proposals** page, linked from the sidebar with a count while any wait, and your phone says
+on the **Proposals** page and on [Now](#now), and your phone says
 "A proposal from claude-code waits for you" (once, however many arrive together). Each proposal is
 the same card Dispatch's steps use: **Approve**, **Edit**, **Reject**, and **Edit in the builder**
 for a pipeline. Nothing changes until you approve it, whatever your Dispatch rules allow; a rule
@@ -1246,7 +1288,7 @@ In the phone app the red stop button is at the top of every tab of the home scre
 agents** is in the menu of a machine and of a chat. It asks first too, and names the server and its
 machines. When the phone is paired with more than one server, the button on the home screen asks which
 one to stop, and the menus stop the one you are looking at. The others go on. The banner names the
-server and is on the home screen, a machine, a chat, the inbox and the pipelines.
+server and is on the home screen, a machine, a chat, Now, the inbox and the pipelines.
 
 ### Activity
 

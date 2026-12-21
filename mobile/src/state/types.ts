@@ -97,6 +97,7 @@ export type StateView = {
   follow_ups?: number
   waiting?: number
   runs_waiting?: number
+  now?: number
   stop?: StopView | null
   server?: ServerView | null
 }

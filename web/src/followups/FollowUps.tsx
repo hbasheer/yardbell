@@ -43,7 +43,8 @@ function Words({ item }: { item: FollowUp }) {
   )
 }
 
-export function FollowUps({ group, reload }: { group: FollowUpGroup; reload: () => Promise<unknown> }) {
+// Where a card goes once nothing in it waits, the Undo beside a dropped item goes with it.
+export function FollowUps({ group, reload, leaves = false }: { group: FollowUpGroup; reload: () => Promise<unknown>; leaves?: boolean }) {
   const [ticked, setTicked] = useState<string[]>([])
   const [sending, setSending] = useState(false)
   const [question, setQuestion] = useState<{ ids: string[]; teams: Team[]; team: string } | null>(null)
@@ -71,6 +72,7 @@ export function FollowUps({ group, reload }: { group: FollowUpGroup; reload: () 
           setTicked([])
           const message = said(choice, reply.made)
           if (message) toast(message)
+          if (choice === 'drop' && leaves) toast('Dropped', { duration: 8000, action: { label: 'Undo', onClick: () => void decide(picked, 'undo') } })
         }
       }
     } catch (e) {

@@ -318,7 +318,7 @@ async fn restore(
 // a session are named by the newest of them. An ended run shows no terminal; a session that
 // outlived it is listed apart, so deleting the run can say it stays. Only a name carrying the
 // run's tag counts, since older runs named sessions that someone may have started again since.
-fn with_terminals(app: &AppState, runs: Vec<Run>) -> Result<Vec<Value>, ApiError> {
+pub(super) fn with_terminals(app: &AppState, runs: Vec<Run>) -> Result<Vec<Value>, ApiError> {
     let cfg = app.config()?;
     let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
     let pulls = app.state.pulls();

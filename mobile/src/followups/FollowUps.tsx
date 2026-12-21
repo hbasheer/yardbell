@@ -16,11 +16,12 @@ type Props = {
   group: FollowUpGroup
   reload: () => Promise<unknown>
   inList?: boolean
+  onDropped?: (ids: string[]) => void
 }
 
 type Sending = Choice | 'undo'
 
-export function FollowUps({ server, group, reload, inList = false }: Props) {
+export function FollowUps({ server, group, reload, inList = false, onDropped }: Props) {
   useColorScheme()
   const [ticked, setTicked] = useState<string[]>([])
   const [sending, setSending] = useState<Sending | null>(null)
@@ -46,6 +47,7 @@ export function FollowUps({ server, group, reload, inList = false }: Props) {
         } else {
           setTicked([])
           setSaid(saidAfter(group, what, reply.made ?? []))
+          if (what === 'drop') onDropped?.(picked)
         }
       }
     } catch (caught) {

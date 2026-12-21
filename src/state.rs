@@ -397,6 +397,12 @@ impl State {
             .cloned()
     }
 
+    pub fn screen(&self, machine: &str, id: &str) -> Option<String> {
+        let inner = self.inner.read().expect("state lock");
+        let seen = inner.snapshots.get(machine)?.seen.get(id)?;
+        Some(seen.screen.clone())
+    }
+
     pub fn forget(&self, id: &str) {
         let mut inner = self.inner.write().expect("state lock");
         inner.ended.remove(id);
