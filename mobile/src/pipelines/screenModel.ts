@@ -537,9 +537,9 @@ export function noRunsText(triggerKind: string): string {
 
 export type FeedPipelineRow = { serverId: string; machine: string; waiting: number }
 
-export function pipelineFeedRows(servers: { server: { id: string; machine: string }; state?: { runs_waiting?: number } }[]): FeedPipelineRow[] {
+export function pipelineFeedRows(servers: { server: { id: string; machine: string }; state?: { runs_waiting?: number; now?: number } }[]): FeedPipelineRow[] {
   return servers.flatMap(({ server, state }) => {
-    const waiting = state?.runs_waiting ?? 0
+    const waiting = state?.now === undefined ? (state?.runs_waiting ?? 0) : 0
     return waiting > 0 ? [{ serverId: server.id, machine: server.machine, waiting }] : []
   })
 }

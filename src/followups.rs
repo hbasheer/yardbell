@@ -102,6 +102,10 @@ impl FollowUp {
         matches!(self.choice, None | Some(Choice::Later))
     }
 
+    pub fn presses(&self) -> bool {
+        self.urgent && self.choice.is_none()
+    }
+
     // A dropped one stays on its card for a moment, so a slip can be undone there.
     pub fn on_card(&self, now: DateTime<Local>) -> bool {
         self.choice != Some(Choice::Drop)

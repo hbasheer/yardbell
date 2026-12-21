@@ -1,6 +1,9 @@
 use super::follow::Tracked;
+use super::pull::is_sent;
 use super::store::{now, Conversation};
 use super::{actions, missing, By, Dispatch, Refusal};
+use crate::now::PullCard;
+use chrono::{DateTime, Duration, Local};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -18,6 +21,9 @@ pub struct Own {
     // When it was started, so a later session of the same name is another one.
     pub since: String,
 }
+
+// Long enough for the next round of repairs to find the failure and say something about it.
+const FIRST_LOOK: Duration = Duration::minutes(2);
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
@@ -72,6 +78,54 @@ impl Dispatch {
                 .position(|e| e["role"] == "pull" && e["key"] == key)?;
             Some((c.stored.id.clone(), index, events[index].clone()))
         })
+    }
+
+    // The cards about pull requests. `repairs` names the sessions into which Yardbell types a
+    // repair by itself.
+    pub fn pull_cards(&self, repairs: &dyn Fn(&str, &str) -> bool) -> Vec<PullCard> {
+        let chats = self.shared.lock();
+        let now = Local::now();
+        let is_new = |card: &Value| {
+            let at = DateTime::parse_from_rfc3339(text(card, "at"));
+            at.is_ok_and(|at| now.signed_duration_since(at) < FIRST_LOOK)
+        };
+        let mut all = Vec::new();
+        for c in chats.values() {
+            let events = &c.stored.events;
+            for (index, card) in events.iter().enumerate() {
+                if card["role"] != "pull" || !card["pull"].is_object() {
+                    continue;
+                }
+                let (machine, name) = (text(card, "machine"), text(card, "name"));
+                let is_next = || {
+                    matches!(text(card, "kind"), "ci" | "conflict")
+                        && !card["sent"].is_object()
+                        && is_new(card)
+                        && own(&chats, machine, name).is_some_and(|own| !own.reads)
+                };
+                let at_it = match text(&card["repair"], "state") {
+                    "sent" | "waits" | "resumed" => true,
+                    "" => is_next(),
+                    _ => false,
+                };
+                all.push(PullCard {
+                    machine: machine.into(),
+                    name: name.into(),
+                    conversation: c.stored.id.clone(),
+                    index,
+                    url: text(&card["pull"], "url").into(),
+                    head: text(&card["pull"], "head").into(),
+                    repairing: at_it && repairs(machine, name),
+                    asks: events.iter().any(|e| {
+                        e["role"] == "action"
+                            && e["id"] == card["sent"]["step"]
+                            && e["status"] == "pending"
+                    }),
+                    sent: is_sent(events, card),
+                });
+            }
+        }
+        all
     }
 
     // What Yardbell does about a card by itself. Every page shows the words as they are, and

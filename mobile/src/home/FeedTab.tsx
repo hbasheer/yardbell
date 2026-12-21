@@ -1,8 +1,9 @@
-import { History, Inbox, Plus, Settings, Workflow } from 'lucide-react-native'
+import { Bell, History, Inbox, Plus, Settings, Workflow } from 'lucide-react-native'
 import { RefreshControl, ScrollView, Text, View } from 'react-native'
 import { ChatRow } from '@/dispatch/ChatRow'
 import type { ConversationRow } from '@/dispatch/listModel'
 import { inboxRows, inboxRowSubtitle } from '@/inbox/model'
+import { nowRows, nowRowSubtitle } from '@/now/model'
 import { pipelineFeedRows, pipelineFeedSubtitle } from '@/pipelines/screenModel'
 import { feedSections, machineRows, type MachineRow, type ServerSession, type ServerState } from '@/state/views'
 import { LIST_LEADING_INSET, ListGroup } from '@/ui/ListGroup'
@@ -23,6 +24,7 @@ type Props = {
   onOpenSession: (session: ServerSession) => void
   onOpenMachine: (row: MachineRow) => void
   onMachineMenu: (row: MachineRow) => void
+  onOpenNow: (serverId: string) => void
   onOpenInbox: (serverId: string) => void
   onOpenPipelines: (serverId: string) => void
   dispatchRows: ConversationRow[]
@@ -37,9 +39,10 @@ export function FeedTab(props: Props) {
   useColorScheme()
   const sections = feedSections(props.servers)
   const rows = machineRows(props.servers)
+  const now = nowRows(props.servers)
   const inbox = inboxRows(props.servers)
   const pipelines = pipelineFeedRows(props.servers)
-  const topCount = inbox.length + pipelines.length
+  const topCount = now.length + inbox.length + pipelines.length
   const isLocal = (row: MachineRow) =>
     props.servers.find((s) => s.server.id === row.serverId)?.state?.machines.find((m) => m.name === row.machine)?.local ?? false
 
@@ -65,6 +68,23 @@ export function FeedTab(props: Props) {
         {topCount > 0 ? (
           <View style={styles.inbox}>
             <ListGroup surface="page" separatorInset={LIST_LEADING_INSET}>
+              {now.map((row) => (
+                <ListRow
+                  key={`now:${row.serverId}`}
+                  title="Now"
+                  subtitle={nowRowSubtitle(row, props.servers.length)}
+                  subtitleLines={1}
+                  leading={<Bell size={18} color={colors.textSecondary} strokeWidth={2} />}
+                  accessory={
+                    <View style={styles.count}>
+                      <Text style={styles.countText}>{row.waiting > 99 ? '99+' : row.waiting}</Text>
+                    </View>
+                  }
+                  navigates
+                  accessibilityLabel={`Now, ${nowRowSubtitle(row, props.servers.length)}`}
+                  onPress={() => props.onOpenNow(row.serverId)}
+                />
+              ))}
               {inbox.map((row) => (
                 <ListRow
                   key={row.serverId}

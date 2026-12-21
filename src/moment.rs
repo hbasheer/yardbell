@@ -164,6 +164,11 @@ impl Look {
         }
     }
 
+    pub fn is_asking(&self, agent: &str) -> bool {
+        let state = detect::detect(agent, &self.plain(), &self.title);
+        self.front && state == Some(ScreenState::Blocked)
+    }
+
     // Its turn has ended and it waits for the next message, from anyone.
     pub fn takes_a_task(&self, agent: &str) -> Result<(), Hold> {
         if self.doing(agent)? == ScreenState::Working {
@@ -207,6 +212,17 @@ pub fn send_script(name: &str, look: &Look, same_screen: bool) -> String {
         quote(&look.key),
         look.pid,
         crate::sessions::paste_script(name, false),
+    )
+}
+
+// Keys that pick a choice, without Enter. A person's own keys a moment ago do not hold them back.
+pub fn keys_script(name: &str, look: &Look, keys: &str) -> String {
+    format!(
+        "{}; [ \"$c\" = {} ] || {{ echo {MOVED}; exit 0; }}; tmux send-keys -t {} -l {} </dev/null",
+        sum_of_screen(name),
+        quote(&look.seen),
+        target(name),
+        quote(keys),
     )
 }
 
@@ -620,6 +636,21 @@ pub(crate) mod tests {
         t.draw("Do you want to run this?\n❯ 1. Yes\n  2. No\n");
         assert!(!was_sent(&t.sh(&sends, "go on")), "it asks now");
         assert_eq!(t.got(), "go on\n", "nothing more reached it");
+    }
+
+    #[test]
+    fn a_choice_is_typed_only_on_the_screen_that_was_read() {
+        let Some((t, pid)) = Tmux::with_agent() else {
+            return;
+        };
+        let asks = "Do you want to run this?\n❯ 1. Yes\n  2. No\n";
+        t.draw(asks);
+        let types = keys_script("hp-app", &t.look(pid), "1");
+        assert!(was_sent(&t.sh(&types, "")));
+        assert_eq!(t.got_in_time("1"), "1", "without Enter");
+        t.draw(&asks.replace("run", "delete"));
+        assert!(!was_sent(&t.sh(&types, "")));
+        assert_eq!(t.got(), "1", "nothing more reached it");
     }
 
     #[test]

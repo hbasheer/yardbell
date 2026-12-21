@@ -4,7 +4,7 @@ import { colors, radii, spacing, themedStyleSheet, typography, useColorScheme } 
 import type { Definition, Run } from './model'
 import { Button } from './parts'
 import { RunCard } from './RunCard'
-import { needBox, parseLimit, type PauseBox as Pause } from './screenModel'
+import { heldText, needBox, parseLimit, type PauseBox as Pause } from './screenModel'
 
 export type NeedAction = 'answer' | 'retry' | 'accept-tool' | 'pass' | 'fail' | 'token-limit' | 'go-on' | 'did-it' | 'start-next'
 
@@ -167,6 +167,24 @@ export function PauseBox({ box, busy, act, onDrop, onOpen }: PauseProps) {
   )
 }
 
+export function HeldBox({ run, busy, act }: { run: Run; busy: string | null; act: (action: NeedAction) => Promise<boolean> }) {
+  useColorScheme()
+  const held = heldText(run)
+  if (!held) return null
+  if (held.shape === 'plain') return <Text style={styles.help}>{held.reason}</Text>
+  return (
+    <View style={styles.held} accessibilityRole="summary">
+      <Text style={styles.reason}>
+        <Text style={styles.strong}>{held.shape === 'says' ? held.reason : 'Held'}</Text>
+        {held.shape === 'says' ? null : ` · ${held.reason}`}
+      </Text>
+      {held.help ? <Text style={styles.help}>{held.help}</Text> : null}
+      {held.next ? <Button label="Start next" busy={busy === 'start-next'} disabled={busy !== null} onPress={() => void act('start-next')} /> : null}
+      {held.anyway ? <Button label="Start it anyway" busy={busy === 'go-on'} disabled={busy !== null} onPress={() => void act('go-on')} /> : null}
+    </View>
+  )
+}
+
 const styles = themedStyleSheet(() => ({
   box: {
     gap: spacing.sm,
@@ -177,6 +195,7 @@ const styles = themedStyleSheet(() => ({
     backgroundColor: colors.agentQuestionTint
   },
   later: { borderColor: colors.borderSubtle, backgroundColor: colors.bgPanel },
+  held: { gap: spacing.xs, padding: spacing.md, borderRadius: radii.control, backgroundColor: colors.bgPanel },
   reason: { fontSize: typography.bodySize, lineHeight: 20, color: colors.textPrimary },
   strong: { fontWeight: '700' },
   questions: { gap: spacing.xs },

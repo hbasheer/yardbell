@@ -54,7 +54,7 @@ const LONG_WORDS = 900
 const conversationOfUrl = () => new URLSearchParams(location.search).get('c')
 
 // Renders one of the old pages' cards with its own code.
-function Lit({ legacy, tpl }: { legacy: Legacy; tpl: unknown }) {
+export function Lit({ legacy, tpl }: { legacy: Legacy; tpl: unknown }) {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (ref.current) legacy.lit.render(tpl, ref.current)

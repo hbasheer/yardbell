@@ -25,7 +25,7 @@ pub use actions::{changes_something, result as step_result, valid_id as valid_ac
 pub(crate) use actions::{review_told, subject as step_subject};
 pub use attachments::{Attachment, Kind as AttachmentKind};
 pub use diff::{Op as DiffOp, Part as DiffPart};
-pub(crate) use follow::tail;
+pub(crate) use follow::{question, tail};
 pub use follow::{Change, Heard};
 pub use group::{
     clash as group_clash, clash_message as group_clash_message, parse as parse_result,
@@ -35,6 +35,7 @@ pub use group::{
 };
 pub use mcp_config::CONVERSATION_HEADER;
 pub use memory::{Memory, MemoryChange};
+pub(crate) use progress::trouble;
 pub use repair::Own;
 pub(crate) use review::{bare, bullet, clip, is_marker, unframed, value_of};
 pub use review::{
@@ -181,6 +182,13 @@ impl Dispatch {
             .values()
             .map(|c| actions::pending(&c.stored.events).count())
             .sum()
+    }
+
+    pub fn pending_steps(&self) -> Vec<(String, Value)> {
+        let chats = self.shared.lock();
+        let all = chats.values().map(|c| &c.stored);
+        all.flat_map(|c| actions::pending(&c.events).map(|e| (c.id.clone(), e.clone())))
+            .collect()
     }
 
     pub fn waiting_in(&self, id: &str) -> Option<(String, usize)> {
@@ -553,6 +561,24 @@ impl Dispatch {
         )
     }
 
+    // The same marks, for what is still to decide. A review that was decided keeps its place as
+    // the newest of its branch, so an earlier one does not come back.
+    pub fn review_marks_open(&self, alive: &dyn Fn(&str, &str) -> bool) -> Vec<ReviewMark> {
+        let mut marks = self.review_marks(alive);
+        let chats = self.shared.lock();
+        for mark in &mut marks {
+            let Some(c) = chats.get(&mark.conversation) else {
+                continue;
+            };
+            let is_it = |e: &&Value| e["role"] == "review" && e["at"] == mark.at.as_str();
+            let decided = |e: &Value| e["outcome"].is_object();
+            if c.stored.events.iter().filter(is_it).any(decided) {
+                mark.state = "decided";
+            }
+        }
+        marks
+    }
+
     // The sessions that are done with what they were asked, by their ids.
     pub fn finished(&self) -> std::collections::HashSet<String> {
         let chats = self.shared.lock();
@@ -643,6 +669,22 @@ impl Dispatch {
             }
             card["answer"] = json!({ "key": key, "label": label, "at": at });
             Ok(card.clone())
+        })
+    }
+
+    pub fn open_question(
+        &self,
+        machine: &str,
+        name: &str,
+        is_it: &dyn Fn(&str) -> bool,
+    ) -> Option<(String, usize)> {
+        let of = |e: &Value| e["role"] == "session" && e["machine"] == machine && e["name"] == name;
+        self.shared.lock().values().find_map(|c| {
+            let mut events = c.stored.events.iter();
+            let index = events.rposition(of)?;
+            let card = &c.stored.events[index];
+            let open = card["state"] == "blocked" && !card["answer"].is_object();
+            (open && is_it(card["screen"].as_str()?)).then(|| (c.stored.id.clone(), index))
         })
     }
 

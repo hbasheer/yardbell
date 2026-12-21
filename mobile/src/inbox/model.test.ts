@@ -99,4 +99,13 @@ describe('inbox rows', () => {
   it('encodes the server id in the route', () => {
     expect(inboxHref('http://hp:4210')).toBe('/inbox/http%3A%2F%2Fhp%3A4210')
   })
+
+  it('leaves what waits to the Now row on a server that has one', () => {
+    const now = (id: string, proposals: number, follow_ups: number): ServerState =>
+      ({ server: { id, machine: id }, state: { proposals, follow_ups, now: proposals }, connection: 'connected' }) as unknown as ServerState
+    expect(inboxRows([now('s1', 2, 0), now('s2', 1, 3), now('s3', 0, 1)])).toEqual([
+      { serverId: 's2', machine: 's2', waiting: 0, followUps: 3 },
+      { serverId: 's3', machine: 's3', waiting: 0, followUps: 1 }
+    ])
+  })
 })

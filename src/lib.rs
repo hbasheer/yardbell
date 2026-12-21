@@ -32,6 +32,7 @@ pub mod mcp_read;
 pub mod mesh;
 pub mod models;
 pub mod moment;
+pub mod now;
 pub mod onboarding;
 pub mod phone;
 pub mod pipeline;

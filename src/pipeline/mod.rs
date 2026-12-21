@@ -110,6 +110,19 @@ fn first_step(effects: Vec<Effect>) -> (Option<Effect>, Vec<String>) {
     (step, notes)
 }
 
+// A run with a wait for CI takes the failures and comments of its own pull or merge request,
+// so the same failure does not also become a card with Send to session.
+pub fn owns_pull(runs: &[Run], url: &str, machine: &str, path: &str) -> bool {
+    runs.iter().any(|run| {
+        let waits = run.definition.as_ref().is_some_and(|d| {
+            d.steps
+                .iter()
+                .any(|s| matches!(s.kind, definition::StepKind::Checks { .. }))
+        });
+        waits && run.state.active() && pull_of_run(run, url, machine, path)
+    })
+}
+
 fn pull_of_run(run: &Run, url: &str, machine: &str, path: &str) -> bool {
     run.pull.as_ref().is_some_and(|p| p.url == url)
         || run.subject.pr.as_ref().is_some_and(|p| p.url == url)
@@ -280,17 +293,8 @@ impl Pipelines {
         self.store.get(id)
     }
 
-    // A run with a wait for CI takes the failures and comments of its own pull or merge request,
-    // so the same failure does not also become a card with Send to session.
     pub fn owns_pull(&self, url: &str, machine: &str, path: &str) -> bool {
-        self.store.all().iter().any(|run| {
-            let waits = run.definition.as_ref().is_some_and(|d| {
-                d.steps
-                    .iter()
-                    .any(|s| matches!(s.kind, definition::StepKind::Checks { .. }))
-            });
-            waits && run.state.active() && pull_of_run(run, url, machine, path)
-        })
+        owns_pull(&self.store.all(), url, machine, path)
     }
 
     // A run at its wait has its own time limit and says so itself, so a health check on the same

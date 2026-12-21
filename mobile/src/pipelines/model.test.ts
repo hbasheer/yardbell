@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   ago,
+  waitKey,
   asksForYou,
   countsWord,
   describe as describeStep,
@@ -297,5 +298,13 @@ describe('staying', () => {
     expect(text).toContain('This worktree stays on disk: wt-1 on hp.')
     expect(text).toContain('This session is still open and stays open: yb-1 on hp. Stop it from the dashboard')
     expect(staying([{}])).toBe('Branches, pushed commits, pull and merge requests, Dispatch conversations and the agents’ transcripts stay.')
+  })
+})
+
+describe('waitKey', () => {
+  it('gives each wait of a run its own answer box, so a draft does not carry over to the next question', () => {
+    expect(waitKey({ id: 'r1', step_since: '2026-12-20T10:00:00Z' })).toBe(waitKey({ id: 'r1', step_since: '2026-12-20T10:00:00Z' }))
+    expect(waitKey({ id: 'r1', step_since: '2026-12-20T10:00:00Z' })).not.toBe(waitKey({ id: 'r1', step_since: '2026-12-20T10:20:00Z' }))
+    expect(waitKey({ id: 'r1', step_since: 't' })).not.toBe(waitKey({ id: 'r2', step_since: 't' }))
   })
 })

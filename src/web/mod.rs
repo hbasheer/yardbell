@@ -94,6 +94,7 @@ pub struct AppState {
     pub stop: Arc<crate::stop::Stop>,
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
+    pub now: Arc<crate::now::kept::Kept>,
     tasks: std::sync::Mutex<HashMap<(String, String), String>>,
     installed: std::sync::Mutex<HashMap<String, (Instant, Vec<String>)>>,
     models: std::sync::Mutex<HashMap<(String, String), ListedModels>>,
@@ -130,6 +131,7 @@ pub struct Services {
     pub stop: Arc<crate::stop::Stop>,
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
+    pub now: Arc<crate::now::kept::Kept>,
     pub refresh: Refresh,
     pub releases: crate::about::Fetch,
 }
@@ -192,6 +194,7 @@ impl AppState {
             stop,
             journal,
             automatic,
+            now,
             refresh,
             releases,
         } = services;
@@ -234,6 +237,7 @@ impl AppState {
             stop,
             journal,
             automatic,
+            now,
             tasks: std::sync::Mutex::new(HashMap::new()),
             installed: std::sync::Mutex::new(HashMap::new()),
             models: std::sync::Mutex::new(HashMap::new()),
@@ -839,6 +843,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(mcp_auth_api::routes())
         .merge(proposals_api::routes())
         .merge(followups_api::routes())
+        .merge(now_api::routes())
         .merge(projects_api::routes())
         .merge(files_api::routes())
         .merge(activity_api::routes())
@@ -1042,6 +1047,7 @@ struct StateReply {
     stop: Option<crate::stop::Stopped>,
     // Follow-ups in the list of the Proposals page; only urgent ones count on its badge.
     follow_ups: usize,
+    now: usize,
 }
 
 async fn state_json(
@@ -1059,6 +1065,7 @@ async fn state_json(
     view.waiting = app.dispatch.waiting();
     view.runs_waiting = app.pipelines.waiting_for_person();
     with_reviews(&app, &mut view);
+    let now = now_api::count(&app, &cfg, &view);
     let projects = projects_api::group(&cfg, &view);
     let reply = StateReply {
         view,
@@ -1067,6 +1074,7 @@ async fn state_json(
         projects,
         stop: app.stop.now(),
         follow_ups: noticed.listed,
+        now,
     };
     let mut reply = serde_json::to_value(reply)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -3087,6 +3095,7 @@ mod followups_api;
 pub(crate) mod insights_api;
 pub mod limits;
 mod mcp_auth_api;
+pub mod now_api;
 pub(crate) mod pipeline_api;
 mod projects_api;
 mod proposals_api;

@@ -28,6 +28,12 @@ describe('routeForLink', () => {
     expect(routeForLink('http://100.64.0.10:40000/term/hp/x', [s])).toBe('/')
   })
 
+  it('opens the Now screen for a Now link', () => {
+    expect(routeForLink('http://100.64.0.10:4000/ui/now', [s])).toBe('/now/http%3A%2F%2F100.64.0.10%3A4000')
+    expect(routeForLink('http://100.64.0.10:4000/ui/now/?x=1', [s])).toBe('/now/http%3A%2F%2F100.64.0.10%3A4000')
+    expect(routeForLink('http://100.64.0.10:4000/ui/nowhere', [s])).toBe('/')
+  })
+
   it('opens the Inbox for a proposals link', () => {
     expect(routeForLink('http://100.64.0.10:4000/proposals', [s])).toBe('/inbox/http%3A%2F%2F100.64.0.10%3A4000')
     expect(routeForLink('http://100.64.0.10:4000/proposals/?x=1', [s])).toBe('/inbox/http%3A%2F%2F100.64.0.10%3A4000')

@@ -42,10 +42,13 @@ import {
   type Step
 } from './model'
 
-export type RunActions = {
+export type RunAct = {
   busy: boolean
   reload: () => Promise<unknown>
-  act: (run: Run, what: string, body?: unknown) => void
+  act: (run: Run, what: string, body?: unknown) => Promise<boolean>
+}
+
+export type RunActions = RunAct & {
   removeRun: (run: Run) => void
   clearRuns: () => void
   stopSession: (run: Run, t: NonNullable<Run['terminals']>[number]) => void
@@ -114,7 +117,7 @@ function TokenUse({ run }: { run: Run }) {
   )
 }
 
-function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
+function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunAct }) {
   const [text, setText] = useState('')
   const [raise, setRaise] = useState('')
   const opened = useRef(Date.now())
@@ -155,10 +158,9 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
           <p className={help}>This step uses tokens and was not started. Raise the limit to go on, or start this one step and the run waits again after it.</p>
           <form
             className="flex items-end gap-2"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault()
-              a.act(run, 'token-limit', { limit: Number(raise) })
-              setRaise('')
+              if (await a.act(run, 'token-limit', { limit: Number(raise) })) setRaise('')
             }}
           >
             <label className="grid flex-1 gap-1 text-xs">
@@ -222,9 +224,8 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
           <Button
             size="sm"
             disabled={a.busy || !text.trim()}
-            onClick={() => {
-              a.act(run, 'answer', { text })
-              setText('')
+            onClick={async () => {
+              if (await a.act(run, 'answer', { text })) setText('')
             }}
           >
             Send answer
@@ -235,7 +236,7 @@ function NeedBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
   )
 }
 
-function PauseBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
+function PauseBox({ run, d, a }: { run: Run; d: Definition; a: RunAct }) {
   const [note, setNote] = useState('')
   const w = run.waiting!
   const p = run.steps?.[w.step]?.pause || {}
@@ -297,7 +298,12 @@ function PauseBox({ run, d, a }: { run: Run; d: Definition; a: RunActions }) {
   )
 }
 
-function HeldBox({ run, a }: { run: Run; a: RunActions }) {
+export function WaitBox({ run, d, a }: { run: Run; d: Definition; a: RunAct }) {
+  if (PAUSES.includes(run.waiting?.kind || '')) return <PauseBox key={run.id} run={run} d={d} a={a} />
+  return <NeedBox key={`${run.id} ${run.step_since}`} run={run} d={d} a={a} />
+}
+
+export function HeldBox({ run, a }: { run: Run; a: RunAct }) {
   const h = run.held!
   if (h.kind === 'spacing') return <p className={help}>{h.reason}</p>
   const next = heldHelp(h)
@@ -503,7 +509,7 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
           )}
         </div>
       </div>
-      {run.state === 'waiting' && (PAUSES.includes(run.waiting?.kind || '') ? <PauseBox key={run.id} run={run} d={d} a={a} /> : <NeedBox key={`${run.id} ${run.step_since}`} run={run} d={d} a={a} />)}
+      {run.state === 'waiting' && <WaitBox run={run} d={d} a={a} />}
       {run.state !== 'waiting' && run.card && (
         <div className="rounded-lg border border-border bg-card p-3 shadow-xs">
           <RunCard card={run.card} reload={a.reload} />

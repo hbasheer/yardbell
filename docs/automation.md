@@ -947,8 +947,8 @@ They are on the run's card, and on the session's newest card in Dispatch. Choose
 | **Drop** | Takes it away. **Undo** brings it back. |
 
 The list is on the **Proposals** page, and in the **Inbox** on the phone. It also gets what you did not
-decide before the run or the session was over. An urgent one is there at once, and it is the only kind
-that counts on the badge.
+decide before the run or the session was over. An urgent one is there at once, and only an urgent one
+is also a card on the [Now](usage.md#now) page.
 
 - What an agent lists last replaces what it listed before. The same follow-up stays one entry, and one
   that it does not list any more goes, unless you decided about it.

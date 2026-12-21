@@ -16,6 +16,7 @@ import {
   counts,
   ENDED,
   flow,
+  postRun,
   runLabel,
   setConnectors,
   staying,
@@ -604,8 +605,10 @@ export function PipelinesPage({ onDispatch }: { onDispatch: (prompt: string) => 
     setBusy(true)
     try {
       await work()
+      return true
     } catch (e) {
       toast.error((e as Error).message)
+      return false
     } finally {
       setBusy(false)
       await load()
@@ -665,7 +668,7 @@ export function PipelinesPage({ onDispatch }: { onDispatch: (prompt: string) => 
   const actions: RunActions = {
     busy,
     reload: load,
-    act: (run, what, body) => doing(() => api('POST', `/api/runs/${encodeURIComponent(run.id)}/${what}`, body || {})),
+    act: (run, what, body) => doing(() => postRun(run, what, body)),
     removeRun: async (run) => {
       if (!(await confirmAction({ title: 'Delete this run?', body: `Its record goes: the step results, reports and history shown here.\n${staying([run])}`, confirm: 'Delete', danger: true }))) return
       doing(async () => {

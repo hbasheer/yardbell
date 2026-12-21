@@ -25,6 +25,7 @@ import { colors, spacing, themedStyleSheet, useColorScheme } from '@/ui/theme'
 import { EmptyHero } from './EmptyHero'
 import { FeedTab } from './FeedTab'
 import { inboxHref } from '@/inbox/model'
+import { nowHref } from '@/now/model'
 import { pipelinesHref } from '@/pipelines/screenModel'
 import { machineHref, sessionHref } from './presentation'
 import { SessionsTab } from './SessionsTab'
@@ -192,6 +193,7 @@ export function HomeScreen() {
             triggerMediumImpact()
             setMenuFor(row)
           }}
+          onOpenNow={(serverId) => router.push(nowHref(serverId) as never)}
           onOpenInbox={(serverId) => router.push(inboxHref(serverId) as never)}
           onOpenPipelines={(serverId) => router.push(pipelinesHref(serverId) as never)}
           dispatchRows={dispatchRows}

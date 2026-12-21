@@ -145,6 +145,10 @@ describe('lists', () => {
     expect(pipelineFeedSubtitle({ ...rows[0], waiting: 1 }, 2)).toBe('1 run waits for you · hp')
   })
 
+  it('has no Pipelines row on a server with a Now row', () => {
+    expect(pipelineFeedRows([{ server: { id: 'a', machine: 'hp' }, state: { runs_waiting: 2, now: 2 } }])).toEqual([])
+  })
+
   it('builds hrefs with the pipeline as a hint', () => {
     expect(runHref('http://h:1', 'r 1', 'p')).toBe('/pipelines/http%3A%2F%2Fh%3A1/run/r%201?p=p')
     expect(runHref('s', 'r')).toBe('/pipelines/s/run/r')

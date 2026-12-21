@@ -5,6 +5,14 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **One page shows everything that waits for you.** **Now** is the first page in the sidebar and the
+  first row of the phone's Feed. A question from an agent, a step or a run to approve, a session that
+  stopped or is stuck, a pull request that failed or is ready to merge, a proposal and an urgent
+  follow-up are each a card on it, the most urgent first, and you answer on the card. **Not now** hides
+  a card until something about it changes, in the browser and on the phone alike. The number beside
+  **Now** is the only count in the sidebar, and the phone's Feed has no Pipelines row any more.
+- **An answer that a pipeline run refused stays in its box.** The text was cleared even when Yardbell
+  said no. Now it goes only once the run took it, and the same holds for a new token limit.
 - **The review card says what matters first.** It opens with the change in plain words (the problem,
   what people see now, and how it was done), then a red, amber or green box with what the review comes
   to, such as **3 to fix: 2 high, 1 medium**. Each finding has a title, what goes wrong and the fix,

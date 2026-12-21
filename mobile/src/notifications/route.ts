@@ -34,6 +34,7 @@ export function routeForLink(link: string, servers: PairedServer[]): string {
     const rest = link.slice(base.length)
     const [path, query = ''] = rest.split('#')[0].split('?')
     if (path === '/proposals' || path === '/proposals/') return `/inbox/${encodeURIComponent(server.id)}`
+    if (path === '/ui/now' || path === '/ui/now/') return `/now/${encodeURIComponent(server.id)}`
     if (path === '/dispatch' || path === '/dispatch/') return dispatchRoute(server, query)
     if (path === '/pipeline' || path === '/pipeline/') return pipelineRoute(server, query)
     if (!rest.startsWith('/term/')) continue

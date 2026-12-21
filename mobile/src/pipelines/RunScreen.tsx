@@ -21,9 +21,9 @@ import type { ActionSheetAction } from '../ui/ActionSheet'
 import { LoadErrorState, StateView } from '../ui/StateView'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { useAppActive } from '../ui/useAppActive'
-import { acceptTool, answerRun, continueRun, deleteRun, dropRun, goOnRun, retryRun, setTokenLimit, startNext, stopRunSession } from './api'
-import { WORDS, clock, nodeState, runLabel, silentPass, type Definition, type Run, type Step } from './model'
-import { NeedBox, PauseBox, type NeedAction } from './NeedBox'
+import { actOnRun, deleteRun, dropRun, stopRunSession } from './api'
+import { WORDS, clock, nodeState, runLabel, silentPass, waitKey, type Definition, type Run, type Step } from './model'
+import { HeldBox, NeedBox, PauseBox, type NeedAction } from './NeedBox'
 import { Button, Folded, HistoryList, Section, StatusPill, StepMark, TokenBar, noteColor } from './parts'
 import { RunCard } from './RunCard'
 import { StepSheet } from './StepSheet'
@@ -31,7 +31,6 @@ import { runKey, useGuardedTask, useRefetchOnChange, useRefetchWhenResumed, useR
 import {
   deleteRunConfirm,
   dropConfirm,
-  heldText,
   historyRows,
   isEnded,
   mergeRun,
@@ -85,15 +84,7 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
   const act = async (action: NeedAction, value?: string | number): Promise<boolean> => {
     const id = runId
     const done = await run(action, async () => {
-      let reply: Run
-      if (action === 'answer') reply = await answerRun(server, id, String(value ?? ''))
-      else if (action === 'retry') reply = await retryRun(server, id)
-      else if (action === 'accept-tool') reply = await acceptTool(server, id)
-      else if (action === 'token-limit') reply = await setTokenLimit(server, id, Number(value))
-      else if (action === 'go-on' || action === 'did-it') reply = await goOnRun(server, id, String(value ?? ''), action === 'did-it')
-      else if (action === 'start-next') reply = await startNext(server, id)
-      else reply = await continueRun(server, id, action, { head: r?.card?.pull?.head, read: Number(value) })
-      keep(reply)
+      keep(await actOnRun(server, id, action, value, r?.card?.pull?.head))
       return true
     })
     return done === true
@@ -193,14 +184,14 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
         {paused ? (
           <PauseBox key={r.id} box={paused} busy={busy} act={act} onDrop={() => setAsking({ kind: 'drop' })} onOpen={openUrl} />
         ) : r.state === 'waiting' ? (
-          <NeedBox key={`${r.id} ${r.step_since}`} run={r} d={d} busy={busy} act={act} onDrop={() => setAsking({ kind: 'drop' })} followUps={followUps} />
+          <NeedBox key={waitKey(r)} run={r} d={d} busy={busy} act={act} onDrop={() => setAsking({ kind: 'drop' })} followUps={followUps} />
         ) : null}
         {r.state !== 'waiting' && r.card ? (
           <View style={styles.card}>
             <RunCard card={r.card} followUps={followUps} />
           </View>
         ) : null}
-        {r.state === 'queued' && r.held ? <Held run={r} busy={busy} act={act} /> : null}
+        {r.state === 'queued' && r.held ? <HeldBox run={r} busy={busy} act={act} /> : null}
         {r.report && reportFolds(r) ? (
           <Folded title="Report">
             <Markdown text={r.report} />
@@ -356,24 +347,6 @@ function Chips({ chips, onOpen }: { chips: RunChip[]; onOpen: (chip: RunChip) =>
   )
 }
 
-function Held({ run, busy, act }: { run: Run; busy: string | null; act: (action: NeedAction) => Promise<boolean> }) {
-  useColorScheme()
-  const held = heldText(run)
-  if (!held) return null
-  if (held.shape === 'plain') return <Text style={styles.meta}>{held.reason}</Text>
-  return (
-    <View style={styles.held} accessibilityRole="summary">
-      <Text style={styles.body}>
-        <Text style={styles.strong}>{held.shape === 'says' ? held.reason : 'Held'}</Text>
-        {held.shape === 'says' ? null : ` · ${held.reason}`}
-      </Text>
-      {held.help ? <Text style={styles.meta}>{held.help}</Text> : null}
-      {held.next ? <Button label="Start next" busy={busy === 'start-next'} disabled={busy !== null} onPress={() => void act('start-next')} /> : null}
-      {held.anyway ? <Button label="Start it anyway" busy={busy === 'go-on'} disabled={busy !== null} onPress={() => void act('go-on')} /> : null}
-    </View>
-  )
-}
-
 function TokenView({ run }: { run: Run }) {
   const bar = tokenBar(run)
   return bar ? <TokenBar bar={bar} /> : null
@@ -462,7 +435,6 @@ const styles = themedStyleSheet(() => ({
     backgroundColor: colors.bgPanel
   },
   chipText: { fontSize: typography.metaSize, color: colors.textSecondary, flexShrink: 1 },
-  held: { gap: spacing.xs, padding: spacing.md, borderRadius: radii.control, backgroundColor: colors.bgPanel },
   session: { flexDirection: 'row', alignItems: 'center', paddingRight: spacing.md },
   sessionMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingLeft: spacing.lg, paddingVertical: spacing.md },
   sessionPad: { paddingRight: spacing.lg },

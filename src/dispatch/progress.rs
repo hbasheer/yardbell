@@ -523,7 +523,7 @@ fn pull_stages(pull: &PullView, alone: bool) -> Vec<Stage> {
     all.into_iter().map(stage).collect()
 }
 
-fn trouble(pull: &PullView) -> Option<String> {
+pub(crate) fn trouble(pull: &PullView) -> Option<String> {
     match pull {
         p if p.state != "open" => None,
         p if p.ci == Ci::Failing && p.failed.is_empty() => Some("CI failed".into()),

@@ -161,6 +161,8 @@ export async function api<T = unknown>(method: string, url: string, body?: unkno
   return out as T
 }
 
+export const postRun = (run: Run, what: string, body?: unknown) => api('POST', `/api/runs/${encodeURIComponent(run.id)}/${what}`, body || {})
+
 export function ago(stamp?: string) {
   if (!stamp) return ''
   const mins = Math.max(0, Math.floor((Date.now() - Date.parse(stamp)) / 60000))

@@ -45,6 +45,7 @@ import { cn } from '@/lib/class-names'
 import { openInsights } from '@/insights/Insights'
 import { pageOfLegacy, pathOf } from '@/shell/pages'
 import { MoveDialog, RemoveWorktreeDialog, SetupDialog, setupNote } from './Dialogs'
+import { mergePull } from './merge'
 import { PullBadge, RiskChip, TONE, pill } from './PullMarks'
 import {
   LANES,
@@ -57,7 +58,6 @@ import {
   lasted,
   limitPct,
   memPct,
-  mergeText,
   noun,
   order,
   plural,
@@ -982,15 +982,11 @@ export function DashboardPage({
     }
   }
 
-  const merge = async (s: Sess) => {
-    const p = s.pull!
-    const text = mergeText(p)
-    if (!(await confirmAction({ title: text.title, body: text.body, confirm: 'Merge' }))) return
+  const merge = (s: Sess) =>
     run(async () => {
-      await api('POST', `/sessions/${enc(s.machine)}/${enc(s.tmux!)}/merge`, { head: p.head })
-      toast(`Merged ${ref(p)}`)
+      const merged = await mergePull({ machine: s.machine, tmux: s.tmux!, pull: s.pull! })
+      if (merged) toast(`Merged ${ref(s.pull!)}`)
     })
-  }
 
   const insights = (machine: string, name: string) =>
     openInsights({
