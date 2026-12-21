@@ -5737,6 +5737,7 @@ async fn a_request_that_could_merge_by_itself_is_read_by_a_separate_session() {
     r.app.settings.set_pull_requests(pr).unwrap();
     review_sessions(&r, "auto");
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301-2\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let mut w = Watch::new(&r, PIN_A);
     stub_pin(&r, PIN_A, "");
     w.push(&r, PIN_A).await;
