@@ -14,6 +14,7 @@ pub mod dispatch;
 pub mod doctor;
 pub mod ended;
 pub mod events;
+pub mod fence;
 pub mod files;
 pub mod folders;
 pub mod followups;
