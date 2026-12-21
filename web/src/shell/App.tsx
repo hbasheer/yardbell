@@ -29,6 +29,7 @@ import { Sidebar, SIDEBAR_WIDTH } from './Sidebar'
 import { StatusBar } from './StatusBar'
 import { useTheme } from './theme'
 import { StopBanner } from './EmergencyStop'
+import { AiPauseBanner } from './AiPause'
 
 type FrameWindow = Window & Record<string, unknown>
 const COLLAPSED = 'yardbell.side'
@@ -194,6 +195,7 @@ export function App() {
         )}
         <div className="flex min-h-0 min-w-0 flex-col">
           <StopBanner stop={state?.stop} />
+          <AiPauseBanner paused={state?.ai?.paused} />
           <main className="relative flex min-h-0 min-w-0 flex-1">
             {collapsed && page !== 'settings' && (
               <button

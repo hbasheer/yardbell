@@ -352,7 +352,13 @@ async fn a_session_of_a_run_hands_over_the_run() {
     assert_eq!(hand.line, "finish the tests");
     assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
     let shown = state(&r).await;
-    let slot = shown["sessions"].as_array().unwrap().iter().find(|s| s["tmux"] == SLOT).unwrap().clone();
+    let slot = shown["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tmux"] == SLOT)
+        .unwrap()
+        .clone();
     assert_eq!(slot["line"], "finish the tests", "{slot}");
     let (_, one) = get_json(&r, "/api/runs/r1".into(), c.clone()).await;
     assert_eq!(one["line"], "finish the tests", "{one}");
@@ -422,4 +428,95 @@ async fn runs_and_list_sessions_say_who_drives() {
         .find(|s| s["tmux"] == SLOT)
         .unwrap();
     assert_eq!(slot["driver"], "ai", "{slot}");
+}
+
+async fn delete(r: &Rig, url: &str) -> (StatusCode, serde_json::Value) {
+    let c = cookie(&r.app).await;
+    let req = Request::delete(url)
+        .header(header::COOKIE, c)
+        .header(header::ACCEPT, "application/json")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, text) = send(&r.app, req).await;
+    (status, serde_json::from_str(&text).unwrap_or(json!(text)))
+}
+
+#[tokio::test]
+async fn pause_and_resume_are_kept_and_journaled() {
+    let r = rig();
+    ai_slots(&r).await;
+    let (status, body) = post(&r, "/api/ai-pause", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["since"].as_str().is_some_and(|s| !s.is_empty()),
+        "{body}"
+    );
+    let shown = state(&r).await;
+    assert_eq!(shown["ai"]["paused"]["since"], body["since"]);
+    let file = r._dir.path().join("ai_pause.json");
+    assert!(
+        crate::stop::Stop::load_as(file.clone(), "the AI pause").is_on(),
+        "the pause is kept on disk"
+    );
+    let (status, again) = post(&r, "/api/ai-pause", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        again["since"], body["since"],
+        "a second pause keeps the first time"
+    );
+
+    let (status, body) = delete(&r, "/api/ai-pause").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["resumed"], true);
+    assert!(state(&r).await["ai"]["paused"].is_null());
+    assert!(!file.exists());
+    let said: Vec<(String, String)> = mode_lines(&r)
+        .into_iter()
+        .map(|e| (e.what, e.text))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("mode.paused".to_string(), "Paused the AI".to_string()),
+            ("mode.resumed".to_string(), "Resumed the AI".to_string()),
+        ]
+    );
+    for e in mode_lines(&r) {
+        assert_eq!(e.who, crate::journal::Who::You);
+    }
+    delete(&r, "/api/ai-pause").await;
+    assert_eq!(
+        mode_lines(&r).len(),
+        2,
+        "resuming what is not paused says nothing"
+    );
+}
+
+#[tokio::test]
+async fn the_pause_stops_no_session() {
+    let r = rig();
+    ai_slots(&r).await;
+    let before = r.fake.calls().len();
+    post(&r, "/api/ai-pause", json!({})).await;
+    delete(&r, "/api/ai-pause").await;
+    let after: Vec<String> = r.fake.calls()[before..]
+        .iter()
+        .map(|c| c.join(" "))
+        .collect();
+    assert!(
+        !after
+            .iter()
+            .any(|c| c.contains("kill-session") || c.contains("send-keys") || c.contains("kill ")),
+        "{after:?}"
+    );
+    assert!(!r.app.stop.is_on(), "the emergency stop is not the pause");
+}
+
+#[tokio::test]
+async fn dispatch_reads_the_pause() {
+    let r = rig();
+    mcp_on(&r);
+    post(&r, "/api/ai-pause", json!({})).await;
+    let result = tool_call(&r, "read_settings", json!({ "area": "agent_mode" })).await;
+    assert_eq!(answer(&result)["value"]["paused"], true, "{result}");
 }

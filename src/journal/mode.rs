@@ -15,3 +15,11 @@ pub fn handed(machine: &str, session: &str, line: &str) -> Entry {
     };
     Entry::by(Who::You, "mode.handed", text).session(machine, session)
 }
+
+pub fn paused() -> Entry {
+    Entry::by(Who::You, "mode.paused", "Paused the AI")
+}
+
+pub fn resumed() -> Entry {
+    Entry::by(Who::You, "mode.resumed", "Resumed the AI")
+}

@@ -410,7 +410,7 @@ async fn settings(app: &AppState, area: &str) -> Result<Value, ApiError> {
                 "path": a.path,
                 "mode": a.mode,
             })).collect::<Vec<_>>(),
-            "paused": false,
+            "paused": app.ai_pause.is_on(),
             "change_in": "Settings, Agent mode. Only the person changes it.",
         }),
         _ => value_of(&cfg, area),

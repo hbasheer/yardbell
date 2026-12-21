@@ -27,17 +27,14 @@ pub(super) struct AiView {
     pub paused: Option<crate::stop::Stopped>,
 }
 
-pub(super) fn ai_view(cfg: &Config) -> AiView {
+pub(super) fn ai_view(cfg: &Config, paused: Option<crate::stop::Stopped>) -> AiView {
     let projects = cfg
         .projects
         .added
         .iter()
         .filter(|a| a.mode == Mode::Ai && cfg.machine(&a.machine).is_some())
         .count();
-    AiView {
-        projects,
-        paused: None,
-    }
+    AiView { projects, paused }
 }
 
 // The line the person gave the AI comes back by session id, for the mark's title.

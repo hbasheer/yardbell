@@ -230,6 +230,10 @@ fn rig() -> Rig {
         hands: Arc::new(crate::agent_mode::Hands::load(
             dir.path().join("agent_mode.json"),
         )),
+        ai_pause: Arc::new(crate::stop::Stop::load_as(
+            dir.path().join("ai_pause.json"),
+            "the AI pause",
+        )),
         journal,
         automatic: Arc::new(crate::automatic::Automatic::load(
             dir.path().join("automatic.json"),

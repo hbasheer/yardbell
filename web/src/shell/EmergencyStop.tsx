@@ -59,7 +59,7 @@ async function resume() {
   }
 }
 
-const since = (iso: string) => {
+export const since = (iso: string) => {
   const at = new Date(iso)
   if (Number.isNaN(at.getTime())) return ''
   const today = at.toDateString() === new Date().toDateString()

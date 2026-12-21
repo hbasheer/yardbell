@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/pipelines/model'
 import { useYardbellState, type Mode } from '@/lib/state'
-import { Group, Row, Section, Segmented } from './ui'
+import { pauseAi, resumeAi } from '@/shell/AiPause'
+import { Group, Row, Section, Segmented, SwitchRow } from './ui'
 
 export function switchedText(name: string, mode: Mode, kept: number): string {
   if (mode === 'human') return `${name} is Human now.`
@@ -62,6 +63,14 @@ export function AgentModeSection() {
             />
           ))
         )}
+      </Group>
+      <Group>
+        <SwitchRow
+          label="Pause the AI"
+          description="It decides nothing until you resume. The sessions go on."
+          checked={Boolean(state?.ai?.paused)}
+          onChange={(on) => void (on ? pauseAi() : resumeAi())}
+        />
       </Group>
     </Section>
   )

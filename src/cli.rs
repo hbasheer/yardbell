@@ -398,6 +398,10 @@ pub async fn serve(
         awake: awake.clone(),
         stop: stop.clone(),
         hands: hands.clone(),
+        ai_pause: Arc::new(crate::stop::Stop::load_as(
+            dir.join("ai_pause.json"),
+            "the AI pause",
+        )),
         journal: journal.clone(),
         automatic,
         now,

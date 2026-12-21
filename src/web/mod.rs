@@ -93,6 +93,7 @@ pub struct AppState {
     pub awake: Arc<crate::awake::Awake>,
     pub stop: Arc<crate::stop::Stop>,
     pub hands: Arc<crate::agent_mode::Hands>,
+    pub ai_pause: Arc<crate::stop::Stop>,
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
@@ -131,6 +132,7 @@ pub struct Services {
     pub awake: Arc<crate::awake::Awake>,
     pub stop: Arc<crate::stop::Stop>,
     pub hands: Arc<crate::agent_mode::Hands>,
+    pub ai_pause: Arc<crate::stop::Stop>,
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
@@ -195,6 +197,7 @@ impl AppState {
             awake,
             stop,
             hands,
+            ai_pause,
             journal,
             automatic,
             now,
@@ -239,6 +242,7 @@ impl AppState {
             awake,
             stop,
             hands,
+            ai_pause,
             journal,
             automatic,
             now,
@@ -850,6 +854,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(now_api::routes())
         .merge(projects_api::routes())
         .merge(agent_mode_api::routes())
+        .merge(ai_pause_api::routes())
         .merge(files_api::routes())
         .merge(activity_api::routes())
         .merge(term_api::routes())
@@ -1080,7 +1085,7 @@ async fn state_json(
         keep_awake: app.awake.status(),
         projects,
         stop: app.stop.now(),
-        ai: agent_mode_api::ai_view(&cfg),
+        ai: agent_mode_api::ai_view(&cfg, app.ai_pause.now()),
         follow_ups: noticed.listed,
         now,
     };
@@ -3114,6 +3119,7 @@ async fn remove_machine(
 
 pub(crate) mod activity_api;
 mod agent_mode_api;
+mod ai_pause_api;
 pub mod auto_merge;
 mod changes_api;
 mod connectors_api;

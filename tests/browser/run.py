@@ -6685,6 +6685,38 @@ class Suite:
             self.api("POST", "/refresh")
         self.check_errors("taking over and handing to the AI")
 
+    def test_pause_the_ai(self):
+        b = self.b
+        self.reset_projects()
+        self.api("DELETE", "/api/ai-pause")
+        button = "document.querySelector('[aria-label=\"Pause the AI\"]:not([role=switch])')"
+        banner = "document.querySelector('[data-ai-pause-banner]')"
+        switch = "document.querySelector('[role=switch][aria-label=\"Pause the AI\"]')"
+        app = os.path.join(self.y.root, "demo-app")
+        try:
+            b.goto(self.url("/ui/dashboard"))
+            b.wait("document.querySelector('[aria-label=\"Stop all agents\"]')", "the sidebar")
+            if b.js(f"Boolean({button})"):
+                raise Failure("Pause the AI shows with no project in AI mode")
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+            self.api("POST", "/api/projects/mode", {"id": f"{MACHINE}:{app}", "mode": "ai"})
+            b.wait(f"Boolean({button})", "Pause the AI in the sidebar", timeout=15)
+            b.js(f"{button}.click()")
+            b.wait(f"{banner}?.innerText.includes('It decides nothing until you resume, and the sessions go on.')", "the pause banner", timeout=15)
+            if b.js(f"Boolean({button})"):
+                raise Failure("Pause the AI still shows while paused")
+            b.goto(self.url("/ui/settings#agent-mode"))
+            b.wait(f"{switch}?.getAttribute('aria-checked') === 'true'", "the Settings switch on", timeout=15)
+            self.press_named("[data-ai-pause-banner]", "Resume the AI")
+            b.wait(f"!{banner}", "the banner gone", timeout=15)
+            b.wait(f"{switch}?.getAttribute('aria-checked') === 'false'", "the Settings switch off")
+            b.goto(self.url("/ui/dashboard"))
+            b.wait(f"Boolean({button})", "Pause the AI back in the sidebar", timeout=15)
+        finally:
+            self.api("DELETE", "/api/ai-pause")
+            self.reset_projects()
+        self.check_errors("pausing the AI")
+
     def test_settings_secrets(self):
         b = self.b
         values = ["lin_api_BROWSER1", "ghp_BROWSER2", "ghp_BROWSER3"]
