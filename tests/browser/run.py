@@ -6612,6 +6612,36 @@ class Suite:
         saved("phone.session_stuck", True)
         self.check_errors("the settings for sessions that stopped moving")
 
+    def test_agent_mode_is_saved(self):
+        b = self.b
+        self.reset_projects()
+        b.goto(self.url("/ui/settings#agent-mode"))
+        b.wait("document.body.innerText.includes('A session outside a project is always yours.')", "the empty text with no projects")
+        folder = os.path.join(self.y.root, "mode-proj")
+        os.makedirs(folder, exist_ok=True)
+        self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+        label = "Agent mode for mode-proj"
+        radio = lambda word: f"[...document.querySelectorAll('[aria-label=\"{label}\"] [role=radio]')].find((x) => x.textContent === '{word}')"
+        toast = "[...document.querySelectorAll('[data-sonner-toast]')].map((x) => x.textContent).join(' ')"
+        try:
+            b.wait(f"{radio('Human')}?.getAttribute('aria-checked') === 'true'", "the new project as Human")
+            b.js(f"{radio('AI')}.click()")
+            b.wait(f"{toast}.includes('mode-proj is AI now.')", "the toast after the switch to AI")
+            b.wait(f"{radio('AI')}.getAttribute('aria-checked') === 'true'", "AI chosen")
+            with open(self.y.config) as f:
+                config = f.read()
+            if "mode: ai" not in config:
+                raise Failure(f"yardbell.yml does not hold the mode:\n{config}")
+            b.js(f"{radio('Human')}.click()")
+            b.wait(f"{toast}.includes('mode-proj is Human now.')", "the toast after the switch to Human")
+            with open(self.y.config) as f:
+                config = f.read()
+            if "mode:" in config:
+                raise Failure(f"yardbell.yml still holds a mode:\n{config}")
+        finally:
+            self.reset_projects()
+        self.check_errors("Agent mode in Settings")
+
     def test_settings_secrets(self):
         b = self.b
         values = ["lin_api_BROWSER1", "ghp_BROWSER2", "ghp_BROWSER3"]

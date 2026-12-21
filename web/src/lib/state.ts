@@ -21,7 +21,8 @@ export type Session = {
   cwd?: string
   pull?: Pull | null
 }
-export type Project = { id: string; machine: string; path: string; name: string; repo?: string; sessions: string[] }
+export type Mode = 'human' | 'ai'
+export type Project = { id: string; machine: string; path: string; name: string; repo?: string; mode?: Mode; sessions: string[] }
 export type Agent = { name: string; label: string }
 export type Stop = { since: string; why?: string }
 export type YardbellState = {

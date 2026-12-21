@@ -12,6 +12,7 @@ use std::path::Path;
 use tower::ServiceExt;
 
 mod activity;
+mod agent_mode;
 mod auto_merge;
 mod changes;
 mod connectors;

@@ -207,7 +207,7 @@ pub(crate) fn tool(name: &str, description: &str, properties: Value, required: &
     })
 }
 
-fn tools() -> Vec<Value> {
+pub(crate) fn tools() -> Vec<Value> {
     let machine = json!({ "type": "string", "description": "Machine name from list_machines" });
     let session = json!({ "type": "string", "description": "tmux session name from list_sessions or start_session" });
     let mut all = vec![

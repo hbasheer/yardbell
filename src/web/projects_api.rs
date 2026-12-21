@@ -18,6 +18,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/projects/import", post(import))
         .route("/api/projects/delete", post(delete))
         .route("/api/projects/rename", post(rename))
+        .route("/api/projects/mode", post(mode))
 }
 
 pub(super) fn group(cfg: &Config, view: &StateView) -> Vec<Project> {
@@ -157,4 +158,21 @@ async fn rename(
         .map(|p| p.name)
         .ok_or_else(missing)?;
     Ok(Json(json!({ "name": name })).into_response())
+}
+
+#[derive(Deserialize)]
+struct ModeReq {
+    id: String,
+    mode: crate::agent_mode::Mode,
+}
+
+async fn mode(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<ModeReq>,
+) -> Result<Response, ApiError> {
+    if app.config()?.projects.get(&req.id).is_none() {
+        return Err(missing());
+    }
+    saved(&app, |cfg| cfg.projects.set_mode(&req.id, req.mode))?;
+    Ok(Json(json!({ "mode": req.mode, "kept": 0 })).into_response())
 }
