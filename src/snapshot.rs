@@ -139,6 +139,8 @@ pub struct Snapshot {
     pub seen: BTreeMap<String, Seen>,
     // The choices each waiting session's screen offers, by session id.
     pub prompts: BTreeMap<String, crate::detect::Prompt>,
+    // What each session's agent asked to merge and was refused, by session id.
+    pub merge_asked: BTreeMap<String, crate::fence::MergeAsked>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -167,6 +169,8 @@ struct RawAgent {
     runs: bool,
     #[serde(default)]
     key_age: Option<i64>,
+    #[serde(default)]
+    merge_asked: Option<String>,
 }
 
 // The screen is the agent's own word on what it is doing, so it wins. CPU use stays the estimate
@@ -354,6 +358,7 @@ pub fn parse(
             _ => None,
         };
         let screen = c.screen.as_deref().map(fingerprint);
+        let merge_asked = c.merge_asked;
         let seen = c.screen.map(|screen| Seen {
             still: still(&screen),
             screen,
@@ -384,6 +389,10 @@ pub fn parse(
         }
         if let Some(prompt) = prompt {
             snap.prompts.insert(session.id(), prompt);
+        }
+        let asked = merge_asked.as_deref().and_then(crate::fence::parse);
+        if let Some(asked) = asked.filter(|_| session.tmux.is_some()) {
+            snap.merge_asked.insert(session.id(), asked);
         }
         snap.sessions.push(session);
     }
@@ -697,6 +706,77 @@ mod tests {
         assert_eq!((quiet.runs, quiet.key_age), (false, None));
         assert_eq!(busy.screen, "✻ Baking… (12s)");
         assert_eq!(busy.still, quiet.still, "only the timer is another");
+    }
+
+    #[test]
+    fn the_snapshot_brings_a_merge_request() {
+        let there = std::process::Command::new("sh")
+            .args(["-c", "command -v tmux"])
+            .output()
+            .unwrap();
+        let tmux = String::from_utf8(there.stdout).unwrap().trim().to_string();
+        if tmux.is_empty() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).display().to_string();
+        let program = |name: &str, line: &str| {
+            std::fs::write(at(name), format!("#!/bin/sh\n{line}\n")).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(at(name), mode).unwrap();
+        };
+        program("tmux", &format!("exec {tmux} -S {} \"$@\"", at("inner")));
+        program("askingagent", "sleep 30");
+        let merges = dir.path().join("home/.cache/yardbell/merges");
+        std::fs::create_dir_all(&merges).unwrap();
+        std::fs::write(merges.join("asks"), "1700000000\n12\nocto/app\n/w/app\n").unwrap();
+        std::fs::write(dir.path().join("elsewhere"), "1700000000\n13\n\n/w/app\n").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("elsewhere"), merges.join("linked")).unwrap();
+        let on = |args: &[&str]| {
+            std::process::Command::new(&tmux)
+                .args(["-S", &at("inner"), "-f", "/dev/null"])
+                .args(args)
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .output()
+                .unwrap()
+        };
+        for name in ["asks", "linked", "quiet"] {
+            on(&["new", "-d", "-s", name, &at("askingagent")]);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let path = std::env::var("PATH").unwrap_or_default();
+        let mut script = std::process::Command::new("bash")
+            .args(["-s", "--", "/w", "--", "--", "asking=askingagent"])
+            .env("PATH", format!("{}:{path}", dir.path().display()))
+            .env("HOME", dir.path().join("home"))
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        let mut input = script.stdin.take().unwrap();
+        input.write_all(SCRIPT.as_bytes()).unwrap();
+        drop(input);
+        let out = script.wait_with_output().unwrap();
+        on(&["kill-server"]);
+        let json = String::from_utf8(out.stdout).unwrap();
+        let snap = parse(&json, &machine("hp", "/w"), Path::new("/w"), None).unwrap();
+        assert_eq!(snap.sessions.len(), 3, "{json}");
+        assert_eq!(
+            snap.merge_asked.into_iter().collect::<Vec<_>>(),
+            vec![(
+                "hp:asks".to_string(),
+                crate::fence::MergeAsked {
+                    at: 1_700_000_000,
+                    what: "12".into(),
+                    repo: "octo/app".into(),
+                    folder: "/w/app".into(),
+                }
+            )]
+        );
     }
 
     #[test]

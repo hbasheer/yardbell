@@ -673,6 +673,7 @@ mod tests {
 
     fn session(machine: &str, name: &str, activity: Activity) -> SessionView {
         SessionView {
+            merge_asked: None,
             id: name.into(),
             machine: machine.into(),
             agent: "claude".into(),

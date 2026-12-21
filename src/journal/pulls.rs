@@ -22,6 +22,16 @@ pub fn merged(pull: &PullView, how: How) -> Entry {
         .quiet(false)
 }
 
+pub fn merge_asked(machine: &str, session: &str, pull: &PullView) -> Entry {
+    let text = format!(
+        "{session} asked to merge {}",
+        noun_of(&pull.forge, pull.number)
+    );
+    Entry::by(Who::Yardbell, "pull.merge_asked", text)
+        .session(machine, session)
+        .pull(pull)
+}
+
 pub fn not_merged(pull: &PullView, why: &str) -> Entry {
     let text = format!("Could not merge {}", named(&pull.into()));
     Entry::acted("pull.merge_failed", text)

@@ -1,5 +1,5 @@
 use crate::shell::quote;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -11,7 +11,7 @@ const MAX: usize = 600;
 pub const REFUSED: &str =
     "Yardbell: agents do not merge. The person was asked to merge it, so stop here and say that it is ready.";
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MergeAsked {
     pub at: u64,
     pub what: String,
@@ -35,6 +35,12 @@ pub fn install_script() -> String {
          fi; echo \"$d\"",
         hasher.finish()
     )
+}
+
+// Runs where a session is about to start, with its name in $n, so what an earlier session of that
+// name asked to merge never comes back as the new one's.
+pub fn clear_script() -> String {
+    format!("rm -f \"{FOLDER}/merges/$n\"")
 }
 
 pub fn prefix(folder: &str, protect_main: bool) -> String {
@@ -451,6 +457,21 @@ mod tests {
         assert_eq!(parse("1\n12\n\nrelative\n"), None);
         assert_eq!(parse("1\n1\u{1b}[2J\n\n/a\n"), None);
         assert_eq!(parse(""), None);
+    }
+
+    #[test]
+    fn a_new_session_of_that_name_starts_without_it() {
+        let home = tempfile::tempdir().unwrap();
+        let merges = home.path().join(".cache/yardbell/merges");
+        std::fs::create_dir_all(&merges).unwrap();
+        for name in ["hp-app", "hp-app-2"] {
+            std::fs::write(merges.join(name), "1\n12\n\n/a\n").unwrap();
+        }
+        let script = format!("n=hp-app; {}", clear_script());
+        let out = shell(home.path(), "/usr/bin:/bin", &script, "", home.path());
+        assert!(out.status.success(), "{out:?}");
+        assert!(!merges.join("hp-app").exists());
+        assert!(merges.join("hp-app-2").exists());
     }
 
     #[test]

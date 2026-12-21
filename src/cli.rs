@@ -298,6 +298,7 @@ pub async fn serve(
             dir.join("pulls.json"),
         )
         .with_insights(insights.clone())
+        .with_journal(journal.clone())
         .with_owner(Box::new(move |n| {
             owners.owns_pull(&n.pull.url, &n.machine, &n.path)
         })),

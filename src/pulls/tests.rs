@@ -2669,3 +2669,212 @@ async fn a_tap_merges_a_low_risk_pull_request_without_an_approval() {
         "nothing merged"
     );
 }
+
+fn asking(rig: &Rig, session: &str, what: &str, repo: &str) {
+    let mut snap = rig.state.snapshot("hp").unwrap();
+    snap.merge_asked.insert(
+        format!("hp:{session}"),
+        crate::fence::MergeAsked {
+            at: 1_700_000_000,
+            what: what.into(),
+            repo: repo.into(),
+            folder: "/r/app".into(),
+        },
+    );
+    rig.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: chrono::Local::now(),
+    });
+}
+
+impl Rig {
+    fn asked_merge(&self, session: &str) -> Option<crate::state::AskedView> {
+        let view = self.state.view(&self.cfg, &NoPorts, "h");
+        let s = view
+            .sessions
+            .iter()
+            .find(|s| s.tmux.as_deref() == Some(session));
+        s.unwrap().merge_asked.clone()
+    }
+
+    async fn round(&self, pulls: &Pulls) {
+        let dispatch = self.dispatch();
+        pulls
+            .round(
+                &self.cfg,
+                &self.secrets(),
+                &self.state,
+                &dispatch,
+                Instant::now(),
+            )
+            .await;
+    }
+}
+
+fn pull_on(branch: &str, number: u64, state: &str) -> String {
+    let mut v: Value = serde_json::from_str(&view_with("passing", "abc", &[])).unwrap();
+    v["number"] = json!(number);
+    v["state"] = json!(state);
+    v["url"] = json!(format!("https://github.com/acme/app/pull/{number}"));
+    v["headRefName"] = json!(branch);
+    v.to_string()
+}
+
+#[tokio::test]
+async fn a_number_finds_another_branchs_pull() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&pull_on("eng-1", 11, "OPEN")));
+    rig.fake.stub(
+        "gh pr view '12' --json headRefName",
+        Output::ok_with(r#"{"headRefName":"eng-9"}"#),
+    );
+    rig.fake.stub(
+        "gh pr view 'eng-9'",
+        Output::ok_with(&pull_on("eng-9", 12, "OPEN")),
+    );
+    for what in ["12", "#12", "https://github.com/acme/app/pull/12"] {
+        rig.fake.stub(
+            "branch.eng-1.remote",
+            Output::ok_with("git@github.com:acme/app.git\n"),
+        );
+        asking(&rig, "hp-app", what, "");
+        let pulls = rig.pulls();
+        rig.round(&pulls).await;
+        let asked = rig.asked_merge("hp-app").unwrap();
+        assert_eq!(asked.branch, "eng-9", "{what}");
+        assert_eq!(asked.pull.as_ref().map(|p| p.number), Some(12), "{what}");
+        assert_eq!(
+            rig.badge(0).map(|p| p.number),
+            Some(11),
+            "its own stays its own"
+        );
+    }
+
+    let stub = serve(Answers::default()).await;
+    {
+        let mut a = stub.answers.lock().unwrap();
+        let mut mr: Value = serde_json::from_str(&a.mr.1).unwrap();
+        mr["source_branch"] = json!("eng-7");
+        a.mr.1 = mr.to_string();
+    }
+    let rig = gitlab_rig(&stub);
+    rig.fake.stub(
+        "branch.eng-7.remote",
+        Output::ok_with("git@git.commslayer.com:commslayer/web.git\n"),
+    );
+    asking(&rig, "hp-web", "!12", "");
+    let pulls = rig.pulls();
+    rig.round(&pulls).await;
+    let asked = rig.asked_merge("hp-web").unwrap();
+    assert_eq!(asked.branch, "eng-7");
+    assert_eq!(asked.pull.as_ref().map(|p| p.number), Some(12));
+    assert_eq!(
+        asked.pull.as_ref().map(|p| p.forge.as_str()),
+        Some("gitlab")
+    );
+}
+
+#[tokio::test]
+async fn another_repository_is_only_named() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&pull_on("eng-1", 11, "OPEN")));
+    rig.fake.stub(
+        "branch.eng-1.remote",
+        Output::ok_with("git@github.com:acme/app.git\n"),
+    );
+    for (what, repo) in [
+        ("12", "octo/other"),
+        ("https://github.com/octo/other/pull/12", ""),
+    ] {
+        asking(&rig, "hp-app", what, repo);
+        let pulls = rig.pulls();
+        rig.round(&pulls).await;
+        let asked = rig.asked_merge("hp-app").unwrap();
+        assert_eq!(asked.pull, None, "{what}");
+        assert_eq!(
+            asked.why.as_deref(),
+            Some("It names octo/other, not acme/app, where this session works"),
+            "{what}"
+        );
+    }
+    assert!(!rig
+        .fake
+        .calls()
+        .iter()
+        .any(|a| a.join(" ").contains("gh pr view '12'")));
+    asking(&rig, "hp-app", "12", "ACME/app");
+    rig.fake.stub(
+        "gh pr view '12' --json headRefName",
+        Output::ok_with(r#"{"headRefName":"eng-1"}"#),
+    );
+    let pulls = rig.pulls();
+    rig.round(&pulls).await;
+    assert_eq!(
+        rig.asked_merge("hp-app").unwrap().why,
+        None,
+        "the same, written another way"
+    );
+}
+
+#[tokio::test]
+async fn a_request_goes_when_its_pull_is_merged_or_closed() {
+    let rig = Rig::new("");
+    asking(&rig, "hp-app", "", "");
+    for (state, there) in [("OPEN", true), ("MERGED", false), ("CLOSED", false)] {
+        rig.fake
+            .restub(BRANCH, Output::ok_with(&pull_on("eng-1", 11, state)));
+        let pulls = rig.pulls();
+        rig.round(&pulls).await;
+        assert_eq!(rig.asked_merge("hp-app").is_some(), there, "{state}");
+        if there {
+            let asked = rig.asked_merge("hp-app").unwrap();
+            assert_eq!((asked.branch.as_str(), asked.at), ("eng-1", 1_700_000_000));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_asked_merge_is_logged_once() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&pull_on("eng-1", 11, "OPEN")));
+    let journal = crate::journal::Journal::start(rig.root.join("activity"), Box::new(Vec::new));
+    asking(&rig, "hp-app", "", "");
+    for _ in 0..2 {
+        let pulls = rig.pulls().with_journal(journal.clone());
+        rig.round(&pulls).await;
+        rig.round(&pulls).await;
+    }
+    let logged = || {
+        journal.flush();
+        journal
+            .since(chrono::Local::now() - chrono::Duration::days(1))
+            .into_iter()
+            .filter(|e| e.what == "pull.merge_asked")
+            .collect::<Vec<_>>()
+    };
+    let once = logged();
+    assert_eq!(once.len(), 1, "{once:?}");
+    assert_eq!(once[0].text, "hp-app asked to merge pull request #11");
+    assert_eq!(
+        (once[0].machine.as_str(), once[0].session.as_str()),
+        ("hp", "hp-app")
+    );
+    let mut snap = rig.state.snapshot("hp").unwrap();
+    snap.merge_asked.get_mut("hp:hp-app").unwrap().at += 60;
+    rig.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: chrono::Local::now(),
+    });
+    let pulls = rig.pulls().with_journal(journal.clone());
+    rig.round(&pulls).await;
+    assert_eq!(logged().len(), 2, "asked again");
+}

@@ -368,12 +368,14 @@ fn start_script(
          n={name}; i=2; \
          while tmux has-session -t \"=$n\" 2>/dev/null; do n={name}-$i; i=$((i+1)); done; \
          {}; \
+         {}; \
          tmux new -d -s \"$n\" -c {} {} || exit $?; \
          sleep 1; \
          tmux has-session -t \"=$n\" 2>/dev/null || {{ echo {stopped} >&2; exit 1; }}; \
          echo \"$n\"",
         quote(program),
         turns::clear_script(),
+        crate::fence::clear_script(),
         quote(folder_path),
         turns::start_word(agent, &format!("{env}{run}")),
     )
@@ -1624,6 +1626,7 @@ mod tests {
              while tmux has-session -t \"=$n\" 2>/dev/null; do n='hp-app'-$i; i=$((i+1)); done; \
              rm -f \"$HOME/.cache/yardbell/turns/$n.json\"; \
              [ ! -d \"$HOME/.cache/yardbell/turns\" ] || find \"$HOME/.cache/yardbell/turns\" -type f -mtime +30 -exec rm -f '{{}}' + 2>/dev/null; \
+             rm -f \"$HOME/.cache/yardbell/merges/$n\"; \
              tmux new -d -s \"$n\" -c '/r/my app' {} || exit $?; \
              sleep 1; \
              tmux has-session -t \"=$n\" 2>/dev/null || {{ echo 'Claude Code stopped as soon as it started on hp' >&2; exit 1; }}; \

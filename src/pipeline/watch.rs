@@ -100,6 +100,7 @@ mod tests {
             sessions: sessions
                 .iter()
                 .map(|(name, activity)| SessionView {
+                    merge_asked: None,
                     cwd: String::new(),
                     pull_why: None,
                     id: name.to_string(),

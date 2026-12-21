@@ -310,6 +310,16 @@ pub trait Forge: Send + Sync {
     ) -> BoxFuture<'a, Option<BaseChecks>> {
         Box::pin(async { None })
     }
+    // The branch of a pull request that is known only by its number.
+    fn branch_of<'a>(
+        &'a self,
+        _m: &'a Machine,
+        _path: &'a str,
+        _branch: &'a str,
+        number: u64,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move { Err(format!("Yardbell cannot look up pull request #{number}")) })
+    }
     fn configure(
         &self,
         _cfg: &crate::config::PullRequests,
@@ -381,6 +391,88 @@ pub fn targets(cfg: &Config, state: &State) -> Vec<Target> {
     out
 }
 
+// What the agent of a session asked to merge, where the session works.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AskedMerge {
+    pub session: String,
+    pub machine: String,
+    pub path: String,
+    pub branch: String,
+    pub asked: crate::fence::MergeAsked,
+}
+
+pub fn asked_merges(cfg: &Config, state: &State) -> Vec<AskedMerge> {
+    let mut out = Vec::new();
+    for m in &cfg.machines {
+        if !state.status(&m.name).is_some_and(|s| s.up) {
+            continue;
+        }
+        let Some(snap) = state.snapshot(&m.name) else {
+            continue;
+        };
+        for s in &snap.sessions {
+            let (Some(asked), Some(path)) = (
+                snap.merge_asked.get(&s.id()),
+                snap.folder_paths.get(&s.folder),
+            ) else {
+                continue;
+            };
+            out.push(AskedMerge {
+                session: s.id(),
+                machine: m.name.clone(),
+                path: path.clone(),
+                branch: s.branch.clone(),
+                asked: asked.clone(),
+            });
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AskedFor {
+    Number(u64),
+    Branch(String),
+}
+
+fn asked_url() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(
+            r"^https?://[^/]+/(.+?)(?:/-)?/(?:pull|merge_requests)/([0-9]+)(?:[/?#].*)?$",
+        )
+        .expect("pull request address")
+    })
+}
+
+// An agent wrote the request, so it only says which pull request to look up, and in which
+// repository when it names one. What the pull request is always comes from the forge.
+pub fn asked_for(asked: &crate::fence::MergeAsked, own: &str) -> (String, AskedFor) {
+    let what = asked.what.trim();
+    if let Some(c) = asked_url().captures(what) {
+        if let Ok(n) = c[2].parse() {
+            return (c[1].to_string(), AskedFor::Number(n));
+        }
+    }
+    let repo = asked.repo.trim().to_string();
+    if let Ok(n) = what.trim_start_matches(['#', '!']).parse() {
+        return (repo, AskedFor::Number(n));
+    }
+    let branch = if what.is_empty() { own } else { what };
+    (repo, AskedFor::Branch(branch.to_string()))
+}
+
+fn same_repo(named: &str, repo: &Repo) -> bool {
+    let named = named
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .to_lowercase();
+    let project = repo.project.to_lowercase();
+    named == project || named == format!("{}/{project}", repo.host.to_lowercase())
+}
+
 // What has been seen of one pull request, kept across restarts so nothing is posted twice.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Seen {
@@ -410,7 +502,13 @@ pub struct Seen {
     // None until reviews of sessions' pull requests are on, so turning them on reviews only what
     // is pushed after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewed: Option<String>,
+    pub reviewed: Option<String>, // When the last request to merge it that was logged was made.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub asked: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -463,6 +561,7 @@ pub fn observe(seen: Option<&Seen>, pull: &Pull, day: &str) -> (Seen, Vec<Change
             known: true,
             conflict: conflict_of(pull).unwrap_or_default(),
             reviewed: None,
+            asked: 0,
         };
         return (next, Vec::new());
     };
@@ -1005,6 +1104,7 @@ struct Inner {
     seen: BTreeMap<String, Seen>,
     remotes: HashMap<Key, (Instant, Option<Repo>)>,
     health: PullHealth,
+    branches: HashMap<(String, String, u64), String>,
 }
 
 pub struct Pulls {
@@ -1015,6 +1115,7 @@ pub struct Pulls {
     inner: Mutex<Inner>,
     insights: Option<Arc<Insights>>,
     owner: Option<Owner>,
+    journal: crate::journal::Journal,
 }
 
 // Whether something other than a card takes this pull request's failures and comments.
@@ -1046,7 +1147,13 @@ impl Pulls {
             }),
             insights: None,
             owner: None,
+            journal: crate::journal::Journal::default(),
         }
+    }
+
+    pub fn with_journal(mut self, journal: crate::journal::Journal) -> Pulls {
+        self.journal = journal;
+        self
     }
 
     pub fn with_owner(mut self, owner: Owner) -> Pulls {
@@ -1579,6 +1686,57 @@ impl Pulls {
         }
     }
 
+    pub async fn asked(
+        &self,
+        hosts: &[GitLabAccess],
+        m: &Machine,
+        path: &str,
+        own: &str,
+        asked: &crate::fence::MergeAsked,
+        now: Instant,
+    ) -> Result<String, String> {
+        let (repo, what) = asked_for(asked, own);
+        let t = Target {
+            machine: m.name.clone(),
+            path: path.to_string(),
+            branch: own.to_string(),
+            sessions: Vec::new(),
+        };
+        if !repo.is_empty() {
+            match self.repo(m, &t, now).await {
+                Some(here) if same_repo(&repo, &here) => {}
+                Some(here) => {
+                    return Err(format!(
+                        "It names {repo}, not {}, where this session works",
+                        here.project
+                    ))
+                }
+                None => {
+                    return Err(format!(
+                        "It names {repo}, and the repository of this session could not be read"
+                    ))
+                }
+            }
+        }
+        let number = match what {
+            AskedFor::Branch(b) if b.is_empty() => {
+                return Err("It names no pull request, and this session is on no branch".into())
+            }
+            AskedFor::Branch(b) => return Ok(b),
+            AskedFor::Number(n) => n,
+        };
+        let key = (m.name.clone(), path.to_string(), number);
+        if let Some(branch) = self.lock().branches.get(&key) {
+            return Ok(branch.clone());
+        }
+        let branch = match self.on_gitlab(m, &t, hosts, now).await {
+            Some((access, r)) => self.gitlab.branch_of(&access, &r.project, number).await,
+            None => self.github.branch_of(m, path, own, number).await,
+        }?;
+        self.lock().branches.insert(key, branch.clone());
+        Ok(branch)
+    }
+
     pub async fn base_checks(
         &self,
         cfg: &Config,
@@ -1737,6 +1895,28 @@ impl Pulls {
         for t in &mut targets {
             dispatch.own_first(&t.machine, &mut t.sessions);
         }
+        let mut asked = HashMap::new();
+        for a in asked_merges(cfg, state) {
+            let Some(m) = cfg.machine(&a.machine) else {
+                continue;
+            };
+            let found = self
+                .asked(&hosts, m, &a.path, &a.branch, &a.asked, now)
+                .await;
+            if let Ok(branch) = &found {
+                let key = (a.machine.clone(), a.path.clone(), branch.clone());
+                if !targets.iter().any(|t| t.key() == key) {
+                    targets.push(Target {
+                        machine: a.machine.clone(),
+                        path: a.path.clone(),
+                        branch: branch.clone(),
+                        sessions: Vec::new(),
+                    });
+                }
+            }
+            asked.insert(a.session, found.map(|b| (a.machine, a.path, b)));
+        }
+        state.set_asked(asked);
         let notices = self.poll(cfg, &hosts, &targets, now).await;
         self.read_risks(cfg, &hosts, &targets, now).await;
         {
@@ -1744,7 +1924,9 @@ impl Pulls {
             inner.health.github_checked = self.github.checked();
             inner.health.github_problem = self.github.problem();
         }
-        state.set_pulls(self.views(&cfg.pull_requests));
+        let views = self.views(&cfg.pull_requests);
+        self.log_asked(state, &views);
+        state.set_pulls(views);
         state.set_pull_status(self.whys(&targets), self.health());
         if !cfg.pull_requests.cards {
             return;
@@ -1756,6 +1938,33 @@ impl Pulls {
             if self.post(cfg, secrets, dispatch, &n).await.is_some() {
                 state.touch();
             }
+        }
+    }
+
+    fn log_asked(&self, state: &State, views: &HashMap<Key, PullView>) {
+        let asked: Vec<(String, u64, PullView)> = state
+            .asked_pulls()
+            .into_iter()
+            .filter_map(|(session, at, key)| Some((session, at, views.get(&key)?.clone())))
+            .filter(|(_, _, pull)| pull.state == "open")
+            .collect();
+        let mut told = false;
+        for (session, at, pull) in asked {
+            {
+                let mut inner = self.lock();
+                let seen = inner.seen.entry(pull.url.clone()).or_default();
+                if seen.asked >= at {
+                    continue;
+                }
+                seen.asked = at;
+            }
+            told = true;
+            let (machine, name) = session.split_once(':').unwrap_or_default();
+            self.journal
+                .record(crate::journal::pulls::merge_asked(machine, name, &pull));
+        }
+        if told {
+            self.save();
         }
     }
 

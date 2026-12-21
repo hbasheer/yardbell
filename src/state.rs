@@ -27,6 +27,8 @@ struct Inner {
     pull_whys: HashMap<crate::pulls::Key, String>,
     pull_health: crate::pulls::PullHealth,
     problems: Vec<crate::health::Problem>,
+    // Where each session's asked merge was found, or why it was not, by session id.
+    asked: HashMap<String, Result<crate::pulls::Key, String>>,
 }
 
 // The checkout an ended session ran in, as the last check before it ended saw it.
@@ -138,6 +140,24 @@ pub struct SessionView {
     pub review: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_asked: Option<AskedView>,
+}
+
+// What the session's agent asked to merge and was refused. The pull request is the forge's own
+// read of what the agent named, and why says what stands in the way when there is none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AskedView {
+    pub at: u64,
+    pub what: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<crate::pulls::PullView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -339,6 +359,30 @@ impl State {
         }
         inner.pull_whys = whys;
         inner.pull_health = health;
+        drop(inner);
+        self.touch();
+    }
+
+    // Each session that asked to merge a pull request that was found, with when it asked.
+    pub fn asked_pulls(&self) -> Vec<(String, u64, crate::pulls::Key)> {
+        let inner = self.inner.read().expect("state lock");
+        inner
+            .snapshots
+            .values()
+            .flat_map(|snap| snap.merge_asked.iter())
+            .filter_map(|(id, asked)| {
+                let key = inner.asked.get(id)?.as_ref().ok()?;
+                Some((id.clone(), asked.at, key.clone()))
+            })
+            .collect()
+    }
+
+    pub fn set_asked(&self, asked: HashMap<String, Result<crate::pulls::Key, String>>) {
+        let mut inner = self.inner.write().expect("state lock");
+        if inner.asked == asked {
+            return;
+        }
+        inner.asked = asked;
         drop(inner);
         self.touch();
     }
@@ -605,6 +649,7 @@ impl State {
                     }),
                     worktree: snap.linked.contains(&s.folder),
                     setup: inner.setups.get(&(m.name.clone(), path.clone())).cloned(),
+                    merge_asked: asked_view(&inner, snap.merge_asked.get(&s.id()), &s.id()),
                     path,
                     review: None,
                 });
@@ -625,6 +670,29 @@ impl State {
         }
         view
     }
+}
+
+// A request whose pull request was merged or closed is over.
+fn asked_view(
+    inner: &Inner,
+    asked: Option<&crate::fence::MergeAsked>,
+    id: &str,
+) -> Option<AskedView> {
+    let asked = asked?;
+    let found = inner.asked.get(id);
+    let key = found.and_then(|f| f.as_ref().ok());
+    let pull = key.and_then(|k| inner.pulls.get(k)).cloned();
+    if pull.as_ref().is_some_and(|p| p.state != "open") {
+        return None;
+    }
+    Some(AskedView {
+        at: asked.at,
+        what: asked.what.clone(),
+        repo: asked.repo.clone(),
+        branch: key.map(|k| k.2.clone()).unwrap_or_default(),
+        pull,
+        why: found.and_then(|f| f.as_ref().err()).cloned(),
+    })
 }
 
 fn mesh_on(m: &Machine, ips: &[String]) -> bool {
