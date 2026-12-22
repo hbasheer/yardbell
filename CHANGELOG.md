@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Delete is an icon on the card.** On the **Proposals** page and in the phone's **Inbox**, Delete is the
+  trash icon in the top corner of each proposal and follow-up card, in place of a separate **Delete** button.
 - **Now tells you how a run ended.** A pipeline run that ended is a card at the end of **Now**, as
   **COM-12 Fix the login: done**, **...: failed at Review** or **...: dropped**, with the first lines
   of its report, its pull request and the tokens it used. It never counts as waiting, and it goes

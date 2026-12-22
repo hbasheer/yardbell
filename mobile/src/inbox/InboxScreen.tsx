@@ -1,10 +1,11 @@
 import { AiPauseBanner } from '@/mode/AiPauseBanner'
 import { useFocusEffect, useRouter } from 'expo-router'
-import { ChevronLeft, Trash2 } from 'lucide-react-native'
+import { ChevronLeft } from 'lucide-react-native'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { routeIfSignedOut } from '@/api/signedOut'
+import { DeleteButton } from '@/dispatch/cards/parts'
 import type { Decision } from '@/dispatch/types'
 import { clearFollowUps, deleteFollowUps, listFollowUps, type FollowUpList } from '@/followups/api'
 import { FollowUpCard } from '@/followups/FollowUps'
@@ -18,7 +19,7 @@ import { NavBar, NavBarSubtitleText } from '@/ui/NavBar'
 import { NavBarButton } from '@/ui/NavBarButton'
 import { useAppActive } from '@/ui/useAppActive'
 import { LoadErrorState, StateView } from '@/ui/StateView'
-import { colors, feedback, spacing, themedStyleSheet, useColorScheme } from '@/ui/theme'
+import { colors, spacing, themedStyleSheet, useColorScheme } from '@/ui/theme'
 import { clearDecided, decideProposal, deleteProposal, listProposals, type Proposal } from './api'
 import { clearsOn, countsOf, deleteCopy, deleteFollowUpsCopy, emptyCopy, sectionsFor, type InboxTab } from './model'
 import { Segmented } from './Segmented'
@@ -212,17 +213,14 @@ export function InboxScreen({ server, serverCount }: { server: PairedServer; ser
                     : null}
                   {('proposals' in section ? section.proposals : []).map((proposal) => (
                     <View key={proposal.id} style={styles.item}>
-                      <StepCard step={proposal} onDecide={decide(proposal)} onOpenSession={openSession} machines={machines} agents={agents} />
-                      <Pressable
-                        style={({ pressed }) => [styles.delete, pressed && styles.pressed]}
-                        onPress={() => setDeleting(proposal)}
-                        hitSlop={6}
-                        accessibilityRole="button"
-                        accessibilityLabel="Delete this proposal"
-                      >
-                        <Trash2 size={14} color={colors.textMuted} strokeWidth={2} />
-                        <Text style={styles.deleteText}>Delete</Text>
-                      </Pressable>
+                      <StepCard
+                        step={proposal}
+                        onDecide={decide(proposal)}
+                        onOpenSession={openSession}
+                        machines={machines}
+                        agents={agents}
+                        corner={<DeleteButton label="Delete this proposal" onPress={() => setDeleting(proposal)} />}
+                      />
                     </View>
                   ))}
                 </View>
@@ -278,15 +276,5 @@ const styles = themedStyleSheet(() => ({
   headingCount: { fontWeight: '500', color: colors.textMuted, fontVariant: ['tabular-nums'] },
   headingLink: { fontSize: 14, fontWeight: '500', color: colors.accentBlue },
   item: { marginBottom: spacing.md },
-  delete: {
-    alignSelf: 'flex-end',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    minHeight: 36,
-    paddingHorizontal: spacing.sm
-  },
-  deleteText: { fontSize: 13, fontWeight: '500', color: colors.textMuted },
-  pressed: { opacity: feedback.pressedOpacity },
   error: { marginHorizontal: spacing.lg, marginTop: spacing.sm, fontSize: 13, color: colors.statusRed }
 }))

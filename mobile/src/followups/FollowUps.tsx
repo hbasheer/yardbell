@@ -1,9 +1,9 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useRouter } from 'expo-router'
-import { Check, SquareTerminal, Trash2, Users, Workflow } from 'lucide-react-native'
+import { Check, SquareTerminal, Users, Workflow } from 'lucide-react-native'
 import { routeIfSignedOut } from '../api/signedOut'
-import { Buttons, CardButton, CardFrame, CardHead, NoteLine, Pill } from '../dispatch/cards/parts'
+import { Buttons, CardButton, CardFrame, CardHead, DeleteButton, NoteLine, Pill } from '../dispatch/cards/parts'
 import { Markdown } from '../markdown'
 import type { PairedServer } from '../servers/store'
 import { ActionSheet } from '../ui/ActionSheet'
@@ -16,13 +16,14 @@ type Props = {
   group: FollowUpGroup
   reload: () => Promise<unknown>
   inList?: boolean
+  head?: ReactNode
   onDropped?: (ids: string[]) => void
   onDelete?: (ids: string[]) => void
 }
 
 type Sending = Choice | 'undo'
 
-export function FollowUps({ server, group, reload, inList = false, onDropped, onDelete }: Props) {
+export function FollowUps({ server, group, reload, inList = false, head, onDropped, onDelete }: Props) {
   useColorScheme()
   const [ticked, setTicked] = useState<string[]>([])
   const [sending, setSending] = useState<Sending | null>(null)
@@ -64,16 +65,24 @@ export function FollowUps({ server, group, reload, inList = false, onDropped, on
   const button = (choice: Choice, label: string) => (
     <CardButton label={label} busy={sending === choice} disabled={sending !== null || !ids.length} onPress={() => void send(choice, ids)} />
   )
+  const heading = inList ? (
+    head
+  ) : (
+    <Text style={styles.title} accessibilityRole="header">
+      Follow-ups
+    </Text>
+  )
 
   return (
     <View style={[styles.list, !inList && styles.part]}>
-      {inList ? null : (
+      {heading || onDelete ? (
         <View style={styles.head}>
-          <Text style={styles.title} accessibilityRole="header">
-            Follow-ups
-          </Text>
+          {heading}
+          {onDelete ? (
+            <DeleteButton label="Delete these follow-ups" onPress={() => onDelete(deletable)} disabled={sending !== null || !deletable.length} />
+          ) : null}
         </View>
-      )}
+      ) : null}
       {group.items.map((item) => (
         <Row
           key={item.id}
@@ -104,19 +113,6 @@ export function FollowUps({ server, group, reload, inList = false, onDropped, on
           {later ? button('later', 'Later') : null}
           {button('drop', 'Drop')}
         </Buttons>
-      ) : null}
-      {onDelete ? (
-        <Pressable
-          style={({ pressed }) => [styles.delete, pressed && styles.pressed]}
-          onPress={() => onDelete(deletable)}
-          disabled={sending !== null || !deletable.length}
-          hitSlop={6}
-          accessibilityRole="button"
-          accessibilityLabel="Delete these follow-ups"
-        >
-          <Trash2 size={14} color={colors.textMuted} strokeWidth={2} />
-          <Text style={styles.deleteText}>Delete</Text>
-        </Pressable>
       ) : null}
       <ActionSheet
         visible={question !== null}
@@ -191,22 +187,24 @@ function Outcome({ item, disabled, onUndo }: { item: FollowUp; disabled: boolean
   )
 }
 
-export function FollowUpCard(props: Omit<Props, 'inList'>) {
+export function FollowUpCard(props: Omit<Props, 'inList' | 'head'>) {
   useColorScheme()
   const router = useRouter()
   const { title, where, href } = originOf(props.group, props.server.id)
+  const head = (
+    <Pressable
+      onPress={() => router.push(href as never)}
+      disabled={!href}
+      accessibilityRole={href ? 'link' : undefined}
+      accessibilityLabel={href ? `Open ${title}` : undefined}
+      style={({ pressed }) => [styles.origin, pressed && styles.pressed]}
+    >
+      <CardHead icon={props.group.from.kind === 'run' ? Workflow : SquareTerminal} title={title} where={where} whereLines={2} />
+    </Pressable>
+  )
   return (
     <CardFrame>
-      <Pressable
-        onPress={() => router.push(href as never)}
-        disabled={!href}
-        accessibilityRole={href ? 'link' : undefined}
-        accessibilityLabel={href ? `Open ${title}` : undefined}
-        style={({ pressed }) => pressed && styles.pressed}
-      >
-        <CardHead icon={props.group.from.kind === 'run' ? Workflow : SquareTerminal} title={title} where={where} whereLines={2} />
-      </Pressable>
-      <FollowUps {...props} inList />
+      <FollowUps {...props} inList head={head} />
     </CardFrame>
   )
 }
@@ -214,7 +212,8 @@ export function FollowUpCard(props: Omit<Props, 'inList'>) {
 const styles = themedStyleSheet(() => ({
   list: { gap: spacing.sm },
   part: { paddingBottom: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.borderSubtle },
-  head: { flexDirection: 'row', alignItems: 'center' },
+  head: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: spacing.sm },
+  origin: { flex: 1, minWidth: 0 },
   title: { fontSize: typography.metaSize, fontWeight: '600', color: colors.textSecondary },
   row: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
   choice: { minHeight: 44, paddingVertical: 6 },
@@ -235,7 +234,5 @@ const styles = themedStyleSheet(() => ({
   outcome: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   all: { alignSelf: 'flex-start' },
   link: { fontSize: 13, fontWeight: '600', color: colors.accentBlue },
-  delete: { alignSelf: 'flex-end', flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 36, paddingHorizontal: spacing.sm },
-  deleteText: { fontSize: 13, fontWeight: '500', color: colors.textMuted },
   pressed: { opacity: feedback.pressedOpacity }
 }))

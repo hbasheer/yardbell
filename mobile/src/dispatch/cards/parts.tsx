@@ -1,6 +1,6 @@
 import { useState, type ComponentType, type ReactNode } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { ChevronDown, Clock } from 'lucide-react-native'
+import { ChevronDown, Clock, Trash2 } from 'lucide-react-native'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../../ui/theme'
 import type { Badge as BadgeValue, Tone } from './model'
 import { isLongText } from './model'
@@ -124,6 +124,23 @@ export function Buttons({ children }: { children: ReactNode }) {
   return <View style={styles.buttons}>{children}</View>
 }
 
+export function DeleteButton({ label, onPress, disabled = false }: { label: string; onPress: () => void; disabled?: boolean }) {
+  useColorScheme()
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      hitSlop={6}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      style={({ pressed }) => [styles.delete, pressed && styles.pressed, disabled && styles.disabled]}
+    >
+      <Trash2 size={16} color={colors.textMuted} strokeWidth={2} />
+    </Pressable>
+  )
+}
+
 export function NoteLine({ text, tone = 'muted', icon = false }: { text: string; tone?: Tone; icon?: boolean }) {
   useColorScheme()
   if (!text) return null
@@ -234,6 +251,7 @@ const styles = themedStyleSheet(() => ({
   pressed: { opacity: feedback.pressedOpacity },
   disabled: { opacity: feedback.disabledOpacity },
   buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, paddingTop: spacing.xs },
+  delete: { width: 32, height: 32, marginVertical: -5, alignItems: 'center', justifyContent: 'center' },
   noteRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   note: { flexShrink: 1, fontSize: 13, lineHeight: 18 },
   text: { fontSize: 14, lineHeight: 20, color: colors.textPrimary },
