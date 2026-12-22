@@ -5,6 +5,10 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **A machine Yardbell could not reach when it started keeps its running work yours.** If the AI is
+  switched on for it before Yardbell reaches it, the sessions already running there stay yours once
+  they show, as on a machine Yardbell was watching the whole time.
+
 ## [0.11.120] - 2026-12-22
 
 - **The AI can work everywhere, on a machine or in a project.** Settings, **Agent mode** says

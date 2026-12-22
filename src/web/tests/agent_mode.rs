@@ -360,6 +360,97 @@ async fn a_known_machine_seen_again_keeps_the_ai_s_sessions() {
     assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
 }
 
+fn out_of_reach_at_the_start(r: &Rig) -> Snapshot {
+    let snap = r.app.state.snapshot("hp").unwrap();
+    r.app.state.remove_machine("hp");
+    assert_eq!(
+        r.app.keep_running_yours(),
+        0,
+        "the first look only remembers"
+    );
+    snap
+}
+
+#[tokio::test]
+async fn a_machine_out_of_reach_at_the_start_keeps_its_sessions_yours_after_a_switch() {
+    let r = rig();
+    let snap = out_of_reach_at_the_start(&r);
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    assert_eq!(r.app.keep_running_yours(), 0, "nothing of hp was seen yet");
+    seen_again(&r, snap);
+    assert_eq!(r.app.keep_running_yours(), 1);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn a_machine_out_of_reach_that_was_human_for_a_while_keeps_its_sessions_yours() {
+    let r = rig();
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let snap = out_of_reach_at_the_start(&r);
+    with_levels(&r, |am| {
+        am.machines.insert("hp".into(), Mode::Human);
+    });
+    assert_eq!(r.app.keep_running_yours(), 0);
+    with_levels(&r, |am| {
+        am.machines.remove("hp");
+    });
+    assert_eq!(r.app.keep_running_yours(), 0);
+    seen_again(&r, snap);
+    assert_eq!(r.app.keep_running_yours(), 1);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn a_run_on_a_machine_out_of_reach_is_kept_yours_once() {
+    let r = rig();
+    r.app.pipelines.put(a_run("r1", "hp-other"));
+    let snap = out_of_reach_at_the_start(&r);
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    assert_eq!(r.app.keep_running_yours(), 1);
+    with_projects(&r, &["/r/other"]);
+    assert_eq!(r.app.keep_running_yours(), 0, "the run is yours already");
+    seen_again(&r, snap);
+    assert_eq!(r.app.keep_running_yours(), 1, "the session that shows now");
+    assert_eq!(
+        r.app.hands.get("run:r1").map(|h| h.driver),
+        Some(crate::agent_mode::Driver::You)
+    );
+}
+
+#[tokio::test]
+async fn runs_the_ai_got_after_a_switch_stay_its_own_once_the_machine_shows() {
+    use crate::agent_mode::Driver;
+    let r = rig();
+    r.app.pipelines.put(a_run("r1", "hp-other"));
+    let snap = out_of_reach_at_the_start(&r);
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    assert_eq!(r.app.keep_running_yours(), 1);
+    r.app
+        .hands
+        .hand_to_ai("run:r1", "", chrono::Local::now())
+        .unwrap();
+    r.app.pipelines.put(a_run("r2", "hp-later"));
+    with_projects(&r, &["/r/other"]);
+    assert_eq!(r.app.keep_running_yours(), 0);
+    seen_again(&r, snap);
+    r.app.keep_running_yours();
+    let driver = |key: &str| r.app.hands.get(key).map(|h| h.driver);
+    assert_eq!(driver("run:r1"), Some(Driver::Ai), "handed to the AI");
+    assert_eq!(driver("run:r2"), None, "started after the switch");
+}
+
+#[tokio::test]
+async fn a_machine_out_of_reach_at_the_start_keeps_the_ai_s_sessions_when_nothing_changed() {
+    let r = rig();
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let snap = out_of_reach_at_the_start(&r);
+    with_projects(&r, &["/r/other"]);
+    assert_eq!(r.app.keep_running_yours(), 0);
+    seen_again(&r, snap);
+    assert_eq!(r.app.keep_running_yours(), 0);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+}
+
 #[tokio::test]
 async fn undo_that_turns_a_machine_ai_keeps_its_sessions_yours() {
     let r = rig();
