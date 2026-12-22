@@ -113,28 +113,16 @@ pub fn driver(mode: Mode, hand: Option<&Hand>) -> Option<Driver> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Cover {
+struct Was {
     agent_mode: AgentMode,
     added: Vec<Added>,
-    machines: Vec<String>,
 }
 
-impl Cover {
-    // A machine is known once its sessions were seen, and stays known while it is configured: one
-    // added since the last look had its running work before the change, and one out of reach for a
-    // while did not.
-    pub fn of(cfg: &Config, before: Option<&Cover>, seen: &[String]) -> Cover {
-        let known =
-            |name: &String| before.is_none_or(|b| b.machines.contains(name) || seen.contains(name));
-        Cover {
+impl Was {
+    fn of(cfg: &Config) -> Was {
+        Was {
             agent_mode: cfg.agent_mode.clone(),
             added: cfg.projects.added.clone(),
-            machines: cfg
-                .machines
-                .iter()
-                .map(|m| m.name.clone())
-                .filter(known)
-                .collect(),
         }
     }
 
@@ -144,10 +132,55 @@ impl Cover {
         was.projects.added = self.added.clone();
         was
     }
+}
 
-    // Work on a machine Yardbell did not know yet was the person's before it was added.
-    fn was_ai(&self, was: &Config, machine: &str, place: Option<&str>) -> bool {
-        self.machines.iter().any(|m| m == machine) && mode_at(was, machine, place) == Mode::Ai
+// A machine's sessions are unknown until it is reached, so a machine not reached since the start
+// keeps every setting since then, the last one at the end, and its sessions are judged against all
+// of them once they show. Runs are always known, so they are judged against the last look only.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cover {
+    machines: BTreeMap<String, Vec<Was>>,
+}
+
+impl Cover {
+    pub fn of(cfg: &Config, before: Option<&Cover>, seen: &[String]) -> Cover {
+        let now = Was::of(cfg);
+        let since = |name: &String| -> Option<Vec<Was>> {
+            let Some(before) = before.filter(|_| !seen.contains(name)) else {
+                return Some(vec![now.clone()]);
+            };
+            let mut since = before.machines.get(name)?.clone();
+            since.retain(|w| *w != now);
+            since.push(now.clone());
+            Some(since)
+        };
+        Cover {
+            machines: cfg
+                .machines
+                .iter()
+                .filter_map(|m| Some((m.name.clone(), since(&m.name)?)))
+                .collect(),
+        }
+    }
+
+    fn was_ai(&self, cfg: &Config) -> impl Fn(&str, Option<&str>, bool) -> bool {
+        let was: BTreeMap<String, Vec<Config>> = self
+            .machines
+            .iter()
+            .map(|(m, since)| (m.clone(), since.iter().map(|w| w.applied_to(cfg)).collect()))
+            .collect();
+        move |machine, place, since_seen| {
+            was.get(machine).is_some_and(|all| {
+                let judged = if since_seen {
+                    all.as_slice()
+                } else {
+                    &all[all.len() - 1..]
+                };
+                judged
+                    .iter()
+                    .all(|c| mode_at(c, machine, place) == Mode::Ai)
+            })
+        }
     }
 }
 
@@ -297,24 +330,25 @@ impl Hands {
         if *before == now {
             return Ok(0);
         }
-        let was = before.applied_to(cfg);
-        let turned = |machine: &str, place: Option<&str>| {
-            mode_at(cfg, machine, place) == Mode::Ai && !before.was_ai(&was, machine, place)
+        let was_ai = before.was_ai(cfg);
+        let turned = |machine: &str, place: Option<&str>, since_seen: bool| {
+            mode_at(cfg, machine, place) == Mode::Ai && !was_ai(machine, place, since_seen)
         };
         let active: Vec<Run> = runs.iter().filter(|r| r.state.active()).cloned().collect();
         let mut keys: Vec<String> = sessions
             .iter()
             .filter(|s| s.tmux.is_some())
-            .filter(|s| {
+            .filter_map(|s| {
+                let key = key_for(&s.machine, name_of(s), &active);
+                let alone = key == session_key(&s.machine, name_of(s));
                 let place = crate::projects::place(s);
-                turned(&s.machine, (!place.is_empty()).then_some(place))
+                turned(&s.machine, (!place.is_empty()).then_some(place), alone).then_some(key)
             })
-            .map(|s| key_for(&s.machine, name_of(s), &active))
             .collect();
         keys.extend(
             active
                 .iter()
-                .filter(|r| run_place(r).is_some_and(|(m, p)| turned(m, Some(p))))
+                .filter(|r| run_place(r).is_some_and(|(m, p)| turned(m, Some(p), false)))
                 .map(|r| run_key(&r.id)),
         );
         let kept = if keys.is_empty() {
