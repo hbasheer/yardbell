@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.122] - 2026-12-23
+
 - **Export the Activity log.** **Export** on the Activity page downloads the **Last 7 days**, the
   **Last 30 days**, **This year** or **Everything** as `yardbell-activity-YYYY-MM-DD.jsonl`, one
   entry per line, oldest first. It uses the Log's filters, always holds the quiet entries and the
