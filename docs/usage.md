@@ -66,8 +66,9 @@ do** in a project's menu in the sidebar opens the page at that project.
 
 Items are grouped by project. Each heading names the project and its machine, with an **AI** or
 **Human** mark for who works there (see [Agent mode](#agent-mode)). Items with no project come first,
-under **No project yet**. Each item has a number such as **TODO-14**, and the top open item of a
-project is its next one.
+under **No project yet**. Each open item shows its place in its project, and 1 is the project's next
+item. Each item also has a number such as **TODO-14**, which Dispatch, the Activity page and a run's
+branch use, and which the phone shows beside the title.
 
 - **Add a to do…** at the top of the page takes a new item. The first line is the title, up to 200
   characters, and the lines after it are notes, up to 8000. **Enter** adds it at the bottom of the
@@ -77,11 +78,12 @@ project is its next one.
 - Drag an item, or use **Move up** and **Move down** in its menu, to change its place in its project.
 - **Done** in its menu finishes it. Finished items fold under **Done (4)** at the end of their
   project, with **Put back**, and go after 30 days.
-- The trash icon deletes an item after you confirm. There is no Undo.
+- The trash icon deletes an item after you confirm. There is no Undo. Deleting a started item leaves
+  its session or run going.
 
 When a project is removed, its items stay, last on the page under **No longer a project**, and each
 says **Was in** and the project it was in. Their menu has **Move to…**, which picks a project for
-them, and **Done**. Each change has a line on the Activity page, under **Decisions**, such as
+them, and **Done**. They cannot be started until you move them to a project. Each change has a line on the Activity page, under **Decisions**, such as
 **Added TODO-14 to app**. While the [emergency stop](#emergency-stop) is on, a line at the top says
 that nothing starts until you resume.
 
@@ -106,7 +108,8 @@ A run started from an item:
 
 - works in the item's project, on a new branch named after the item, such as
   `todo-14-fix-the-login`. Its Plan step is told to work there. A plan that picks another machine or
-  folder makes the run wait with a card that says so, for **Retry** or **Drop**.
+  folder makes the run wait with a card that says so, with **Retry step**, **Drop**, **Continue on
+  fail** and **Continue on pass**.
 - is refused when the item's machine is not reached or Yardbell does not list its folder there. A
   started item cannot start a second run.
 - has nothing to do in Linear. Steps that move a Linear ticket or comment on it pass and say "TODO-14
@@ -125,8 +128,9 @@ list is empty so you can add the first one. Its screen groups the items as the p
 the top adds an item, first line the title, with its send button, in the project you pick under it or
 in none. **Start a session** opens the phone's New session with the item's task, after asking for a
 project when it has none, and **Start again** does the same once its session ended. **Done** finishes
-an item into the **Done** fold, and the trash icon deletes it after you confirm. Pipelines are started
-from the computer, and items are edited and moved there too.
+an item into the **Done** fold, and the trash icon deletes it after you confirm. A started item has
+**Session**, which opens its session. Pipelines are started from the computer, and items are edited,
+moved and put back there too.
 
 ### Dashboard
 
