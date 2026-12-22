@@ -4,15 +4,18 @@ use crate::pulls::PullView;
 use chrono::{DateTime, Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod count;
+mod delete;
 pub mod mode;
 pub mod numbers;
 pub mod pulls;
@@ -26,7 +29,8 @@ pub mod steps;
 mod tests;
 pub mod tickets;
 
-pub use read::{Cursor, Filter, Kind, Line, Page};
+pub use delete::{Cut, Delete, Deleted};
+pub use read::{Cursor, Filter, Forward, Kind, Line, Month, Page};
 
 const KEPT_WAITING: usize = 1000;
 const RETRY: Duration = Duration::from_secs(30);
@@ -380,6 +384,7 @@ pub type Saved = Box<dyn Fn() -> Vec<String> + Send>;
 enum Message {
     Write(Box<Entry>),
     Flush(SyncSender<()>),
+    Delete(Delete, SyncSender<Result<Deleted, String>>),
 }
 
 type Stopped = HashMap<(String, String), Instant>;
@@ -389,11 +394,14 @@ struct Inner {
     writer: Sender<Message>,
     problem: Arc<Mutex<Option<Problem>>>,
     stopped: Mutex<Stopped>,
+    delete_number: Arc<AtomicU64>,
+    deleted_merges: Arc<Mutex<delete::Merges>>,
 }
 
-// The permanent record of what Yardbell did and what the person decided: one line of JSON per
-// entry, one file per month, only ever added to. A thread of its own writes, so recording never
-// waits for the disk and never fails. The default one is off and records nothing.
+// The record of what Yardbell did and what the person decided: one line of JSON per entry, one
+// file per month. New entries go at the end of their month and a delete removes whole months, so
+// a position in a file stays right while its month is there. A thread of its own writes, so
+// recording never waits for the disk and never fails. The default one is off and records nothing.
 #[derive(Clone, Default)]
 pub struct Journal(Option<Arc<Inner>>);
 
@@ -401,12 +409,18 @@ impl Journal {
     pub fn start(dir: PathBuf, saved: Saved) -> Journal {
         let (writer, entries) = mpsc::channel();
         let problem = Arc::new(Mutex::new(None));
+        let last = delete::LastDelete::load(&dir);
+        let delete_number = Arc::new(AtomicU64::new(last.number));
+        let deleted_merges = Arc::new(Mutex::new(delete::load_merges(&dir, Local::now())));
         let work = Writer {
             dir: dir.clone(),
             saved,
             waiting: VecDeque::new(),
-            lost: 0,
+            lost: BTreeMap::new(),
             problem: problem.clone(),
+            keep: last.keep,
+            delete_number: delete_number.clone(),
+            deleted_merges: deleted_merges.clone(),
         };
         let started = std::thread::Builder::new()
             .name("journal".into())
@@ -420,6 +434,8 @@ impl Journal {
             writer,
             problem,
             stopped: Mutex::new(HashMap::new()),
+            delete_number,
+            deleted_merges,
         })))
     }
 
@@ -468,6 +484,45 @@ impl Journal {
             .and_then(|i| i.problem.lock().expect("journal problem lock").clone())
     }
 
+    // Waits for the writer as long as the delete takes, so call it off the async threads.
+    pub fn delete(&self, delete: Delete) -> Result<Deleted, String> {
+        let Some(inner) = &self.0 else {
+            return Err("the activity log is off".to_string());
+        };
+        let stopped = || "the activity log's writer has stopped".to_string();
+        let (answer, wait) = mpsc::sync_channel(1);
+        let asked = inner.writer.send(Message::Delete(delete, answer));
+        asked.map_err(|_| stopped())?;
+        wait.recv().map_err(|_| stopped())?
+    }
+
+    pub fn delete_number(&self) -> u64 {
+        self.0
+            .as_ref()
+            .map_or(0, |i| i.delete_number.load(Ordering::SeqCst))
+    }
+
+    pub fn merge_deleted(&self, url: &str, now: DateTime<Local>) -> bool {
+        self.0.as_ref().is_some_and(|i| {
+            let merges = i.deleted_merges.lock().expect("journal merges lock");
+            delete::remembered(&merges, url, now)
+        })
+    }
+
+    pub fn months(&self) -> Vec<Month> {
+        let Some(dir) = self.dir() else {
+            return Vec::new();
+        };
+        let months = read::month_names(dir).into_iter();
+        months.filter_map(|month| Month::of(dir, month)).collect()
+    }
+
+    pub fn forward(&self, from: Option<DateTime<Local>>, to: Option<DateTime<Local>>) -> Forward {
+        let dir = self.dir().map(Path::to_path_buf).unwrap_or_default();
+        let months = self.dir().map(read::month_names).unwrap_or_default();
+        Forward::new(dir, months, from, to)
+    }
+
     fn dir(&self) -> Option<&Path> {
         self.0.as_ref().map(|i| i.dir.as_path())
     }
@@ -477,8 +532,11 @@ struct Writer {
     dir: PathBuf,
     saved: Saved,
     waiting: VecDeque<Entry>,
-    lost: usize,
+    lost: BTreeMap<String, usize>,
     problem: Arc<Mutex<Option<Problem>>>,
+    keep: String,
+    delete_number: Arc<AtomicU64>,
+    deleted_merges: Arc<Mutex<delete::Merges>>,
 }
 
 impl Writer {
@@ -492,8 +550,14 @@ impl Writer {
             let mut flushed = Vec::new();
             for message in first.into_iter().chain(entries.try_iter()) {
                 match message {
+                    // It would bring back a month that a delete took.
+                    Message::Write(entry) if month_of(&entry) < self.keep => {}
                     Message::Write(entry) => self.waiting.push_back(*entry),
                     Message::Flush(done) => flushed.push(done),
+                    Message::Delete(delete, answer) => {
+                        self.write();
+                        let _ = answer.send(self.delete(&delete));
+                    }
                 }
             }
             self.write();
@@ -538,8 +602,10 @@ impl Writer {
 
     fn failed(&mut self, e: &std::io::Error) {
         while self.waiting.len() > KEPT_WAITING {
-            self.waiting.pop_front();
-            self.lost += 1;
+            let Some(entry) = self.waiting.pop_front() else {
+                break;
+            };
+            *self.lost.entry(month_of(&entry)).or_default() += 1;
         }
         let mut problem = self.problem.lock().expect("journal problem lock");
         let since = match problem.as_ref() {
@@ -553,7 +619,7 @@ impl Writer {
             since,
             why: e.to_string(),
             waiting: self.waiting.len(),
-            lost: self.lost,
+            lost: self.lost.values().sum(),
         });
     }
 
@@ -562,10 +628,11 @@ impl Writer {
             return;
         };
         tracing::info!("the action log is written again");
-        if std::mem::take(&mut self.lost) > 0 {
+        let lost: usize = std::mem::take(&mut self.lost).into_values().sum();
+        if lost > 0 {
             let text = format!(
-                "{} entries are missing here: the log could not be written since {}",
-                was.lost, was.since
+                "{lost} entries are missing here: the log could not be written since {}",
+                was.since
             );
             self.waiting
                 .push_back(Entry::by(Who::Yardbell, "log.gap", text));
@@ -581,17 +648,21 @@ fn month_of(entry: &Entry) -> String {
     }
 }
 
-fn open_month(dir: &Path, month: &str) -> std::io::Result<std::fs::File> {
+fn private_folder(dir: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(dir)?;
+        .create(dir)
+}
+
+fn open_month(dir: &Path, month: &str) -> std::io::Result<std::fs::File> {
+    private_folder(dir)?;
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .append(true)
         .create(true)
         .mode(0o600)
-        .open(dir.join(format!("{month}.jsonl")))?;
+        .open(read::month_file(dir, month))?;
     if file.seek(SeekFrom::End(0))? > 0 {
         let mut last = [0];
         file.seek(SeekFrom::End(-1))?;

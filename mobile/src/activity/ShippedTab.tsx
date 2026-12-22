@@ -9,7 +9,7 @@ import { ListGroup } from '../ui/ListGroup'
 import { LoadErrorState, StateView } from '../ui/StateView'
 import { colors, feedback, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { readShipped } from './api'
-import { byDay, byRepo, dayName, pullRef, shippedAgain, shippedText, type Merged, type Shipped } from './model'
+import { byDay, byRepo, dayName, pullRef, shippedAgain, shippedOlder, shippedText, type Merged, type Shipped } from './model'
 import { Clock, messageOf, Problem, ShowOlder, TabScroll } from './parts'
 
 const REFRESH_MS = 60000
@@ -40,7 +40,8 @@ export function ShippedTab({ server, poll, bottom }: { server: PairedServer; pol
   }, [copied])
 
   const shown = pages.length > 0 || !newest.data ? pages : [newest.data]
-  const older = shown[shown.length - 1]?.older
+  const last = shown[shown.length - 1]
+  const older = last?.older
   const now = new Date()
 
   const more = async () => {
@@ -49,7 +50,13 @@ export function ShippedTab({ server, poll, bottom }: { server: PairedServer; pol
     setProblem(null)
     try {
       const next = await readShipped(server, older)
-      setPages((old) => (old[old.length - 1]?.older === older ? [...old, next] : old))
+      if (next.delete_number === last?.delete_number) setPages((old) => shippedOlder(old, older, next))
+      else {
+        setPages([])
+        // A refetch that answers what the poll already brought keeps the same data, so the effect on it never runs.
+        const { data } = await newest.refetch()
+        setPages(data ? [data] : [])
+      }
     } catch (error) {
       if (!routeIfSignedOut(error, server.id)) setProblem(messageOf(error))
     }

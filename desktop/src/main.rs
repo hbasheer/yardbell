@@ -1,6 +1,7 @@
 mod capability;
 mod client;
 mod creds;
+mod downloads;
 mod forward;
 mod launch;
 mod local;
@@ -712,6 +713,7 @@ fn main() {
             });
             app.manage(OpenTabs(Mutex::new(Tabs::new())));
             app.manage(capability::Granted::default());
+            app.manage(downloads::Downloads::default());
             let handle = app.handle().clone();
             app.listen_any(shortcuts::EVENT, move |event| {
                 on_shortcut(&handle, event.payload().to_string())

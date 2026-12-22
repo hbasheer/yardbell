@@ -7,6 +7,7 @@ import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/class-names'
 import { confirmAction } from '@/lib/confirm'
 import { ago, api } from '@/pipelines/model'
+import { KeepTheLog } from './ActivityLog'
 import type { SettingsData } from './Integrations'
 import { saved } from './saved'
 import { catalogFor } from '@/lib/agent-models'
@@ -543,7 +544,7 @@ export function ActivityLogSection({ data, reload }: Props) {
   return (
     <Section
       title="Activity log"
-      description="What the log in Activity shows when you open it. Everything is still written down, and picking a kind or Show all on the page shows the rest."
+      description="What the log in Activity shows when you open it, and how long it is kept. Kinds it hides are still written down, and picking a kind or Show all on the page shows them."
     >
       <Group>
         {LOGGED.map(([kind, label, description]) => (
@@ -556,6 +557,7 @@ export function ActivityLogSection({ data, reload }: Props) {
         ))}
       </Group>
       <SaveFoot busy={busy} onSave={save} note="An entry of two kinds, such as a merge you approved, stays while one of them is on." />
+      <KeepTheLog />
     </Section>
   )
 }
