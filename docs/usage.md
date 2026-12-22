@@ -1386,19 +1386,33 @@ server and is on the home screen, a machine, a chat, Now, the inbox and the pipe
 
 ### Agent mode
 
-Each project in the sidebar is **Human** or **AI**, set in Settings, **Agent mode**. New projects are
-Human, and a Human project works as Yardbell always has: you follow each session and decide. In an
-AI project, Yardbell's AI is meant to follow the work and make a card for what it cannot decide.
-Only you merge, in both.
+Settings, **Agent mode** says where Yardbell's AI works, at three levels:
+
+- **Everywhere**: **Human** or **AI**, for every machine and folder.
+- **Machines**: each machine **Human**, **AI** or **As everywhere**.
+- **Projects**: each project **Human**, **AI** or **As its machine**. **Add project** on the page
+  adds one, as the sidebar's button does, and it shows in the sidebar too.
+
+The nearest choice wins: a project's own, then its machine's, then **Everywhere**. A project inside
+another that makes no choice follows the one around it. A line at the top says the result, such as
+**The AI works on devbox1 and hp, except feedgest.** Nothing is set at first, so everything is
+Human, and a Human place works as Yardbell always has: you follow each session and decide. Where the
+AI works, Yardbell's AI is meant to follow the work and make a card for what it cannot decide. Only
+you merge, in both.
+
+**Linear tickets go to** picks the one project that gets Linear tickets, or **None**. Once the AI
+takes tickets, it takes Linear tickets only for that project.
 
 The AI does not decide anything yet. For now the mode sets who each session belongs to, so that the
 AI knows where it may act once it can:
 
-- Every session and pipeline run in an AI project carries a mark: **AI** while the AI has it, **You**
-  while it is yours. The project's header in the sidebar has an **AI** mark too. A session outside
-  any project is always yours and has no mark.
-- When you switch a project to AI, the sessions and runs already going on in it stay yours. Only what
-  starts after the switch is the AI's. The page says how many stay yours.
+- Every session and pipeline run where the AI works carries a mark: **AI** while the AI has it,
+  **You** while it is yours. A project's header in the sidebar has an **AI** mark too. On a machine
+  set to AI, a session outside any project is the AI's as well.
+- Whatever makes running work the AI's, switching a project or a machine, **Everywhere**, Settings'
+  **Undo** or an edit of `yardbell.yml`, the sessions and runs already going on stay yours. Only what
+  starts after the change is the AI's. The page says how many stay yours.
+- Each change has a line on the Activity page, such as **Set devbox1 to AI**.
 - **Take over**, in a session's or a run's menu, makes it yours. **Hand to the AI…** gives it back,
   with a line for the AI if you want one, such as "keep the tests green". The line shows on the mark.
   A session that works for a pipeline run hands over the whole run.

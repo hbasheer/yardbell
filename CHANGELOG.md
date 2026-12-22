@@ -5,6 +5,14 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **The AI can work everywhere, on a machine or in a project.** Settings, **Agent mode** says
+  plainly what **Human** and **AI** do today, and that the AI does not act yet. **Everywhere**, each
+  machine and each project choose **Human** or **AI**, and the nearest choice wins, so a whole machine
+  can be the AI's with one project left to you. A line at the top says where the AI works. **Add
+  project** is on the page now, and **Linear tickets go to** picks the one project that gets Linear
+  tickets. Sessions already running stay yours however a change reaches them, Settings' **Undo**
+  included, and each change has a line on the Activity page.
+
 ## [0.11.119] - 2026-12-22
 
 - **Delete is an icon on the card.** On the **Proposals** page and in the phone's **Inbox**, Delete is the
