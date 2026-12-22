@@ -45,7 +45,7 @@ pub(super) fn merged_at(e: &Entry) -> Option<DateTime<Local>> {
 }
 
 // The first moment of the day that lies this many days after the day of `at`.
-fn day_from(at: DateTime<Local>, days: i64) -> DateTime<Local> {
+pub(crate) fn day_from(at: DateTime<Local>, days: i64) -> DateTime<Local> {
     let day = at.date_naive() + Duration::days(days);
     let start = day.and_time(NaiveTime::MIN).and_local_timezone(Local);
     start.earliest().unwrap_or(at + Duration::days(days))

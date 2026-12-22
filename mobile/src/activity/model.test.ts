@@ -2,19 +2,28 @@ import { describe, expect, it } from 'vitest'
 import {
   byDay,
   byRepo,
+  cannotDelete,
   dayName,
+  deleteConfirm,
+  deletedText,
   details,
+  entriesText,
   logQuery,
+  monthName,
+  monthNames,
   NO_FILTER,
   onDay,
   refreshed,
   shippedAgain,
+  shippedOlder,
   shippedText,
   targetOf,
   withOlder,
   type Entry,
   type LogPage,
   type Merged,
+  type Month,
+  type Months,
   type Shipped
 } from './model'
 
@@ -28,7 +37,7 @@ const entry = (id: string, more: Partial<Entry> = {}): Entry => ({
   since: '2026-12-19T10:00:00',
   ...more
 })
-const page = (ids: string[], cursor: string | null): LogPage => ({ entries: ids.map((id) => entry(id)), cursor })
+const page = (ids: string[], cursor: string | null, deleteNumber = 1): LogPage => ({ entries: ids.map((id) => entry(id)), cursor, delete_number: deleteNumber })
 const ids = (p: LogPage) => p.entries.map((e) => e.id)
 
 describe('what a line of the log says', () => {
@@ -94,6 +103,12 @@ describe('reading on', () => {
   it('takes the new page alone when it holds everything', () => {
     expect(refreshed(page(['2026-12:50'], null), page(['2026-12:60', '2026-12:50'], null))).toEqual(page(['2026-12:60', '2026-12:50'], null))
   })
+
+  it('starts over after a delete, even where the two would join', () => {
+    const old = withOlder(page(['2026-12:90', '2026-12:80'], '2026-12:80'), page(['2026-12:9', '2026-11:500'], '2026-11:500'))
+    const fresh = page(['2026-12:100', '2026-12:90'], '2026-12:90', 2)
+    expect(refreshed(old, fresh)).toEqual(fresh)
+  })
 })
 
 describe('days', () => {
@@ -155,8 +170,9 @@ describe('what shipped', () => {
     ])
   })
 
+  const week = (older: string | null, deleteNumber = 1): Shipped => ({ pulls: [], older, delete_number: deleteNumber })
+
   it('keeps older days below the newest ones only while the two join', () => {
-    const week = (older: string | null): Shipped => ({ pulls: [], older })
     const old = [week('2026-12-12T00:00:00+02:00'), week(null)]
     const fresh = week('2026-12-12T00:00:00+02:00')
     expect(shippedAgain(old, fresh)).toEqual([fresh, week(null)])
@@ -164,8 +180,75 @@ describe('what shipped', () => {
     expect(shippedAgain([], fresh)).toEqual([fresh])
   })
 
+  it('starts over after a delete, even where the days would join', () => {
+    const fresh = week('2026-12-12T00:00:00+02:00', 2)
+    expect(shippedAgain([week('2026-12-12T00:00:00+02:00'), week(null)], fresh)).toEqual([fresh])
+  })
+
+  it('adds an older week only below the page it was asked from, and never across a delete', () => {
+    const before = '2026-12-12T00:00:00+02:00'
+    const pages = [week(before)]
+    const next = week(null)
+    expect(shippedOlder(pages, before, next)).toEqual([week(before), next])
+    expect(shippedOlder(pages, '2026-12-05T00:00:00+02:00', next)).toBe(pages)
+    expect(shippedOlder(pages, before, week(null, 2))).toBe(pages)
+    expect(shippedOlder([], before, next)).toEqual([])
+  })
+
   it('names a day inside a sentence', () => {
     expect(onDay('2026-12-18T08:00:00', now)).toBe('yesterday')
     expect(onDay('2026-12-01T08:00:00', now)).toBe(`on ${named('2026-12-01', 'long')}`)
+  })
+})
+
+describe('deleting the log', () => {
+  const month = (name: string, more: Partial<Month> = {}): Month => ({ month: name, bytes: 4096, unread: false, ...more })
+  const three: Months = { months: [month('2026-10'), month('2026-11'), month('2026-12')], before: ['2026-12', '2026-11'] }
+  const whole = 'Every entry goes, and Shipped and Numbers start again from nothing. One line stays saying you deleted it.'
+
+  it('names months in English, joined as a sentence', () => {
+    expect(monthName('2026-12')).toBe('December 2026')
+    expect(monthName('2027-01')).toBe('January 2027')
+    expect(monthNames(['2026-11'])).toBe('November 2026')
+    expect(monthNames(['2026-11', '2026-12'])).toBe('November 2026 and December 2026')
+    expect(monthNames(['2026-09', '2026-10', '2026-11'])).toBe('September 2026, October 2026 and November 2026')
+  })
+
+  it('counts what went', () => {
+    expect(entriesText(1)).toBe('1 entry')
+    expect(entriesText(1234)).toBe('1,234 entries')
+    expect(deletedText(1)).toBe('Deleted 1 entry.')
+    expect(deletedText(1234)).toBe('Deleted 1,234 entries.')
+  })
+
+  it('says why an item cannot delete, and holds both back without a word while the months load', () => {
+    expect(cannotDelete({ months: [], before: [] })).toEqual({ old: 'The log is empty.', whole: 'The log is empty.' })
+    expect(cannotDelete({ months: [month('2026-12')], before: [] })).toEqual({ old: 'The log only holds this month.', whole: null })
+    expect(cannotDelete(three)).toEqual({ old: null, whole: null })
+    expect(cannotDelete(undefined)).toEqual({ old: '', whole: '' })
+    const refused = 'The server refused the request (500)'
+    expect(cannotDelete(undefined, refused)).toEqual({ old: refused, whole: refused })
+    expect(cannotDelete(three, refused)).toEqual({ old: refused, whole: refused })
+  })
+
+  it('asks before it deletes, with a red Delete', () => {
+    expect(deleteConfirm('2026-12', three)).toEqual({
+      title: 'Delete the log before December 2026?',
+      message: 'Entries from December 2026 on are kept. Shipped and Numbers lose what goes.',
+      confirmLabel: 'Delete',
+      destructive: true
+    })
+    expect(deleteConfirm(null, three)).toEqual({ title: 'Delete the whole log?', message: whole, confirmLabel: 'Delete', destructive: true })
+  })
+
+  it('ends the question with the months that go unread', () => {
+    const unread: Months = {
+      months: [month('2026-09', { unread: true }), month('2026-10'), month('2026-11', { unread: true }), month('2026-12')],
+      before: ['2026-12', '2026-11', '2026-10']
+    }
+    expect(deleteConfirm('2026-11', unread).message).toBe(
+      "Entries from November 2026 on are kept. Shipped and Numbers lose what goes.\n\nThe entries of September 2026 can't be read. They are deleted unread."
+    )
+    expect(deleteConfirm(null, unread).message).toBe(`${whole}\n\nThe entries of September 2026 and November 2026 can't be read. They are deleted unread.`)
   })
 })

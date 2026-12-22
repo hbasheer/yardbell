@@ -1,5 +1,5 @@
 use super::*;
-use crate::journal::{Entry, How};
+use crate::journal::{Delete, Entry, How};
 use crate::pulls::PullView;
 use crate::shipped::Shipped;
 use chrono::{DateTime, Duration, Local};
@@ -15,9 +15,11 @@ struct Watch {
     now: DateTime<Local>,
 }
 
-fn pull(state: &str) -> PullView {
+fn pull(number: u64, state: &str) -> PullView {
+    let (pulls, _) = URL.rsplit_once('/').unwrap();
+    let url = format!("{pulls}/{number}");
     serde_json::from_value(json!({
-        "forge": "github", "number": 12, "url": URL, "title": "Fix the inbox", "state": state,
+        "forge": "github", "number": number, "url": url, "title": "Fix the inbox", "state": state,
         "draft": false, "review": "approved", "ci": "passing", "head": HEAD, "mergeable": "clean",
         "risk": { "level": "low" },
     }))
@@ -36,12 +38,27 @@ fn watch() -> Watch {
 
 impl Watch {
     fn shows(&self, state: &str) {
+        self.shows_pull(12, state);
+    }
+
+    fn shows_pull(&self, number: u64, state: &str) {
         let key = (
             "hp".to_string(),
             "/r/slots/slot2".to_string(),
             "eng-1301-inbox".to_string(),
         );
-        self.r.app.state.set_pulls([(key, pull(state))].into());
+        self.r
+            .app
+            .state
+            .set_pulls([(key, pull(number, state))].into());
+    }
+
+    fn tap(&self) {
+        let tapped = crate::journal::pulls::merged(&pull(12, "open"), How::OneTap);
+        self.r.app.journal.record(Entry {
+            who: Who::You,
+            ..tapped
+        });
     }
 
     fn shows_nothing(&self) {
@@ -196,11 +213,7 @@ async fn a_merge_by_a_tap_is_not_told_twice() {
     let mut w = watch();
     w.shows("open");
     w.after(0).await;
-    let tapped = crate::journal::pulls::merged(&pull("open"), How::OneTap);
-    w.r.app.journal.record(Entry {
-        who: Who::You,
-        ..tapped
-    });
+    w.tap();
     w.shows("merged");
     w.after(1).await;
     w.forge_says("MERGED", 1);
@@ -211,6 +224,61 @@ async fn a_merge_by_a_tap_is_not_told_twice() {
     assert_eq!(tab["pulls"][0]["who"], "you");
     assert_eq!(tab["pulls"][0]["how"], "one_tap");
     assert_eq!(tab["pulls"][0]["commit"], HEAD);
+}
+
+#[tokio::test]
+async fn a_merge_whose_line_was_deleted_is_not_logged_again() {
+    let mut w = watch();
+    w.shows("open");
+    w.after(0).await;
+    w.tap();
+    w.r.app.journal.delete(Delete::whole(Who::You)).unwrap();
+    w.shows("merged");
+    w.after(1).await;
+    w.forge_says("MERGED", 1);
+    w.released("v1.5.0", "ahead");
+    w.after(1).await;
+    w.after(1).await;
+    w.after(1).await;
+    assert!(w.what().is_empty(), "{:?}", w.pulls());
+    assert_eq!(w.asked("pullRequest(number"), 0, "its forge is not asked");
+    assert_eq!(w.tab().await["pulls"], json!([]));
+}
+
+#[tokio::test]
+async fn a_merge_without_a_line_is_still_logged_after_a_delete() {
+    let mut w = watch();
+    w.shows_pull(13, "open");
+    w.after(0).await;
+    let session = Entry::by(Who::You, "session.started", "Started").pull(&pull(13, "open"));
+    w.r.app.journal.record(session);
+    let deleted = w.r.app.journal.delete(Delete::whole(Who::You)).unwrap();
+    assert_eq!(deleted.entries, 1, "only the session line went");
+    w.shows_pull(13, "merged");
+    w.after(1).await;
+    w.forge_says("MERGED", 1);
+    w.after(1).await;
+    assert_eq!(w.what(), ["pull.merged", "pull.shipped"]);
+    let e = &w.pulls()[0];
+    assert_eq!((e.who, e.from.as_str()), (Who::OutsideTool, "GitHub"));
+    assert_eq!(e.pull.as_ref().map(|p| p.number), Some(13));
+}
+
+#[tokio::test]
+async fn a_deleted_merge_is_not_listed_as_open() {
+    let mut w = watch();
+    w.shows("open");
+    w.after(0).await;
+    w.tap();
+    w.shows_nothing();
+    w.r.app.journal.delete(Delete::whole(Who::You)).unwrap();
+    w.forge_says("MERGED", 1);
+    w.after(30).await;
+    assert!(w.what().is_empty(), "{:?}", w.pulls());
+    let c = cookie(&w.r.app).await;
+    let (_, body) = get_json(&w.r, "/api/activity/open".into(), c).await;
+    assert_eq!(body["left"], json!([]), "{body}");
+    assert_eq!(w.r.app.state.pull_fates()[URL], "merged");
 }
 
 #[tokio::test]

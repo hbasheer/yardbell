@@ -616,6 +616,17 @@ mod tests {
     }
 
     #[test]
+    fn only_the_person_sets_how_long_the_log_is_kept() {
+        let (settings, _dir) = settings();
+        let kept = json!({ "keep_months": 3 });
+        let err = apply(&settings, "activity_log", kept, &[]).unwrap_err();
+        assert!(
+            err.contains("activity_log cannot be changed through tools"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn machines_cannot_be_added_or_removed() {
         let (settings, dir) = settings();
         let cfg = Config::load(&dir.path().join("yardbell.yml")).unwrap();

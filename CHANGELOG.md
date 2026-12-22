@@ -5,6 +5,29 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Export the Activity log.** **Export** on the Activity page downloads the **Last 7 days**, the
+  **Last 30 days**, **This year** or **Everything** as `yardbell-activity-YYYY-MM-DD.jsonl`, one
+  entry per line, oldest first. It uses the Log's filters, always holds the quiet entries and the
+  kinds Settings hides, and hides the value of any secret. Months that cannot be read are left out,
+  and the menu names them.
+- **Delete old months or the whole log.** **More** on the Activity page, on the web, in the desktop
+  app and in the phone app, deletes every month before one you pick, or the whole log, after asking.
+  Shipped and Numbers lose what goes, one line stays saying who deleted what, and pages that are open
+  start again from the top. Only you or a paired phone can delete the log; Dispatch cannot.
+- **Keep the log for a set time.** **Keep the log for**, a new row of **Settings, Activity log**,
+  deletes months older than 12, 6 or 3 months by themselves, a whole month at a time, and says what
+  the log holds. **Forever** is the default. Saving a shorter time asks first when months would go,
+  and in `yardbell.yml` it is `activity_log.keep_months`.
+- **Dispatch reads the whole log and counts it.** `read_activity` takes a `cursor` to read on over any
+  range, names months that cannot be read, and stops at about 30 000 characters a call. Dispatch alone
+  counts the log over any range with `count_activity` and reads the Numbers tab with `read_numbers`.
+  It cannot delete or export the log, and sends you to the Activity page for that.
+- **The desktop app saves the Activity log export.** The file goes to your Downloads folder, and the
+  app says where it went, or that it failed.
+- **A second Yardbell on a taken port leaves the state folder alone.** `yardbell serve` on a port that
+  another Yardbell holds now stops before it touches the state folder, so it no longer writes the
+  Activity log or runs its checks beside the Yardbell that serves it.
+
 - **Switching on a ticket pipeline offers the tickets already waiting.** A pipeline starts only new
   tickets by itself, so one already in **Todo** when you switched it on was never fetched. Switching
   it on now lists them, with **Start them** and **Only new ones**, on the web, the classic page and the

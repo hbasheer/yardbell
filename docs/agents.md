@@ -106,7 +106,7 @@ that uses one shows its `${secret:NAME}` reference, and any other credential sho
 | `list_pipelines`, `read_pipeline` | pipelines with their run counts; one definition and its versions |
 | `list_runs`, `read_run` | pipeline runs as summaries, newest first; one run in full |
 | `read_insights` | a session's working, waiting and idle time, its steps and its test runs, or every session seen on a machine |
-| `read_activity` | the [action log](usage.md#activity): what happened in a time range, newest first, at most 200 entries, filtered as the Activity page filters it; words that came from outside are under `quoted` |
+| `read_activity` | the [action log](usage.md#activity): what happened in a time range, newest first, at most 200 entries and about 30 000 characters a call, filtered by who, kind, place, text and all as on the Activity page, but not by the kinds or small steps Settings, Activity log hides; `cursor` reads on where a call stopped, with its time and filters, and one made before a delete is refused; it names months that cannot be read and says when the log cannot be written; words that came from outside are under `quoted` |
 | `list_pulls` | pull and merge requests for watched branches, with review state, CI and failing jobs |
 | `read_usage` | Claude and Codex usage as the sidebar shows it |
 
@@ -140,6 +140,13 @@ Dispatch alone has four more, for your [integrations](usage.md#integrations), th
 | `list_integration_tools` | what one integration offers: each tool, what it takes and whether it only reads; `search` narrows a long list and `tool` shows one in full |
 | `read_integration` | runs a tool that only reads, at once; one that may change something is refused |
 | `call_tool` | runs any other tool, as a step the approval setting and rules decide |
+
+Dispatch alone also counts the [action log](usage.md#activity); other clients read it with `read_activity`.
+
+| Tool | What it does |
+|---|---|
+| `count_activity` | counts the log over any time range in one call, by kind, who, machine, repository and day, narrowed by the read_activity filters, with the Numbers figures, merges by who, approvals, rejections and failed runs, merges and checks, which count quiet entries and take only the range and the place; it returns no text from outside |
+| `read_numbers` | the Activity page's Numbers for 7 or 30 days, with its Suggestions and when the log begins |
 
 **Connections** in Settings lists other MCP servers (a command such as
 `npx -y @modelcontextprotocol/server-github`, or a URL) and the machines they are for. Claude Code

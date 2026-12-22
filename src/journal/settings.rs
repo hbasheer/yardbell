@@ -201,6 +201,17 @@ mod tests {
     }
 
     #[test]
+    fn how_long_the_log_is_kept_is_a_setting_of_the_activity_log() {
+        let mut new = cfg();
+        new.activity_log.keep_months = Some(6);
+        let text = "Changed the settings of activity log: keep months";
+        assert_eq!(
+            texts(&cfg(), &new),
+            [("activity_log".to_string(), text.to_string())]
+        );
+    }
+
+    #[test]
     fn a_list_names_what_is_new_gone_and_changed() {
         let server = |name: &str, url: &str| json!({ "name": name, "url": url });
         let with = |servers: Vec<Value>| -> Config {

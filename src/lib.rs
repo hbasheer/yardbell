@@ -26,6 +26,7 @@ pub mod journal;
 pub mod linear_states;
 pub mod local_server;
 pub mod mcp;
+pub mod mcp_activity;
 pub mod mcp_change;
 pub mod mcp_client;
 pub mod mcp_integrations;

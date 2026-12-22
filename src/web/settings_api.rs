@@ -1,5 +1,7 @@
+use super::activity_api::{deleting, reading};
 use super::{error, find_machine, now_secs, ApiError, AppState, COOKIE, COOKIE_TTL_SECS};
 use crate::config::MeshProvider;
+use crate::journal::{actor, Cut, Delete, Entry};
 use crate::mcp_client::oauth::Auth;
 use crate::mcp_client::{holds_own_token, is_own_server};
 use crate::secrets::Secrets;
@@ -25,6 +27,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/settings/phone", post(phone_save))
         .route("/api/settings/health", post(health_save))
         .route("/api/settings/activity-log", post(activity_log_save))
+        .route(
+            "/api/settings/activity-log/keep",
+            get(activity_log_held).post(activity_log_keep),
+        )
         .route("/api/settings/pull-requests", post(pull_requests_save))
         .route("/api/settings/pull-requests/folders", get(pull_folders))
         .route("/api/settings/linear", post(linear_save))
@@ -456,6 +462,76 @@ async fn activity_log_save(
 ) -> Result<Response, ApiError> {
     app.settings.set_activity_log(&edit).map_err(bad)?;
     Ok(Json(json!({ "ok": true })).into_response())
+}
+
+async fn activity_log_held(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+    let keep_months = app.config()?.activity_log.keep_months;
+    let journal = app.journal.clone();
+    let months = reading(move || {
+        journal.flush();
+        journal.months()
+    })
+    .await?;
+    let bytes: u64 = months.iter().map(|m| m.bytes).sum();
+    Ok(Json(json!({
+        "keep_months": keep_months,
+        "months": months.len(),
+        "first": months.first().map(|m| &m.month),
+        "bytes": bytes,
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct KeepFor {
+    keep_months: Option<u32>,
+    keep: Option<String>,
+}
+
+async fn activity_log_keep(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(asked): Json<KeepFor>,
+) -> Result<Response, ApiError> {
+    let wanted = crate::config::ActivityLog {
+        keep_months: asked.keep_months,
+        ..Default::default()
+    };
+    wanted.validate().map_err(bad)?;
+    let Some(months) = asked.keep_months else {
+        app.settings.set_keep_months(None).map_err(bad)?;
+        return Ok(Json(json!({ "saved": true, "deleted": 0 })).into_response());
+    };
+    let delete = Delete::kept_for(months, chrono::Local::now(), actor());
+    let Cut::Before(first_kept) = delete.cut.clone() else {
+        unreachable!("a log kept for some months is cut before a month");
+    };
+    if asked.keep.as_deref() != Some(first_kept.as_str()) {
+        if let Some(entries) = taken_before(&app, first_kept.clone()).await? {
+            let ask = json!({ "saved": false, "keep": first_kept, "entries": entries });
+            return Ok(Json(ask).into_response());
+        }
+    }
+    app.settings.set_keep_months(Some(months)).map_err(bad)?;
+    let deleted = deleting(&app, delete).await?;
+    Ok(Json(json!({ "saved": true, "deleted": deleted.entries })).into_response())
+}
+
+async fn taken_before(app: &AppState, first_kept: String) -> Result<Option<usize>, ApiError> {
+    let journal = app.journal.clone();
+    reading(move || {
+        journal.flush();
+        if !journal.months().iter().any(|m| m.month < first_kept) {
+            return None;
+        }
+        // A stamp begins with its month, which names its file, so the count ends where the first
+        // month kept begins.
+        let older = |e: &Entry| {
+            e.at.get(..7)
+                .is_some_and(|month| month < first_kept.as_str())
+        };
+        Some(journal.forward(None, None).take_while(older).count())
+    })
+    .await
 }
 
 async fn mcp_on(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
