@@ -120,11 +120,21 @@ pub struct Cover {
 }
 
 impl Cover {
-    pub fn of(cfg: &Config) -> Cover {
+    // A machine is known once its sessions were seen, and stays known while it is configured: one
+    // added since the last look had its running work before the change, and one out of reach for a
+    // while did not.
+    pub fn of(cfg: &Config, before: Option<&Cover>, seen: &[String]) -> Cover {
+        let known =
+            |name: &String| before.is_none_or(|b| b.machines.contains(name) || seen.contains(name));
         Cover {
             agent_mode: cfg.agent_mode.clone(),
             added: cfg.projects.added.clone(),
-            machines: cfg.machines.iter().map(|m| m.name.clone()).collect(),
+            machines: cfg
+                .machines
+                .iter()
+                .map(|m| m.name.clone())
+                .filter(known)
+                .collect(),
         }
     }
 
@@ -269,6 +279,7 @@ impl Hands {
     pub fn keep_running_yours(
         &self,
         load: impl FnOnce() -> Option<Config>,
+        seen: &[String],
         sessions: &[SessionView],
         runs: &[Run],
         at: DateTime<Local>,
@@ -278,7 +289,7 @@ impl Hands {
             return Ok(0);
         };
         let cfg = &cfg;
-        let now = Cover::of(cfg);
+        let now = Cover::of(cfg, covered.as_ref(), seen);
         let Some(before) = covered.as_ref() else {
             *covered = Some(now);
             return Ok(0);

@@ -319,6 +319,47 @@ async fn a_machine_added_while_everywhere_is_ai_keeps_its_sessions_yours() {
     assert_eq!(driver_of(&state(&r).await, SLOT), "you");
 }
 
+fn seen_again(r: &Rig, snap: Snapshot) {
+    r.app.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: chrono::Local::now(),
+    });
+}
+
+#[tokio::test]
+async fn a_machine_whose_sessions_show_after_it_was_added_keeps_them_yours() {
+    let r = rig();
+    let snap = r.app.state.snapshot("hp").unwrap();
+    let mut full = Config::load(&yml(&r)).unwrap();
+    full.agent_mode.everywhere = Mode::Ai;
+    let mut without = full.clone();
+    without.machines.retain(|m| m.name != "hp");
+    without.save(&yml(&r)).unwrap();
+    r.app.state.remove_machine("hp");
+    assert_eq!(r.app.keep_running_yours(), 0);
+    full.save(&yml(&r)).unwrap();
+    assert_eq!(r.app.keep_running_yours(), 0, "nothing of hp was seen yet");
+    seen_again(&r, snap);
+    assert_eq!(r.app.keep_running_yours(), 1);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn a_known_machine_seen_again_keeps_the_ai_s_sessions() {
+    let r = rig();
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let snap = r.app.state.snapshot("hp").unwrap();
+    assert_eq!(r.app.keep_running_yours(), 0);
+    r.app.state.remove_machine("hp");
+    assert_eq!(r.app.keep_running_yours(), 0);
+    seen_again(&r, snap);
+    assert_eq!(r.app.keep_running_yours(), 0);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+}
+
 #[tokio::test]
 async fn undo_that_turns_a_machine_ai_keeps_its_sessions_yours() {
     let r = rig();

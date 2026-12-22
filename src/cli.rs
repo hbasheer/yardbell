@@ -194,6 +194,7 @@ pub async fn serve(
             .and_then(|text| reqwest::Url::parse(text).ok())
             .and_then(|url| url.host_str().map(str::to_string))
             .unwrap_or_else(|| "localhost".into());
+        let seen = after_state.seen(cfg);
         let view = after_state.view(cfg, after_tunnels.as_ref(), &host);
         let working = view.sessions.iter().any(|s| {
             s.activity == crate::snapshot::Activity::Active
@@ -212,8 +213,13 @@ pub async fn serve(
                 tracing::warn!(error = %e, "could not let go of ended sessions");
             }
             let fresh = || Config::load(&after_path).ok();
-            match after_hands.keep_running_yours(fresh, &view.sessions, &runs, chrono::Local::now())
-            {
+            match after_hands.keep_running_yours(
+                fresh,
+                &seen,
+                &view.sessions,
+                &runs,
+                chrono::Local::now(),
+            ) {
                 Ok(0) => {}
                 Ok(_) => after_state.touch(),
                 Err(e) => tracing::warn!(error = %e, "could not keep running sessions yours"),

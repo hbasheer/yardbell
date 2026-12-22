@@ -148,10 +148,12 @@ impl AppState {
         let Ok(cfg) = self.config() else {
             return 0;
         };
+        let seen = self.state.seen(&cfg);
         let view = self.state.view(&cfg, self.ports.as_ref(), "");
         let runs = self.pipelines.runs();
         match self.hands.keep_running_yours(
             || self.config().ok(),
+            &seen,
             &view.sessions,
             &runs,
             chrono::Local::now(),
