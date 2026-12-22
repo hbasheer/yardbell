@@ -17,6 +17,7 @@ pub enum Link {
     Terminal { machine: String, tmux: String },
     Page,
     Bundled,
+    Blob,
     External,
     Other,
 }
@@ -194,13 +195,15 @@ fn perform(app: &AppHandle, server: &str, action: Action, url: &Url) {
 }
 
 pub fn classify(server: &str, url: &Url) -> Link {
+    let same_origin = Url::parse(server).is_ok_and(|server| server.origin() == url.origin());
     match url.scheme() {
         "http" | "https" => {}
         "mailto" => return Link::External,
         "tauri" if url.host_str() == Some("localhost") => return Link::Bundled,
+        // A sandboxed frame's origin is opaque, which a blob: link it makes spells as null.
+        "blob" if same_origin || url.path().starts_with("null/") => return Link::Blob,
         _ => return Link::Other,
     }
-    let same_origin = Url::parse(server).is_ok_and(|server| server.origin() == url.origin());
     if !same_origin {
         return Link::External;
     }
@@ -273,9 +276,12 @@ pub fn on_navigation(
         Link::Terminal { machine, tmux } => Action::Terminal { machine, tmux },
         Link::Page | Link::Bundled if label == DASHBOARD => Action::Allow,
         Link::Page => Action::Main,
+        // WebKitGTK asks here before it saves a download link, and a page saves a file it made
+        // through a blob: link. WKWebView saves downloads without asking.
+        Link::Blob if cfg!(target_os = "linux") => Action::Allow,
         Link::External => Action::Browser,
         Link::Other if url.scheme() == "about" => Action::Allow,
-        Link::Bundled | Link::Other => Action::Deny,
+        Link::Bundled | Link::Blob | Link::Other => Action::Deny,
     }
 }
 
@@ -288,7 +294,7 @@ pub fn on_new_window(server: &str, url: &Url) -> Action {
         Link::Terminal { machine, tmux } => Action::Terminal { machine, tmux },
         Link::Page => Action::Main,
         Link::External => Action::Browser,
-        Link::Bundled | Link::Other => Action::Deny,
+        Link::Bundled | Link::Blob | Link::Other => Action::Deny,
     }
 }
 
@@ -297,6 +303,7 @@ mod tests {
     use super::*;
 
     const SERVER: &str = "http://100.101.7.20:4100";
+    const BLOB: &str = "6f1c2d0e-8b7a-4f43-9d1e-2a5b7c9e0f11";
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()
@@ -398,6 +405,23 @@ mod tests {
             classify(SERVER, &url("tauri://elsewhere/launch.html")),
             Link::Other
         );
+    }
+
+    #[test]
+    fn blob_links_made_by_the_server_or_a_sandboxed_frame_are_blobs() {
+        for link in [format!("blob:{SERVER}/{BLOB}"), format!("blob:null/{BLOB}")] {
+            assert_eq!(classify(SERVER, &url(&link)), Link::Blob, "{link}");
+        }
+        for link in [
+            format!("blob:https://example.com/{BLOB}"),
+            format!("blob:http://100.101.7.20:5173/{BLOB}"),
+            format!("blob:https://100.101.7.20:4100/{BLOB}"),
+            format!("blob:tauri://localhost/{BLOB}"),
+            format!("blob:file:///{BLOB}"),
+            format!("blob:about:blank/{BLOB}"),
+        ] {
+            assert_eq!(classify(SERVER, &url(&link)), Link::Other, "{link}");
+        }
     }
 
     #[test]
@@ -572,6 +596,36 @@ mod tests {
             on_new_window(SERVER, &url("tauri://localhost/connect.html")),
             Action::Deny
         );
+        assert_eq!(
+            on_new_window(SERVER, &url(&format!("blob:null/{BLOB}"))),
+            Action::Deny
+        );
+    }
+
+    #[test]
+    fn on_linux_the_dashboard_and_session_tabs_let_their_own_blob_links_through() {
+        let tab = terminal_label("box", "s1");
+        let session = Some(("box", "s1"));
+        let own = if cfg!(target_os = "linux") {
+            Action::Allow
+        } else {
+            Action::Deny
+        };
+        for link in [format!("blob:{SERVER}/{BLOB}"), format!("blob:null/{BLOB}")] {
+            let link = url(&link);
+            assert_eq!(on_navigation(SERVER, &link, DASHBOARD, None), own, "{link}");
+            assert_eq!(on_navigation(SERVER, &link, &tab, session), own, "{link}");
+        }
+        for link in [
+            format!("blob:https://example.com/{BLOB}"),
+            "data:text/plain,hi".into(),
+        ] {
+            assert_eq!(
+                on_navigation(SERVER, &url(&link), DASHBOARD, None),
+                Action::Deny,
+                "{link}"
+            );
+        }
     }
 
     #[test]

@@ -9,6 +9,12 @@ and the project uses [Semantic Versioning](https://semver.org).
   switched on for it before Yardbell reaches it, the sessions already running there stay yours once
   they show, as on a machine Yardbell was watching the whole time.
 
+## [0.11.121] - 2026-12-22
+
+- **Exporting a diagram works in the Linux desktop app.** **Export** on a diagram did nothing there,
+  because the app blocked the link a diagram saves its file through. The file now goes to your
+  Downloads folder, as it already did on the Mac.
+
 ## [0.11.120] - 2026-12-22
 
 - **The AI can work everywhere, on a machine or in a project.** Settings, **Agent mode** says
