@@ -7518,6 +7518,8 @@ class Suite:
         b.goto(self.url(f"/dispatch?c={SETTINGS_CHAT}"))
         card = "#dispatch-log .step-card.pending"
         b.wait(f"document.querySelector('{card} .change-diff')", "the settings step with its diff")
+        if b.js("!!document.querySelector('#dispatch-log .step-card .pr-delete')"):
+            raise Failure("a step card in Dispatch has the Delete of the Proposals page")
         seen = b.js(f"""(() => {{
           const c = document.querySelector('{card}');
           return {{ title: c.querySelector('.step-card-title strong').textContent,
@@ -8949,12 +8951,24 @@ class Suite:
         b.goto(self.url("/proposals"))
         b.wait(f"document.querySelector('{card}') && !document.querySelector('{card}.pending')", "the proposal among the decided")
 
+    def corner_delete(self, card):
+        return self.b.js(f"""((card) => {{
+          const x = card.querySelector(':scope > .step-card-head > .pr-delete');
+          if (!x) return null;
+          const r = x.getBoundingClientRect(), c = card.getBoundingClientRect();
+          return {{ text: x.innerText.trim(), icon: !!x.querySelector('svg'), label: x.getAttribute('aria-label'), title: x.title,
+                   last: !x.nextElementSibling, corner: c.right - r.right < 24 && r.top - c.top < 24 }};
+        }})({card})""")
+
     def test_proposals_can_be_deleted_and_cleared(self):
         b = self.b
         b.goto(self.url("/proposals"))
         card = '[aria-label="Save the task Inbox task"]'
         b.wait(f"document.querySelector('{card}')", "the task proposal")
-        b.click(f"{card} + .pr-delete")
+        seen = self.corner_delete(f"document.querySelector('{card}')")
+        if seen != {"text": "", "icon": True, "label": "Delete the proposal: save_task", "title": "Delete", "last": True, "corner": True}:
+            raise Failure(f"the proposal's Delete is {seen}")
+        b.click(f"{card} .pr-delete")
         b.wait("document.querySelector('dialog.confirm[open]')", "the delete confirmation")
         b.click("dialog.confirm[open] [data-answer=yes]")
         b.wait(f"!document.querySelector('{card}')", "the proposal gone")
@@ -9026,7 +9040,11 @@ class Suite:
         b.goto(self.url("/proposals?fresh"))
         closed = "[...document.querySelectorAll('.fu-card')].find((x) => x.textContent.includes('hp-demo-app-closed'))"
         b.wait(closed, "the follow-up of the closed session")
-        b.js(f"{closed}.parentElement.querySelector('.pr-delete').click()")
+        seen = self.corner_delete(closed)
+        every = "Deletes every follow-up on this card"
+        if seen != {"text": "", "icon": True, "label": every, "title": every, "last": True, "corner": True}:
+            raise Failure(f"the follow-up card's Delete is {seen}")
+        b.js(f"{closed}.querySelector('.pr-delete').click()")
         b.wait("document.querySelector('dialog.confirm[open]')?.textContent.includes('Delete this follow-up?')", "the delete confirmation")
         b.click("dialog.confirm[open] [data-answer=yes]")
         b.wait(f"!({closed})", "the follow-up gone")

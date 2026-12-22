@@ -730,7 +730,7 @@ export function afterDraw() {
   }
 }
 
-export function stepCard(e) {
+export function stepCard(e, corner = nothing) {
   const state = stateOf(e);
   const icon = scanOf(e.review) ? ICONS.scan : e.review ? ICONS.review : ICONS[e.tool] || ICONS.start_session;
   return html`<article class="step-card ${state}" aria-label=${stepTitle(e)}>
@@ -741,6 +741,7 @@ export function stepCard(e) {
         <span class="step-card-where">${where(e)}</span>
       </div>
       ${badge(e, state)}
+      ${corner}
     </header>
     ${drafts.has(e.id) && state === "pending" ? editor(e) : body(e)}
     ${editNote(e)}
