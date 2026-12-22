@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/class-names'
-import { confirmAction } from '@/lib/confirm'
+import { askChoice, confirmAction } from '@/lib/confirm'
 import { PipelineCanvas } from './Canvas'
 import { KindIcon } from './icons'
 import {
@@ -554,6 +554,26 @@ function ProposalView({ keyName, data, onDone, onBack }: { keyName: string; data
   )
 }
 
+type Waiting = { id: string; title: string }
+
+// A switched-on trigger only notes what is already there, so what waits starts only if asked.
+async function offerWaiting(d: Definition) {
+  if (d.trigger.kind !== 'linear' && d.trigger.kind !== 'connector') return
+  const { waiting = [] } = await api<{ waiting?: Waiting[] }>('POST', '/api/pipelines/trigger-preview', { trigger: d.trigger, pipeline: d.id })
+  const n = waiting.length
+  if (!n) return
+  const picked = await askChoice({
+    title: n === 1 ? '1 ticket is already waiting' : `${n} tickets are already waiting`,
+    body: `${d.name} starts only new tickets by itself. Start ${n === 1 ? 'this one' : 'these'} now too?\n\n${waiting.map((t) => `${t.id} ${t.title}`).join('\n')}`,
+    choices: [
+      { value: 'new', label: 'Only new ones' },
+      { value: 'start', label: n === 1 ? 'Start it' : 'Start them', primary: true },
+    ],
+  })
+  if (picked !== 'start') return
+  await api('POST', `/api/pipelines/${encodeURIComponent(d.id)}/runs`, { tickets: waiting.map((t) => t.id) })
+}
+
 export function PipelinesPage({ onDispatch }: { onDispatch: (prompt: string) => void }) {
   const [query, setQuery] = useQuery()
   const [data, setData] = useState<PipelinesData | null>(null)
@@ -615,7 +635,11 @@ export function PipelinesPage({ onDispatch }: { onDispatch: (prompt: string) => 
     }
   }
 
-  const setEnabled = (d: Definition, on: boolean) => doing(() => api('POST', `/api/pipelines/${encodeURIComponent(d.id)}/enabled`, { enabled: on }))
+  const setEnabled = (d: Definition, on: boolean) =>
+    doing(async () => {
+      await api('POST', `/api/pipelines/${encodeURIComponent(d.id)}/enabled`, { enabled: on })
+      if (on) await offerWaiting(d)
+    })
   const open = (pid: string, run?: string) => setQuery({ p: pid, run: run || null, step: null, tab: run ? 'runs' : null, view: null }, true)
   const onNew = (template: string | null) =>
     doing(async () => {

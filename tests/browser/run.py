@@ -8443,6 +8443,53 @@ class Suite:
         b.wait(f"(async () => {{ const d = await (await fetch('/api/pipelines/{made['id']}')).json(); return d.enabled && d.version === {made['version'] + 1}; }})()",
                "the save keeping it on")
 
+    def test_switching_on_a_ticket_pipeline_offers_what_is_waiting(self):
+        b = self.b
+        self.api("POST", "/api/settings/secrets", {"name": "linear", "value": "lin_api_BROWSER"})
+        made = self.api("POST", "/api/pipelines", {"template": "Implement my tickets"})
+        try:
+            b.goto(self.url("/pipeline"))
+            switch = f"document.querySelector('.pl-card[data-id=\"{made['id']}\"] input.switch')"
+            b.wait(switch, "the new pipeline's switch")
+            b.js("""(() => {
+              window.__started = [];
+              const real = window.fetch;
+              window.fetch = (u, o) => {
+                if (String(u).endsWith('/runs') && o?.method === 'POST') {
+                  window.__started.push(JSON.parse(o.body));
+                  return Promise.resolve(new Response(JSON.stringify({ runs: [] }), { headers: { 'content-type': 'application/json' } }));
+                }
+                return real(u, o);
+              };
+            })()""")
+            b.js(f"{switch}.click()")
+            b.wait("document.querySelector('dialog.confirm[open]')?.textContent.includes('3 tickets are already waiting')", "the question about waiting tickets")
+            said = b.js("document.querySelector('dialog.confirm[open]').textContent")
+            for words in ("COM-12 Redirect after login", "COM-22 Export invoices", "Only new ones", "Start them"):
+                if words not in said:
+                    raise Failure(f"the question does not say {words!r}: {said}")
+            b.click("dialog.confirm[open] [data-answer=yes]")
+            b.wait("window.__started.length === 1", "the waiting tickets started")
+            if b.js("window.__started[0].tickets") != ["COM-12", "COM-21", "COM-22"]:
+                raise Failure(f"the wrong tickets started: {b.js('window.__started')}")
+            if not self.api("GET", f"/api/pipelines/{made['id']}")["enabled"]:
+                raise Failure("the pipeline is not on")
+            b.wait(f"!{switch}.disabled", "the switch free again")
+            b.js(f"{switch}.click()")
+            b.wait(f"(async () => !(await (await fetch('/api/pipelines/{made['id']}')).json()).enabled)()", "the pipeline off")
+            b.wait(f"!{switch}.disabled", "the switch free again")
+            b.js(f"{switch}.click()")
+            b.wait("document.querySelector('dialog.confirm[open]')", "the question again")
+            b.click("dialog.confirm[open] [data-answer=no]")
+            b.wait(f"(async () => (await (await fetch('/api/pipelines/{made['id']}')).json()).enabled)()", "the pipeline on")
+            if b.js("window.__started.length") != 1:
+                raise Failure("Only new ones started the waiting tickets")
+        finally:
+            self.api("POST", f"/api/pipelines/{made['id']}/enabled", {"enabled": False})
+            self.api("DELETE", f"/api/pipelines/{made['id']}")
+            self.api("POST", "/api/settings/secrets/delete", {"name": "linear"})
+        self.check_errors("starting what waits")
+
     def test_builder_browser_back_asks_before_losing_changes(self):
         b = self.b
         b.js("localStorage.setItem('yb-pipeline-full', '1')")

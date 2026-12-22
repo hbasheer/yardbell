@@ -226,6 +226,10 @@ async fn set_pipeline_enabled_follows_the_rules() {
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(answer(&result)["enabled"], true);
     assert!(r.app.pipelines.library().get(&def.id).unwrap().enabled);
+    assert!(
+        answer(&result)["note"].is_null(),
+        "a pipeline without a ticket trigger has nothing waiting: {result}"
+    );
 
     set_rules(
         &r,
@@ -241,6 +245,29 @@ async fn set_pipeline_enabled_follows_the_rules() {
     .await;
     assert!(text(&result).starts_with("Refused, not run"), "{result}");
     assert!(r.app.pipelines.library().get(&def.id).unwrap().enabled);
+}
+
+#[tokio::test]
+async fn switching_on_a_ticket_pipeline_says_waiting_tickets_do_not_start() {
+    let r = rig();
+    with_linear(&r).await;
+    let id = dispatch_conversation(&r).await;
+    let def = copied(&r, IMPLEMENT);
+    set_rules(&r, "allow", json!([]));
+    let result = dispatch_tool(
+        &r,
+        Some(&id),
+        "set_pipeline_enabled",
+        json!({ "id": def.id, "on": true }),
+    )
+    .await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(
+        answer(&result)["note"]
+            .as_str()
+            .is_some_and(|n| n.contains("already waiting") && n.contains("run_pipeline")),
+        "{result}"
+    );
 }
 
 #[tokio::test]

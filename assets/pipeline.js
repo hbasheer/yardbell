@@ -128,14 +128,28 @@ function counts(c) {
   return parts.join(" · ") || "No runs yet";
 }
 
-function setEnabled(id, enabled) {
+function setEnabled(d, enabled) {
   doing(async () => {
     try {
-      await api("POST", `/api/pipelines/${encodeURIComponent(id)}/enabled`, { enabled });
+      await api("POST", `/api/pipelines/${encodeURIComponent(d.id)}/enabled`, { enabled });
+      if (enabled) await offerWaiting(d);
     } finally {
       await load();
     }
   });
+}
+
+// A switched-on trigger only notes what is already there, so what waits starts only if asked.
+async function offerWaiting(d) {
+  if (!["linear", "connector"].includes(d.trigger?.kind)) return;
+  const { waiting = [] } = await api("POST", "/api/pipelines/trigger-preview", { trigger: d.trigger, pipeline: d.id });
+  if (!waiting.length) return;
+  const n = waiting.length;
+  const list = waiting.map((t) => `${t.id} ${t.title}`).join("\n");
+  const title = n === 1 ? "1 ticket is already waiting" : `${n} tickets are already waiting`;
+  const body = `${d.name} starts only new tickets by itself. Start ${n === 1 ? "this one" : "these"} now too?\n\n${list}`;
+  if (!(await ask(title, body, { confirm: n === 1 ? "Start it" : "Start them", cancel: "Only new ones" }))) return;
+  await api("POST", `/api/pipelines/${encodeURIComponent(d.id)}/runs`, { tickets: waiting.map((t) => t.id) });
 }
 
 function onOff(d) {
@@ -144,7 +158,7 @@ function onOff(d) {
       // lit only writes .checked when the saved value changes, so a refused switch would stay on.
       const want = e.target.checked;
       e.target.checked = !want;
-      setEnabled(d.id, want);
+      setEnabled(d, want);
     }}>`;
 }
 

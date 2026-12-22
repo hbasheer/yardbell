@@ -5,6 +5,10 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Switching on a ticket pipeline offers the tickets already waiting.** A pipeline starts only new
+  tickets by itself, so one already in **Todo** when you switched it on was never fetched. Switching
+  it on now lists them, with **Start them** and **Only new ones**, on the web, the classic page and the
+  phone.
 - **A machine Yardbell could not reach when it started keeps its running work yours.** If the AI is
   switched on for it before Yardbell reaches it, the sessions already running there stay yours once
   they show, as on a machine Yardbell was watching the whole time.
