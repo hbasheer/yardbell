@@ -175,6 +175,7 @@ fn rig() -> Rig {
         crate::dispatch::Dispatch::new(fake.clone(), dir.path().join("dispatch"))
             .with_journal(journal.clone()),
     );
+    let todos = Arc::new(crate::todos::Todos::load(dir.path().join("todos.json")));
     let services = Services {
         state,
         ports: Arc::new(FakePorts),
@@ -214,7 +215,8 @@ fn rig() -> Rig {
             crate::pipeline::Pipelines::new(dir.path().join("pipelines-state"))
                 .with_stop(stop.clone())
                 .with_journal(journal.clone())
-                .with_follow_ups(dispatch.follow_ups().clone()),
+                .with_follow_ups(dispatch.follow_ups().clone())
+                .with_todos(todos.clone()),
         ),
         proposals: Arc::new(crate::proposals::Proposals::load(
             dir.path().join("proposals.json"),
@@ -245,7 +247,7 @@ fn rig() -> Rig {
         reviews: Arc::new(crate::reviews::Reviews::load(
             dir.path().join("reviews.json"),
         )),
-        todos: Arc::new(crate::todos::Todos::load(dir.path().join("todos.json"))),
+        todos,
         refresh: {
             let refreshes = refreshes.clone();
             Arc::new(move |machine: Option<String>| {

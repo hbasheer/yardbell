@@ -1941,6 +1941,125 @@ mod pipelines {
         id
     }
 
+    fn a_to_do_item(id: u64) -> Subject {
+        Subject {
+            ticket: Some(TicketRef {
+                source: crate::todos::SOURCE.into(),
+                item_id: id.to_string(),
+                id: crate::todos::label(id),
+                title: "Fix the inbox".into(),
+                ..Default::default()
+            }),
+            pr: None,
+        }
+    }
+
+    #[test]
+    fn a_run_given_a_place_starts_there() {
+        let (p, _dir) = pipelines();
+        let def = p
+            .library()
+            .copy_template("Implement my tickets", &cfg())
+            .unwrap();
+        let place = crate::pipeline::record::Place {
+            machine: "hp".into(),
+            folder: "slot2".into(),
+            branch: "todo-3-fix-the-inbox".into(),
+            path: "/r/slots/slot2".into(),
+        };
+        let run = p
+            .start_in(&def.id, a_to_do_item(3), place.clone(), "you")
+            .unwrap();
+        assert_eq!(run.place, place);
+        assert_eq!(run.started_by, "you");
+        assert_eq!(
+            run.pending,
+            Some(Effect::Plan {
+                step: "plan".into()
+            })
+        );
+        assert_eq!(p.run(&run.id).unwrap().place, place);
+        let again = p.start_in(&def.id, a_to_do_item(3), place, "you");
+        assert!(again.unwrap_err().contains("TODO-3"));
+    }
+
+    #[test]
+    fn a_to_do_run_s_end_finishes_puts_back_or_keeps_its_item() {
+        use crate::todos::{By, State, Todos};
+        let dir = tempfile::tempdir().unwrap();
+        let todos = Arc::new(Todos::load(dir.path().join("todos.json")));
+        let p = Pipelines::new(dir.path().to_path_buf()).with_todos(todos.clone());
+        let def = p
+            .library()
+            .copy_template("Implement my tickets", &cfg())
+            .unwrap();
+        let fake = Fake::default();
+        let now = chrono::Local::now();
+        let ends = |step: &str, outcome| Seen::Ended {
+            step: step.into(),
+            result: StepResult::new(outcome, "it ended"),
+        };
+        let cases = [
+            ("report", ends("report", Outcome::Pass), State::Done, ""),
+            (
+                "report",
+                ends("report", Outcome::Fail),
+                State::Open,
+                "The run failed at Report to me",
+            ),
+            (
+                "implement",
+                ends("implement", Outcome::Fail),
+                State::Started,
+                "",
+            ),
+        ];
+        for (at, seen, want, note) in cases {
+            let project = format!("hp:/r/{at}-{want:?}");
+            todos
+                .add(Some(&project), "Before it", "", By::You, now)
+                .unwrap();
+            let item = todos
+                .add(Some(&project), "Fix the inbox", "", By::You, now)
+                .unwrap();
+            let run = p
+                .start_in(&def.id, a_to_do_item(item.id), Default::default(), "you")
+                .unwrap();
+            todos.start_run(item.id, By::You, &run.id, now).unwrap();
+            let mut run = p.run(&run.id).unwrap();
+            run.step = at.into();
+            run.state = RunState::Running;
+            run.pending = None;
+            run.state_of(at).typed = true;
+            run.history.push(crate::pipeline::record::Entry {
+                step: at.into(),
+                ..Default::default()
+            });
+            let id = run.id.clone();
+            p.put(run);
+            p.apply(&fake, &id, seen, now);
+            let after = todos.get(item.id).unwrap();
+            assert_eq!(after.state, want, "{at} {note}");
+            assert_eq!(after.note, note);
+            if want == State::Open {
+                assert_eq!(after.order, 0, "first in its project");
+                assert_eq!(after.note_run.as_deref(), Some(id.as_str()));
+            }
+        }
+
+        let item = todos.add(None, "Dropped", "", By::You, now).unwrap();
+        let run = p
+            .start_in(&def.id, a_to_do_item(item.id), Default::default(), "you")
+            .unwrap();
+        todos.start_run(item.id, By::You, &run.id, now).unwrap();
+        p.drop_run(&run.id).unwrap();
+        let after = todos.get(item.id).unwrap();
+        assert_eq!(
+            (after.state, after.note.as_str()),
+            (State::Open, "The run was dropped")
+        );
+    }
+
     #[tokio::test]
     async fn a_config_with_no_memory_limit_never_holds_a_run_even_at_high_memory() {
         for section in ["{}", "per_machine: 2"] {

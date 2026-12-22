@@ -530,3 +530,68 @@ async fn a_to_do_ticket_is_read_and_waited_on_from_the_list_not_linear() {
     );
     assert!(m.asked().is_empty());
 }
+
+#[tokio::test]
+async fn a_run_started_from_an_item_reaches_nothing_in_linear() {
+    let m = moving(&[("TODO-1", "me", "Todo")]).await;
+    let app = &m.r.app;
+    app.settings
+        .change(|cfg| {
+            cfg.projects.add("hp", "/r/slots/slot2");
+            Ok(())
+        })
+        .unwrap();
+    let template = json!({ "template": "Implement my tickets" });
+    let (status, def) = step_post(&m.r, &m.c, "/api/pipelines", template).await;
+    assert_eq!(status, StatusCode::OK, "{def}");
+    let item = json!({ "project": "hp:/r/slots/slot2", "title": "Fix the inbox" });
+    let (status, body) = step_post(&m.r, &m.c, "/api/todos/add", item).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let start = json!({ "id": body["item"]["id"], "pipeline": def["id"] });
+    let (status, body) = step_post(&m.r, &m.c, "/api/todos/run", start).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["run"]["id"].as_str().unwrap().to_string();
+    let branch = app.pipelines.run(&id).unwrap().place.branch;
+    assert_eq!(branch, "todo-1-fix-the-inbox");
+
+    m.change(&id, |run| {
+        run.step = "linear-move".into();
+        let st = run.state_of("implement");
+        (st.session, st.machine, st.path) =
+            ("hp-eng-1301".into(), "hp".into(), "/r/slots/slot2".into());
+        opened(run);
+    });
+    let mut snap = app.state.snapshot("hp").unwrap();
+    snap.sessions[0].branch = branch.clone();
+    app.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: chrono::Local::now(),
+    });
+    let pull = crate::pulls::PullView {
+        forge: "github".into(),
+        url: PULL.into(),
+        state: "open".into(),
+        ..merge_request("abc")
+    };
+    let key = ("hp".into(), "/r/slots/slot2".into(), branch);
+    app.state.set_pulls([(key, pull)].into());
+    for minute in 1..4 {
+        assert!(m.round(minute).await.is_empty());
+    }
+
+    let cfg = app.config().unwrap();
+    let live = Live::new(app.clone(), cfg, app.pipelines.linear(), m.forge.clone());
+    let run = app.pipelines.run(&id).unwrap();
+    let effect = crate::pipeline::record::Effect::Linear {
+        step: "linear-move".into(),
+    };
+    let seen = crate::pipeline::run::act(&live, &Default::default(), &run, &effect).await;
+    assert!(
+        matches!(&seen[..], [crate::pipeline::record::Seen::Ended { result, .. }] if result.report.contains("nothing in Linear")),
+        "{seen:?}"
+    );
+    assert!(m.asked().is_empty(), "Linear was never asked");
+}

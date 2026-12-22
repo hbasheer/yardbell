@@ -551,3 +551,201 @@ async fn an_item_whose_session_ended_shows_it_and_can_start_again() {
         2
     );
 }
+
+async fn a_pipeline(r: &Rig) -> String {
+    let (status, def) = post(
+        r,
+        "/api/pipelines",
+        json!({ "template": "Implement my tickets" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{def}");
+    def["id"].as_str().unwrap().to_string()
+}
+
+async fn run(r: &Rig, todo: u64, pipeline: &str) -> (StatusCode, serde_json::Value) {
+    post(
+        r,
+        "/api/todos/run",
+        json!({ "id": todo, "pipeline": pipeline }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_run_from_an_item_works_in_its_project_and_is_yours() {
+    let r = rig();
+    an_ai_slot(&r);
+    let pipeline = a_pipeline(&r).await;
+    let (_, body) = post(
+        &r,
+        "/api/todos/add",
+        json!({ "project": SLOT, "title": "Fix the inbox", "notes": "It shows old mail" }),
+    )
+    .await;
+    let id = body["item"]["id"].as_u64().unwrap();
+    let (status, body) = run(&r, id, &pipeline).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["item"]["state"], "started");
+    let run_id = body["run"]["id"].as_str().unwrap().to_string();
+
+    let run = r.app.pipelines.run(&run_id).unwrap();
+    let ticket = run.subject.ticket.clone().unwrap();
+    assert_eq!(
+        (
+            ticket.source.as_str(),
+            ticket.item_id.as_str(),
+            ticket.id.as_str(),
+            ticket.title.as_str(),
+            ticket.description.as_str()
+        ),
+        ("todo", "1", "TODO-1", "Fix the inbox", "It shows old mail")
+    );
+    assert_eq!(
+        run.place,
+        crate::pipeline::record::Place {
+            machine: "hp".into(),
+            folder: "slot2".into(),
+            branch: "todo-1-fix-the-inbox".into(),
+            path: "/r/slots/slot2".into(),
+        }
+    );
+    assert_eq!(run.started_by, "you");
+    let cfg = r.app.config().unwrap();
+    assert_eq!(
+        crate::agent_mode::run_driver(&cfg, &r.app.hands, &run),
+        Some(crate::agent_mode::Driver::You),
+        "the AI works in the slot, but this run is yours"
+    );
+
+    let todo = item(&r, id).await;
+    assert_eq!(todo["state"], "started");
+    assert_eq!(todo["started"]["by"], "you");
+    assert_eq!(todo["started"]["run"], run_id.as_str());
+    let line = one(&r, "todo.started");
+    assert_eq!(
+        line.text,
+        "Started a run of Implement my tickets for TODO-1 in slot2"
+    );
+    assert_eq!(line.outside, "Fix the inbox");
+    assert_eq!(
+        (
+            line.machine.as_str(),
+            line.folder.as_str(),
+            line.run.as_str()
+        ),
+        ("hp", "/r/slots/slot2", run_id.as_str())
+    );
+    assert!(line.ticket.is_empty());
+    assert!(
+        logged(&r)
+            .iter()
+            .all(|e| !e.what.starts_with("mode.") || e.what == "mode.set"),
+        "starting is not taking over"
+    );
+}
+
+#[tokio::test]
+async fn a_run_is_refused_for_a_started_item_or_one_with_nowhere_to_work() {
+    let r = rig();
+    an_ai_slot(&r);
+    projects(&r);
+    let pipeline = a_pipeline(&r).await;
+    let now = chrono::Local::now();
+    let refused = |status: StatusCode, body: serde_json::Value, want: StatusCode, says: &str| {
+        assert_eq!(status, want, "{body}");
+        assert!(body.to_string().contains(says), "{says}: {body}");
+    };
+
+    let slot = add(&r, Some(SLOT), "Fix the inbox").await;
+    let (status, body) = run(&r, slot, "nope").await;
+    refused(
+        status,
+        body,
+        StatusCode::NOT_FOUND,
+        "there is no pipeline nope",
+    );
+    let (status, body) = run(&r, 99, &pipeline).await;
+    refused(
+        status,
+        body,
+        StatusCode::NOT_FOUND,
+        "TODO-99 is not there any more",
+    );
+
+    let loose = add(&r, None, "Loose").await;
+    let (status, body) = run(&r, loose, &pipeline).await;
+    refused(
+        status,
+        body,
+        StatusCode::BAD_REQUEST,
+        "TODO-2 has no project yet. Pick its project first.",
+    );
+    let unlisted = add(&r, Some(APP), "App").await;
+    let (status, body) = run(&r, unlisted, &pipeline).await;
+    refused(
+        status,
+        body,
+        StatusCode::CONFLICT,
+        "Yardbell does not list the folder /r/app on hp",
+    );
+    let away = add(&r, Some(SHOP), "Shop").await;
+    let (status, body) = run(&r, away, &pipeline).await;
+    refused(
+        status,
+        body,
+        StatusCode::CONFLICT,
+        "pro is not reached, so the run cannot start there",
+    );
+    let finished = add(&r, Some(SLOT), "Finished").await;
+    r.app.todos.done(finished, now).unwrap();
+    let (status, body) = run(&r, finished, &pipeline).await;
+    refused(status, body, StatusCode::CONFLICT, "TODO-5 is done");
+    assert!(r.app.pipelines.runs().is_empty(), "nothing was started");
+
+    let (status, body) = run(&r, slot, &pipeline).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = run(&r, slot, &pipeline).await;
+    refused(
+        status,
+        body,
+        StatusCode::CONFLICT,
+        "TODO-1 is started already",
+    );
+    let (status, body) = post(
+        &r,
+        "/api/pipelines",
+        json!({ "template": "Implement from a diagram" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = run(&r, slot, body["id"].as_str().unwrap()).await;
+    refused(
+        status,
+        body,
+        StatusCode::CONFLICT,
+        "TODO-1 is started already",
+    );
+    assert_eq!(r.app.pipelines.runs().len(), 1, "one run for one item");
+}
+
+#[tokio::test]
+async fn a_dropped_run_puts_its_item_back_first_with_a_note() {
+    let r = rig();
+    an_ai_slot(&r);
+    let pipeline = a_pipeline(&r).await;
+    let first = add(&r, Some(SLOT), "First").await;
+    let id = add(&r, Some(SLOT), "Fix the inbox").await;
+    let (status, body) = run(&r, id, &pipeline).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run_id = body["run"]["id"].as_str().unwrap().to_string();
+    let (status, body) = post(&r, &format!("/api/runs/{run_id}/drop"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let todo = item(&r, id).await;
+    assert_eq!(todo["state"], "open");
+    assert_eq!(todo["note"], "The run was dropped");
+    assert_eq!(todo["note_run"], run_id.as_str());
+    assert_eq!(todo["order"], 0);
+    assert_eq!(item(&r, first).await["order"], 1);
+}

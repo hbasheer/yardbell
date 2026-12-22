@@ -2,9 +2,10 @@ use super::{ApiError, AppState};
 use crate::agent_mode::Mode;
 use crate::config::Config;
 use crate::journal::Entry;
+use crate::pipeline::record::{Place, Subject, TicketRef};
 use crate::probe::SNAPSHOT_TIMEOUT;
 use crate::state::StateView;
-use crate::todos::{label, By, Refusal, State, Todo};
+use crate::todos::{label, By, Refusal, State, Todo, SOURCE};
 use axum::extract::State as AxState;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -25,6 +26,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/todos/done", post(done))
         .route("/api/todos/reopen", post(reopen))
         .route("/api/todos/delete", post(delete))
+        .route("/api/todos/run", post(run))
 }
 
 #[derive(Serialize)]
@@ -363,4 +365,117 @@ async fn delete(
     app.journal.record(line);
     app.state.touch();
     Ok(Json(json!({ "deleted": todo.id })).into_response())
+}
+
+fn place_of(app: &AppState, cfg: &Config, todo: &Todo) -> Result<Place, ApiError> {
+    let id = label(todo.id);
+    let Some(project) = todo.project.as_deref() else {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("{id} has no project yet. Pick its project first."),
+        ));
+    };
+    let refused = |why: String| ApiError(StatusCode::CONFLICT, why);
+    let Some(added) = cfg.projects.get(project) else {
+        return Err(refused(format!(
+            "{id} is in {project}, which is no longer a project. Move it to one first."
+        )));
+    };
+    let (machine, path) = (&added.machine, &added.path);
+    let view = app.state.view(cfg, app.ports.as_ref(), "");
+    if !view.machines.iter().any(|m| &m.name == machine && m.up) {
+        return Err(refused(format!(
+            "{machine} is not reached, so the run cannot start there"
+        )));
+    }
+    let folder = app
+        .state
+        .snapshot(machine)
+        .and_then(|snap| snap.folder_paths.into_iter().find(|(_, p)| p == path))
+        .map(|(folder, _)| folder)
+        .ok_or_else(|| {
+            refused(format!(
+                "Yardbell does not list the folder {path} on {machine}, so the run cannot start there"
+            ))
+        })?;
+    Ok(Place {
+        machine: machine.clone(),
+        folder,
+        branch: crate::pipeline::prompts::branch_for(&id, &todo.title),
+        path: path.clone(),
+    })
+}
+
+#[derive(Deserialize)]
+struct RunReq {
+    id: u64,
+    pipeline: String,
+}
+
+async fn run(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<RunReq>,
+) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    let def = app.pipelines.library().get(&req.pipeline).ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            format!("there is no pipeline {}", req.pipeline),
+        )
+    })?;
+    if def.steps.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("{} has no steps yet", def.name),
+        ));
+    }
+    app.todos.may_start(req.id, false).map_err(refused)?;
+    let todo = app.todos.get(req.id).ok_or_else(|| {
+        refused(Refusal::Missing(format!(
+            "{} is not there any more",
+            label(req.id)
+        )))
+    })?;
+    let place = place_of(&app, &cfg, &todo)?;
+    let ticket = TicketRef {
+        source: SOURCE.into(),
+        item_id: todo.id.to_string(),
+        id: label(todo.id),
+        title: todo.title.clone(),
+        description: todo.notes.clone(),
+        ..Default::default()
+    };
+    let subject = Subject {
+        ticket: Some(ticket),
+        pr: None,
+    };
+    let run = app
+        .pipelines
+        .start_in(&def.id, subject, place, "you")
+        .map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
+    let now = Local::now();
+    let started = app
+        .hands
+        .mine(&crate::agent_mode::run_key(&run.id), now)
+        .map_err(ApiError::internal)
+        .and_then(|()| {
+            app.todos
+                .start_run(todo.id, By::You, &run.id, now)
+                .map_err(refused)
+        });
+    // A run nobody's item points to, or that the AI could drive, is not left going.
+    let todo = match started {
+        Ok(todo) => todo,
+        Err(ApiError(status, why)) => {
+            let _ = app.pipelines.drop_run(&run.id);
+            return Err(ApiError(status, format!("{why}, so the run was dropped")));
+        }
+    };
+    let line = entry(&cfg, &todo, "todo.started", |id, place| {
+        format!("Started a run of {} for {id} in {place}", def.name)
+    });
+    app.journal.record(line.run(&run.id, &run.pipeline));
+    app.state.touch();
+    let view = app.state.view(&cfg, app.ports.as_ref(), "");
+    Ok(Json(json!({ "item": shown(&app, &cfg, &view, todo), "run": run })).into_response())
 }

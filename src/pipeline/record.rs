@@ -461,6 +461,16 @@ impl Run {
             .expect("a run carries its definition")
     }
 
+    pub fn home(&self) -> Option<&Place> {
+        let todo = self
+            .subject
+            .ticket
+            .as_ref()
+            .is_some_and(|t| t.source == crate::todos::SOURCE);
+        (todo && !self.place.machine.is_empty() && !self.place.folder.is_empty())
+            .then_some(&self.place)
+    }
+
     pub fn ended_on_a_fail(&self) -> Option<&str> {
         let last = self.history.last()?;
         let failed = self.state == RunState::Done && last.outcome == Some(Outcome::Fail);
