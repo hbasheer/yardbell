@@ -92,7 +92,6 @@ pub enum RunEnd {
     Dropped,
 }
 
-// A field left out stays as it is, and an empty project is No project yet.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Update {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,6 +212,38 @@ fn place(items: &mut [Todo], id: u64, index: usize) {
     }
 }
 
+fn kept(todo: &Todo, now: DateTime<Local>) -> bool {
+    let cutoff = now - Duration::days(KEEP_DONE_DAYS);
+    todo.state != State::Done
+        || todo
+            .done_at
+            .as_deref()
+            .and_then(when)
+            .is_none_or(|done| done >= cutoff)
+}
+
+// Dispatch reads `order` as the place counted from the top, so a finish, delete or move must not
+// leave a gap behind it.
+fn tidy(items: &mut Vec<Todo>, now: DateTime<Local>) {
+    items.retain(|t| kept(t, now));
+    let mut line: Vec<(Option<String>, u64, u64)> = items
+        .iter()
+        .filter(|t| t.open())
+        .map(|t| (t.project.clone(), t.order, t.id))
+        .collect();
+    line.sort();
+    let mut at = 0;
+    for (i, (project, _, id)) in line.iter().enumerate() {
+        if i > 0 && line[i - 1].0 != *project {
+            at = 0;
+        }
+        if let Some(t) = items.iter_mut().find(|t| t.id == *id) {
+            t.order = at;
+        }
+        at += 1;
+    }
+}
+
 fn reword(items: &mut [Todo], id: u64, title: &str, notes: &str) -> Result<(), Refusal> {
     let (title, notes) = words(title, notes)?;
     let todo = find(items, id)?;
@@ -295,8 +326,6 @@ fn apply(
     Ok(())
 }
 
-// `ended` says the item's last session is known to have ended, so it may start again; a run
-// that is still there never is.
 fn startable(todo: &Todo, ended: bool) -> Result<(), Refusal> {
     let session_ended = ended && todo.started.as_ref().is_some_and(|s| s.session.is_some());
     match todo.state {
@@ -312,19 +341,21 @@ fn startable(todo: &Todo, ended: bool) -> Result<(), Refusal> {
 
 impl Todos {
     pub fn load(file: PathBuf) -> Todos {
-        let mut stored: Stored = match std::fs::read(&file)
-            .map(|bytes| serde_json::from_slice(&bytes))
-        {
-            Ok(Ok(stored)) => stored,
-            Ok(Err(e)) => {
-                // Starting empty would overwrite every item at the next save.
-                let aside = file.with_extension("json.bad");
-                tracing::warn!(error = %e, "{} cannot be read; moved to {}", file.display(), aside.display());
-                let _ = std::fs::rename(&file, &aside);
-                Stored::default()
-            }
-            Err(_) => Stored::default(),
+        let read = match std::fs::read(&file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Stored::default()),
+            Err(e) => Err(e.to_string()),
         };
+        let mut stored = read.unwrap_or_else(|e| {
+            // Starting empty would overwrite every item at the next save.
+            let aside = file.with_extension("json.bad");
+            tracing::warn!(error = %e, "{} cannot be read; moved to {}", file.display(), aside.display());
+            if let Err(e) = std::fs::rename(&file, &aside) {
+                tracing::error!(error = %e, "{} could not be moved to {}", file.display(), aside.display());
+            }
+            Stored::default()
+        });
+        tidy(&mut stored.items, Local::now());
         let past = stored.items.iter().map(|t| t.id).max().unwrap_or(0);
         stored.next = stored.next.max(past + 1);
         Todos {
@@ -342,14 +373,7 @@ impl Todos {
         let mut all = self.all.lock().expect("todos lock");
         let mut next = all.clone();
         let out = edit(&mut next)?;
-        let cutoff = now - Duration::days(KEEP_DONE_DAYS);
-        next.items.retain(|t| {
-            t.state != State::Done
-                || t.done_at
-                    .as_deref()
-                    .and_then(when)
-                    .is_none_or(|done| done >= cutoff)
-        });
+        tidy(&mut next.items, now);
         if next != *all {
             let bytes =
                 serde_json::to_vec_pretty(&next).map_err(|e| Refusal::Unsaved(e.to_string()))?;
@@ -374,7 +398,9 @@ impl Todos {
     }
 
     pub fn list(&self) -> Vec<Todo> {
-        self.all.lock().expect("todos lock").items.clone()
+        let now = Local::now();
+        let all = self.all.lock().expect("todos lock");
+        all.items.iter().filter(|t| kept(t, now)).cloned().collect()
     }
 
     pub fn get(&self, id: u64) -> Option<Todo> {
@@ -449,7 +475,6 @@ impl Todos {
         self.changed(id, at, |items| apply(items, id, change, by, at))
     }
 
-    // What an update would make of the item, without saving it.
     pub fn updated(
         &self,
         id: u64,
@@ -459,6 +484,7 @@ impl Todos {
     ) -> Result<Todo, Refusal> {
         let mut items = self.list();
         apply(&mut items, id, change, by, at)?;
+        tidy(&mut items, at);
         Ok(find(&mut items, id)?.clone())
     }
 
@@ -581,7 +607,7 @@ mod tests {
     const P: &str = "hp:/r/app";
     const Q: &str = "mini:/Users/h/feedgest";
 
-    // delete, edit, move_to and reopen prune against the wall clock, so test times stay near it.
+    // Loading, listing and most changes prune against the wall clock, so test times stay near it.
     fn at(minute: i64) -> DateTime<Local> {
         static START: std::sync::LazyLock<DateTime<Local>> = std::sync::LazyLock::new(Local::now);
         *START + Duration::minutes(minute)
@@ -787,6 +813,15 @@ mod tests {
         assert_eq!(back.state, State::Open);
         assert_eq!(back.done_at, None);
         assert_eq!(titles(&todos, Some(P)), ["B", "A"]);
+
+        let c = add(&todos, Some(P), "C");
+        todos
+            .start_session(c, By::You, "hp", "hp-app", false, at(2))
+            .unwrap();
+        let back = todos.reopen(c).unwrap();
+        assert_eq!(back.state, State::Open);
+        assert_eq!(back.started, None);
+        assert_eq!(titles(&store(&dir), Some(P)), ["C", "B", "A"]);
     }
 
     #[test]
@@ -915,6 +950,125 @@ mod tests {
         let again = todos.start_run(b, By::You, "r3", at(10)).unwrap();
         assert_eq!(again.note, "");
         assert_eq!(again.note_run, None);
+
+        let finished = todos.done(c, at(11)).unwrap();
+        assert_eq!(finished.state, State::Done);
+        assert_eq!(finished.note, "");
+        assert_eq!(finished.note_run, None);
+    }
+
+    fn orders(todos: &Todos, project: Option<&str>) -> Vec<(String, u64)> {
+        let mut open: Vec<Todo> = todos
+            .list()
+            .into_iter()
+            .filter(|t| t.open() && t.project.as_deref() == project)
+            .collect();
+        open.sort_by_key(|t| t.order);
+        open.into_iter().map(|t| (t.title, t.order)).collect()
+    }
+
+    fn pairs(titles: &[&str]) -> Vec<(String, u64)> {
+        titles
+            .iter()
+            .enumerate()
+            .map(|(at, t)| (t.to_string(), at as u64))
+            .collect()
+    }
+
+    #[test]
+    fn open_items_are_numbered_from_the_top_after_a_finish_a_delete_a_move_and_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let todos = store(&dir);
+        let x = add(&todos, Some(Q), "X");
+        let ids: Vec<u64> = ["A", "B", "C", "D", "E", "F", "G"]
+            .iter()
+            .map(|t| add(&todos, Some(P), t))
+            .collect();
+        let [a, _, c, d, e, _, _] = ids[..] else {
+            unreachable!()
+        };
+        todos.done(a, at(1)).unwrap();
+        assert_eq!(
+            orders(&todos, Some(P)),
+            pairs(&["B", "C", "D", "E", "F", "G"])
+        );
+        todos.delete(c).unwrap();
+        assert_eq!(orders(&todos, Some(P)), pairs(&["B", "D", "E", "F", "G"]));
+        todos.edit(d, "D", "", Some(Q)).unwrap();
+        assert_eq!(orders(&todos, Some(P)), pairs(&["B", "E", "F", "G"]));
+        todos.delete(x).unwrap();
+        assert_eq!(orders(&todos, Some(Q)), pairs(&["D"]));
+        todos.start_run(e, By::You, "r1", at(2)).unwrap();
+        todos.run_ended("r1", RunEnd::Well, at(3)).unwrap();
+        assert_eq!(orders(&store(&dir), Some(P)), pairs(&["B", "F", "G"]));
+
+        let to = |order: usize| Update {
+            order: Some(order),
+            ..Update::default()
+        };
+        let g = ids[6];
+        todos.update(g, &to(1), By::Dispatch, at(4)).unwrap();
+        assert_eq!(orders(&todos, Some(P)), pairs(&["B", "G", "F"]));
+        let f = ids[5];
+        todos.update(f, &to(0), By::Dispatch, at(5)).unwrap();
+        assert_eq!(orders(&todos, Some(P)), pairs(&["F", "B", "G"]));
+    }
+
+    #[test]
+    fn done_items_older_than_thirty_days_are_not_listed_or_kept_after_a_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let todos = store(&dir);
+        let old = add(&todos, Some(P), "Old");
+        let recent = add(&todos, Some(P), "Recent");
+        todos.done(old, Local::now() - Duration::days(31)).unwrap();
+        todos
+            .done(recent, Local::now() - Duration::days(29))
+            .unwrap();
+        let listed: Vec<u64> = todos.list().iter().map(|t| t.id).collect();
+        assert_eq!(listed, [recent]);
+        assert_eq!(todos.get(old), None);
+
+        let loaded = store(&dir);
+        let kept: Vec<u64> = loaded
+            .all
+            .lock()
+            .unwrap()
+            .items
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(kept, [recent]);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_for_another_reason_is_set_aside_and_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("todos.json");
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("keep"), "mine").unwrap();
+        let todos = store(&dir);
+        assert!(todos.list().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("todos.json.bad").join("keep")).unwrap(),
+            "mine"
+        );
+        add(&todos, Some(P), "New");
+        assert_eq!(titles(&store(&dir), Some(P)), ["New"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("todos.json");
+        add(&store(&dir), Some(P), "Earlier");
+        let saved = std::fs::read(&file).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&file).is_ok() {
+            return;
+        }
+        let todos = store(&dir);
+        assert!(todos.list().is_empty());
+        add(&todos, Some(P), "New");
+        let aside = dir.path().join("todos.json.bad");
+        std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read(&aside).unwrap(), saved);
     }
 
     #[test]
