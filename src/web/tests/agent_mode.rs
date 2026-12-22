@@ -269,6 +269,52 @@ async fn the_state_says_the_levels() {
 }
 
 #[tokio::test]
+async fn running_sessions_stay_yours_when_a_machine_turns_ai() {
+    let r = rig();
+    assert_eq!(r.app.keep_running_yours(&r.app.config().unwrap()), 0);
+    with_levels(&r, |am| {
+        am.machines.insert("hp".into(), Mode::Ai);
+    });
+    assert_eq!(r.app.keep_running_yours(&r.app.config().unwrap()), 1);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+    let later = a_run("r2", "hp-later");
+    let cfg = r.app.config().unwrap();
+    assert_eq!(
+        crate::agent_mode::run_driver(&cfg, &r.app.hands, &later),
+        Some(crate::agent_mode::Driver::Ai)
+    );
+}
+
+#[tokio::test]
+async fn undo_that_turns_a_machine_ai_keeps_its_sessions_yours() {
+    let r = rig();
+    let set = |mode: Mode| {
+        r.app
+            .settings
+            .change(|cfg| {
+                cfg.agent_mode.machines.insert("hp".into(), mode);
+                Ok(())
+            })
+            .unwrap();
+        r.app.keep_running_yours(&r.app.config().unwrap())
+    };
+    assert_eq!(set(Mode::Ai), 0, "the first look only remembers");
+    assert_eq!(set(Mode::Human), 0);
+    r.app.settings.undo().unwrap();
+    assert_eq!(r.app.keep_running_yours(&r.app.config().unwrap()), 1);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn the_first_look_after_a_start_changes_nothing() {
+    let r = rig();
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    assert_eq!(r.app.keep_running_yours(&r.app.config().unwrap()), 0);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+    assert!(!hands_file(&r).exists());
+}
+
+#[tokio::test]
 async fn state_marks_sessions_only_in_ai_projects() {
     let r = rig();
     with_projects(&r, &["/r/slots"]);

@@ -85,30 +85,26 @@ pub(super) fn with_lines(reply: &mut serde_json::Value, lines: &[(String, String
     }
 }
 
-// The keys of what runs in a project now, which stay the person's when it turns AI.
-pub(super) fn running_in(app: &AppState, cfg: &Config, id: &str, view: &StateView) -> Vec<String> {
-    let mine = |a: &crate::projects::Added| crate::projects::id_of(&a.machine, &a.path) == id;
-    let runs: Vec<Run> = app
-        .pipelines
-        .runs()
-        .into_iter()
-        .filter(|r| r.state.active())
-        .collect();
-    let sessions = view.sessions.iter().filter(|s| {
-        s.tmux.is_some() && crate::projects::of_session(&cfg.projects.added, s).is_some_and(mine)
-    });
-    let mut keys: Vec<String> = sessions
-        .map(|s| agent_mode::key_for(&s.machine, s.tmux.as_deref().unwrap_or_default(), &runs))
-        .collect();
-    keys.extend(
-        runs.iter()
-            .filter(|r| agent_mode::run_project(&cfg.projects.added, r).is_some_and(mine))
-            .map(|r| agent_mode::run_key(&r.id)),
-    );
-    keys
-}
-
 impl AppState {
+    pub fn keep_running_yours(&self, cfg: &Config) -> usize {
+        let view = self.state.view(cfg, self.ports.as_ref(), "");
+        let runs = self.pipelines.runs();
+        match self
+            .hands
+            .keep_running_yours(cfg, &view.sessions, &runs, chrono::Local::now())
+        {
+            Ok(0) => 0,
+            Ok(kept) => {
+                self.state.touch();
+                kept
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "could not keep running sessions yours");
+                0
+            }
+        }
+    }
+
     // Typing that reaches a session through Yardbell takes it from the AI; any other typing
     // cannot be seen.
     pub fn typed_in(&self, cfg: &Config, machine: &str, name: &str) {

@@ -113,9 +113,45 @@ pub fn driver(mode: Mode, hand: Option<&Hand>) -> Option<Driver> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cover {
+    agent_mode: AgentMode,
+    projects: Vec<(String, Option<Mode>)>,
+}
+
+impl Cover {
+    pub fn of(cfg: &Config) -> Cover {
+        Cover {
+            agent_mode: cfg.agent_mode.clone(),
+            projects: cfg
+                .projects
+                .added
+                .iter()
+                .map(|a| (crate::projects::id_of(&a.machine, &a.path), a.mode))
+                .collect(),
+        }
+    }
+
+    // The config as it was under this cover; a project it did not know had made no choice.
+    fn applied_to(&self, cfg: &Config) -> Config {
+        let mut was = cfg.clone();
+        was.agent_mode = self.agent_mode.clone();
+        for a in &mut was.projects.added {
+            let id = crate::projects::id_of(&a.machine, &a.path);
+            a.mode = self
+                .projects
+                .iter()
+                .find(|(known, _)| *known == id)
+                .and_then(|(_, mode)| *mode);
+        }
+        was
+    }
+}
+
 pub struct Hands {
     file: PathBuf,
     all: Mutex<BTreeMap<String, Hand>>,
+    covered: Mutex<Option<Cover>>,
 }
 
 impl Hands {
@@ -127,6 +163,7 @@ impl Hands {
         Hands {
             file,
             all: Mutex::new(all),
+            covered: Mutex::new(None),
         }
     }
 
@@ -228,6 +265,55 @@ impl Hands {
             all.len() != before
         })
         .map(|_| ())
+    }
+}
+
+impl Hands {
+    // Whatever made running work the AI's (a switch, Undo, a hand-edited file), it stays the
+    // person's; only what starts after the change is the AI's. The first look only remembers.
+    pub fn keep_running_yours(
+        &self,
+        cfg: &Config,
+        sessions: &[SessionView],
+        runs: &[Run],
+        at: DateTime<Local>,
+    ) -> Result<usize, String> {
+        let now = Cover::of(cfg);
+        let mut covered = self.covered.lock().expect("cover lock");
+        let Some(before) = covered.as_ref() else {
+            *covered = Some(now);
+            return Ok(0);
+        };
+        if *before == now {
+            return Ok(0);
+        }
+        let was = before.applied_to(cfg);
+        let turned = |machine: &str, place: Option<&str>| {
+            mode_at(cfg, machine, place) == Mode::Ai && mode_at(&was, machine, place) != Mode::Ai
+        };
+        let active: Vec<Run> = runs.iter().filter(|r| r.state.active()).cloned().collect();
+        let mut keys: Vec<String> = sessions
+            .iter()
+            .filter(|s| s.tmux.is_some())
+            .filter(|s| {
+                let place = crate::projects::place(s);
+                turned(&s.machine, (!place.is_empty()).then_some(place))
+            })
+            .map(|s| key_for(&s.machine, name_of(s), &active))
+            .collect();
+        keys.extend(
+            active
+                .iter()
+                .filter(|r| run_place(r).is_some_and(|(m, p)| turned(m, Some(p))))
+                .map(|r| run_key(&r.id)),
+        );
+        let kept = if keys.is_empty() {
+            0
+        } else {
+            self.take_all(&keys, at)?
+        };
+        *covered = Some(now);
+        Ok(kept)
     }
 }
 

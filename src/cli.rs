@@ -206,8 +206,14 @@ pub async fn serve(
                 .filter(|m| m.up)
                 .map(|m| m.name.as_str())
                 .collect();
-            if let Err(e) = after_hands.observe(&view.sessions, &up, &pipelines.runs()) {
+            let runs = pipelines.runs();
+            if let Err(e) = after_hands.observe(&view.sessions, &up, &runs) {
                 tracing::warn!(error = %e, "could not let go of ended sessions");
+            }
+            match after_hands.keep_running_yours(cfg, &view.sessions, &runs, chrono::Local::now()) {
+                Ok(0) => {}
+                Ok(_) => after_state.touch(),
+                Err(e) => tracing::warn!(error = %e, "could not keep running sessions yours"),
             }
         }
         let changes = after_dispatch.observe(&view);

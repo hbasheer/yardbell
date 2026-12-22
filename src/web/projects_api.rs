@@ -178,19 +178,8 @@ async fn mode(
     if cfg.projects.get(&req.id).is_none() {
         return Err(missing());
     }
-    let was = cfg
-        .projects
-        .get(&req.id)
-        .map(|a| crate::agent_mode::mode_at(&cfg, &a.machine, Some(&a.path)));
-    let kept = if req.mode == crate::agent_mode::Mode::Ai && was != Some(req.mode) {
-        let view = app.state.view(&cfg, app.ports.as_ref(), "");
-        let keys = super::agent_mode_api::running_in(&app, &cfg, &req.id, &view);
-        app.hands
-            .take_all(&keys, chrono::Local::now())
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
-    } else {
-        0
-    };
+    app.keep_running_yours(&cfg);
     saved(&app, |cfg| cfg.projects.set_mode(&req.id, Some(req.mode)))?;
+    let kept = app.keep_running_yours(&app.config()?);
     Ok(Json(json!({ "mode": req.mode, "kept": kept })).into_response())
 }
