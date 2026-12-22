@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ServerSession } from '../state/views'
 import {
+  awayMachine,
   buildNewSessionBody,
   folderLabel,
   isValidBranchName,
@@ -38,6 +39,17 @@ describe('buildNewSessionBody', () => {
     expect(body).toMatchObject({ branch: 'fix-it', new_branch: true, base: 'main', resume: false })
   })
 
+  it('sends a task as the prompt and the To do item it starts', () => {
+    const body = buildNewSessionBody({ ...base, branch: { kind: 'stay' }, task: '  Fix the login\n\nOn Safari.  ', todo: 14 })
+    expect(body).toMatchObject({ prompt: 'Fix the login\n\nOn Safari.', todo: 14, resume: false })
+  })
+
+  it('leaves out a blank task and a missing item', () => {
+    const body = buildNewSessionBody({ ...base, branch: { kind: 'stay' }, task: '  \n ' })
+    expect('prompt' in body).toBe(false)
+    expect('todo' in body).toBe(false)
+  })
+
   it('uses the folder from a preset as the path', () => {
     const body = buildNewSessionBody({ ...base, path: '/srv/app', branch: { kind: 'stay' } })
     expect(body.path).toBe('/srv/app')
@@ -61,6 +73,15 @@ describe('startBlocker', () => {
 
   it('lets a complete choice start', () => {
     expect(startBlocker({ ...base, branch: { kind: 'stay' } })).toBeNull()
+  })
+})
+
+describe('awayMachine', () => {
+  it('names the machine of a To do item that is not reached, so the start does not move to another', () => {
+    expect(awayMachine({ machine: 'pro', todo: 3 }, ['hp'])).toBe('pro')
+    expect(awayMachine({ machine: 'hp', todo: 3 }, ['hp'])).toBeNull()
+    expect(awayMachine({ machine: 'pro' }, ['hp'])).toBeNull()
+    expect(awayMachine({ todo: 3 }, ['hp'])).toBeNull()
   })
 })
 
