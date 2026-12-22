@@ -29,6 +29,8 @@ import {
   parentPath,
   projectFolders,
   startBlocker,
+  todoFor,
+  todoMachines,
   type Branches,
   type BranchChoice,
   type NewSessionOpen,
@@ -63,10 +65,13 @@ export function NewSessionSheet({ visible, request, servers, onClose, onAfterClo
 
   const options = useMemo(
     () =>
-      servers.flatMap((server, index) =>
-        machinesOf(states[index]?.data).map((machine) => ({ serverId: server.id, machine }))
+      todoMachines(
+        servers.flatMap((server, index) =>
+          machinesOf(states[index]?.data).map((machine) => ({ serverId: server.id, machine }))
+        ),
+        request
       ),
-    [servers, states]
+    [servers, states, request]
   )
 
   const preset = useMemo<Target | null>(() => {
@@ -142,7 +147,7 @@ export function NewSessionSheet({ visible, request, servers, onClose, onAfterClo
   }, [path, machine])
 
   const effectiveBranch: BranchChoice = isGit ? branch : { kind: 'stay' }
-  const choice = { machine, path, agent: chosenAgent, branch: effectiveBranch, task, todo: request.todo }
+  const choice = { machine, path, agent: chosenAgent, branch: effectiveBranch, task, todo: todoFor(request, target) }
   const blocker = startBlocker(choice)
 
   const pickMachine = (next: Target) => {

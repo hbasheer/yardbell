@@ -17,7 +17,7 @@ import { NavBarButton } from '../ui/NavBarButton'
 import { LoadErrorState, StateView } from '../ui/StateView'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { useAppActive } from '../ui/useAppActive'
-import { addTodo, deleteTodo, doneTodo, editTodo, readTodos } from './api'
+import { addTodo, deleteTodo, doneTodo, moveTodo, readTodos } from './api'
 import { actionsOf, draftProblem, grouped, lineOf, markWord, split, startPreset, type Group, type Heading, type Todo } from './model'
 
 const REFRESH_MS = 4000
@@ -51,14 +51,15 @@ export function TodoScreen({ server, multipleServers }: { server: PairedServer; 
 
   // An item with no project yet moves to the one picked, so its session and the list agree on where it is.
   const startIn = async (todo: Todo, project: string) => {
+    let moved: Todo
     try {
-      await editTodo(server, { id: todo.id, title: todo.title, notes: todo.notes ?? '', project })
+      moved = await moveTodo(server, todo.id, project)
     } catch (error) {
       if (!routeIfSignedOut(error, server.id)) setProblem(`Could not move ${todo.label}: ${messageOf(error)}`)
       return
     }
     await list.refetch().catch(() => {})
-    const preset = startPreset(server.id, todo, project)
+    const preset = startPreset(server.id, moved, project)
     if (preset) newSession.open(preset)
   }
 

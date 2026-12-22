@@ -111,6 +111,15 @@ export function awayMachine(request: NewSessionOpen, up: string[]): string | nul
   return request.todo !== undefined && request.machine && !up.includes(request.machine) ? request.machine : null
 }
 
+// A To do id names an item only on the server whose list it came from.
+export function todoMachines<T extends { serverId: string }>(options: T[], request: NewSessionOpen): T[] {
+  return request.todo !== undefined && request.serverId ? options.filter((option) => option.serverId === request.serverId) : options
+}
+
+export function todoFor(request: NewSessionOpen, target: { serverId: string } | null): number | undefined {
+  return target && target.serverId === request.serverId ? request.todo : undefined
+}
+
 export function startBlocker(choice: Partial<NewSessionChoice>): string | null {
   if (!choice.machine) return 'Pick a machine'
   if (!choice.path) return 'Pick a folder'

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { addTodo, deleteTodo, doneTodo, editTodo, readTodos } from './api'
+import { addTodo, deleteTodo, doneTodo, editTodo, moveTodo, readTodos } from './api'
 
 const server = { id: 's', address: 'http://hp:4000', token: 't', machine: 'hp', deviceId: '1' }
 const answer = (status: number, body: string) => {
@@ -34,6 +34,27 @@ describe('todos', () => {
       ['http://hp:4000/api/todos/done', '{"id":3}'],
       ['http://hp:4000/api/todos/delete', '{"id":3}']
     ])
+  })
+
+  it('moves an item with the words it has now, not the ones the phone read before', async () => {
+    const fresh = { id: 7, label: 'TODO-7', title: 'Fix login on Safari', notes: 'Since 17.2', state: 'open' }
+    const called = vi.fn(async (url: string, _init: RequestInit) =>
+      url.endsWith('/edit')
+        ? new Response(JSON.stringify({ item: { ...fresh, project: 'hp:/p/app' } }), { status: 200 })
+        : new Response(JSON.stringify({ items: [{ ...fresh, id: 6, title: 'Other' }, fresh], projects: [], stopped: false }), { status: 200 })
+    )
+    const moved = await moveTodo(server, 7, 'hp:/p/app', called as unknown as typeof fetch)
+    expect(moved).toMatchObject({ id: 7, title: 'Fix login on Safari', notes: 'Since 17.2', project: 'hp:/p/app' })
+    expect(called.mock.calls.map(([url, init]) => [url, init?.body])).toEqual([
+      ['http://hp:4000/api/todos', undefined],
+      ['http://hp:4000/api/todos/edit', '{"id":7,"title":"Fix login on Safari","notes":"Since 17.2","project":"hp:/p/app"}']
+    ])
+  })
+
+  it('moves nothing when the item is gone from the list', async () => {
+    const { called, fetched } = answer(200, '{"items":[],"projects":[],"stopped":false}')
+    await expect(moveTodo(server, 7, 'hp:/p/app', fetched)).rejects.toThrow('TODO-7 is not there any more')
+    expect(called).toHaveBeenCalledTimes(1)
   })
 
   it('asks for an update when the server keeps no To do list', async () => {

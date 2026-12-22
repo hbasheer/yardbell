@@ -90,6 +90,7 @@ describe('an item', () => {
     expect(actionsOf(todo({ state: 'started', started: { by: 'you', machine: 'hp', session: 'a', at: '' } }))).toEqual(['session', 'done'])
     expect(actionsOf(todo({ state: 'started', started: { by: 'you', run: 'r-1', at: '' } }))).toEqual(['done'])
     expect(actionsOf(todo({ state: 'started', session_ended: true, started: { by: 'you', machine: 'hp', session: 'a', at: '' } }))).toEqual(['done', 'again'])
+    expect(actionsOf(todo({ state: 'started', gone: true, session_ended: true, started: { by: 'you', machine: 'hp', session: 'a', at: '' } }))).toEqual(['done'])
     expect(actionsOf(todo({ state: 'done' }))).toEqual([])
   })
 
@@ -104,9 +105,10 @@ describe('an item', () => {
     })
   })
 
-  it('starts again on the machine its session was on', () => {
+  it("starts again in its project on that project's machine, wherever its last session ran", () => {
     const ended = todo({ state: 'started', session_ended: true, started: { by: 'you', machine: 'pro', session: 'a', at: '' } })
-    expect(startPreset('s', ended)).toMatchObject({ machine: 'pro', folder: '/p/app', todo: 14 })
+    expect(startPreset('s', ended)).toMatchObject({ machine: 'hp', folder: '/p/app', todo: 14 })
+    expect(startPreset('s', ended, 'nas:/p/api')).toMatchObject({ machine: 'nas', folder: '/p/api', todo: 14 })
   })
 
   it('starts only in a project, the one picked for an item with none yet', () => {

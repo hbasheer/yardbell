@@ -99,7 +99,7 @@ export function lineOf(t: Todo, now = Date.now()): string {
 
 export function actionsOf(t: Todo): Action[] {
   if (t.state === 'done') return []
-  if (t.session_ended) return ['done', 'again']
+  if (t.session_ended) return t.gone ? ['done'] : ['done', 'again']
   if (t.state === 'started') return t.started?.session && t.started.machine ? ['session', 'done'] : ['done']
   return t.gone ? ['done'] : ['start', 'done']
 }
@@ -107,8 +107,7 @@ export function actionsOf(t: Todo): Action[] {
 export function startPreset(serverId: string, t: Todo, project = t.project): NewSessionOpen | null {
   const place = placeOf(project)
   if (!place) return null
-  const machine = (t.session_ended && t.started?.machine) || place.machine
-  return { serverId, machine, folder: place.path, task: task(t), todo: t.id }
+  return { serverId, machine: place.machine, folder: place.path, task: task(t), todo: t.id }
 }
 
 export type FeedTodoRow = { serverId: string; machine: string; open: number }

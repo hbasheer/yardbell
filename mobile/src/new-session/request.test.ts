@@ -11,7 +11,9 @@ import {
   joinPath,
   parentPath,
   projectFolders,
-  startBlocker
+  startBlocker,
+  todoFor,
+  todoMachines
 } from './request'
 
 const base = { machine: 'hp', path: '/home/dev/Projects/yardbell', agent: 'claude' }
@@ -82,6 +84,27 @@ describe('awayMachine', () => {
     expect(awayMachine({ machine: 'hp', todo: 3 }, ['hp'])).toBeNull()
     expect(awayMachine({ machine: 'pro' }, ['hp'])).toBeNull()
     expect(awayMachine({ todo: 3 }, ['hp'])).toBeNull()
+  })
+})
+
+describe('a To do start', () => {
+  const options = [
+    { serverId: 'a', machine: 'hp' },
+    { serverId: 'a', machine: 'pro' },
+    { serverId: 'b', machine: 'hp' }
+  ]
+
+  it('offers only the machines of the server the item is on', () => {
+    expect(todoMachines(options, { serverId: 'a', todo: 14 })).toEqual(options.slice(0, 2))
+    expect(todoMachines(options, { serverId: 'a' })).toEqual(options)
+    expect(todoMachines(options, {})).toEqual(options)
+  })
+
+  it('sends the item only to the server it is on', () => {
+    expect(todoFor({ serverId: 'a', todo: 14 }, { serverId: 'a' })).toBe(14)
+    expect(todoFor({ serverId: 'a', todo: 14 }, { serverId: 'b' })).toBeUndefined()
+    expect(todoFor({ serverId: 'a', todo: 14 }, null)).toBeUndefined()
+    expect(todoFor({ serverId: 'a' }, { serverId: 'a' })).toBeUndefined()
   })
 })
 

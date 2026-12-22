@@ -30,6 +30,14 @@ export const addTodo = (server: PairedServer, item: NewTodo, fetchImpl?: typeof 
 export const editTodo = (server: PairedServer, edit: TodoEdit, fetchImpl?: typeof fetch) =>
   todos(server, client(server, fetchImpl).post<{ item: Todo }>(`${ROOT}/edit`, edit))
 
+// The edit replaces the words in full, so they are read again to keep a change made since the phone last looked.
+export async function moveTodo(server: PairedServer, id: number, project: string, fetchImpl?: typeof fetch): Promise<Todo> {
+  const now = (await readTodos(server, fetchImpl)).items.find((t) => t.id === id)
+  if (!now) throw new Error(`TODO-${id} is not there any more`)
+  const { item } = await editTodo(server, { id, title: now.title, notes: now.notes ?? '', project }, fetchImpl)
+  return item
+}
+
 export const doneTodo = (server: PairedServer, id: number, fetchImpl?: typeof fetch) =>
   todos(server, client(server, fetchImpl).post<{ item: Todo }>(`${ROOT}/done`, { id }))
 
