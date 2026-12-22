@@ -57,6 +57,7 @@ pub mod stop;
 pub mod term;
 #[cfg(test)]
 pub mod testing;
+pub mod todos;
 pub mod triggers;
 pub mod tunnels;
 pub mod turns;
