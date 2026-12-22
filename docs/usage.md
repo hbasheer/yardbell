@@ -83,9 +83,11 @@ branch use, and which the phone shows beside the title.
 
 When a project is removed, its items stay, last on the page under **No longer a project**, and each
 says **Was in** and the project it was in. Their menu has **Move to…**, which picks a project for
-them, and **Done**. They cannot be started until you move them to a project. Each change has a line on the Activity page, under **Decisions**, such as
-**Added TODO-14 to app**. While the [emergency stop](#emergency-stop) is on, a line at the top says
-that nothing starts until you resume.
+them, and **Done**. They cannot be started until you move them to a project.
+
+Each change has a line on the Activity page, under **Decisions**, such as **Added TODO-14 to app**.
+While the [emergency stop](#emergency-stop) is on, a line at the top says that nothing starts until
+you resume.
 
 **Start ▾** on an open item has two choices:
 
@@ -905,8 +907,8 @@ done, kept for later, or urgent. Choose one or several, then make a **Linear tic
 title and, in its notes, the whole text and the work the agent was doing. The item goes in the project
 whose folder its session or run worked in, or under **No project yet** when that folder is in no
 project or the follow-up was listed before Yardbell kept its folder. The follow-up then closes as
-**Moved to To do**, so it is listed in one place only. When the To do list already has 200 open
-items, it stays kept for later.
+**Moved to To do**, so it is listed in one place only. On the Proposals page, its **To do** opens the
+list. When the To do list already has 200 open items, it stays kept for later.
 [Follow-ups](automation.md#follow-ups) says where they come from and what else you can do.
 Proposals and urgent follow-ups are on the [Now](#now) page too. In the phone app this page is the **Inbox**.
 
