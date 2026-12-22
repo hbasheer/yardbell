@@ -137,6 +137,9 @@ async fn delete(
     }
     saved(&app, |cfg| {
         cfg.projects.delete(&req.id);
+        if cfg.agent_mode.linear_to.as_deref() == Some(req.id.as_str()) {
+            cfg.agent_mode.linear_to = None;
+        }
         Ok(())
     })?;
     Ok(Json(json!({ "deleted": req.id })).into_response())
@@ -167,7 +170,8 @@ async fn rename(
 #[derive(Deserialize)]
 struct ModeReq {
     id: String,
-    mode: crate::agent_mode::Mode,
+    #[serde(default)]
+    mode: Option<crate::agent_mode::Mode>,
 }
 
 async fn mode(
@@ -179,7 +183,7 @@ async fn mode(
         return Err(missing());
     }
     app.keep_running_yours(&cfg);
-    saved(&app, |cfg| cfg.projects.set_mode(&req.id, Some(req.mode)))?;
+    saved(&app, |cfg| cfg.projects.set_mode(&req.id, req.mode))?;
     let kept = app.keep_running_yours(&app.config()?);
     Ok(Json(json!({ "mode": req.mode, "kept": kept })).into_response())
 }

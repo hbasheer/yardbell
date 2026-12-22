@@ -627,6 +627,16 @@ impl Onboarding {
             Some(_) => {}
         }
         cfg.machines.retain(|m| m.name != name);
+        cfg.agent_mode.machines.remove(name);
+        if cfg
+            .agent_mode
+            .linear_to
+            .as_deref()
+            .and_then(|id| id.split_once(':'))
+            .is_some_and(|(machine, _)| machine == name)
+        {
+            cfg.agent_mode.linear_to = None;
+        }
         if let Err(e) = cfg.save(&self.cfg_path) {
             return Step::fail(e.to_string());
         }

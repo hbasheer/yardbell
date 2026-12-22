@@ -178,7 +178,7 @@ fn hands_file(r: &Rig) -> std::path::PathBuf {
 fn mode_lines(r: &Rig) -> Vec<crate::journal::Entry> {
     super::activity::logged(r)
         .into_iter()
-        .filter(|e| e.what.starts_with("mode."))
+        .filter(|e| e.what.starts_with("mode.") && e.what != "mode.set")
         .collect()
 }
 
@@ -312,6 +312,167 @@ async fn the_first_look_after_a_start_changes_nothing() {
     assert_eq!(r.app.keep_running_yours(&r.app.config().unwrap()), 0);
     assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
     assert!(!hands_file(&r).exists());
+}
+
+#[tokio::test]
+async fn the_everywhere_and_machine_levels_are_saved() {
+    let r = rig();
+    let (status, body) = post(&r, "/api/agent-mode", json!({ "everywhere": "ai" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kept"], 1, "{body}");
+    assert_eq!(
+        Config::load(&yml(&r)).unwrap().agent_mode.everywhere,
+        Mode::Ai
+    );
+    let (status, _) = post(
+        &r,
+        "/api/agent-mode",
+        json!({ "machines": { "hp": "human" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cfg = Config::load(&yml(&r)).unwrap();
+    assert_eq!(cfg.agent_mode.machines.get("hp"), Some(&Mode::Human));
+    assert_eq!(cfg.agent_mode.everywhere, Mode::Ai, "a key left out stays");
+    let (status, _) = post(&r, "/api/agent-mode", json!({ "machines": { "hp": null } })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(Config::load(&yml(&r))
+        .unwrap()
+        .agent_mode
+        .machines
+        .is_empty());
+    let (status, body) = post(
+        &r,
+        "/api/agent-mode",
+        json!({ "machines": { "nope": "ai" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        body.to_string().contains("there is no machine nope"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_project_can_go_back_to_as_its_machine() {
+    let r = rig();
+    with_projects(&r, &["/r/web"]);
+    post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/web", "mode": "ai" }),
+    )
+    .await;
+    let (status, body) = post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/web", "mode": null }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["mode"].is_null(), "{body}");
+    assert!(!std::fs::read_to_string(yml(&r)).unwrap().contains("mode:"));
+}
+
+#[tokio::test]
+async fn linear_tickets_go_to_one_project() {
+    let r = rig();
+    with_projects(&r, &["/r/web"]);
+    let (status, body) = post(&r, "/api/agent-mode", json!({ "linear_to": "hp:/r/web" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        Config::load(&yml(&r))
+            .unwrap()
+            .agent_mode
+            .linear_to
+            .as_deref(),
+        Some("hp:/r/web")
+    );
+    let (status, _) = post(&r, "/api/agent-mode", json!({ "linear_to": "hp:/r/none" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post(&r, "/api/agent-mode", json!({ "linear_to": null })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(Config::load(&yml(&r))
+        .unwrap()
+        .agent_mode
+        .linear_to
+        .is_none());
+    post(&r, "/api/agent-mode", json!({ "linear_to": "hp:/r/web" })).await;
+    let (status, body) = post(&r, "/api/projects/delete", json!({ "id": "hp:/r/web" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(Config::load(&yml(&r))
+        .unwrap()
+        .agent_mode
+        .linear_to
+        .is_none());
+}
+
+#[tokio::test]
+async fn removing_a_machine_forgets_its_mode() {
+    let r = rig();
+    let mut cfg = Config::load(&yml(&r)).unwrap();
+    cfg.projects.add("pro", "/r/far");
+    cfg.agent_mode.machines.insert("pro".into(), Mode::Ai);
+    cfg.agent_mode.linear_to = Some("pro:/r/far".into());
+    cfg.save(&yml(&r)).unwrap();
+    let c = cookie(&r.app).await;
+    let req = Request::post("/machines/pro/remove")
+        .header(header::COOKIE, c)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, body) = send(&r.app, req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("left unchanged"), "{body}");
+    let cfg = Config::load(&yml(&r)).unwrap();
+    assert!(cfg.machine("pro").is_none(), "{body}");
+    assert!(cfg.agent_mode.machines.is_empty());
+    assert!(cfg.agent_mode.linear_to.is_none());
+}
+
+#[tokio::test]
+async fn a_mode_change_writes_one_line_and_no_generic_one() {
+    let r = rig();
+    with_projects(&r, &["/r/web"]);
+    post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/web", "mode": "ai" }),
+    )
+    .await;
+    post(&r, "/api/agent-mode", json!({ "machines": { "hp": "ai" } })).await;
+    post(
+        &r,
+        "/api/agent-mode",
+        json!({ "everywhere": "ai", "linear_to": "hp:/r/web" }),
+    )
+    .await;
+    let all = super::activity::logged(&r);
+    let set: Vec<&str> = all
+        .iter()
+        .filter(|e| e.what == "mode.set")
+        .map(|e| e.text.as_str())
+        .collect();
+    assert_eq!(
+        set,
+        [
+            "Set web to AI",
+            "Set hp to AI",
+            "Set everywhere to AI",
+            "Linear tickets go to web"
+        ],
+        "{all:?}"
+    );
+    assert!(!all.iter().any(|e| e.what == "settings.changed"), "{all:?}");
+    post(
+        &r,
+        "/api/projects/rename",
+        json!({ "id": "hp:/r/web", "name": "Web" }),
+    )
+    .await;
+    assert!(super::activity::logged(&r)
+        .iter()
+        .any(|e| e.what == "settings.changed"));
 }
 
 #[tokio::test]

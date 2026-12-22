@@ -19,6 +19,64 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/sessions/{machine}/{name}/hand-to-ai", post(hand_session))
         .route("/api/runs/{id}/take-over", post(take_run))
         .route("/api/runs/{id}/hand-to-ai", post(hand_run))
+        .route("/api/agent-mode", post(levels))
+}
+
+fn given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+struct LevelsReq {
+    #[serde(default)]
+    everywhere: Option<Mode>,
+    #[serde(default)]
+    machines: std::collections::BTreeMap<String, Option<Mode>>,
+    #[serde(default, deserialize_with = "given")]
+    linear_to: Option<Option<String>>,
+}
+
+async fn levels(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<LevelsReq>,
+) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    if let Some(name) = req.machines.keys().find(|m| cfg.machine(m).is_none()) {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!("there is no machine {name}"),
+        ));
+    }
+    if let Some(Some(id)) = &req.linear_to {
+        if cfg.projects.get(id).is_none() {
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "there is no such project".into(),
+            ));
+        }
+    }
+    app.keep_running_yours(&cfg);
+    app.settings
+        .change(|cfg| {
+            let am = &mut cfg.agent_mode;
+            if let Some(mode) = req.everywhere {
+                am.everywhere = mode;
+            }
+            for (name, mode) in req.machines {
+                match mode {
+                    Some(mode) => am.machines.insert(name, mode),
+                    None => am.machines.remove(&name),
+                };
+            }
+            if let Some(to) = req.linear_to {
+                am.linear_to = to;
+            }
+            Ok(())
+        })
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    app.state.touch();
+    let kept = app.keep_running_yours(&app.config()?);
+    Ok(Json(json!({ "kept": kept })).into_response())
 }
 
 #[derive(Serialize)]
