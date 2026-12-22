@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.120] - 2026-12-22
+
 - **The AI can work everywhere, on a machine or in a project.** Settings, **Agent mode** says
   plainly what **Human** and **AI** do today, and that the AI does not act yet. **Everywhere**, each
   machine and each project choose **Human** or **AI**, and the nearest choice wins, so a whole machine
