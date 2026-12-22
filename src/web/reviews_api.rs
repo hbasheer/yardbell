@@ -6,7 +6,7 @@ use crate::journal::{Entry, Who};
 use crate::moment::Hold;
 use crate::phone::Push;
 use crate::pulls::{Pull, Target};
-use crate::reviews::{Review, Sent, Stage};
+use crate::reviews::{Kept, Review, Sent, Stage};
 use crate::snapshot::{Activity, Session, Snapshot};
 use axum::extract::{Path as UrlPath, State as AxState};
 use axum::http::StatusCode;
@@ -33,6 +33,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/reviews", get(list).post(ask))
         .route("/api/reviews/{id}/fix", post(fix))
         .route("/api/reviews/{id}/cancel", post(cancel))
+        .route("/api/reviews/delete", post(delete))
 }
 
 pub fn start(app: Arc<AppState>) -> tokio::task::JoinHandle<()> {
@@ -872,6 +873,59 @@ async fn cancel(
     }
     app.state.touch();
     Ok(Json(json!({ "ok": true })).into_response())
+}
+
+#[derive(Deserialize)]
+struct OfBranch {
+    machine: String,
+    path: String,
+    branch: String,
+}
+
+async fn delete(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(of): Json<OfBranch>,
+) -> Result<Response, ApiError> {
+    let running: HashSet<String> = app
+        .state
+        .snapshot(&of.machine)
+        .map(|snap| {
+            snap.sessions
+                .iter()
+                .filter_map(|s| s.tmux.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let open = |name: &str| !name.is_empty() && running.contains(name);
+    let gone = app
+        .reviews
+        .remove_branch(&of.machine, &of.path, &of.branch, open)
+        .map_err(ApiError::internal)?
+        .map_err(|kept| {
+            let text = match kept {
+                Kept::Going => format!("A review of {} is going on. Cancel it first.", of.branch),
+                Kept::Reader(name) => format!(
+                    "{name} read a review of {} and is still open. Close it first.",
+                    of.branch
+                ),
+            };
+            ApiError(StatusCode::CONFLICT, text)
+        })?;
+    let Some(last) = gone.last() else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!("{} has no reviews on {}", of.branch, of.machine),
+        ));
+    };
+    let deleted = gone.len();
+    let text = match deleted {
+        1 => format!("Deleted the review of {}", of.branch),
+        n => format!("Deleted {n} reviews of {}", of.branch),
+    };
+    let entry = entry_of(last, Entry::by(Who::You, "review.deleted", text));
+    app.journal.record(entry);
+    app.state.touch();
+    Ok(Json(json!({ "deleted": deleted })).into_response())
 }
 
 fn found(app: &AppState, id: &str) -> Result<Review, ApiError> {

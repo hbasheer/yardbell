@@ -18,8 +18,8 @@ pub struct Added {
     pub path: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
-    #[serde(default, skip_serializing_if = "Mode::is_human")]
-    pub mode: Mode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
 }
 
 // 0.11.103 also kept hidden project ids, which no longer mean anything and are dropped, and display
@@ -52,6 +52,7 @@ pub struct Project {
     pub name: String,
     pub repo: String,
     pub mode: Mode,
+    pub chosen: Option<Mode>,
     // Ids of the sessions running in the folder, below it or in one of its worktrees.
     pub sessions: Vec<String>,
 }
@@ -83,12 +84,12 @@ impl Projects {
             machine: machine.to_string(),
             path: path.to_string(),
             name: String::new(),
-            mode: Mode::Human,
+            mode: None,
         });
         true
     }
 
-    pub fn set_mode(&mut self, id: &str, mode: Mode) -> Result<(), String> {
+    pub fn set_mode(&mut self, id: &str, mode: Option<Mode>) -> Result<(), String> {
         let i = self
             .position(id)
             .ok_or_else(|| "there is no such project".to_string())?;
@@ -153,7 +154,7 @@ fn base(path: &str) -> &str {
 }
 
 // The folder itself, anything below it, and its worktrees, which Yardbell makes in <repo>-worktrees/<name>.
-fn holds(project: &str, path: &str) -> bool {
+pub(crate) fn holds(project: &str, path: &str) -> bool {
     if project == "/" {
         return path.starts_with('/');
     }
@@ -167,7 +168,7 @@ fn holds(project: &str, path: &str) -> bool {
             .is_some_and(|name| !name.is_empty())
 }
 
-fn place(s: &SessionView) -> &str {
+pub(crate) fn place(s: &SessionView) -> &str {
     [&s.cwd, &s.path, &s.folder]
         .into_iter()
         .find(|p| p.starts_with('/'))
@@ -180,10 +181,6 @@ pub fn owner<'a>(added: &'a [Added], machine: &str, path: &str) -> Option<&'a Ad
         .iter()
         .filter(|a| a.machine == machine && holds(&a.path, path))
         .max_by_key(|a| a.path.len())
-}
-
-pub fn of_session<'a>(added: &'a [Added], s: &SessionView) -> Option<&'a Added> {
-    owner(added, &s.machine, place(s))
 }
 
 pub fn group(sessions: &[SessionView], machines: &[&str], settings: &Projects) -> Vec<Project> {
@@ -203,7 +200,8 @@ pub fn group(sessions: &[SessionView], machines: &[&str], settings: &Projects) -
                     a.name.clone()
                 },
                 repo,
-                mode: a.mode,
+                mode: a.mode.unwrap_or_default(),
+                chosen: a.mode,
                 sessions: Vec::new(),
             }
         })
@@ -253,36 +251,31 @@ mod tests {
     const MACHINES: &[&str] = &["hp", "mini"];
 
     #[test]
-    fn a_project_is_human_until_set() {
+    fn a_project_follows_its_machine_until_set() {
         let p = settings(&[("hp", "/r/web")]);
-        assert_eq!(p.added[0].mode, crate::agent_mode::Mode::Human);
+        assert_eq!(p.added[0].mode, None);
         let text = serde_yaml::to_string(&p).unwrap();
         assert!(!text.contains("mode"), "{text}");
     }
 
     #[test]
-    fn set_mode_saves_ai_and_human_drops_it() {
+    fn set_mode_saves_a_choice_and_none_drops_it() {
         use crate::agent_mode::Mode;
         let mut p = settings(&[("hp", "/r/web"), ("hp", "/r/app")]);
-        p.set_mode("hp:/r/web", Mode::Ai).unwrap();
+        p.set_mode("hp:/r/web", Some(Mode::Ai)).unwrap();
         let text = serde_yaml::to_string(&p).unwrap();
         assert_eq!(text.matches("mode: ai").count(), 1, "{text}");
         let back: Projects = serde_yaml::from_str(&text).unwrap();
-        assert_eq!(back.added[0].mode, Mode::Ai);
-        assert_eq!(back.added[1].mode, Mode::Human);
-        p.set_mode("hp:/r/web", Mode::Human).unwrap();
+        assert_eq!(back.added[0].mode, Some(Mode::Ai));
+        assert_eq!(back.added[1].mode, None);
+        p.set_mode("hp:/r/web", Some(Mode::Human)).unwrap();
+        assert!(serde_yaml::to_string(&p).unwrap().contains("mode: human"));
+        p.set_mode("hp:/r/web", None).unwrap();
         assert!(!serde_yaml::to_string(&p).unwrap().contains("mode"));
         assert_eq!(
-            p.set_mode("hp:/r/none", Mode::Ai),
+            p.set_mode("hp:/r/none", Some(Mode::Ai)),
             Err("there is no such project".to_string())
         );
-        let shown = group(&[], MACHINES, &{
-            let mut q = p.clone();
-            q.set_mode("hp:/r/app", Mode::Ai).unwrap();
-            q
-        });
-        let app = shown.iter().find(|x| x.path == "/r/app").unwrap();
-        assert_eq!(app.mode, Mode::Ai);
     }
 
     #[test]
@@ -290,11 +283,11 @@ mod tests {
         let p = settings(&[("hp", "/r/web"), ("hp", "/r/web/docs")]);
         let s = session("hp", "hp-docs", "/r/web/docs/guide");
         assert_eq!(
-            of_session(&p.added, &s).map(|a| a.path.as_str()),
+            owner(&p.added, &s.machine, place(&s)).map(|a| a.path.as_str()),
             Some("/r/web/docs")
         );
         let s = session("mini", "mini-web", "/r/web");
-        assert_eq!(of_session(&p.added, &s), None);
+        assert_eq!(owner(&p.added, &s.machine, place(&s)), None);
     }
 
     fn settings(list: &[(&str, &str)]) -> Projects {

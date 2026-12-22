@@ -455,6 +455,15 @@ impl State {
             .cloned()
     }
 
+    pub fn seen(&self, cfg: &Config) -> Vec<String> {
+        let inner = self.inner.read().expect("state lock");
+        cfg.machines
+            .iter()
+            .filter(|m| inner.snapshots.contains_key(&m.name))
+            .map(|m| m.name.clone())
+            .collect()
+    }
+
     pub fn snapshot(&self, name: &str) -> Option<Snapshot> {
         self.inner
             .read()

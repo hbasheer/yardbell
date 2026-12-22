@@ -24,6 +24,11 @@ export const readReviews = (server: PairedServer, fetchImpl?: typeof fetch) => r
 
 export const askReview = (server: PairedServer, where: Where, fetchImpl?: typeof fetch) => reviews(server, new ApiClient(server, fetchImpl).post<Review>(ROOT, where))
 
+export type OfBranch = { machine: string; path: string; branch: string }
+
+export const deleteReviews = (server: PairedServer, of: OfBranch, fetchImpl?: typeof fetch) =>
+  reviews(server, new ApiClient(server, fetchImpl).post<{ deleted: number }>(`${ROOT}/delete`, of))
+
 export const cancelReview = (server: PairedServer, id: string) => new ApiClient(server).post<unknown>(`${ROOT}/${encodeURIComponent(id)}/cancel`)
 
 export const fixFindings = (server: PairedServer, id: string, findings: number[]) =>

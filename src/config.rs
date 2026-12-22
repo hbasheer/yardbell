@@ -953,6 +953,11 @@ pub struct Config {
     pub worktree_setup: Vec<crate::worktrees::setup::WorktreeSetup>,
     #[serde(default, skip_serializing_if = "crate::projects::Projects::is_empty")]
     pub projects: crate::projects::Projects,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::agent_mode::AgentMode::is_default"
+    )]
+    pub agent_mode: crate::agent_mode::AgentMode,
     pub machines: Vec<Machine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_ip: Option<String>,
@@ -1008,6 +1013,20 @@ impl Config {
 
     pub fn validate(&self) -> Result<(), ConfigError> {
         let invalid = |msg: String| Err(ConfigError::Invalid(msg));
+        for name in self.agent_mode.machines.keys() {
+            if self.machine(name).is_none() {
+                return invalid(format!(
+                    "agent_mode names a machine that is not in machines: {name}"
+                ));
+            }
+        }
+        if let Some(id) = &self.agent_mode.linear_to {
+            if self.projects.get(id).is_none() {
+                return invalid(format!(
+                    "Linear tickets go to a project that is not in the list: {id}"
+                ));
+            }
+        }
         let name_re = Regex::new("^[a-z0-9-]+$").expect("static regex");
         let mut names = HashSet::new();
         let mut prefixes = HashSet::new();
@@ -1451,8 +1470,43 @@ mod tests {
         );
         assert_eq!(
             load_str(&yaml).unwrap().projects.added[0].mode,
-            crate::agent_mode::Mode::Ai
+            Some(crate::agent_mode::Mode::Ai)
         );
+    }
+
+    #[test]
+    fn agent_mode_reads_and_writes_as_little_as_it_can() {
+        use crate::agent_mode::Mode;
+        let yaml = format!(
+            "{BASE}agent_mode:\n  everywhere: ai\n  machines:\n    mini: human\n  linear_to: mini:/r/web\nprojects:\n  added:\n    - machine: mini\n      path: /r/web\n      mode: human\n"
+        );
+        let cfg = load_str(&yaml).unwrap();
+        assert_eq!(cfg.agent_mode.everywhere, Mode::Ai);
+        assert_eq!(cfg.agent_mode.machines.get("mini"), Some(&Mode::Human));
+        assert_eq!(cfg.agent_mode.linear_to.as_deref(), Some("mini:/r/web"));
+        assert_eq!(cfg.projects.added[0].mode, Some(Mode::Human));
+        let written = serde_yaml::to_string(&cfg).unwrap();
+        assert!(written.contains("everywhere: ai"), "{written}");
+        assert!(written.contains("mode: human"), "{written}");
+
+        let plain = load_str(BASE).unwrap();
+        let written = serde_yaml::to_string(&plain).unwrap();
+        assert!(!written.contains("agent_mode"), "{written}");
+
+        let old = format!("{BASE}projects:\n  added:\n    - machine: mini\n      path: /r/web\n");
+        let cfg = load_str(&old).unwrap();
+        assert_eq!(cfg.projects.added[0].mode, None);
+        assert!(!serde_yaml::to_string(&cfg).unwrap().contains("mode:"));
+    }
+
+    #[test]
+    fn agent_mode_names_only_known_machines_and_projects() {
+        let yaml = format!("{BASE}agent_mode:\n  machines:\n    gone: ai\n");
+        let err = load_str(&yaml).unwrap_err().to_string();
+        assert!(err.contains("gone"), "{err}");
+        let yaml = format!("{BASE}agent_mode:\n  linear_to: mini:/r/none\n");
+        let err = load_str(&yaml).unwrap_err().to_string();
+        assert!(err.contains("mini:/r/none"), "{err}");
     }
 
     #[test]

@@ -22,6 +22,52 @@ impl Mode {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentMode {
+    #[serde(default, skip_serializing_if = "Mode::is_human")]
+    pub everywhere: Mode,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub machines: BTreeMap<String, Mode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear_to: Option<String>,
+}
+
+impl AgentMode {
+    pub fn is_default(&self) -> bool {
+        *self == AgentMode::default()
+    }
+}
+
+pub fn mode_at(cfg: &Config, machine: &str, path: Option<&str>) -> Mode {
+    let chosen = path.and_then(|path| {
+        let mut owners: Vec<&Added> = cfg
+            .projects
+            .added
+            .iter()
+            .filter(|a| a.machine == machine && crate::projects::holds(&a.path, path))
+            .collect();
+        owners.sort_by_key(|a| std::cmp::Reverse(a.path.len()));
+        owners.into_iter().find_map(|a| a.mode)
+    });
+    chosen
+        .or_else(|| cfg.agent_mode.machines.get(machine).copied())
+        .unwrap_or(cfg.agent_mode.everywhere)
+}
+
+pub fn works_anywhere(cfg: &Config) -> bool {
+    cfg.agent_mode.everywhere == Mode::Ai
+        || cfg
+            .agent_mode
+            .machines
+            .iter()
+            .any(|(m, mode)| *mode == Mode::Ai && cfg.machine(m).is_some())
+        || cfg
+            .projects
+            .added
+            .iter()
+            .any(|a| a.mode == Some(Mode::Ai) && cfg.machine(&a.machine).is_some())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Driver {
@@ -66,9 +112,49 @@ pub fn driver(mode: Mode, hand: Option<&Hand>) -> Option<Driver> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cover {
+    agent_mode: AgentMode,
+    added: Vec<Added>,
+    machines: Vec<String>,
+}
+
+impl Cover {
+    // A machine is known once its sessions were seen, and stays known while it is configured: one
+    // added since the last look had its running work before the change, and one out of reach for a
+    // while did not.
+    pub fn of(cfg: &Config, before: Option<&Cover>, seen: &[String]) -> Cover {
+        let known =
+            |name: &String| before.is_none_or(|b| b.machines.contains(name) || seen.contains(name));
+        Cover {
+            agent_mode: cfg.agent_mode.clone(),
+            added: cfg.projects.added.clone(),
+            machines: cfg
+                .machines
+                .iter()
+                .map(|m| m.name.clone())
+                .filter(known)
+                .collect(),
+        }
+    }
+
+    fn applied_to(&self, cfg: &Config) -> Config {
+        let mut was = cfg.clone();
+        was.agent_mode = self.agent_mode.clone();
+        was.projects.added = self.added.clone();
+        was
+    }
+
+    // Work on a machine Yardbell did not know yet was the person's before it was added.
+    fn was_ai(&self, was: &Config, machine: &str, place: Option<&str>) -> bool {
+        self.machines.iter().any(|m| m == machine) && mode_at(was, machine, place) == Mode::Ai
+    }
+}
+
 pub struct Hands {
     file: PathBuf,
     all: Mutex<BTreeMap<String, Hand>>,
+    covered: Mutex<Option<Cover>>,
 }
 
 impl Hands {
@@ -80,6 +166,7 @@ impl Hands {
         Hands {
             file,
             all: Mutex::new(all),
+            covered: Mutex::new(None),
         }
     }
 
@@ -184,6 +271,62 @@ impl Hands {
     }
 }
 
+impl Hands {
+    // Whatever made running work the AI's (a switch, Undo, a hand-edited file), it stays the
+    // person's; only what starts after the change is the AI's. The first look only remembers.
+    // The config is read under the lock: one read before another look stored a newer one would
+    // turn the cover back, and the next look would take work started since as the person's.
+    pub fn keep_running_yours(
+        &self,
+        load: impl FnOnce() -> Option<Config>,
+        seen: &[String],
+        sessions: &[SessionView],
+        runs: &[Run],
+        at: DateTime<Local>,
+    ) -> Result<usize, String> {
+        let mut covered = self.covered.lock().expect("cover lock");
+        let Some(cfg) = load() else {
+            return Ok(0);
+        };
+        let cfg = &cfg;
+        let now = Cover::of(cfg, covered.as_ref(), seen);
+        let Some(before) = covered.as_ref() else {
+            *covered = Some(now);
+            return Ok(0);
+        };
+        if *before == now {
+            return Ok(0);
+        }
+        let was = before.applied_to(cfg);
+        let turned = |machine: &str, place: Option<&str>| {
+            mode_at(cfg, machine, place) == Mode::Ai && !before.was_ai(&was, machine, place)
+        };
+        let active: Vec<Run> = runs.iter().filter(|r| r.state.active()).cloned().collect();
+        let mut keys: Vec<String> = sessions
+            .iter()
+            .filter(|s| s.tmux.is_some())
+            .filter(|s| {
+                let place = crate::projects::place(s);
+                turned(&s.machine, (!place.is_empty()).then_some(place))
+            })
+            .map(|s| key_for(&s.machine, name_of(s), &active))
+            .collect();
+        keys.extend(
+            active
+                .iter()
+                .filter(|r| run_place(r).is_some_and(|(m, p)| turned(m, Some(p))))
+                .map(|r| run_key(&r.id)),
+        );
+        let kept = if keys.is_empty() {
+            0
+        } else {
+            self.take_all(&keys, at)?
+        };
+        *covered = Some(now);
+        Ok(kept)
+    }
+}
+
 fn yours(at: DateTime<Local>) -> Hand {
     Hand {
         driver: Driver::You,
@@ -202,9 +345,10 @@ pub fn session_driver(
     s: &SessionView,
     runs: &[Run],
 ) -> Option<Driver> {
-    let project = crate::projects::of_session(&cfg.projects.added, s)?;
+    let place = crate::projects::place(s);
+    let place = (!place.is_empty()).then_some(place);
     let hand = hands.get(&key_for(&s.machine, name_of(s), runs));
-    driver(project.mode, hand.as_ref())
+    driver(mode_at(cfg, &s.machine, place), hand.as_ref())
 }
 
 // Where a run works: its current step's folder, else any step's, else where it was placed.
@@ -223,14 +367,12 @@ fn run_place(run: &Run) -> Option<(&str, &str)> {
         })
 }
 
-pub fn run_project<'a>(added: &'a [Added], run: &Run) -> Option<&'a Added> {
-    let (machine, path) = run_place(run)?;
-    crate::projects::owner(added, machine, path)
-}
-
 pub fn run_driver(cfg: &Config, hands: &Hands, run: &Run) -> Option<Driver> {
-    let project = run_project(&cfg.projects.added, run)?;
-    driver(project.mode, hands.get(&run_key(&run.id)).as_ref())
+    let (machine, path) = run_place(run)?;
+    driver(
+        mode_at(cfg, machine, Some(path)),
+        hands.get(&run_key(&run.id)).as_ref(),
+    )
 }
 
 // The session a run shows as its name: the one its current step works in.
@@ -278,7 +420,7 @@ mod tests {
         for (path, mode) in projects {
             cfg.projects.add("hp", path);
             cfg.projects
-                .set_mode(&crate::projects::id_of("hp", path), *mode)
+                .set_mode(&crate::projects::id_of("hp", path), Some(*mode))
                 .unwrap();
         }
         cfg
@@ -326,6 +468,97 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hands = Hands::load(dir.path().join("agent_mode.json"));
         (dir, hands)
+    }
+
+    fn two_machines() -> Config {
+        serde_yaml::from_str(
+            "machines:\n  - name: hp\n    local: true\n    root: /r\n  - name: mini\n    host: mini\n    root: /r\n",
+        )
+        .unwrap()
+    }
+
+    fn with_project(cfg: &mut Config, machine: &str, path: &str, mode: Option<Mode>) {
+        cfg.projects.add(machine, path);
+        cfg.projects
+            .set_mode(&crate::projects::id_of(machine, path), mode)
+            .unwrap();
+    }
+
+    #[test]
+    fn nothing_set_is_human_everywhere() {
+        let cfg = two_machines();
+        assert_eq!(mode_at(&cfg, "hp", Some("/x")), Mode::Human);
+        assert_eq!(mode_at(&cfg, "hp", None), Mode::Human);
+    }
+
+    #[test]
+    fn a_machine_set_to_ai_covers_every_folder_on_it() {
+        let mut cfg = two_machines();
+        cfg.agent_mode.machines.insert("hp".into(), Mode::Ai);
+        assert_eq!(mode_at(&cfg, "hp", Some("/any")), Mode::Ai);
+        assert_eq!(mode_at(&cfg, "hp", None), Mode::Ai);
+        assert_eq!(mode_at(&cfg, "mini", Some("/any")), Mode::Human);
+    }
+
+    #[test]
+    fn a_project_choice_wins_over_its_machine() {
+        let mut cfg = two_machines();
+        cfg.agent_mode.machines.insert("hp".into(), Mode::Ai);
+        with_project(&mut cfg, "hp", "/r/feed", Some(Mode::Human));
+        assert_eq!(mode_at(&cfg, "hp", Some("/r/feed/sub")), Mode::Human);
+        assert_eq!(
+            mode_at(&cfg, "hp", Some("/r/feed-worktrees/b")),
+            Mode::Human
+        );
+        assert_eq!(mode_at(&cfg, "hp", Some("/r/other")), Mode::Ai);
+    }
+
+    #[test]
+    fn everywhere_ai_is_overridden_by_a_human_machine() {
+        let mut cfg = two_machines();
+        cfg.agent_mode.everywhere = Mode::Ai;
+        cfg.agent_mode.machines.insert("mini".into(), Mode::Human);
+        assert_eq!(mode_at(&cfg, "hp", Some("/x")), Mode::Ai);
+        assert_eq!(mode_at(&cfg, "mini", Some("/x")), Mode::Human);
+    }
+
+    #[test]
+    fn a_nested_project_without_a_choice_follows_the_one_around_it() {
+        let mut cfg = two_machines();
+        with_project(&mut cfg, "hp", "/r", Some(Mode::Ai));
+        with_project(&mut cfg, "hp", "/r/app", None);
+        assert_eq!(mode_at(&cfg, "hp", Some("/r/app/x")), Mode::Ai);
+    }
+
+    #[test]
+    fn a_session_outside_any_project_follows_its_machine() {
+        let (_dir, hands) = hands();
+        let mut cfg = two_machines();
+        let s = session("loose", "/tmp/loose");
+        assert_eq!(session_driver(&cfg, &hands, &s, &[]), None);
+        cfg.agent_mode.machines.insert("hp".into(), Mode::Ai);
+        assert_eq!(session_driver(&cfg, &hands, &s, &[]), Some(Driver::Ai));
+    }
+
+    #[test]
+    fn a_session_without_a_folder_follows_its_machine() {
+        let (_dir, hands) = hands();
+        let mut cfg = two_machines();
+        cfg.agent_mode.machines.insert("hp".into(), Mode::Ai);
+        let mut s = session("bare", "");
+        s.folder = String::new();
+        s.path = String::new();
+        assert_eq!(session_driver(&cfg, &hands, &s, &[]), Some(Driver::Ai));
+    }
+
+    #[test]
+    fn the_ai_works_anywhere_only_when_a_level_says_so() {
+        let mut cfg = two_machines();
+        assert!(!works_anywhere(&cfg));
+        with_project(&mut cfg, "hp", "/r/web", Some(Mode::Human));
+        assert!(!works_anywhere(&cfg));
+        cfg.agent_mode.machines.insert("mini".into(), Mode::Ai);
+        assert!(works_anywhere(&cfg));
     }
 
     fn yours(hands: &Hands, key: &str) {

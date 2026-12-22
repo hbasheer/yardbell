@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { askReview, readReviews } from './api'
+import { askReview, deleteReviews, readReviews } from './api'
 
 const server = { id: 's', address: 'http://hp:4000', token: 't', machine: 'hp', deviceId: '1' }
 const answer = (status: number, body: string) => {
@@ -19,6 +19,18 @@ describe('reviews', () => {
   it('asks for an update when the server does not know reviews', async () => {
     await expect(readReviews(server, answer(404, '').fetched)).rejects.toThrow('Update Yardbell on hp')
     await expect(askReview(server, { machine: 'hp', name: 'x' }, answer(404, '').fetched)).rejects.toThrow('Update Yardbell on hp')
+  })
+
+  it('deletes the reviews of one branch', async () => {
+    const { called, fetched } = answer(200, '{"deleted":2}')
+    expect(await deleteReviews(server, { machine: 'hp', path: '/r/app', branch: 'eng-9' }, fetched)).toEqual({ deleted: 2 })
+    const [url, init] = called.mock.calls[0]
+    expect(url).toBe('http://hp:4000/api/reviews/delete')
+    expect(init).toMatchObject({ method: 'POST', body: '{"machine":"hp","path":"/r/app","branch":"eng-9"}' })
+  })
+
+  it('asks for an update when the server cannot delete reviews', async () => {
+    await expect(deleteReviews(server, { machine: 'hp', path: '/r/app', branch: 'eng-9' }, answer(404, '').fetched)).rejects.toThrow('Update Yardbell on hp')
   })
 
   it('keeps what a server with reviews says is gone', async () => {

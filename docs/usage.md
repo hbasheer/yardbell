@@ -1386,19 +1386,33 @@ server and is on the home screen, a machine, a chat, Now, the inbox and the pipe
 
 ### Agent mode
 
-Each project in the sidebar is **Human** or **AI**, set in Settings, **Agent mode**. New projects are
-Human, and a Human project works as Yardbell always has: you follow each session and decide. In an
-AI project, Yardbell's AI is meant to follow the work and make a card for what it cannot decide.
-Only you merge, in both.
+Settings, **Agent mode** says where Yardbell's AI works, at three levels:
+
+- **Everywhere**: **Human** or **AI**, for every machine and folder.
+- **Machines**: each machine **Human**, **AI** or **As everywhere**.
+- **Projects**: each project **Human**, **AI** or **As its machine**. **Add project** on the page
+  adds one, as the sidebar's button does, and it shows in the sidebar too.
+
+The nearest choice wins: a project's own, then its machine's, then **Everywhere**. A project inside
+another that makes no choice follows the one around it. A line at the top says the result, such as
+**The AI works on devbox1 and hp, except feedgest.** Nothing is set at first, so everything is
+Human, and a Human place works as Yardbell always has: you follow each session and decide. Where the
+AI works, Yardbell's AI is meant to follow the work and make a card for what it cannot decide. Only
+you merge, in both.
+
+**Linear tickets go to** picks the one project that gets Linear tickets, or **None**. Once the AI
+takes tickets, it takes Linear tickets only for that project.
 
 The AI does not decide anything yet. For now the mode sets who each session belongs to, so that the
 AI knows where it may act once it can:
 
-- Every session and pipeline run in an AI project carries a mark: **AI** while the AI has it, **You**
-  while it is yours. The project's header in the sidebar has an **AI** mark too. A session outside
-  any project is always yours and has no mark.
-- When you switch a project to AI, the sessions and runs already going on in it stay yours. Only what
-  starts after the switch is the AI's. The page says how many stay yours.
+- Every session and pipeline run where the AI works carries a mark: **AI** while the AI has it,
+  **You** while it is yours. A project's header in the sidebar has an **AI** mark too. On a machine
+  set to AI, a session outside any project is the AI's as well.
+- Whatever makes running work the AI's, switching a project or a machine, **Everywhere**, Settings'
+  **Undo** or an edit of `yardbell.yml`, the sessions and runs already going on stay yours. Only what
+  starts after the change is the AI's. The page says how many stay yours.
+- Each change has a line on the Activity page, such as **Set devbox1 to AI**.
 - **Take over**, in a session's or a run's menu, makes it yours. **Hand to the AI…** gives it back,
   with a line for the AI if you want one, such as "keep the tests green". The line shows on the mark.
   A session that works for a pipeline run hands over the whole run.
@@ -1441,9 +1455,17 @@ there is none. **Review again** asks for a new review, and the earlier ones stay
 the last 20 reviews of a branch, for 90 days, in `reviews.json` in its state folder. A review that a
 Dispatch conversation asked for comes back there as a card as well.
 
+The trash icon at the right end of a row deletes all its reviews, after you confirm. The branch and
+its code stay, and so does the row while a session works on the branch or a request is open. It is not
+there while a review is queued or being read: **Cancel** or **Stop waiting** first. When a read-only
+session that Yardbell started for a review is still open, close it first, since only its review tells
+Yardbell that it reads and does not work on the branch. The Activity page keeps a line, such as
+**Deleted 2 reviews of eng-1301-inbox**.
+
 In the phone app, **Reviews** is at the top of the Feed while a branch needs you, and always in the
 menu of Dispatch. **Review branch** in the menu of a session asks for a review and opens it there. Tap
-a branch to read its report, choose what to fix, or start, cancel or dismiss a review. The place of a
+a branch to read its report, choose what to fix, or start, cancel or dismiss a review. The trash icon
+beside a branch deletes its reviews, as on the computer. The place of a
 finding opens the file at that line, and a notification about a review opens that branch.
 
 ### Activity

@@ -25,10 +25,16 @@ export type Session = {
   line?: string
 }
 export type Mode = 'human' | 'ai'
-export type Project = { id: string; machine: string; path: string; name: string; repo?: string; mode?: Mode; sessions: string[] }
+export type Project = { id: string; machine: string; path: string; name: string; repo?: string; mode?: Mode; chosen?: Mode | null; sessions: string[] }
 export type Agent = { name: string; label: string }
 export type Stop = { since: string; why?: string }
-export type AiState = { projects: number; paused?: Stop | null }
+export type AiState = {
+  projects: number
+  paused?: Stop | null
+  everywhere?: Mode
+  machines?: Record<string, Mode>
+  linear_to?: string | null
+}
 export type YardbellState = {
   stop?: Stop | null
   ai?: AiState
