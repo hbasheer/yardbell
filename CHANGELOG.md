@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.123] - 2026-12-23
+
 - **A To do list for work you have not started yet.** **To do**, under **Now** in the sidebar and in
   each project's menu, groups items by project with an **AI** or **Human** mark, to add, edit, move,
   finish and delete. **Start** opens **New session** in its project with the item as its **Task**, or
