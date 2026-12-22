@@ -5,6 +5,11 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Delete a branch's reviews.** On the **Reviews** page and in the phone's **Reviews**, a trash icon at
+  the end of each branch deletes all its reviews after you confirm, for a branch that is gone or a
+  history you no longer need. The branch and its code stay. It is hidden while a review is queued or
+  being read, and the Activity page keeps a line for it.
+
 ## [0.11.119] - 2026-12-22
 
 - **Delete is an icon on the card.** On the **Proposals** page and in the phone's **Inbox**, Delete is the
