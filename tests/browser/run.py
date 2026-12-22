@@ -5802,16 +5802,18 @@ class Suite:
 
             self.todo_menu("Third", "Move up")
             b.wait(f"JSON.stringify({json.dumps(['Third', 'First'])}) === JSON.stringify([...document.querySelectorAll('[data-todo-group={json.dumps(app_id)}] ul[data-todo-open] [data-todo-title]')].map((x) => x.textContent))", "Third moved up")
+            self.todo_menu("Third", "Move down")
+            b.wait(f"JSON.stringify({json.dumps(['First', 'Third'])}) === JSON.stringify([...document.querySelectorAll('[data-todo-group={json.dumps(app_id)}] ul[data-todo-open] [data-todo-title]')].map((x) => x.textContent))", "Third moved down")
 
-            b.js(f"""(() => {{ const from = {self.todo_row('First')}, to = {self.todo_row('Third')};
+            b.js(f"""(() => {{ const from = {self.todo_row('Third')}, to = {self.todo_row('First')};
               const dt = new DataTransfer(), r = to.getBoundingClientRect();
               from.dispatchEvent(new DragEvent('dragstart', {{ bubbles: true, cancelable: true, dataTransfer: dt }}));
               to.dispatchEvent(new DragEvent('dragover', {{ bubbles: true, cancelable: true, dataTransfer: dt, clientY: r.top + 2 }}));
               to.dispatchEvent(new DragEvent('drop', {{ bubbles: true, cancelable: true, dataTransfer: dt, clientY: r.top + 2 }}));
               from.dispatchEvent(new DragEvent('dragend', {{ bubbles: true, dataTransfer: dt }})); }})()""")
-            b.wait(f"JSON.stringify({json.dumps(['First', 'Third'])}) === JSON.stringify([...document.querySelectorAll('[data-todo-group={json.dumps(app_id)}] ul[data-todo-open] [data-todo-title]')].map((x) => x.textContent))", "First dragged back to the top")
+            b.wait(f"JSON.stringify({json.dumps(['Third', 'First'])}) === JSON.stringify([...document.querySelectorAll('[data-todo-group={json.dumps(app_id)}] ul[data-todo-open] [data-todo-title]')].map((x) => x.textContent))", "Third dragged to the top")
             order = [t["title"] for t in sorted((t for t in self.api("GET", "/api/todos")["items"] if t.get("project") == app_id), key=lambda t: t["order"])]
-            if order != ["First", "Third"]:
+            if order != ["Third", "First"]:
                 raise Failure(f"the server's order is {order}")
 
             self.todo_menu("First", "Done")
@@ -5838,6 +5840,64 @@ class Suite:
             self.clear_todos()
             self.reset_projects()
         self.check_errors("editing, moving, finishing and deleting items")
+
+    def test_todo_items_of_a_removed_project_can_move_to_another(self):
+        b = self.b
+        self.reset_projects()
+        self.clear_todos()
+        app = os.path.join(self.y.root, "demo-app")
+        api = os.path.join(self.y.root, "demo-api")
+        app_id, api_id = f"{MACHINE}:{app}", f"{MACHINE}:{api}"
+        try:
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": api})
+            self.api("POST", "/api/todos/add", {"project": app_id, "title": "Stays put"})
+            for t in ("Old work", "Older work"):
+                self.api("POST", "/api/todos/add", {"project": api_id, "title": t})
+            self.api("POST", "/api/projects/delete", {"id": api_id})
+            b.goto(self.url("/ui/todo"))
+            b.wait(f"{self.todo_row('Older work')}", "the items")
+            groups = b.js("[...document.querySelectorAll('[data-todo-group]')].map((g) => g.dataset.todoGroup)")
+            if groups != [app_id, "gone"]:
+                raise Failure(f"the groups are {groups}")
+            head = b.js("document.querySelector('[data-todo-group=gone] h2').innerText.replace(/\\s+/g, ' ').trim()")
+            if head != "No longer a project":
+                raise Failure(f"the removed project's heading is {head}")
+            if self.todo_titles("gone") != ["Old work", "Older work"]:
+                raise Failure(f"No longer a project holds {self.todo_titles('gone')}")
+            was = b.js(f"[...{self.todo_row('Old work')}.querySelectorAll('p')].map((p) => p.textContent)")
+            if f"Was in {api_id}" not in was:
+                raise Failure(f"the item does not say where it was: {was}")
+            if b.js(f"{self.todo_row('Old work')}.draggable"):
+                raise Failure("an item of a removed project can be dragged")
+
+            b.js(f"{self.todo_row('Old work')}.querySelector('[aria-label^=\"More for TODO-\"]').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }})); 0")
+            b.wait("document.querySelector('[role=menuitem]')", "the item's menu")
+            entries = b.js("[...document.querySelectorAll('[role=menuitem]')].map((x) => x.textContent.trim())")
+            if entries != ["Move to…", "Done"]:
+                raise Failure(f"the menu offers {entries}")
+            b.js("[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.trim() === 'Move to…').click()")
+            picker = "li[data-todo] select[aria-label='Project of the item']"
+            b.wait(f"document.querySelector({json.dumps(picker)})", "the editor with its project picker")
+            kept = b.js(f"(() => {{ const s = document.querySelector({json.dumps(picker)}); return [s.value, s.selectedOptions[0].textContent]; }})()")
+            if kept != [api_id, f"{api_id} (no longer a project)"]:
+                raise Failure(f"the picker shows {kept}")
+            self.pick_option(picker, app_id)
+            self.press_named("li[data-todo]", "Save")
+            b.wait(f"{self.todo_row('Old work')}?.closest('[data-todo-group]')?.dataset.todoGroup === {json.dumps(app_id)}", "the item under the project it moved to")
+            if self.todo_titles(app_id) != ["Stays put", "Old work"]:
+                raise Failure(f"the project holds {self.todo_titles(app_id)}")
+            if self.todo_titles("gone") != ["Older work"]:
+                raise Failure(f"No longer a project holds {self.todo_titles('gone')}")
+            if b.js(f"[...{self.todo_row('Old work')}.querySelectorAll('p')].some((p) => p.textContent.startsWith('Was in'))"):
+                raise Failure("the moved item still says where it was")
+            saved = next(t for t in self.api("GET", "/api/todos")["items"] if t["title"] == "Old work")
+            if (saved.get("project"), saved["gone"]) != (app_id, False):
+                raise Failure(f"the server has {saved}")
+        finally:
+            self.clear_todos()
+            self.reset_projects()
+        self.check_errors("moving an item out of a removed project")
 
     def test_todo_says_who_started_an_item_and_how_it_ended(self):
         b = self.b
