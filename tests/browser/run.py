@@ -8442,16 +8442,25 @@ class Suite:
 
     def test_builder_switching_on_survives_a_save(self):
         b = self.b
+        self.api("POST", "/api/settings/secrets", {"name": "linear", "value": "lin_api_BROWSER"})
         made = self.api("POST", "/api/pipelines", {"template": "Implement my tickets"})
-        b.js("localStorage.setItem('yb-pipeline-full', '1')")
-        b.goto(self.url(f"/pipeline?p={made['id']}&tab=build"))
-        b.wait("document.querySelector('.pl-node')", "the builder")
-        self.set_field(".pl-bar .pl-name", "Implement mine")
-        b.click(".pl-bar input.switch")
-        b.wait(f"(async () => (await (await fetch('/api/pipelines/{made['id']}')).json()).enabled)()", "the pipeline switched on")
-        b.click("#pl-save")
-        b.wait(f"(async () => {{ const d = await (await fetch('/api/pipelines/{made['id']}')).json(); return d.enabled && d.version === {made['version'] + 1}; }})()",
-               "the save keeping it on")
+        try:
+            b.js("localStorage.setItem('yb-pipeline-full', '1')")
+            b.goto(self.url(f"/pipeline?p={made['id']}&tab=build"))
+            b.wait("document.querySelector('.pl-node')", "the builder")
+            self.set_field(".pl-bar .pl-name", "Implement mine")
+            b.click(".pl-bar input.switch")
+            b.wait(f"(async () => (await (await fetch('/api/pipelines/{made['id']}')).json()).enabled)()", "the pipeline switched on")
+            b.wait("document.querySelector('dialog.confirm[open]')?.textContent.includes('already waiting')", "the question about waiting tickets")
+            b.click("dialog.confirm[open] [data-answer=no]")
+            b.wait("!document.querySelector('dialog.confirm[open]')", "the question closed")
+            b.click("#pl-save")
+            b.wait(f"(async () => {{ const d = await (await fetch('/api/pipelines/{made['id']}')).json(); return d.enabled && d.version === {made['version'] + 1}; }})()",
+                   "the save keeping it on")
+        finally:
+            self.api("POST", f"/api/pipelines/{made['id']}/enabled", {"enabled": False})
+            self.api("DELETE", f"/api/pipelines/{made['id']}")
+            self.api("POST", "/api/settings/secrets/delete", {"name": "linear"})
 
     def test_switching_on_a_ticket_pipeline_offers_what_is_waiting(self):
         b = self.b
