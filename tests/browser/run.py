@@ -5656,6 +5656,46 @@ class Suite:
         b.wait("window.__sent.includes('/api/reviews')", "the start")
         self.check_errors("an offered review")
 
+    def test_reviews_page_deletes_a_branch_from_its_header(self):
+        b = self.b
+        self.pull_session()
+        b.goto(self.url("/ui/activity?tab=numbers"))
+        b.js("""(() => {
+          const real = window.fetch;
+          window.__sent = [];
+          window.fetch = async (url, how) => {
+            const path = String(url.url || url);
+            if (!path.startsWith('/api/reviews')) return real(url, how);
+            if (how?.method === 'POST') { window.__sent.push([path, JSON.parse(how.body)]); return new Response('{"deleted":2}'); }
+            const body = await (await real(url, how)).json();
+            const at = body.rows.find((r) => r.branch === 'fix-login' && r.sessions.length);
+            const review = (id, branch, path, stage) => ({machine: 'hp', path, branch, ticket: '-', asked: new Date().toISOString(), note: 'it stopped', standing: '', pull: null, pin: null, id, stage, by_itself: false, report: null, sent: null, started: '', done: new Date().toISOString()});
+            if (at) at.reviews.unshift(review('going1', at.branch, at.path, 'reading'));
+            body.rows.push({machine: 'hp', path: '/gone/eng-9', folder: '', branch: 'eng-9-gone', ticket: '-', there: false, pull: null, sessions: [], reviews: [review('gone1', 'eng-9-gone', '/gone/eng-9', 'failed'), review('gone2', 'eng-9-gone', '/gone/eng-9', 'done')]});
+            return new Response(JSON.stringify(body), {headers: {'Content-Type': 'application/json'}});
+          };
+          [...document.querySelectorAll('nav a, nav button')].find((x) => x.textContent.trim() === 'Reviews').click();
+          return true;
+        })()""")
+        going = "[...document.querySelectorAll('[data-review-row=fix-login]')].find((r) => r.querySelector('[aria-label^=\"Open \"]'))"
+        b.wait(f"{going}?.querySelector('[data-standing]')", "the branch with a review going on", timeout=30)
+        if b.js(f"{going}.querySelector('[aria-label^=\"Delete the reviews of\"]') !== null"):
+            raise Failure("a branch whose review is going on can be deleted")
+        b.js("document.querySelector(\"section[aria-label='Without a session'] > button[aria-expanded=false]\")?.click()")
+        old = "document.querySelector('[data-review-row=eng-9-gone]')"
+        trash = f"{old}?.querySelector(':scope > div [aria-label^=\"Delete the reviews of\"]')"
+        b.wait(trash, "the trash icon in the card's header")
+        if b.js(f"{trash}.textContent.trim()") != "":
+            raise Failure("the delete control has words, not only an icon")
+        b.js(f"{trash}.click()")
+        b.wait("document.querySelector('[role=dialog]')?.innerText.includes('Delete the 2 reviews of eng-9-gone?') && document.querySelector('[role=dialog]').innerText.includes('Their reports go too. The branch and its code stay.')", "the confirm")
+        b.js("[...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent === 'Delete').click()")
+        b.wait("window.__sent.length === 1", "the delete sent")
+        path, body = b.js("window.__sent[0]")
+        if path != "/api/reviews/delete" or body != {"machine": MACHINE, "path": "/gone/eng-9", "branch": "eng-9-gone"}:
+            raise Failure(f"the delete asked for the wrong thing: {path} {body}")
+        self.check_errors("deleting a branch's reviews")
+
     def test_a_review_of_reviewed_code_offers_review_again(self):
         b = self.b
         b.goto(self.url(f"/dispatch?c={REVIEW_AGAIN_CHAT}"))

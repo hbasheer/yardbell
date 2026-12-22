@@ -1455,9 +1455,17 @@ there is none. **Review again** asks for a new review, and the earlier ones stay
 the last 20 reviews of a branch, for 90 days, in `reviews.json` in its state folder. A review that a
 Dispatch conversation asked for comes back there as a card as well.
 
+The trash icon at the right end of a row deletes all its reviews, after you confirm. The branch and
+its code stay, and so does the row while a session works on the branch or a request is open. It is not
+there while a review is queued or being read: **Cancel** or **Stop waiting** first. When a read-only
+session that Yardbell started for a review is still open, close it first, since only its review tells
+Yardbell that it reads and does not work on the branch. The Activity page keeps a line, such as
+**Deleted 2 reviews of eng-1301-inbox**.
+
 In the phone app, **Reviews** is at the top of the Feed while a branch needs you, and always in the
 menu of Dispatch. **Review branch** in the menu of a session asks for a review and opens it there. Tap
-a branch to read its report, choose what to fix, or start, cancel or dismiss a review. The place of a
+a branch to read its report, choose what to fix, or start, cancel or dismiss a review. The trash icon
+beside a branch deletes its reviews, as on the computer. The place of a
 finding opens the file at that line, and a notification about a review opens that branch.
 
 ### Activity

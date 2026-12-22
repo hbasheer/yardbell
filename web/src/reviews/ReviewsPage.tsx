@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useId, useState } from 'react'
-import { ChevronRight, Eye, SquareTerminal } from 'lucide-react'
+import { ChevronRight, Eye, SquareTerminal, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { pill, PullBadge, RiskChip, TONE } from '@/dashboard/PullMarks'
 import { cn } from '@/lib/class-names'
+import { confirmAction } from '@/lib/confirm'
 import { ago, api, clock } from '@/pipelines/model'
 import { useQuery } from '@/pipelines/PipelinesPage'
 import { EmptyState } from '@/settings/ui'
@@ -157,6 +158,16 @@ function Ticket({ row, expanded, stopped, onToggle, act, onOpenSession }: { row:
   const asked = open(newest)
   const ask = () => act(() => api('POST', '/api/reviews', session ? { machine: row.machine, name: session.name } : { machine: row.machine, path: row.path }))
   const fix = (findings: number[]) => act(() => api('POST', `/api/reviews/${newest.id}/fix`, { findings }))
+  const remove = async () => {
+    const many = row.reviews.length > 1
+    const sure = await confirmAction({
+      title: `Delete ${many ? `the ${row.reviews.length} reviews` : 'the review'} of ${nameOf(row)}?`,
+      body: `${many ? 'Their reports go' : 'Its report goes'} too. The branch and its code stay.`,
+      confirm: 'Delete',
+      danger: true
+    })
+    if (sure) await act(() => api('POST', '/api/reviews/delete', { machine: row.machine, path: row.path, branch: row.branch }))
+  }
   const body = useId()
   return (
     <li data-review-row={row.branch} className="grid grid-cols-[minmax(0,1fr)]">
@@ -200,6 +211,18 @@ function Ticket({ row, expanded, stopped, onToggle, act, onOpenSession }: { row:
           {session && (
             <Button size="icon-xs" variant="ghost" title={`Open ${session.name}`} aria-label={`Open ${session.name}`} onClick={() => onOpenSession(row.machine, session.name)}>
               <SquareTerminal className="size-3.5" />
+            </Button>
+          )}
+          {newest && !asked && (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              title="Delete"
+              aria-label={`Delete the reviews of ${nameOf(row)}`}
+              className="text-muted-foreground hover:text-destructive focus-visible:text-destructive"
+              onClick={remove}
+            >
+              <Trash2 className="size-3.5" />
             </Button>
           )}
         </div>

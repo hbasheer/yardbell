@@ -551,3 +551,120 @@ async fn who_reviews_and_what_to_look_at_can_be_changed_before_it_is_asked() {
     assert_eq!((r.agent.as_str(), r.focus.as_str()), ("codex", "the login"));
     assert!(r.separate);
 }
+
+fn finished(d: &Desk, branch: &str, path: &str) -> String {
+    let review = Review {
+        machine: "hp".into(),
+        path: path.into(),
+        branch: branch.into(),
+        ticket: "-".into(),
+        ..Review::default()
+    };
+    let id = d.r.app.reviews.ask(review, Local::now()).unwrap().id;
+    d.r.app
+        .reviews
+        .edit(&id, |r| {
+            r.stage = Stage::Done;
+            r.done = Local::now().to_rfc3339();
+        })
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn deleting_a_branch_takes_all_its_reviews_and_says_so() {
+    let d = desk().await;
+    finished(&d, BRANCH, PATH);
+    finished(&d, BRANCH, PATH);
+    let other = finished(&d, "eng-9-other", "/r/other");
+    let where_ = json!({ "machine": "hp", "path": PATH, "branch": BRANCH });
+    let (status, body) = d.post("/api/reviews/delete", where_).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted"], 2);
+    let left: Vec<String> = d.r.app.reviews.all().into_iter().map(|r| r.id).collect();
+    assert_eq!(left, [other]);
+    let line = one(&d.r, "review.deleted");
+    assert_eq!(line.text, "Deleted 2 reviews of eng-1301-inbox");
+    assert_eq!(line.who, Who::You);
+}
+
+#[tokio::test]
+async fn a_branch_with_a_review_going_on_keeps_its_reviews() {
+    let d = desk().await;
+    finished(&d, BRANCH, PATH);
+    d.ask_session().await;
+    let where_ = json!({ "machine": "hp", "path": PATH, "branch": BRANCH });
+    let (status, body) = d.post("/api/reviews/delete", where_).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string()
+            .contains("A review of eng-1301-inbox is going on. Cancel it first."),
+        "{body}"
+    );
+    assert_eq!(d.r.app.reviews.all().len(), 2);
+}
+
+#[tokio::test]
+async fn an_offered_review_goes_with_the_others() {
+    let d = desk().await;
+    finished(&d, BRANCH, PATH);
+    let offered = d.ask_session().await;
+    d.r.app
+        .reviews
+        .edit(&offered, |r| r.stage = Stage::Offered)
+        .unwrap();
+    let where_ = json!({ "machine": "hp", "path": PATH, "branch": BRANCH });
+    let (status, body) = d.post("/api/reviews/delete", where_).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted"], 2);
+    assert!(d.r.app.reviews.all().is_empty());
+}
+
+#[tokio::test]
+async fn deleting_a_branch_without_reviews_is_refused() {
+    let d = desk().await;
+    let where_ = json!({ "machine": "hp", "path": PATH, "branch": BRANCH });
+    let (status, body) = d.post("/api/reviews/delete", where_).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(
+        body.to_string().contains("eng-1301-inbox has no reviews"),
+        "{body}"
+    );
+}
+
+fn read_by(d: &Desk, reader: &str) {
+    let id = finished(d, BRANCH, PATH);
+    d.r.app
+        .reviews
+        .edit(&id, |r| {
+            r.fresh = true;
+            r.name = reader.into();
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_branch_whose_reader_is_still_open_keeps_its_reviews() {
+    let d = desk().await;
+    read_by(&d, "hp-eng-1301");
+    let where_ = json!({ "machine": "hp", "path": PATH, "branch": BRANCH });
+    let (status, body) = d.post("/api/reviews/delete", where_).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains(
+            "hp-eng-1301 read a review of eng-1301-inbox and is still open. Close it first."
+        ),
+        "{body}"
+    );
+    assert!(d.r.app.reviews.is_reviewer("hp", "hp-eng-1301"));
+}
+
+#[tokio::test]
+async fn a_reader_that_was_closed_lets_the_reviews_go() {
+    let d = desk().await;
+    read_by(&d, "hp-reader-gone");
+    let where_ = json!({ "machine": "hp", "path": PATH, "branch": BRANCH });
+    let (status, body) = d.post("/api/reviews/delete", where_).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(d.r.app.reviews.all().is_empty());
+}
