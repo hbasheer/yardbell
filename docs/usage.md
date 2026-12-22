@@ -104,7 +104,8 @@ Starting an item yourself makes the session or the run yours, with a **You** mar
 where the AI works. The AI never takes over work you started. The item then says **Started by you**,
 with its session or its run, which opens it, and how long ago. A session's item stays started until
 you press **Done**. Once the session has ended, the item says **The session ended**, with **Done** and
-**Start again**, which opens New session for it again.
+**Start again**, which opens New session for it again in its project, on that project's machine. An
+item under **No longer a project** has only **Done** there.
 
 A run started from an item:
 

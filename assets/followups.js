@@ -152,7 +152,7 @@ export function followUps(group, inList = false) {
       ${group.now ? button("now", "Do it now", ofRun(group) ? "The run goes back to the step that writes the code, and you approve the new result" : "Sends it to this session, to do in the same change") : nothing}
       ${button("ticket", ids.length > 1 ? `${ids.length} Linear tickets` : "Linear ticket", "Makes a ticket in Linear, which your team sees")}
       ${later ? button("later", "Later", "Keeps it in the list on the Proposals page") : nothing}
-      ${kept ? html`<button class="btn" type="button" data-choice="todo" title=${notKept ? "Only one kept for later moves to To do" : "Makes it an item of your To do list, in the project of its folder"} ?disabled=${off || notKept} @click=${() => send(group, ids, "todo")}>Add to To do</button>` : nothing}
+      ${kept ? html`<button class="btn" type="button" data-choice="todo" title=${notKept ? "Only follow-ups kept for later move to To do" : "Makes it an item of your To do list, in the project of its folder"} ?disabled=${off || notKept} @click=${() => send(group, ids, "todo")}>Add to To do</button>` : nothing}
       ${button("drop", "Drop", "Takes it away. You can undo that for a moment", "quiet danger")}
       ${many ? html`<button class="link-btn fu-all" type="button" @click=${all}>${chosen.length < left.length ? "Choose all" : "Choose none"}</button>` : nothing}
     </div>`}

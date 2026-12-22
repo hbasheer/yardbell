@@ -175,9 +175,11 @@ function Line({
         <Button size="xs" variant="outline" onClick={() => act(() => api('POST', '/api/todos/done', { id: todo.id }))}>
           Done
         </Button>
-        <Button size="xs" variant="outline" onClick={() => onStart(todo, 'session')}>
-          Start again
-        </Button>
+        {!todo.gone && (
+          <Button size="xs" variant="outline" onClick={() => onStart(todo, 'session')}>
+            Start again
+          </Button>
+        )}
       </p>
     )
   if (todo.state === 'started' && s) {
@@ -406,7 +408,7 @@ function Section({
           {h && <span className="font-normal text-muted-foreground"> · {h.machine}</span>}
         </span>
         <span className="flex-1" />
-        {h && (h.mode === 'ai' ? <AiMark driver="ai" /> : <HumanMark />)}
+        {h && (h.mode === 'ai' ? <AiMark driver="ai" title="The AI works here. It takes the top open item, never one you started." /> : <HumanMark />)}
       </h2>
       {group.open.length > 0 ? (
         <ul
@@ -507,18 +509,21 @@ function StartDialog({
   const [project, setProject] = useState(saved)
   const [pipelines, setPipelines] = useState<Pipeline[] | null>(how === 'run' ? null : [])
   const [pipeline, setPipeline] = useState('')
+  const [unread, setUnread] = useState('')
+  const [tries, setTries] = useState(0)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => {
     if (how !== 'run') return
+    setUnread('')
     api<{ pipelines: { definition: Pipeline & { steps?: unknown[] } }[] }>('GET', '/api/pipelines')
       .then(({ pipelines }) => {
         const usable = (pipelines || []).map((p) => p.definition).filter((p) => p.steps?.length)
         setPipelines(usable)
         setPipeline(usable[0]?.id || '')
       })
-      .catch((e) => setError((e as Error).message))
-  }, [how])
+      .catch((e) => setUnread((e as Error).message))
+  }, [how, tries])
   const heading = headings.find((h) => h.id === project)
   const ready = Boolean(project) && !busy && (how === 'session' || Boolean(pipeline))
   const submit = async () => {
@@ -562,7 +567,16 @@ function StartDialog({
         )}
         {how === 'run' &&
           (pipelines === null ? (
-            <p className="text-xs text-muted-foreground">Reading your pipelines…</p>
+            unread ? (
+              <p role="alert" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-destructive">
+                <span>Your pipelines could not be read: {unread}</span>
+                <Button size="xs" variant="outline" onClick={() => setTries(tries + 1)}>
+                  Try again
+                </Button>
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">Reading your pipelines…</p>
+            )
           ) : pipelines.length ? (
             <label className="grid gap-1">
               <span className="text-xs font-medium text-muted-foreground">Pipeline</span>
@@ -641,7 +655,7 @@ export function TodoPage({ updated, collapsed, onOpenSession, onStartSession }: 
   const [starting, setStarting] = useState<{ id: number; how: How } | null>(null)
   const session = (todo: Todo) => {
     const place = placeOf(todo.project)
-    onStartSession({ machine: todo.started?.machine || place?.machine, path: place?.path, task: task(todo), todo: todo.id })
+    onStartSession({ machine: place?.machine || todo.started?.machine, path: place?.path, task: task(todo), todo: todo.id })
   }
   const start = (todo: Todo, how: How) => (how === 'session' && todo.project ? session(todo) : setStarting({ id: todo.id, how }))
   const startingTodo = starting && data?.items.find((t) => t.id === starting.id)

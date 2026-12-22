@@ -413,6 +413,12 @@ export function NewSession({
     if (!request) return
     setTask(request.task ?? '')
     setTodo(request.todo)
+    setFrom('smart')
+    setNewName('')
+    setResume(false)
+    setAdvanced(false)
+    setBrowsing(false)
+    setBrowseError('')
     // An item belongs to its project's machine, so it never quietly starts on another one.
     if (request.todo && request.machine && !up.includes(request.machine)) {
       setMachine('')
@@ -422,11 +428,6 @@ export function NewSession({
     }
     const m = request.machine && up.includes(request.machine) ? request.machine : up[0]
     if (!m) return
-    setFrom('smart')
-    setNewName('')
-    setResume(false)
-    setAdvanced(false)
-    setBrowsing(false)
     go(m, request.path || projects.find((p) => p.machine === m)?.path || '')
   }, [request])
 
