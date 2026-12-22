@@ -33,8 +33,9 @@ function deletable(group) {
   return (picked.length ? picked : free).map((i) => i.id);
 }
 
-function told(group, choice, made) {
-  if (choice === "ticket") return `Made ${made.map((m) => m.id).join(", ")}.`;
+function told(group, choice, reply) {
+  if (choice === "ticket") return `Made ${(reply.made || []).map((m) => m.id).join(", ")}.`;
+  if (choice === "todo") return `Added ${(reply.added || []).join(", ")} to To do.`;
   if (choice !== "now") return "";
   return ofRun(group) ? "The run goes back to its agent. You approve the new result." : `Sent to ${group.from.name}.`;
 }
@@ -52,7 +53,7 @@ async function send(group, ids, choice, team) {
     } else {
       asked.delete(key);
       for (const id of ids) ticked.delete(id);
-      const message = told(group, choice, reply.made || []);
+      const message = told(group, choice, reply);
       if (message) ctx.toast(message, "ok");
     }
   } catch (err) {
@@ -89,9 +90,10 @@ async function remove(group) {
 }
 
 function outcome(group, i) {
-  if (i.busy) return i.choice === "ticket" ? "Making the ticket" : "Sending";
+  if (i.busy) return { ticket: "Making the ticket", todo: "Adding to To do" }[i.choice] || "Sending";
   if (i.choice === "now") return "In this change";
   if (i.choice === "later") return "Kept for later";
+  if (i.choice === "todo") return html`Moved to <a href="/ui/todo">To do</a>`;
   if (i.choice === "ticket") return i.made ? html`<a href=${i.made.url} target="_blank" rel="noopener">${i.made.id}</a>` : "Linear ticket";
   return html`Dropped <button class="link-btn" type="button" ?disabled=${sending.has(keyOf(group))} @click=${() => send(group, [i.id], "undo")}>Undo</button>`;
 }
@@ -142,12 +144,15 @@ export function followUps(group, inList = false) {
     ctx.draw();
   };
   const later = left.some((i) => i.choice === null && (!inList || i.urgent));
+  const kept = inList && left.some((i) => i.choice === "later");
+  const notKept = chosen.some((i) => i.choice !== "later");
   return html`<div class="fu">
     <ul class="fu-items">${group.items.map((i) => row(group, i, many, inList))}</ul>
     ${question ? teamQuestion(group, question) : !left.length ? nothing : html`<div class="fu-actions">
       ${group.now ? button("now", "Do it now", ofRun(group) ? "The run goes back to the step that writes the code, and you approve the new result" : "Sends it to this session, to do in the same change") : nothing}
       ${button("ticket", ids.length > 1 ? `${ids.length} Linear tickets` : "Linear ticket", "Makes a ticket in Linear, which your team sees")}
       ${later ? button("later", "Later", "Keeps it in the list on the Proposals page") : nothing}
+      ${kept ? html`<button class="btn" type="button" data-choice="todo" title=${notKept ? "Only one kept for later moves to To do" : "Makes it an item of your To do list, in the project of its folder"} ?disabled=${off || notKept} @click=${() => send(group, ids, "todo")}>Add to To do</button>` : nothing}
       ${button("drop", "Drop", "Takes it away. You can undo that for a moment", "quiet danger")}
       ${many ? html`<button class="link-btn fu-all" type="button" @click=${all}>${chosen.length < left.length ? "Choose all" : "Choose none"}</button>` : nothing}
     </div>`}

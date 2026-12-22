@@ -1,5 +1,5 @@
 use super::pulls_api::refusal;
-use super::{asset, decide, detached, refused, ApiError, AppState, Decision};
+use super::{asset, decide, detached, refused, todos_api, ApiError, AppState, Decision};
 use crate::config::{Approval, LinearTeam};
 use crate::dispatch::{decide_step, By};
 use crate::followups::{self, Choice, FollowUp, Source, Work};
@@ -10,6 +10,7 @@ use crate::pipeline::record::RunState;
 use crate::snapshot::Activity;
 use crate::state::StateView;
 use crate::triggers::LINEAR_SECRET;
+use crate::{projects, todos};
 use axum::extract::State as AxState;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -354,6 +355,7 @@ async fn choose(
             let (app, ids) = (app.clone(), req.ids);
             detached(async move { do_now(&app, &ids).await }).await?
         }
+        Choice::Todo => to_do(&app, &req.ids)?,
         Choice::Ticket => {
             let (app, ids, team) = (app.clone(), req.ids, req.team);
             detached(async move { make_tickets(&app, &ids, &team).await }).await?
@@ -531,6 +533,72 @@ async fn make_tickets(app: &Arc<AppState>, ids: &[String], team: &str) -> Result
         }
     }
     Ok(json!({ "made": made }))
+}
+
+// Each one goes to the project its folder belongs to. One from before folders were kept, or from a
+// folder in no project, has no project yet.
+fn to_do(app: &AppState, ids: &[String]) -> Result<Value, ApiError> {
+    let chosen = chosen(app, ids)?;
+    if let Some(f) = chosen.iter().find(|f| f.choice != Some(Choice::Later)) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("\"{}\" is not kept for later", followups::title_of(&f.text)),
+        ));
+    }
+    let cfg = app.config()?;
+    let saved = saved_values(app);
+    let mut items = Vec::new();
+    for f in chosen {
+        let (title, notes) = followups::todo_text(&f, &scrubbed(&f.text, &saved));
+        app.todos
+            .may_add(&title, &notes)
+            .map_err(todos_api::refused)?;
+        let project = projects::owner(&cfg.projects.added, &f.work.machine, &f.work.path)
+            .map(|a| projects::id_of(&a.machine, &a.path));
+        items.push((f, project, title, notes));
+    }
+    let store = app.dispatch.follow_ups();
+    store
+        .claim(ids, Choice::Todo, Local::now())
+        .map_err(refused)?;
+    let mut added: Vec<String> = Vec::new();
+    for (f, project, title, notes) in items {
+        let made = app.todos.add(
+            project.as_deref(),
+            &title,
+            &notes,
+            todos::By::You,
+            Local::now(),
+        );
+        let todo = match made {
+            Ok(todo) => todo,
+            Err(e) => {
+                store.release(ids);
+                app.state.touch();
+                let ApiError(status, error) = todos_api::refused(e);
+                return Err(ApiError(status, added_before(&added, &error)));
+            }
+        };
+        store.settle(std::slice::from_ref(&f.id), None);
+        let label = todos::label(todo.id);
+        let text = match project.as_deref() {
+            Some(id) => format!(
+                "Moved a follow-up to To do as {label} in {}",
+                todos_api::name_of(&cfg, Some(id))
+            ),
+            None => format!("Moved a follow-up to To do as {label} with no project yet"),
+        };
+        app.journal.record(entry(&f, "followup.todo", &text));
+        added.push(label);
+    }
+    Ok(json!({ "ok": true, "added": added }))
+}
+
+fn added_before(added: &[String], error: &str) -> String {
+    match added.is_empty() {
+        true => error.to_string(),
+        false => format!("Added {}. Then this went wrong: {error}", added.join(", ")),
+    }
 }
 
 fn after(made: &[followups::Made], error: &str) -> String {

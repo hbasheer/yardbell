@@ -12,6 +12,7 @@ const KEEP_DAYS: i64 = 90;
 const UNDO_SECONDS: i64 = 30;
 const MAX_LISTED: usize = 20;
 const TITLE_MAX: usize = 100;
+const TODO_NOTES_MAX: usize = 8000;
 // What formats a text in Linear, and what ends a link in one.
 const MARKS: [char; 11] = ['\\', '`', '*', '_', '[', ']', '<', '>', '#', '|', '~'];
 const LINK_ENDS: [char; 12] = ['\\', '`', '*', '[', ']', '<', '>', '(', ')', '|', '"', '\''];
@@ -31,6 +32,7 @@ pub enum Choice {
     Ticket,
     Later,
     Drop,
+    Todo,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,6 +66,10 @@ pub struct Work {
     pub branch: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pull: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub machine: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -384,6 +390,30 @@ pub fn ticket_text(f: &FollowUp, text: &str) -> (String, String) {
     (title_of(&plain(text, &[])), parts.join("\n\n"))
 }
 
+// The text is an agent's, so the caller takes secrets out of it first.
+pub fn todo_text(f: &FollowUp, text: &str) -> (String, String) {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let title = title_of(&words.join(" "));
+    let mut parts = Vec::new();
+    if text.trim() != title {
+        parts.push(text.trim().to_string());
+    }
+    if !f.work.label.is_empty() {
+        parts.push(format!(
+            "Found by an agent while it worked on {}.",
+            f.work.label
+        ));
+    }
+    if f.urgent {
+        parts.push("The agent marked it as urgent.".into());
+    }
+    if !f.work.pull.is_empty() {
+        parts.push(format!("Pull request: {}", f.work.pull));
+    }
+    let notes: String = parts.join("\n\n").chars().take(TODO_NOTES_MAX).collect();
+    (title, notes.trim_end().to_string())
+}
+
 // Kept in a file of their own, so they outlive the run or the conversation they came from.
 pub struct FollowUps {
     file: PathBuf,
@@ -551,7 +581,7 @@ impl FollowUps {
             for f in all.iter_mut().filter(|f| chosen(f)) {
                 f.was = f.choice.replace(choice);
                 f.decided = now.to_rfc3339();
-                f.busy = matches!(choice, Choice::Now | Choice::Ticket);
+                f.busy = matches!(choice, Choice::Now | Choice::Ticket | Choice::Todo);
                 f.note.clear();
                 claimed.push(f.clone());
             }
@@ -872,6 +902,91 @@ mod tests {
     }
 
     #[test]
+    fn one_moved_to_to_do_is_decided_and_no_longer_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        store.note(&session("a"), None, &said(&[A], 0), at(0));
+        let id = id_of(&store, A);
+        store.claim(&id, Choice::Later, at(1)).unwrap();
+        let moved = store.claim(&id, Choice::Todo, at(2)).unwrap().remove(0);
+        assert_eq!(
+            (moved.choice, moved.was),
+            (Some(Choice::Todo), Some(Choice::Later))
+        );
+        assert!(!moved.open(), "it is not listed in two places");
+        store.release(&id);
+        assert_eq!(
+            store.all()[0].choice,
+            Some(Choice::Later),
+            "a failed move keeps it for later"
+        );
+        store.claim(&id, Choice::Todo, at(3)).unwrap();
+        store.settle(&id, None);
+        assert!(store.claim(&id, Choice::Later, at(4)).is_err());
+        let again = FollowUps::load(dir.path().join("followups.json")).all();
+        assert_eq!(
+            (again[0].choice, again[0].busy),
+            (Some(Choice::Todo), false)
+        );
+    }
+
+    #[test]
+    fn the_folder_of_the_work_is_kept_and_older_ones_read_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let work = Work {
+            machine: "hp".into(),
+            path: "/r/app".into(),
+            ..Work::default()
+        };
+        store.note(&session("a"), Some(&work), &said(&[A], 0), at(0));
+        let file = dir.path().join("followups.json");
+        let again = FollowUps::load(file.clone()).all();
+        assert_eq!(
+            (again[0].work.machine.as_str(), again[0].work.path.as_str()),
+            ("hp", "/r/app")
+        );
+        let mut older: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        older[0]["work"] = json!({ "branch": "main" });
+        std::fs::write(&file, older.to_string()).unwrap();
+        let older = FollowUps::load(file).all();
+        let work = &older[0].work;
+        assert_eq!((work.path.as_str(), work.branch.as_str()), ("", "main"));
+    }
+
+    #[test]
+    fn a_to_do_item_takes_the_title_and_says_where_it_was_found() {
+        let text = "Rate limit: the login page has none";
+        let mut f = found(
+            text,
+            Work {
+                label: "COM-12 Fix the *login*".into(),
+                pull: "https://github.com/acme/app/pull/7".into(),
+                ..Work::default()
+            },
+        );
+        f.urgent = true;
+        let (title, notes) = todo_text(&f, text);
+        assert_eq!(title, "Rate limit");
+        assert_eq!(
+            notes,
+            "Rate limit: the login page has none\n\nFound by an agent while it worked on COM-12 \
+Fix the *login*.\n\nThe agent marked it as urgent.\n\nPull request: \
+https://github.com/acme/app/pull/7"
+        );
+        let (title, notes) = todo_text(&found(A, Work::default()), A);
+        assert_eq!(
+            (title.as_str(), notes.as_str()),
+            (A, ""),
+            "nothing said twice"
+        );
+        let long = format!("{}\n{}", "a".repeat(150), "b ".repeat(5000));
+        let (title, notes) = todo_text(&found(&long, Work::default()), &long);
+        assert!(!title.contains('\n') && title.chars().count() <= 100);
+        assert!(notes.chars().count() <= 8000);
+    }
+
+    #[test]
     fn a_made_ticket_is_kept_with_its_link_for_ninety_days() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
@@ -958,6 +1073,7 @@ mod tests {
                 ticket_url: "https://linear.app/c/issue/COM-12/fix_the_login".into(),
                 branch: "com-12-login".into(),
                 pull: "https://github.com/acme/app/pull/7".into(),
+                ..Work::default()
             },
         );
         f.urgent = true;

@@ -2600,6 +2600,8 @@ mod pipelines {
             let (id, marker, fake) = quiet_review(&p);
             let mut run = p.run(&id).unwrap();
             run.subject.ticket.as_mut().unwrap().source = source.into();
+            run.place.machine = "hp".into();
+            run.place.path = "/r/app-worktrees/com-1".into();
             p.put(run);
             let said = result(&marker, "pass", "Reviewed it.").replace(
                 "END RESULT",
@@ -2617,6 +2619,8 @@ mod pipelines {
                 ]
             );
             assert_eq!(kept[0].work.label, "COM-1 Fix");
+            let folder = (kept[0].work.machine.as_str(), kept[0].work.path.as_str());
+            assert_eq!(folder, ("hp", "/r/app-worktrees/com-1"), "the run's folder");
             assert_eq!(
                 kept[0].work.ticket, team_of,
                 "only a Linear ticket has a Linear team"

@@ -151,6 +151,8 @@ fn work_of(run: &Run) -> Work {
         ticket_url: ticket.url,
         branch: run.place.branch.clone(),
         pull: run.pull_url().cloned().unwrap_or_default(),
+        machine: run.place.machine.clone(),
+        path: run.place.path.clone(),
     }
 }
 

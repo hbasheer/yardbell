@@ -19,6 +19,8 @@ fn work_of(s: &SessionView) -> Work {
         ticket_url: String::new(),
         branch: s.branch.clone(),
         pull: s.pull.as_ref().map(|p| p.url.clone()).unwrap_or_default(),
+        machine: s.machine.clone(),
+        path: crate::projects::place(s).to_string(),
     }
 }
 

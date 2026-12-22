@@ -9669,6 +9669,61 @@ class Suite:
             raise Failure("decided follow-ups are left")
         self.check_errors("deleting follow-ups")
 
+    # The page's follow-ups are answered by the test, so what earlier tests decided does not matter.
+    def test_follow_ups_kept_for_later_move_to_to_do(self):
+        b = self.b
+        b.goto(self.url("/proposals?fresh"))
+        b.wait("document.getElementById('pr-root')", "the Proposals page")
+        b.js("""(() => {
+          const real = window.fetch;
+          const item = (id, text, choice) => ({ id, text, urgent: false, at: '2026-01-01T10:31:00+00:00', choice, decided: choice ? '2026-01-01T10:40:00+00:00' : '', busy: false });
+          const group = (items) => ({ from: { kind: 'session', conversation: 'c-todo', machine: 'hp', name: 'hp-todo-kept', since: '' }, work: { label: 'the branch fix-todo' }, now: false, there: false, items });
+          const answer = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          let moved = false;
+          window.__sent = [];
+          window.fetch = async (url, how) => {
+            const path = String(url.url || url);
+            if (path === '/api/follow-ups/decide' && how?.method === 'POST') {
+              window.__sent.push(JSON.parse(how.body));
+              moved = true;
+              return answer({ ok: true, added: ['TODO-7'] });
+            }
+            if (path !== '/api/follow-ups') return real(url, how);
+            const kept = item('keptodo1', 'The retry has no limit', moved ? 'todo' : 'later');
+            const other = item('keptodo2', 'The README names the old port', null);
+            return answer(moved ? { open: [group([other])], decided: [group([kept])] } : { open: [group([kept, other])], decided: [] });
+          };
+          document.dispatchEvent(new Event('visibilitychange'));
+          return true;
+        })()""")
+        card = "[...document.querySelectorAll('#pr-followups .fu-card')].find((x) => x.textContent.includes('hp-todo-kept'))"
+        todo = f"{card}?.querySelector('[data-choice=todo]')"
+        b.wait(todo, "Add to To do on the card of a follow-up kept for later")
+        names = b.js(f"[...{card}.querySelectorAll('[data-choice]')].map((x) => x.dataset.choice).join()")
+        if names != "ticket,todo,drop":
+            raise Failure(f"the card offers {names}")
+        tick = lambda text: b.js(f"[...{card}.querySelectorAll('label.check')].find((l) => l.textContent.includes({json.dumps(text)})).querySelector('input').click()")
+        if not b.js(f"{todo}.disabled"):
+            raise Failure("Add to To do works before anything is chosen")
+        tick("The retry has no limit")
+        b.wait(f"!{todo}.disabled", "Add to To do for the one kept for later")
+        tick("The README names the old port")
+        b.wait(f"{todo}.disabled", "Add to To do off with one not kept for later chosen")
+        tick("The README names the old port")
+        b.wait(f"!{todo}.disabled", "Add to To do back on")
+        b.js(f"{todo}.click()")
+        b.wait("document.getElementById('toast').textContent === 'Added TODO-7 to To do.'", "what was added")
+        sent = b.js("window.__sent")
+        if sent != [{"ids": ["keptodo1"], "choice": "todo"}]:
+            raise Failure(f"the page sent {sent}")
+        moved = "[...document.querySelectorAll('#pr-settled .fu-card')].find((x) => x.textContent.includes('hp-todo-kept'))"
+        b.wait(f"{moved}?.querySelector('.fu-state')?.textContent === 'Moved to To do'", "the follow-up moved, under the decided ones")
+        if b.js(f"{moved}.querySelector('.fu-state a').getAttribute('href')") != "/ui/todo":
+            raise Failure("Moved to To do does not open the To do list")
+        if b.js(f"[...{card}.querySelectorAll('[data-choice]')].map((x) => x.dataset.choice).join()") != "ticket,drop":
+            raise Failure("Add to To do is still offered for one that nobody kept for later")
+        self.check_errors("moving a follow-up to To do")
+
     # Hands both Settings pages what the server says when a team has no state with that name.
     def with_linear_trouble(self):
         self.b.js("""(() => {

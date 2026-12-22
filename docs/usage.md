@@ -901,9 +901,12 @@ The page has two lists. One is the proposals of other MCP clients, described bel
 **Follow-ups**: work that your agents noticed but did not do, left over from runs and sessions that are
 done, kept for later, or urgent. Choose one or several, then make a **Linear ticket** from them or
 **Drop** them. A follow-up kept for **Later** also has **Add to To do**, here and in the phone's
-**Inbox**. It goes into the [To do](#to-do) list in the project whose folder its session or run worked
-in, or under **No project yet** when that folder is in no project or the follow-up is older than the
-list. The follow-up then closes as **Moved to To do**, so it is listed in one place only.
+**Inbox**. It becomes an item of the [To do](#to-do) list, with the follow-up's first words as its
+title and, in its notes, the whole text and the work the agent was doing. The item goes in the project
+whose folder its session or run worked in, or under **No project yet** when that folder is in no
+project or the follow-up was listed before Yardbell kept its folder. The follow-up then closes as
+**Moved to To do**, so it is listed in one place only. When the To do list already has 200 open
+items, it stays kept for later.
 [Follow-ups](automation.md#follow-ups) says where they come from and what else you can do.
 Proposals and urgent follow-ups are on the [Now](#now) page too. In the phone app this page is the **Inbox**.
 

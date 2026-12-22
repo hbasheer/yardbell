@@ -18,9 +18,17 @@ export function listFollowUps(server: PairedServer): Promise<FollowUpList> {
     })
 }
 
+export const NEEDS_TODO_SERVER = 'Update Yardbell on your computer to move follow-ups to To do.'
+
 // Without a ticket to take the team from, the answer is the teams to choose from, and nothing is made.
-export function decideFollowUps(server: PairedServer, ids: string[], choice: Choice, team?: string): Promise<{ made?: Made[]; teams?: Team[] }> {
-  return client(server).post('/api/follow-ups/decide', { ids, choice, ...(team ? { team } : {}) })
+// A server from before the To do list cannot read the choice, and answers 422.
+export function decideFollowUps(server: PairedServer, ids: string[], choice: Choice, team?: string): Promise<{ made?: Made[]; teams?: Team[]; added?: string[] }> {
+  return client(server)
+    .post<{ made?: Made[]; teams?: Team[]; added?: string[] }>('/api/follow-ups/decide', { ids, choice, ...(team ? { team } : {}) })
+    .catch((error) => {
+      if (choice === 'todo' && error instanceof ServerError && error.status === 422) throw new ServerError(NEEDS_TODO_SERVER, 422)
+      throw error
+    })
 }
 
 export function undoFollowUps(server: PairedServer, ids: string[]): Promise<unknown> {
