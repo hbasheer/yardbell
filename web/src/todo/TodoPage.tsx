@@ -1,7 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Check, ChevronRight, FolderInput, GripVertical, ListTodo, MoreHorizontal, Trash2 } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  FolderInput,
+  GripVertical,
+  ListTodo,
+  MoreHorizontal,
+  SquareTerminal,
+  Trash2,
+  Workflow
+} from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { MenuItems, type MenuEntry } from '@/components/ui/menu-items'
 import { follow } from '@/dashboard/DashboardPage'
@@ -20,6 +34,8 @@ const field =
 const select = 'h-9 min-w-0 rounded-md border border-input bg-background/50 px-2 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
 type Act = (work: () => Promise<unknown>) => Promise<boolean>
+type How = 'session' | 'run'
+type Pipeline = { id: string; name: string }
 
 const rowsOf = (text: string) => Math.min(8, Math.max(1, text.split('\n').length))
 
@@ -133,7 +149,7 @@ function Line({
 }: {
   todo: Todo
   onOpenSession: (machine: string, name: string) => void
-  onStart: (todo: Todo) => void
+  onStart: (todo: Todo, how: How) => void
   act: Act
 }) {
   const s = todo.started
@@ -159,7 +175,7 @@ function Line({
         <Button size="xs" variant="outline" onClick={() => act(() => api('POST', '/api/todos/done', { id: todo.id }))}>
           Done
         </Button>
-        <Button size="xs" variant="outline" onClick={() => onStart(todo)}>
+        <Button size="xs" variant="outline" onClick={() => onStart(todo, 'session')}>
           Start again
         </Button>
       </p>
@@ -216,7 +232,7 @@ function Item({
   editing: boolean
   onEdit: (on: boolean) => void
   onOpenSession: (machine: string, name: string) => void
-  onStart: (todo: Todo) => void
+  onStart: (todo: Todo, how: How) => void
   drag?: { start: () => void; end: () => void; mark: 'top' | 'bottom' | null }
 }) {
   const done = todo.state === 'done'
@@ -285,6 +301,24 @@ function Item({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
+            {todo.state === 'open' && !todo.gone && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="xs" variant="outline" aria-label={`Start ${todo.label}`} className="mr-1">
+                    Start <ChevronDown />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <MenuItems
+                    as="dropdown"
+                    items={[
+                      { label: 'Start a session', icon: SquareTerminal, onSelect: () => onStart(todo, 'session') },
+                      { label: 'Run a pipeline…', icon: Workflow, onSelect: () => onStart(todo, 'run') }
+                    ]}
+                  />
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
             {done && (
               <Button size="xs" variant="ghost" onClick={() => act(() => api('POST', '/api/todos/reopen', { id: todo.id }))}>
                 Put back
@@ -332,7 +366,7 @@ function Section({
   act: Act
   chosen: boolean
   onOpenSession: (machine: string, name: string) => void
-  onStart: (todo: Todo) => void
+  onStart: (todo: Todo, how: How) => void
 }) {
   const [editing, setEditing] = useState<number | null>(null)
   const [showDone, setShowDone] = useState(false)
@@ -453,6 +487,119 @@ function Section({
   )
 }
 
+function StartDialog({
+  todo,
+  how,
+  headings,
+  onClose,
+  onSession,
+  onRan
+}: {
+  todo: Todo
+  how: How
+  headings: Heading[]
+  onClose: () => void
+  onSession: (todo: Todo) => void
+  onRan: (pipeline: string) => void
+}) {
+  const [asked] = useState(() => !todo.project)
+  const [saved, setSaved] = useState(todo.project ?? '')
+  const [project, setProject] = useState(saved)
+  const [pipelines, setPipelines] = useState<Pipeline[] | null>(how === 'run' ? null : [])
+  const [pipeline, setPipeline] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (how !== 'run') return
+    api<{ pipelines: { definition: Pipeline & { steps?: unknown[] } }[] }>('GET', '/api/pipelines')
+      .then(({ pipelines }) => {
+        const usable = (pipelines || []).map((p) => p.definition).filter((p) => p.steps?.length)
+        setPipelines(usable)
+        setPipeline(usable[0]?.id || '')
+      })
+      .catch((e) => setError((e as Error).message))
+  }, [how])
+  const heading = headings.find((h) => h.id === project)
+  const ready = Boolean(project) && !busy && (how === 'session' || Boolean(pipeline))
+  const submit = async () => {
+    if (!ready) return
+    setBusy(true)
+    setError('')
+    try {
+      if (project !== saved) {
+        await api('POST', '/api/todos/edit', { id: todo.id, title: todo.title, notes: todo.notes ?? '', project })
+        setSaved(project)
+      }
+      if (how === 'session') return onSession({ ...todo, project })
+      await api('POST', '/api/todos/run', { id: todo.id, pipeline })
+      onRan(pipelines?.find((p) => p.id === pipeline)?.name || pipeline)
+    } catch (e) {
+      setError((e as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="gap-4 sm:max-w-md">
+        <DialogTitle>{how === 'run' ? `Run a pipeline for ${todo.label}` : `Start a session for ${todo.label}`}</DialogTitle>
+        <DialogDescription className="text-xs">
+          {asked ? `"${todo.title}" has no project yet. Pick the project it is worked in, and it moves there.` : "The item becomes the run's ticket."}
+        </DialogDescription>
+        {asked && (
+          <label className="grid gap-1">
+            <span className="text-xs font-medium text-muted-foreground">Project</span>
+            <select aria-label="Project to work in" value={project} onChange={(e) => setProject(e.target.value)} className={select}>
+              <option value="" disabled>
+                Pick a project
+              </option>
+              {headings.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name} · {h.machine}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {how === 'run' &&
+          (pipelines === null ? (
+            <p className="text-xs text-muted-foreground">Reading your pipelines…</p>
+          ) : pipelines.length ? (
+            <label className="grid gap-1">
+              <span className="text-xs font-medium text-muted-foreground">Pipeline</span>
+              <select aria-label="Pipeline" value={pipeline} onChange={(e) => setPipeline(e.target.value)} className={select}>
+                {pipelines.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              {heading && (
+                <small className="text-[11.5px] text-muted-foreground">
+                  The run works in {heading.name} on {heading.machine}.
+                </small>
+              )}
+            </label>
+          ) : (
+            <p className="text-xs text-muted-foreground">You have no pipelines with steps yet. Make one on the Pipelines page.</p>
+          ))}
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={!ready} onClick={submit}>
+            {how === 'session' ? 'Next' : busy ? 'Starting…' : 'Start the run'}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 type Props = {
   updated: number
   collapsed: boolean
@@ -491,10 +638,13 @@ export function TodoPage({ updated, collapsed, onOpenSession, onStartSession }: 
     await read()
     return worked
   }
-  const start = (todo: Todo) => {
+  const [starting, setStarting] = useState<{ id: number; how: How } | null>(null)
+  const session = (todo: Todo) => {
     const place = placeOf(todo.project)
     onStartSession({ machine: todo.started?.machine || place?.machine, path: place?.path, task: task(todo), todo: todo.id })
   }
+  const start = (todo: Todo, how: How) => (how === 'session' && todo.project ? session(todo) : setStarting({ id: todo.id, how }))
+  const startingTodo = starting && data?.items.find((t) => t.id === starting.id)
 
   const headings = data?.projects ?? []
   const groups = data ? grouped(data, chosen) : []
@@ -524,6 +674,25 @@ export function TodoPage({ updated, collapsed, onOpenSession, onStartSession }: 
           {groups.map((g) => (
             <Section key={g.key} group={g} headings={headings} act={act} chosen={g.key === chosen} onOpenSession={onOpenSession} onStart={start} />
           ))}
+          {starting && startingTodo && (
+            <StartDialog
+              key={starting.id}
+              todo={startingTodo}
+              how={starting.how}
+              headings={headings}
+              onClose={() => setStarting(null)}
+              onSession={(todo) => {
+                setStarting(null)
+                session(todo)
+                void read()
+              }}
+              onRan={(pipeline) => {
+                setStarting(null)
+                toast.success(`Started ${pipeline} for ${startingTodo.label}`)
+                void read()
+              }}
+            />
+          )}
         </div>
       </div>
     </div>

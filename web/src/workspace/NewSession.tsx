@@ -154,7 +154,8 @@ export function AgentPicker({
   onSetDefault,
   onSettings,
   onEnter,
-  agentOnly
+  agentOnly,
+  blankOff
 }: {
   agents: Agent[]
   choice: Choice
@@ -166,6 +167,7 @@ export function AgentPicker({
   onSettings?: () => void
   onEnter: () => void
   agentOnly?: boolean
+  blankOff?: string
 }) {
   const [open, setOpen] = useState(false)
   const [find, setFind] = useState('')
@@ -195,6 +197,17 @@ export function AgentPicker({
       {choice.agent === a.name && detail && <span className="truncate text-xs text-muted-foreground">{detail}</span>}
       {choice.agent === a.name && <Check className="size-3.5" />}
     </>
+  )
+  // Outside the Set as default menu, whose trigger would drop the item's disabled mark.
+  const blankItem = (
+    <DropdownMenuItem className="min-h-9" disabled={Boolean(blankOff)} onSelect={() => onChoice({ agent: BLANK, model: '', effort: '' })}>
+      <Terminal className="size-4" />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate">Blank Terminal</span>
+        {blankOff && <span className="truncate text-xs text-muted-foreground">{blankOff}</span>}
+      </span>
+      {choice.agent === BLANK && <Check className="size-3.5" />}
+    </DropdownMenuItem>
   )
   return (
     <div className="min-w-0 space-y-1">
@@ -271,15 +284,7 @@ export function AgentPicker({
             />
           </div>
           <div ref={results} className="max-h-72 overflow-y-auto">
-            {blankShown &&
-              withDefault(
-                BLANK,
-                <DropdownMenuItem className="min-h-9" onSelect={() => onChoice({ agent: BLANK, model: '', effort: '' })}>
-                  <Terminal className="size-4" />
-                  <span className="min-w-0 flex-1 truncate">Blank Terminal</span>
-                  {choice.agent === BLANK && <Check className="size-3.5" />}
-                </DropdownMenuItem>
-              )}
+            {blankShown && (blankOff ? blankItem : withDefault(BLANK, blankItem))}
             {shown.map((a) => {
               const catalog = catalogOf(a.name)
               if (!catalog)
@@ -372,6 +377,9 @@ export function NewSession({
   const [listed, setListed] = useState<Record<string, Listed[]>>({})
   const [defaultAgent, setDefaultAgent] = useState(() => remembered('agent') || (state as { default_agent?: string } | null)?.default_agent || 'claude')
   const [resume, setResume] = useState(false)
+  const [task, setTask] = useState('')
+  const [todo, setTodo] = useState<number | undefined>()
+  const [away, setAway] = useState('')
   const [more, setMore] = useState(false)
   const [advanced, setAdvanced] = useState(false)
   const [browsing, setBrowsing] = useState(false)
@@ -379,6 +387,7 @@ export function NewSession({
   const [busy, setBusy] = useState(false)
 
   const go = (m: string, at: string) => {
+    setAway('')
     setMachine(m)
     setListing(null)
     setBrowseError('')
@@ -402,6 +411,15 @@ export function NewSession({
 
   useEffect(() => {
     if (!request) return
+    setTask(request.task ?? '')
+    setTodo(request.todo)
+    // An item belongs to its project's machine, so it never quietly starts on another one.
+    if (request.todo && request.machine && !up.includes(request.machine)) {
+      setMachine('')
+      setListing(null)
+      setAway(request.machine)
+      return
+    }
     const m = request.machine && up.includes(request.machine) ? request.machine : up[0]
     if (!m) return
     setFrom('smart')
@@ -444,6 +462,13 @@ export function NewSession({
     setAgent(next)
   }, [installed, agents.length])
 
+  const tasked = Boolean(task.trim())
+  useEffect(() => {
+    if (!tasked) return
+    setResume(false)
+    if (agent === BLANK) setAgent([defaultAgent, choices[0]?.name].find((n) => n && n !== BLANK && choices.some((a) => a.name === n)) || '')
+  }, [tasked, agent])
+
   const catalogOf = (name: string) => {
     const base = catalogFor(name)
     return base && listed[name] ? liveCatalog(base, listed[name]) : base
@@ -471,7 +496,8 @@ export function NewSession({
   const needsPick = listing?.git && from !== 'smart' && !target
   const blank = agent === BLANK
   let where = ''
-  if (blank) where = `Opens a plain shell on ${machine}`
+  if (away) where = `${away} is not reached, so the session cannot start there.`
+  else if (blank) where = `Opens a plain shell on ${machine}`
   else if (listing) {
     if (!listing.git) where = `Starts in ${short(listing.path)}`
     else if (!target)
@@ -485,7 +511,7 @@ export function NewSession({
       where = `Starts on ${target.name} in ${short(branches?.worktrees[target.name] || worktreePath(listing.path, target.name))}`
     else where = `Creates ${target.name} from ${newBase} in ${short(worktreePath(listing.path, target.name))}`
   }
-  const ok = Boolean(listing && agent && (blank || !needsPick) && !busy)
+  const ok = Boolean(listing && agent && (blank ? !tasked : !needsPick) && !busy)
   const agentName = agents.find((a) => a.name === agent)?.label || agent
   const starting = blank
     ? `Opening a terminal on ${machine}…`
@@ -506,10 +532,11 @@ export function NewSession({
     }
     // The answer comes once the session exists; the machine is checked again in the background,
     // since that check can take many seconds on a slow machine and holds nothing up.
-    const body: Record<string, unknown> = { machine, path: listing.path, agent, model, effort, resume, wait: false }
+    const body: Record<string, unknown> = { machine, path: listing.path, agent, model, effort, resume: resume && !tasked, wait: false }
     if (target?.kind === 'existing') body.branch = target.name
     if (target?.kind === 'new') Object.assign(body, { branch: target.name, new_branch: true, base: newBase })
-    if (request?.todo) Object.assign(body, { prompt: request.task ?? '', todo: request.todo })
+    if (tasked) body.prompt = task.trim()
+    if (todo) body.todo = todo
     setBusy(true)
     try {
       const res = await fetch('/sessions', {
@@ -525,6 +552,8 @@ export function NewSession({
       if (more) {
         setQuery('')
         setNewName('')
+        setTask('')
+        setTodo(undefined)
         go(machine, listing.path)
       } else onClose()
     } catch (e) {
@@ -595,7 +624,7 @@ export function NewSession({
                 open={openPicker === 'project'}
                 onOpenChange={(o) => setOpenPicker(o ? 'project' : null)}
                 icon={<Folder className="size-3.5 shrink-0 text-muted-foreground" />}
-                text={listing ? project?.name || base(listing.path) : 'Loading…'}
+                text={listing ? project?.name || base(listing.path) : away && request?.path ? base(request.path) : 'Loading…'}
               >
                 {projects.length === 0 && <p className="px-2.5 py-1.5 text-xs text-muted-foreground">No projects yet. Browse to a folder below.</p>}
                 {projects.map((p) => (
@@ -638,7 +667,7 @@ export function NewSession({
                 open={openPicker === 'machine'}
                 onOpenChange={(o) => setOpenPicker(o ? 'machine' : null)}
                 icon={<Server className="size-3.5 shrink-0 text-muted-foreground" />}
-                text={machine || '…'}
+                text={machine || away || '…'}
               >
                 {up.map((m) => {
                   const there = m === machine ? path : projectOn(m)?.path
@@ -795,7 +824,22 @@ export function NewSession({
             onSettings={onOpenSettings}
             onEnter={start}
             note={installed && shown.length < agents.length ? `Only agents installed on ${machine} are listed.` : ''}
+            blankOff={tasked ? 'A blank terminal cannot take a task.' : ''}
           />
+
+          <div className="grid gap-1">
+            <span className={label}>
+              Task&nbsp;<span className="text-muted-foreground/70">[Optional]</span>
+            </span>
+            <textarea
+              aria-label="Task"
+              rows={3}
+              value={task}
+              onChange={(e) => setTask(e.target.value)}
+              placeholder="What the agent works on first"
+              className="w-full resize-none rounded-md border border-input bg-background/50 px-3 py-2 text-sm leading-relaxed outline-none placeholder:text-muted-foreground/70 focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            />
+          </div>
 
           <div>
             <button
@@ -861,9 +905,11 @@ export function NewSession({
                 <label className="flex items-center justify-between gap-3 text-[13px]">
                   <span>
                     Continue the last conversation
-                    <span className="block text-xs text-muted-foreground">Starts the agent with its resume command.</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {tasked ? 'A task starts a new conversation.' : 'Starts the agent with its resume command.'}
+                    </span>
                   </span>
-                  <Switch checked={resume} onCheckedChange={setResume} />
+                  <Switch checked={resume && !tasked} disabled={tasked} onCheckedChange={setResume} />
                 </label>
               </div>
             )}
