@@ -183,10 +183,6 @@ pub fn owner<'a>(added: &'a [Added], machine: &str, path: &str) -> Option<&'a Ad
         .max_by_key(|a| a.path.len())
 }
 
-pub fn of_session<'a>(added: &'a [Added], s: &SessionView) -> Option<&'a Added> {
-    owner(added, &s.machine, place(s))
-}
-
 pub fn group(sessions: &[SessionView], machines: &[&str], settings: &Projects) -> Vec<Project> {
     let mut projects: Vec<Project> = settings
         .added
@@ -287,11 +283,11 @@ mod tests {
         let p = settings(&[("hp", "/r/web"), ("hp", "/r/web/docs")]);
         let s = session("hp", "hp-docs", "/r/web/docs/guide");
         assert_eq!(
-            of_session(&p.added, &s).map(|a| a.path.as_str()),
+            owner(&p.added, &s.machine, place(&s)).map(|a| a.path.as_str()),
             Some("/r/web/docs")
         );
         let s = session("mini", "mini-web", "/r/web");
-        assert_eq!(of_session(&p.added, &s), None);
+        assert_eq!(owner(&p.added, &s.machine, place(&s)), None);
     }
 
     fn settings(list: &[(&str, &str)]) -> Projects {

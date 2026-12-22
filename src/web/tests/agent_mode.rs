@@ -286,6 +286,40 @@ async fn running_sessions_stay_yours_when_a_machine_turns_ai() {
 }
 
 #[tokio::test]
+async fn deleting_a_human_project_on_an_ai_machine_keeps_its_sessions_yours() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/slots", "mode": "human" }),
+    )
+    .await;
+    with_levels(&r, |am| {
+        am.machines.insert("hp".into(), Mode::Ai);
+    });
+    assert_eq!(r.app.keep_running_yours(), 0);
+    let (status, _) = post(&r, "/api/projects/delete", json!({ "id": "hp:/r/slots" })).await;
+    assert_eq!(status, StatusCode::OK);
+    r.app.keep_running_yours();
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn a_machine_added_while_everywhere_is_ai_keeps_its_sessions_yours() {
+    let r = rig();
+    let mut full = Config::load(&yml(&r)).unwrap();
+    full.agent_mode.everywhere = Mode::Ai;
+    let mut without = full.clone();
+    without.machines.retain(|m| m.name != "hp");
+    without.save(&yml(&r)).unwrap();
+    assert_eq!(r.app.keep_running_yours(), 0);
+    full.save(&yml(&r)).unwrap();
+    assert_eq!(r.app.keep_running_yours(), 1);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
 async fn undo_that_turns_a_machine_ai_keeps_its_sessions_yours() {
     let r = rig();
     let set = |mode: Mode| {

@@ -38,7 +38,6 @@ impl AgentMode {
     }
 }
 
-// The nearest choice wins: the deepest project that made one, then the machine, then everywhere.
 pub fn mode_at(cfg: &Config, machine: &str, path: Option<&str>) -> Mode {
     let chosen = path.and_then(|path| {
         let mut owners: Vec<&Added> = cfg
@@ -116,35 +115,29 @@ pub fn driver(mode: Mode, hand: Option<&Hand>) -> Option<Driver> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cover {
     agent_mode: AgentMode,
-    projects: Vec<(String, Option<Mode>)>,
+    added: Vec<Added>,
+    machines: Vec<String>,
 }
 
 impl Cover {
     pub fn of(cfg: &Config) -> Cover {
         Cover {
             agent_mode: cfg.agent_mode.clone(),
-            projects: cfg
-                .projects
-                .added
-                .iter()
-                .map(|a| (crate::projects::id_of(&a.machine, &a.path), a.mode))
-                .collect(),
+            added: cfg.projects.added.clone(),
+            machines: cfg.machines.iter().map(|m| m.name.clone()).collect(),
         }
     }
 
-    // The config as it was under this cover; a project it did not know had made no choice.
     fn applied_to(&self, cfg: &Config) -> Config {
         let mut was = cfg.clone();
         was.agent_mode = self.agent_mode.clone();
-        for a in &mut was.projects.added {
-            let id = crate::projects::id_of(&a.machine, &a.path);
-            a.mode = self
-                .projects
-                .iter()
-                .find(|(known, _)| *known == id)
-                .and_then(|(_, mode)| *mode);
-        }
+        was.projects.added = self.added.clone();
         was
+    }
+
+    // Work on a machine Yardbell did not know yet was the person's before it was added.
+    fn was_ai(&self, was: &Config, machine: &str, place: Option<&str>) -> bool {
+        self.machines.iter().any(|m| m == machine) && mode_at(was, machine, place) == Mode::Ai
     }
 }
 
@@ -295,7 +288,7 @@ impl Hands {
         }
         let was = before.applied_to(cfg);
         let turned = |machine: &str, place: Option<&str>| {
-            mode_at(cfg, machine, place) == Mode::Ai && mode_at(&was, machine, place) != Mode::Ai
+            mode_at(cfg, machine, place) == Mode::Ai && !before.was_ai(&was, machine, place)
         };
         let active: Vec<Run> = runs.iter().filter(|r| r.state.active()).cloned().collect();
         let mut keys: Vec<String> = sessions
@@ -361,11 +354,6 @@ fn run_place(run: &Run) -> Option<(&str, &str)> {
             (!run.place.machine.is_empty() && run.place.path.starts_with('/'))
                 .then_some((run.place.machine.as_str(), run.place.path.as_str()))
         })
-}
-
-pub fn run_project<'a>(added: &'a [Added], run: &Run) -> Option<&'a Added> {
-    let (machine, path) = run_place(run)?;
-    crate::projects::owner(added, machine, path)
 }
 
 pub fn run_driver(cfg: &Config, hands: &Hands, run: &Run) -> Option<Driver> {
