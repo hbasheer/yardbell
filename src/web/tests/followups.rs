@@ -1,7 +1,7 @@
 use super::activity::{logged, one};
 use super::*;
 use crate::followups::{Choice, Listed, Source, Work};
-use crate::pipeline::record::{RunState, Subject, TicketRef, WaitKind, Waiting};
+use crate::pipeline::record::{Run, RunState, Subject, TicketRef, WaitKind, Waiting};
 use crate::snapshot::Activity;
 use std::sync::Mutex;
 
@@ -72,6 +72,30 @@ fn choices(r: &Rig) -> Vec<Value> {
 
 // A run that waits for approval after its step Implement listed these.
 pub(super) fn run_lists(r: &Rig, texts: &[&str]) -> String {
+    let run = linear_run(r, texts);
+    let id = run.id.clone();
+    let from = from_run(&run);
+    let work = Work {
+        label: run.subject.label(),
+        ticket: "COM-12".into(),
+        ticket_url: "https://linear.app/c/issue/COM-12".into(),
+        branch: "com-12".into(),
+        ..Work::default()
+    };
+    r.app.pipelines.put(run);
+    note(r, &from, Some(&work), texts);
+    id
+}
+
+fn from_run(run: &Run) -> Source {
+    Source::Run {
+        run: run.id.clone(),
+        pipeline: run.pipeline.clone(),
+        name: run.pipeline_name.clone(),
+    }
+}
+
+fn linear_run(r: &Rig, texts: &[&str]) -> Run {
     let cfg = r.app.config().unwrap();
     let def = r
         .app
@@ -109,22 +133,7 @@ pub(super) fn run_lists(r: &Rig, texts: &[&str]) -> String {
         screen: String::new(),
         tool_hash: String::new(),
     });
-    let id = run.id.clone();
-    let from = Source::Run {
-        run: id.clone(),
-        pipeline: run.pipeline.clone(),
-        name: run.pipeline_name.clone(),
-    };
-    let work = Work {
-        label: run.subject.label(),
-        ticket: "COM-12".into(),
-        ticket_url: "https://linear.app/c/issue/COM-12".into(),
-        branch: "com-12".into(),
-        pull: String::new(),
-    };
-    r.app.pipelines.put(run);
-    note(r, &from, Some(&work), texts);
-    id
+    run
 }
 
 fn activity(r: &Rig, change: impl FnOnce(&mut crate::snapshot::Session)) {
@@ -849,4 +858,206 @@ async fn clear_leaves_the_decided_ones_of_a_session_that_can_still_be_sent_work(
         (StatusCode::OK, json!({ "ok": true, "cleared": 0 }))
     );
     assert_eq!(store.all().len(), 1, "its session still takes Do it now");
+}
+
+fn slots_project(r: &Rig) {
+    r.app
+        .settings
+        .change(|cfg| {
+            cfg.projects.add("hp", "/r/slots");
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn tick(r: &Rig) {
+    let cfg = r.app.config().unwrap();
+    let view = r.app.state.view(&cfg, r.app.ports.as_ref(), "localhost");
+    r.app.dispatch.place_follow_ups(&view);
+}
+
+fn folder(r: &Rig) -> (String, String) {
+    let work = r.app.dispatch.follow_ups().all().remove(0).work;
+    (work.machine, work.path)
+}
+
+async fn to_do(r: &Rig, c: &str) -> Vec<Value> {
+    get(r, c, "/api/todos").await["items"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn a_session_s_follow_up_keeps_its_folder_after_the_session_is_gone() {
+    let r = rig();
+    session_lists(&r, &[A]).await;
+    tick(&r);
+    let there = ("hp".to_string(), "/r/slots/slot2".to_string());
+    assert_eq!(folder(&r), there);
+    let mut gone = r.app.state.snapshot("hp").unwrap();
+    gone.sessions.remove(0);
+    hp(&r, true, gone);
+    tick(&r);
+    assert_eq!(folder(&r), there, "the next tick keeps it");
+}
+
+#[tokio::test]
+async fn one_kept_for_later_moves_to_the_to_do_list_of_its_project() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    slots_project(&r);
+    session_lists(&r, &[A, "The README names the old port"]).await;
+    let all = ids(&r);
+    let (status, body) = decide(&r, &c, &all[..1], "todo").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("not kept for later"),
+        "{body}"
+    );
+    assert!(to_do(&r, &c).await.is_empty(), "nothing undecided moves");
+
+    decide(&r, &c, &all, "later").await;
+    assert_eq!(get(&r, &c, "/state").await["follow_ups"], 2);
+    let (status, body) = decide(&r, &c, &all[..1], "todo").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["added"], json!(["TODO-1"]));
+    let items = to_do(&r, &c).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        (&items[0]["title"], &items[0]["project"], &items[0]["by"]),
+        (&json!(A), &json!("hp:/r/slots"), &json!("you"))
+    );
+    assert_eq!(choices(&r), [json!("todo"), json!("later")]);
+    assert_eq!(
+        get(&r, &c, "/state").await["follow_ups"],
+        1,
+        "one moved to To do is not counted open"
+    );
+    assert_eq!(listed(&r, &c).await, ["The README names the old port"]);
+    let e = one(&r, "followup.todo");
+    assert_eq!(
+        (e.who, e.text.as_str(), e.outside.as_str()),
+        (Who::You, "Moved a follow-up to To do as TODO-1 in slots", A)
+    );
+
+    let (status, _) = decide(&r, &c, &all[..1], "todo").await;
+    assert_eq!(status, StatusCode::CONFLICT, "only once");
+    assert_eq!(to_do(&r, &c).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_run_s_follow_up_moves_to_the_to_do_list_of_the_project_its_code_was_written_in() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    r.app
+        .settings
+        .change(|cfg| {
+            cfg.projects.add("hp", "/r/app");
+            Ok(())
+        })
+        .unwrap();
+    let mut run = linear_run(&r, &[A]);
+    let st = run.state_of("implement");
+    st.machine = "hp".into();
+    st.path = "/r/app-worktrees/com-12".into();
+    st.repo = "/r/app".into();
+    note(
+        &r,
+        &from_run(&run),
+        Some(&crate::pipeline::work_of(&run)),
+        &[A],
+    );
+    r.app.pipelines.put(run);
+    decide(&r, &c, &ids(&r), "later").await;
+    let (status, body) = decide(&r, &c, &ids(&r), "todo").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = to_do(&r, &c).await;
+    assert_eq!(
+        (&items[0]["title"], &items[0]["project"]),
+        (&json!(A), &json!("hp:/r/app"))
+    );
+    let e = one(&r, "followup.todo");
+    assert_eq!(e.text, "Moved a follow-up to To do as TODO-1 in app");
+}
+
+#[tokio::test]
+async fn an_older_follow_up_or_one_outside_every_project_has_no_project_yet() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    run_lists(&r, &[A]);
+    session_lists(&r, &[B]).await;
+    let all = ids(&r);
+    decide(&r, &c, &all, "later").await;
+    let (status, body) = decide(&r, &c, &all, "todo").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = to_do(&r, &c).await;
+    let shown: Vec<(&Value, &Value)> = items.iter().map(|t| (&t["title"], &t["project"])).collect();
+    assert_eq!(
+        shown,
+        [
+            (&json!(A), &Value::Null),
+            (&json!("the API key is in the debug log"), &Value::Null)
+        ]
+    );
+    let notes = items[0]["notes"].as_str().unwrap();
+    assert!(
+        notes.contains("Found by an agent while it worked on COM-12"),
+        "{notes}"
+    );
+    let moved: Vec<String> = logged(&r)
+        .into_iter()
+        .filter(|e| e.what == "followup.todo")
+        .map(|e| e.text)
+        .collect();
+    assert_eq!(
+        moved,
+        [
+            "Moved a follow-up to To do as TODO-1 with no project yet",
+            "Moved a follow-up to To do as TODO-2 with no project yet"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_full_to_do_list_keeps_it_for_later() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    session_lists(&r, &[A, "The README names the old port"]).await;
+    decide(&r, &c, &ids(&r), "later").await;
+    for n in 0..199 {
+        let at = chrono::Local::now();
+        let by = crate::todos::By::You;
+        r.app
+            .todos
+            .add(None, &format!("Item {n}"), "", by, at)
+            .unwrap();
+    }
+    let (status, body) = decide(&r, &c, &ids(&r), "todo").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let said = body["error"].as_str().unwrap();
+    assert!(
+        said.starts_with("Added TODO-200. Then this went wrong: There are 200 open items"),
+        "{said}"
+    );
+    assert_eq!(
+        choices(&r),
+        [json!("todo"), json!("later")],
+        "the one that did not fit stays"
+    );
+
+    let (status, body) = decide(&r, &c, &ids(&r)[1..], "todo").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("There are 200 open items"),
+        "{body}"
+    );
+    let left = r.app.dispatch.follow_ups().all().remove(1);
+    assert!((left.open(), left.busy) == (true, false), "{left:?}");
 }

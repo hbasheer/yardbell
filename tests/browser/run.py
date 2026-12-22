@@ -5706,6 +5706,597 @@ class Suite:
             raise Failure(f"the delete asked for the wrong thing: {path} {body}")
         self.check_errors("deleting a branch's reviews")
 
+    def clear_todos(self):
+        for t in self.api("GET", "/api/todos")["items"]:
+            self.api("POST", "/api/todos/delete", {"id": t["id"]})
+
+    def todo_titles(self, group):
+        return self.b.js(f"[...(document.querySelector('[data-todo-group={json.dumps(group)}] ul[data-todo-open]')?.children || [])].map((li) => li.querySelector('[data-todo-title]').textContent)")
+
+    def todo_row(self, title):
+        return f"[...document.querySelectorAll('li[data-todo]')].find((li) => li.querySelector('[data-todo-title]')?.textContent === {json.dumps(title)})"
+
+    def todo_menu(self, title, label):
+        b = self.b
+        b.js(f"{self.todo_row(title)}.querySelector('[aria-label^=\"More for TODO-\"]').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }})); 0")
+        b.wait(f"[...document.querySelectorAll('[role=menuitem]')].some((x) => x.textContent.trim() === {json.dumps(label)})", f"{label} in the item's menu")
+        b.js(f"[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.trim() === {json.dumps(label)}).click()")
+
+    def pick_option(self, select, value):
+        self.b.js(f"""(() => {{ const s = document.querySelector({json.dumps(select)});
+          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, {json.dumps(value)});
+          s.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()""")
+
+    def test_todo_sits_under_now_and_adds_from_its_box(self):
+        b = self.b
+        self.reset_projects()
+        self.clear_todos()
+        app = os.path.join(self.y.root, "demo-app")
+        api = os.path.join(self.y.root, "demo-api")
+        app_id, api_id = f"{MACHINE}:{app}", f"{MACHINE}:{api}"
+        box = "textarea[aria-label='Add a to do']"
+        try:
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+            self.api("POST", "/api/projects/mode", {"id": app_id, "mode": "ai"})
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": api})
+            b.goto(self.url("/ui/now"))
+            b.wait("[...document.querySelectorAll('nav[aria-label=Pages] button')].slice(0, 2).map((x) => x.innerText.replace(/\\s+\\d+$/, '').trim()).join() === 'Now,To do'", "To do right under Now")
+            b.js("[...document.querySelectorAll('nav[aria-label=Pages] button')].find((x) => x.innerText.trim() === 'To do').click()")
+            b.wait(f"document.querySelector('[data-todo-page]') && document.querySelector({json.dumps(box)})", "the To do page with its box")
+            if b.js("location.pathname") != "/ui/todo":
+                raise Failure(f"the page is at {b.js('location.pathname')}")
+            b.wait(f"document.querySelector(\"select[aria-label='Project for the new item'] option[value='{app_id}']\")", "the projects to pick from")
+            self.pick_option("select[aria-label='Project for the new item']", app_id)
+            b.js(f"document.querySelector({json.dumps(box)}).focus()")
+            b.type("Fix the login")
+            b.key("Enter", "Shift")
+            b.type("It fails on Safari")
+            if b.js(f"document.querySelector({json.dumps(box)}).value") != "Fix the login\nIt fails on Safari":
+                raise Failure("Shift+Enter did not start a new line")
+            b.key("Enter")
+            b.wait(f"{self.todo_row('Fix the login')}?.closest('[data-todo-group]')?.dataset.todoGroup === {json.dumps(app_id)}", "the item under its project")
+            if b.js(f"document.querySelector({json.dumps(box)}).value") != "":
+                raise Failure("the box keeps the words after adding")
+            added = [(t["title"], t["notes"], t.get("project")) for t in self.api("GET", "/api/todos")["items"]]
+            if added != [("Fix the login", "It fails on Safari", app_id)]:
+                raise Failure(f"the server has {added}")
+            self.pick_option("select[aria-label='Project for the new item']", "")
+            b.js(f"document.querySelector({json.dumps(box)}).focus()")
+            b.type("Clean up old cron jobs")
+            b.key("Enter")
+            self.api("POST", "/api/todos/add", {"project": api_id, "title": "Move the newsletter job"})
+            groups = "[...document.querySelectorAll('[data-todo-group]')].map((g) => g.dataset.todoGroup)"
+            b.wait(f"JSON.stringify({groups}) === {json.dumps(json.dumps(['none', api_id, app_id], separators=(',', ':')))}", "No project yet first, then each project")
+            heads = b.js("[...document.querySelectorAll('[data-todo-group] h2')].map((h) => h.innerText.replace(/\\s+/g, ' ').trim())")
+            if heads != ["No project yet", "demo-api · hp Human", "demo-app · hp AI"]:
+                raise Failure(f"the headings are {heads}")
+            marks = b.js("[...document.querySelectorAll('[data-todo-group] h2 span[title]')].map((m) => [m.textContent, m.title])")
+            if marks != [["Human", "You decide here. Nothing starts without you."], ["AI", "The AI works here. It takes the top open item, never one you started."]]:
+                raise Failure(f"the project marks explain {marks}")
+            if self.todo_titles("none") != ["Clean up old cron jobs"]:
+                raise Failure(f"No project yet holds {self.todo_titles('none')}")
+            b.wait("[...document.querySelectorAll('nav[aria-label=Pages] button')].find((x) => x.innerText.trim().startsWith('To do'))?.innerText.replace(/\\s+/g, ' ').trim() === 'To do 3'", "the number of open items beside To do")
+            if self.menu_numbers().get("To do") != 3:
+                raise Failure(f"menu_numbers reads {self.menu_numbers()}")
+        finally:
+            self.clear_todos()
+            self.reset_projects()
+        self.check_errors("adding to the To do list")
+
+    def test_todo_items_edit_move_finish_and_delete(self):
+        b = self.b
+        self.reset_projects()
+        self.clear_todos()
+        app = os.path.join(self.y.root, "demo-app")
+        app_id = f"{MACHINE}:{app}"
+        try:
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+            ids = {t: self.api("POST", "/api/todos/add", {"project": app_id, "title": t, "notes": f"{t} notes"})["item"]["id"] for t in ("First", "Second", "Third")}
+            b.goto(self.url("/ui/todo"))
+            b.wait(f"{self.todo_row('Third')}", "the items")
+            if self.todo_titles(app_id) != ["First", "Second", "Third"]:
+                raise Failure(f"the order is {self.todo_titles(app_id)}")
+            numbers = b.js(f"[...document.querySelectorAll('[data-todo-group={json.dumps(app_id)}] ul[data-todo-open] [data-todo-number]')].map((n) => n.textContent)")
+            if numbers != ["1", "2", "3"]:
+                raise Failure(f"the items are numbered {numbers}")
+
+            b.js(f"{self.todo_row('Second')}.querySelector('[data-todo-title]').click()")
+            editor = "document.querySelector('li[data-todo] textarea[aria-label=\"Edit the item\"]')"
+            b.wait(f"{editor}?.value === 'Second\\nSecond notes'", "the item open to edit, title then notes")
+            b.js(f"""(() => {{ const t = {editor};
+              Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'Second, sooner\\nNew notes');
+              t.dispatchEvent(new Event('input', {{ bubbles: true }})); }})()""")
+            self.pick_option("li[data-todo] select[aria-label='Project of the item']", "")
+            self.press_named("li[data-todo]", "Save")
+            b.wait(f"{self.todo_row('Second, sooner')}?.closest('[data-todo-group]').dataset.todoGroup === 'none'", "the edited item under No project yet")
+            saved = next(t for t in self.api("GET", "/api/todos")["items"] if t["id"] == ids["Second"])
+            if (saved["title"], saved["notes"], saved.get("project")) != ("Second, sooner", "New notes", None):
+                raise Failure(f"the server has {saved}")
+
+            self.todo_menu("Third", "Move up")
+            b.wait(f"JSON.stringify({json.dumps(['Third', 'First'])}) === JSON.stringify([...document.querySelectorAll('[data-todo-group={json.dumps(app_id)}] ul[data-todo-open] [data-todo-title]')].map((x) => x.textContent))", "Third moved up")
+            self.todo_menu("Third", "Move down")
+            b.wait(f"JSON.stringify({json.dumps(['First', 'Third'])}) === JSON.stringify([...document.querySelectorAll('[data-todo-group={json.dumps(app_id)}] ul[data-todo-open] [data-todo-title]')].map((x) => x.textContent))", "Third moved down")
+
+            b.js(f"""(() => {{ const from = {self.todo_row('Third')}, to = {self.todo_row('First')};
+              const dt = new DataTransfer(), r = to.getBoundingClientRect();
+              from.dispatchEvent(new DragEvent('dragstart', {{ bubbles: true, cancelable: true, dataTransfer: dt }}));
+              to.dispatchEvent(new DragEvent('dragover', {{ bubbles: true, cancelable: true, dataTransfer: dt, clientY: r.top + 2 }}));
+              to.dispatchEvent(new DragEvent('drop', {{ bubbles: true, cancelable: true, dataTransfer: dt, clientY: r.top + 2 }}));
+              from.dispatchEvent(new DragEvent('dragend', {{ bubbles: true, dataTransfer: dt }})); }})()""")
+            b.wait(f"JSON.stringify({json.dumps(['Third', 'First'])}) === JSON.stringify([...document.querySelectorAll('[data-todo-group={json.dumps(app_id)}] ul[data-todo-open] [data-todo-title]')].map((x) => x.textContent))", "Third dragged to the top")
+            order = [t["title"] for t in sorted((t for t in self.api("GET", "/api/todos")["items"] if t.get("project") == app_id), key=lambda t: t["order"])]
+            if order != ["Third", "First"]:
+                raise Failure(f"the server's order is {order}")
+
+            self.todo_menu("First", "Done")
+            fold = f"document.querySelector('[data-todo-group={json.dumps(app_id)}] [data-todo-done] > button')"
+            b.wait(f"{fold}?.innerText.replace(/\\s+/g, ' ').trim() === 'Done (1)' && {fold}.getAttribute('aria-expanded') === 'false'", "Done (1), folded")
+            if b.js(f"Boolean({self.todo_row('First')})"):
+                raise Failure("a finished item still shows while Done is folded")
+            b.js(f"{fold}.click()")
+            b.wait(f"{self.todo_row('First')}?.closest('[data-todo-done]')", "the finished item in the fold")
+            self.press_named(f"[data-todo-group={json.dumps(app_id)}] [data-todo-done]", "Put back")
+            b.wait(f"JSON.stringify({json.dumps(['First', 'Third'])}) === JSON.stringify([...document.querySelectorAll('[data-todo-group={json.dumps(app_id)}] ul[data-todo-open] [data-todo-title]')].map((x) => x.textContent))", "First back at the top")
+
+            trash = f"{self.todo_row('Third')}.querySelector(':scope > div [aria-label=\"Delete TODO-{ids['Third']}\"]')"
+            b.wait(trash, "the trash icon in the item's header")
+            if b.js(f"{trash}.textContent.trim()") != "":
+                raise Failure("the delete control has words, not only an icon")
+            b.js(f"{trash}.click()")
+            b.wait(f"document.querySelector('[role=dialog]')?.innerText.includes('Delete TODO-{ids['Third']}?')", "the confirm")
+            b.js("[...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent === 'Delete').click()")
+            b.wait(f"!{self.todo_row('Third')}", "the item gone")
+            if ids["Third"] in [t["id"] for t in self.api("GET", "/api/todos")["items"]]:
+                raise Failure("the server still has the deleted item")
+        finally:
+            self.clear_todos()
+            self.reset_projects()
+        self.check_errors("editing, moving, finishing and deleting items")
+
+    def test_todo_items_of_a_removed_project_can_move_to_another(self):
+        b = self.b
+        self.reset_projects()
+        self.clear_todos()
+        app = os.path.join(self.y.root, "demo-app")
+        api = os.path.join(self.y.root, "demo-api")
+        app_id, api_id = f"{MACHINE}:{app}", f"{MACHINE}:{api}"
+        try:
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": api})
+            self.api("POST", "/api/todos/add", {"project": app_id, "title": "Stays put"})
+            for t in ("Old work", "Older work"):
+                self.api("POST", "/api/todos/add", {"project": api_id, "title": t})
+            self.api("POST", "/api/projects/delete", {"id": api_id})
+            b.goto(self.url("/ui/todo"))
+            b.wait(f"{self.todo_row('Older work')}", "the items")
+            groups = b.js("[...document.querySelectorAll('[data-todo-group]')].map((g) => g.dataset.todoGroup)")
+            if groups != [app_id, "gone"]:
+                raise Failure(f"the groups are {groups}")
+            head = b.js("document.querySelector('[data-todo-group=gone] h2').innerText.replace(/\\s+/g, ' ').trim()")
+            if head != "No longer a project":
+                raise Failure(f"the removed project's heading is {head}")
+            if self.todo_titles("gone") != ["Old work", "Older work"]:
+                raise Failure(f"No longer a project holds {self.todo_titles('gone')}")
+            was = b.js(f"[...{self.todo_row('Old work')}.querySelectorAll('p')].map((p) => p.textContent)")
+            if f"Was in {api_id}" not in was:
+                raise Failure(f"the item does not say where it was: {was}")
+            if b.js(f"{self.todo_row('Old work')}.draggable"):
+                raise Failure("an item of a removed project can be dragged")
+
+            b.js(f"{self.todo_row('Old work')}.querySelector('[aria-label^=\"More for TODO-\"]').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }})); 0")
+            b.wait("document.querySelector('[role=menuitem]')", "the item's menu")
+            entries = b.js("[...document.querySelectorAll('[role=menuitem]')].map((x) => x.textContent.trim())")
+            if entries != ["Move to…", "Done"]:
+                raise Failure(f"the menu offers {entries}")
+            b.js("[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.trim() === 'Move to…').click()")
+            picker = "li[data-todo] select[aria-label='Project of the item']"
+            b.wait(f"document.querySelector({json.dumps(picker)})", "the editor with its project picker")
+            kept = b.js(f"(() => {{ const s = document.querySelector({json.dumps(picker)}); return [s.value, s.selectedOptions[0].textContent]; }})()")
+            if kept != [api_id, f"{api_id} (no longer a project)"]:
+                raise Failure(f"the picker shows {kept}")
+            self.pick_option(picker, app_id)
+            self.press_named("li[data-todo]", "Save")
+            b.wait(f"{self.todo_row('Old work')}?.closest('[data-todo-group]')?.dataset.todoGroup === {json.dumps(app_id)}", "the item under the project it moved to")
+            if self.todo_titles(app_id) != ["Stays put", "Old work"]:
+                raise Failure(f"the project holds {self.todo_titles(app_id)}")
+            if self.todo_titles("gone") != ["Older work"]:
+                raise Failure(f"No longer a project holds {self.todo_titles('gone')}")
+            if b.js(f"[...{self.todo_row('Old work')}.querySelectorAll('p')].some((p) => p.textContent.startsWith('Was in'))"):
+                raise Failure("the moved item still says where it was")
+            saved = next(t for t in self.api("GET", "/api/todos")["items"] if t["title"] == "Old work")
+            if (saved.get("project"), saved["gone"]) != (app_id, False):
+                raise Failure(f"the server has {saved}")
+        finally:
+            self.clear_todos()
+            self.reset_projects()
+        self.check_errors("moving an item out of a removed project")
+
+    def test_todo_says_who_started_an_item_and_how_it_ended(self):
+        b = self.b
+        self.reset_projects()
+        self.clear_todos()
+        app = os.path.join(self.y.root, "demo-app")
+        app_id = f"{MACHINE}:{app}"
+        try:
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+            ids = {t: self.api("POST", "/api/todos/add", {"project": app_id, "title": t})["item"]["id"] for t in ("Working", "Ended", "Failed", "Running", "From Dispatch")}
+            b.goto(self.url("/ui/activity?tab=numbers"))
+            b.js(f"""(() => {{
+              const real = window.fetch, ids = {json.dumps(ids)};
+              const hours = (n) => new Date(Date.now() - n * 3600000).toISOString();
+              window.__sent = [];
+              window.fetch = async (url, how) => {{
+                const path = String(url.url || url);
+                if (path === '/api/todos/done') {{ window.__sent.push([path, JSON.parse(how.body)]); return new Response('{{"item":{{}}}}'); }}
+                if (path !== '/api/todos') return real(url, how);
+                const body = await (await real(url, how)).json();
+                const at = (title) => body.items.find((t) => t.id === ids[title]);
+                Object.assign(at('Working'), {{ state: 'started', started: {{ by: 'you', machine: 'hp', session: 'hp-todo-1', at: hours(2) }} }});
+                Object.assign(at('Ended'), {{ state: 'started', session_ended: true, started: {{ by: 'you', machine: 'hp', session: 'hp-todo-2', at: hours(3) }} }});
+                Object.assign(at('Failed'), {{ note: 'The run failed at Review', note_run: 'run-9', pipeline: 'review' }});
+                Object.assign(at('Running'), {{ state: 'started', pipeline: 'review', started: {{ by: 'you', run: 'run-8', at: hours(1) }} }});
+                Object.assign(at('From Dispatch'), {{ by: 'dispatch' }});
+                return new Response(JSON.stringify(body), {{ headers: {{ 'Content-Type': 'application/json' }} }});
+              }};
+              [...document.querySelectorAll('nav button')].find((x) => x.innerText.trim().startsWith('To do')).click();
+              return true;
+            }})()""")
+            line = lambda title: f"{self.todo_row(title)}?.querySelector('[data-todo-line]')?.innerText.replace(/\\s+/g, ' ').trim()"
+            b.wait(f"{line('Working')} === 'Started by you · session hp/hp-todo-1 · 2 h'", "who started it, the session and how long ago")
+            if b.js(f"{line('Running')}") != "Started by you · run run-8 · 1 h":
+                raise Failure(f"the run's line is {b.js(line('Running'))}")
+            if b.js(f"{self.todo_row('Running')}.querySelector('[data-todo-line] a').getAttribute('href')") != "/pipeline?p=review&run=run-8&tab=runs":
+                raise Failure("the run's link goes somewhere else")
+            if b.js(f"{line('Failed')}") != "The run failed at Review · Open the run":
+                raise Failure(f"the failed run's note is {b.js(line('Failed'))}")
+            if b.js(f"{self.todo_row('Failed')}.querySelector('[data-todo-line] a').getAttribute('href')") != "/pipeline?p=review&run=run-9&tab=runs":
+                raise Failure("the failed run's link goes somewhere else")
+            if b.js(f"{line('From Dispatch')}") != "Added by Dispatch":
+                raise Failure(f"the Dispatch item says {b.js(line('From Dispatch'))}")
+            ended = b.js(f"(() => {{ const l = {self.todo_row('Ended')}.querySelector('[data-todo-line]'); return [l.firstChild.textContent, [...l.querySelectorAll('button')].map((x) => x.textContent.trim())]; }})()")
+            if ended != ["The session ended", ["Done", "Start again"]]:
+                raise Failure(f"the ended session says {ended}")
+            self.press_named("[data-todo-line]", "Done")
+            b.wait("window.__sent.length === 1", "Done sent")
+            if b.js("window.__sent[0]") != ["/api/todos/done", {"id": ids["Ended"]}]:
+                raise Failure(f"Done asked for {b.js('window.__sent[0]')}")
+            self.press_named("[data-todo-line]", "Start again")
+            b.wait("document.querySelector('[role=dialog]')?.innerText.includes('New session')", "New session to start again")
+            b.key("Escape")
+            b.wait("!document.querySelector('[role=dialog]')", "the dialog closed")
+        finally:
+            b.goto(self.url("/ui/now"))
+            self.clear_todos()
+            self.reset_projects()
+        self.check_errors("the lines that say how an item is going")
+
+    def test_todo_start_again_works_in_the_item_s_project(self):
+        b = self.b
+        self.reset_projects()
+        self.clear_todos()
+        app = os.path.join(self.y.root, "demo-app")
+        api = os.path.join(self.y.root, "demo-api")
+        app_id, api_id = f"{MACHINE}:{app}", f"{MACHINE}:{api}"
+        dialog = "document.querySelector('[role=dialog]')"
+        in_app = f"{dialog}?.querySelector('textarea[aria-label=Task]') && /Stays on \\S+ in demo-app/.test({dialog}.innerText)"
+        try:
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": api})
+            ids = {
+                "Moved here": self.api("POST", "/api/todos/add", {"project": app_id, "title": "Moved here"})["item"]["id"],
+                "No home": self.api("POST", "/api/todos/add", {"title": "No home"})["item"]["id"],
+                "Left behind": self.api("POST", "/api/todos/add", {"project": api_id, "title": "Left behind"})["item"]["id"],
+            }
+            self.api("POST", "/api/projects/delete", {"id": api_id})
+            b.goto(self.url("/ui/activity?tab=numbers"))
+            b.js(f"""(() => {{
+              const real = window.fetch, ids = {json.dumps(list(ids.values()))};
+              window.fetch = async (url, how) => {{
+                const path = String(url.url || url);
+                if (path !== '/api/todos') return real(url, how);
+                const body = await (await real(url, how)).json();
+                for (const t of body.items)
+                  if (ids.includes(t.id) && t.state !== 'done')
+                    Object.assign(t, {{ state: 'started', session_ended: true, started: {{ by: 'you', machine: 'pro', session: `pro-todo-${{t.id}}`, at: new Date().toISOString() }} }});
+                return new Response(JSON.stringify(body), {{ headers: {{ 'Content-Type': 'application/json' }} }});
+              }};
+              [...document.querySelectorAll('nav button')].find((x) => x.innerText.trim().startsWith('To do')).click();
+              return true;
+            }})()""")
+            buttons = lambda title: f"[...({self.todo_row(title)}?.querySelectorAll('[data-todo-line] button') || [])].map((x) => x.textContent.trim())"
+            b.wait(f"{buttons('Left behind')}.length > 0 && {buttons('Moved here')}.length > 0", "the ended sessions")
+            wrong = []
+
+            b.js(f"[...{self.todo_row('Moved here')}.querySelectorAll('[data-todo-line] button')].find((x) => x.textContent.trim() === 'Start again').click()")
+            b.wait(f"{in_app} || {dialog}?.querySelector('[role=status]')?.textContent.includes('not reached')", "New session to start again")
+            if not b.js(in_app):
+                wrong.append(f"Start again opened somewhere else: {b.js(f'{dialog}.innerText')!r}")
+            b.key("Escape")
+            b.wait(f"!{dialog}", "the dialog closed")
+
+            b.js(f"[...{self.todo_row('No home')}.querySelectorAll('[data-todo-line] button')].find((x) => x.textContent.trim() === 'Start again').click()")
+            place = "[role=dialog] select[aria-label='Project to work in']"
+            b.wait(f"document.querySelector({json.dumps(place)})", "the project asked for first")
+            self.pick_option(place, app_id)
+            self.press_named("[role=dialog]", "Next")
+            b.wait(f"{in_app} || {dialog}?.querySelector('[role=status]')?.textContent.includes('not reached')", "New session in the project picked")
+            if not b.js(in_app):
+                wrong.append(f"Start again after picking a project opened somewhere else: {b.js(f'{dialog}.innerText')!r}")
+            b.key("Escape")
+            b.wait(f"!{dialog}", "the dialog closed")
+
+            if b.js(f"{self.todo_row('Left behind')}.closest('[data-todo-group]').dataset.todoGroup") != "gone":
+                raise Failure("the item of the removed project is not under No longer a project")
+            if b.js(buttons("Left behind")) != ["Done"]:
+                wrong.append(f"an item of a removed project offers {b.js(buttons('Left behind'))}")
+            if wrong:
+                raise Failure("; ".join(wrong))
+        finally:
+            b.goto(self.url("/ui/now"))
+            self.clear_todos()
+            self.reset_projects()
+        self.check_errors("starting an item again")
+
+    def test_todo_in_a_project_menu_opens_the_page_at_that_project(self):
+        b = self.b
+        self.reset_projects()
+        self.clear_todos()
+        app = os.path.join(self.y.root, "demo-app")
+        app_id = f"{MACHINE}:{app}"
+        try:
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+            b.goto(self.url("/ui/dashboard"))
+            b.wait("document.querySelector('[aria-label=\"More for demo-app\"]')", "the project in the sidebar", timeout=15)
+            b.js("document.querySelector('[aria-label=\"More for demo-app\"]').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' })); 0")
+            b.wait("[...document.querySelectorAll('[role=menuitem]')].some((x) => x.textContent.trim() === 'To do')", "To do in the project's menu")
+            b.js("[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.trim() === 'To do').click()")
+            b.wait(f"location.pathname === '/ui/todo' && new URLSearchParams(location.search).get('project') === {json.dumps(app_id)}", "the page at the project")
+            b.wait(f"document.querySelector('[data-todo-group={json.dumps(app_id)}]')?.innerText.includes('Nothing to do here yet')", "the project's heading, empty")
+            if b.js("document.querySelector(\"select[aria-label='Project for the new item']\").value") != app_id:
+                raise Failure("the box does not add to that project")
+        finally:
+            self.reset_projects()
+        self.check_errors("To do from a project's menu")
+
+    def todo_start(self, title, label):
+        b = self.b
+        b.js(f"{self.todo_row(title)}.querySelector('[aria-label^=\"Start TODO-\"]').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }})); 0")
+        b.wait(f"[...document.querySelectorAll('[role=menuitem]')].some((x) => x.textContent.trim() === {json.dumps(label)})", f"{label} under Start")
+        b.js(f"[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.trim() === {json.dumps(label)}).click()")
+
+    def record_posts(self, answers):
+        self.b.js(f"""(() => {{
+          const real = window.fetch, answers = {json.dumps(answers)};
+          window.__sent = [];
+          window.fetch = async (url, how) => {{
+            const path = String(url.url || url);
+            if (how?.method !== 'POST' || !(path in answers)) return real(url, how);
+            window.__sent.push([path, JSON.parse(how.body)]);
+            const [status, body] = answers[path].length > 1 ? answers[path].shift() : answers[path][0];
+            return new Response(JSON.stringify(body), {{ status, headers: {{ 'Content-Type': 'application/json' }} }});
+          }};
+          return true;
+        }})()""")
+
+    def dialog_switch(self, words):
+        return f"[...document.querySelectorAll('[role=dialog] label')].find((l) => l.textContent.includes({json.dumps(words)}))?.querySelector('[role=switch]')"
+
+    def test_todo_starts_a_session_with_its_task_and_its_id(self):
+        b = self.b
+        self.reset_projects()
+        self.clear_todos()
+        app = os.path.join(self.y.root, "demo-app")
+        app_id = f"{MACHINE}:{app}"
+        task = "document.querySelector('[role=dialog] textarea[aria-label=Task]')"
+        start = "[...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent.trim().startsWith('Start session'))"
+        resume = self.dialog_switch("Continue the last conversation")
+        try:
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+            item = self.api("POST", "/api/todos/add", {"project": app_id, "title": "Fix the login", "notes": "It fails on Safari"})["item"]
+            b.goto(self.url("/ui/todo"))
+            b.wait(self.todo_row("Fix the login"), "the item")
+            self.record_posts({"/sessions": [[200, {"machine": MACHINE, "name": "hp-demo-app"}]]})
+            self.todo_start("Fix the login", "Start a session")
+            b.wait(f"{task}?.value === 'Fix the login\\n\\nIt fails on Safari'", "New session with the item as its task")
+            b.wait("/Stays on \\S+ in demo-app/.test(document.querySelector('[role=dialog]').innerText)", "the item's project")
+
+            self.press_named("[role=dialog]", "Advanced")
+            b.wait(resume, "the resume switch")
+            said = b.js(f"[{resume}.disabled, {resume}.getAttribute('aria-checked'), {resume}.closest('label').textContent.includes('A task starts a new conversation.')]")
+            if said != [True, "false", True]:
+                raise Failure(f"with a task, Continue the last conversation is [disabled, on, says why] {said}")
+            b.js("document.querySelector('[role=dialog] [aria-label=\"Select agent\"]').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' })); 0")
+            blank = "[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.startsWith('Blank Terminal'))"
+            b.wait(blank, "Blank Terminal in the agent picker")
+            said = b.js(f"[{blank}.hasAttribute('data-disabled'), {blank}.textContent.includes('A blank terminal cannot take a task.')]")
+            if said != [True, True]:
+                raise Failure(f"with a task, Blank Terminal is [off, says why] {said}")
+            b.key("Escape")
+            b.wait("![...document.querySelectorAll('[role=menuitem]')].length && document.querySelector('[role=dialog]')", "the agent picker closed, the dialog open")
+
+            b.js(f"{self.dialog_switch('Create more')}.click()")
+            b.wait(f"{start} && !{start}.disabled", "Start session ready")
+            b.js(f"{start}.click()")
+            b.wait("window.__sent.length === 1", "the session asked for")
+            path, body = b.js("window.__sent[0]")
+            got = {k: body.get(k) for k in ("machine", "path", "prompt", "todo", "resume")}
+            if path != "/sessions" or got != {"machine": MACHINE, "path": app, "prompt": "Fix the login\n\nIt fails on Safari", "todo": item["id"], "resume": False}:
+                raise Failure(f"the start sent {path} {got}")
+
+            b.wait(f"{task}?.value === '' && {resume} && !{resume}.disabled", "Create more clears the task, so a resume can be picked again")
+            b.wait(f"{start} && !{start}.disabled", "Start session ready again")
+            b.js(f"{start}.click()")
+            b.wait("window.__sent.length === 2", "the second session asked for")
+            body = b.js("window.__sent[1][1]")
+            if "todo" in body or "prompt" in body:
+                raise Failure(f"the second start still carries the item: {body}")
+            b.key("Escape")
+            b.wait("!document.querySelector('[role=dialog]')", "the dialog closed")
+        finally:
+            b.goto(self.url("/ui/now"))
+            self.clear_todos()
+            self.reset_projects()
+        self.check_errors("starting a session from an item")
+
+    def test_todo_session_start_refuses_a_machine_that_is_not_reached(self):
+        b = self.b
+        self.reset_projects()
+        self.clear_todos()
+        app = os.path.join(self.y.root, "demo-app")
+        app_id = f"{MACHINE}:{app}"
+        dialog = "document.querySelector('[role=dialog]')"
+        tab = f"[...({dialog}?.querySelectorAll('[role=tab]') || [])].find((t) => t.getAttribute('aria-selected') === 'true')?.textContent.trim()"
+        try:
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+            self.api("POST", "/api/todos/add", {"project": app_id, "title": "Name a branch"})
+            item = self.api("POST", "/api/todos/add", {"title": "Ship the shop"})["item"]
+            b.goto(self.url("/ui/todo"))
+            b.wait(self.todo_row("Name a branch"), "the item")
+            self.todo_start("Name a branch", "Start a session")
+            b.wait(f"{tab} === 'Smart'", "New session with Create from")
+            self.press_named("[role=dialog] [role=tablist]", "Name")
+            b.wait(f"{dialog}.querySelector('input[placeholder=eng-1234-short-description]')", "the branch name box")
+            b.js(f"""(() => {{ const t = {dialog}.querySelector('input[placeholder=eng-1234-short-description]');
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(t, 'spike-x');
+              t.dispatchEvent(new Event('input', {{ bubbles: true }})); }})()""")
+            b.wait(f"{dialog}.innerText.includes('Creates spike-x')", "a new branch named")
+            b.key("Escape")
+            b.wait(f"!{dialog}", "the dialog closed")
+            b.js(f"""(() => {{
+              const real = window.fetch;
+              window.fetch = async (url, how) => {{
+                const path = String(url.url || url);
+                if (path !== '/api/todos') return real(url, how);
+                const body = await (await real(url, how)).json();
+                body.projects.push({{ id: 'pro:/srv/shop', name: 'shop', machine: 'pro', path: '/srv/shop', mode: 'human' }});
+                body.items.find((t) => t.id === {item['id']}).project = 'pro:/srv/shop';
+                return new Response(JSON.stringify(body), {{ headers: {{ 'Content-Type': 'application/json' }} }});
+              }};
+              [...document.querySelectorAll('nav[aria-label=Pages] button')].find((x) => x.innerText.trim().startsWith('Now')).click();
+              return true;
+            }})()""")
+            b.wait("location.pathname === '/ui/now'", "the Now page")
+            b.js("[...document.querySelectorAll('nav button')].find((x) => x.innerText.trim().startsWith('To do')).click()")
+            b.wait(f"{self.todo_row('Ship the shop')}?.closest('[data-todo-group]')?.dataset.todoGroup === 'pro:/srv/shop'", "the item in a project on pro")
+            self.todo_start("Ship the shop", "Start a session")
+            b.wait("document.querySelector('[role=dialog] [role=status]')?.textContent.includes('pro is not reached, so the session cannot start there.')", "the refusal")
+            start = "[...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent.trim().startsWith('Start session'))"
+            if not b.js(f"{start}.disabled"):
+                raise Failure("Start session can be pressed for a machine that is not reached")
+            if b.js("document.querySelector('[role=dialog]').innerText.includes('Stays on')"):
+                raise Failure("the dialog fell back to another machine")
+            b.js(f"[...{dialog}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'shop').click()")
+            other = "[...document.querySelectorAll('[data-radix-popper-content-wrapper] button')].find((x) => x.querySelector('span span')?.textContent === 'demo-app')"
+            b.wait(other, "demo-app in the Project picker")
+            b.js(f"{other}.click()")
+            b.wait(f"/Stays on|Creates|Pick a branch|Enter a branch/.test({dialog}.innerText)", "demo-app picked by hand")
+            if b.js(tab) != "Smart" or b.js(f"{dialog}.innerText.includes('spike-x')"):
+                raise Failure(f"a cancelled New session's branch name carried over: {b.js(tab)} {b.js(f'{dialog}.innerText')!r}")
+            b.key("Escape")
+            b.wait("!document.querySelector('[role=dialog]')", "the dialog closed")
+        finally:
+            b.goto(self.url("/ui/now"))
+            self.clear_todos()
+            self.reset_projects()
+        self.check_errors("a start on a machine that is not reached")
+
+    def test_todo_runs_a_pipeline_and_asks_for_a_project_first(self):
+        b = self.b
+        self.reset_projects()
+        self.clear_todos()
+        app = os.path.join(self.y.root, "demo-app")
+        app_id = f"{MACHINE}:{app}"
+        place = "[role=dialog] select[aria-label='Project to work in']"
+        run = "[...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent.trim() === 'Start the run')"
+        try:
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+            ids = {t: self.api("POST", "/api/todos/add", {"title": t})["item"]["id"] for t in ("Clean up old cron jobs", "Write the notes")}
+            b.goto(self.url("/ui/todo"))
+            b.wait(self.todo_row("Write the notes"), "the items")
+            self.record_posts({"/api/todos/run": [[409, {"error": "hp is busy, so the run cannot start there"}], [200, {"item": {}, "run": "run-z"}]]})
+
+            self.todo_start("Clean up old cron jobs", "Run a pipeline…")
+            b.wait(f"document.querySelector({json.dumps(place)}) && document.querySelector(\"[role=dialog] select[aria-label='Pipeline'] option[value='review']\")", "the project and pipeline pickers")
+            heading = b.js("document.querySelector('[role=dialog] h2').textContent")
+            if heading != f"Run a pipeline for TODO-{ids['Clean up old cron jobs']}":
+                raise Failure(f"the dialog is called {heading}")
+            if not b.js(f"document.querySelector('[role=dialog]').innerText.includes('has no project yet')"):
+                raise Failure("the dialog does not say the item has no project yet")
+            if not b.js(f"{run}.disabled"):
+                raise Failure("a run can start before a project is picked")
+            self.pick_option(place, app_id)
+            self.pick_option("[role=dialog] select[aria-label='Pipeline']", "review")
+            b.wait(f"!{run}.disabled", "Start the run ready")
+            b.js(f"{run}.click()")
+            b.wait("document.querySelector('[role=dialog] [role=alert]')?.textContent.includes('hp is busy, so the run cannot start there')", "the refusal in the dialog")
+            moved = next(t for t in self.api("GET", "/api/todos")["items"] if t["id"] == ids["Clean up old cron jobs"])
+            if moved.get("project") != app_id:
+                raise Failure(f"the item was not moved to the project picked: {moved.get('project')}")
+            b.js(f"{run}.click()")
+            b.wait("!document.querySelector('[role=dialog]')", "the dialog closed once the run started")
+            sent = b.js("window.__sent")
+            want = [["/api/todos/run", {"id": ids["Clean up old cron jobs"], "pipeline": "review"}]] * 2
+            if sent != want:
+                raise Failure(f"the run start sent {sent}")
+
+            self.todo_start("Write the notes", "Start a session")
+            b.wait(f"document.querySelector({json.dumps(place)})", "the project asked for first")
+            if b.js("Boolean(document.querySelector(\"[role=dialog] select[aria-label='Pipeline']\"))"):
+                raise Failure("a session start asks for a pipeline")
+            self.pick_option(place, app_id)
+            self.press_named("[role=dialog]", "Next")
+            b.wait("document.querySelector('[role=dialog] textarea[aria-label=Task]')?.value === 'Write the notes' && /Stays on \\S+ in demo-app/.test(document.querySelector('[role=dialog]').innerText)", "New session in the project picked")
+            moved = next(t for t in self.api("GET", "/api/todos")["items"] if t["id"] == ids["Write the notes"])
+            if moved.get("project") != app_id:
+                raise Failure(f"the item was not moved to the project picked: {moved.get('project')}")
+            b.key("Escape")
+            b.wait("!document.querySelector('[role=dialog]')", "the dialog closed")
+        finally:
+            b.goto(self.url("/ui/now"))
+            self.clear_todos()
+            self.reset_projects()
+        self.check_errors("running a pipeline from an item")
+
+    def test_todo_run_dialog_says_when_the_pipelines_cannot_be_read(self):
+        b = self.b
+        self.reset_projects()
+        self.clear_todos()
+        app = os.path.join(self.y.root, "demo-app")
+        app_id = f"{MACHINE}:{app}"
+        alert = "document.querySelector('[role=dialog] [role=alert]')"
+        try:
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+            self.api("POST", "/api/todos/add", {"project": app_id, "title": "Tidy the logs"})
+            b.goto(self.url("/ui/todo"))
+            b.wait(self.todo_row("Tidy the logs"), "the item")
+            b.js("""(() => {
+              const real = window.fetch;
+              window.__failing = true;
+              window.fetch = async (url, how) => {
+                const path = String(url.url || url);
+                if (path !== '/api/pipelines' || !window.__failing) return real(url, how);
+                return new Response(JSON.stringify({ error: 'the server is restarting' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+              };
+              return true;
+            })()""")
+            self.todo_start("Tidy the logs", "Run a pipeline…")
+            b.wait(f"{alert}?.textContent.includes('the server is restarting')", "the error in the dialog")
+            text = b.js("document.querySelector('[role=dialog]').innerText")
+            if "Reading your pipelines" in text:
+                raise Failure(f"the dialog still says it is reading the pipelines: {text!r}")
+            b.wait("[...document.querySelectorAll('[role=dialog] button')].some((x) => x.textContent.trim() === 'Try again')", "a way to read them again")
+            b.js("window.__failing = false")
+            self.press_named("[role=dialog]", "Try again")
+            b.wait(f"document.querySelector(\"[role=dialog] select[aria-label='Pipeline'] option[value='review']\") && !{alert}", "the pipelines read on the second try")
+            b.key("Escape")
+            b.wait("!document.querySelector('[role=dialog]')", "the dialog closed")
+        finally:
+            b.goto(self.url("/ui/now"))
+            self.clear_todos()
+            self.reset_projects()
+        self.check_errors("a run dialog whose pipelines cannot be read")
+
     def test_a_review_of_reviewed_code_offers_review_again(self):
         b = self.b
         b.goto(self.url(f"/dispatch?c={REVIEW_AGAIN_CHAT}"))
@@ -9280,6 +9871,85 @@ class Suite:
             raise Failure("decided follow-ups are left")
         self.check_errors("deleting follow-ups")
 
+    # The page's follow-ups are answered by the test, so what earlier tests decided does not matter.
+    def test_follow_ups_kept_for_later_move_to_to_do(self):
+        b = self.b
+        b.goto(self.url("/proposals?fresh"))
+        b.wait("document.getElementById('pr-root')", "the Proposals page")
+        b.js("""(() => {
+          const real = window.fetch;
+          const item = (id, text, choice) => ({ id, text, urgent: false, at: '2026-01-01T10:31:00+00:00', choice, decided: choice ? '2026-01-01T10:40:00+00:00' : '', busy: false });
+          const group = (items) => ({ from: { kind: 'session', conversation: 'c-todo', machine: 'hp', name: 'hp-todo-kept', since: '' }, work: { label: 'the branch fix-todo' }, now: false, there: false, items });
+          const answer = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          let moved = false;
+          window.__sent = [];
+          window.fetch = async (url, how) => {
+            const path = String(url.url || url);
+            if (path === '/api/follow-ups/decide' && how?.method === 'POST') {
+              window.__sent.push(JSON.parse(how.body));
+              moved = true;
+              return answer({ ok: true, added: ['TODO-7'] });
+            }
+            if (path !== '/api/follow-ups') return real(url, how);
+            const kept = item('keptodo1', 'The retry has no limit', moved ? 'todo' : 'later');
+            const other = item('keptodo2', 'The README names the old port', null);
+            return answer(moved ? { open: [group([other])], decided: [group([kept])] } : { open: [group([kept, other])], decided: [] });
+          };
+          document.dispatchEvent(new Event('visibilitychange'));
+          return true;
+        })()""")
+        card = "[...document.querySelectorAll('#pr-followups .fu-card')].find((x) => x.textContent.includes('hp-todo-kept'))"
+        todo = f"{card}?.querySelector('[data-choice=todo]')"
+        b.wait(todo, "Add to To do on the card of a follow-up kept for later")
+        names = b.js(f"[...{card}.querySelectorAll('[data-choice]')].map((x) => x.dataset.choice).join()")
+        if names != "ticket,todo,drop":
+            raise Failure(f"the card offers {names}")
+        tick = lambda text: b.js(f"[...{card}.querySelectorAll('label.check')].find((l) => l.textContent.includes({json.dumps(text)})).querySelector('input').click()")
+        if not b.js(f"{todo}.disabled"):
+            raise Failure("Add to To do works before anything is chosen")
+        tick("The retry has no limit")
+        b.wait(f"!{todo}.disabled", "Add to To do for the one kept for later")
+        tick("The README names the old port")
+        b.wait(f"{todo}.disabled", "Add to To do off with one not kept for later chosen")
+        if b.js(f"{todo}.title") != "Only follow-ups kept for later move to To do":
+            raise Failure(f"the disabled Add to To do says {b.js(f'{todo}.title')!r}")
+        tick("The README names the old port")
+        b.wait(f"!{todo}.disabled", "Add to To do back on")
+        b.js(f"{todo}.click()")
+        b.wait("document.getElementById('toast').textContent === 'Added TODO-7 to To do.'", "what was added")
+        sent = b.js("window.__sent")
+        if sent != [{"ids": ["keptodo1"], "choice": "todo"}]:
+            raise Failure(f"the page sent {sent}")
+        moved = "[...document.querySelectorAll('#pr-settled .fu-card')].find((x) => x.textContent.includes('hp-todo-kept'))"
+        b.wait(f"{moved}?.querySelector('.fu-state')?.textContent === 'Moved to To do'", "the follow-up moved, under the decided ones")
+        if b.js(f"{moved}.querySelector('.fu-state a').getAttribute('href')") != "/ui/todo":
+            raise Failure("Moved to To do does not open the To do list")
+        if b.js(f"[...{card}.querySelectorAll('[data-choice]')].map((x) => x.dataset.choice).join()") != "ticket,drop":
+            raise Failure("Add to To do is still offered for one that nobody kept for later")
+        self.check_errors("moving a follow-up to To do")
+
+        b.goto(self.url("/ui/proposals"))
+        frame = "document.querySelector('iframe[title=Proposals]')"
+        b.wait(f"{frame}?.contentWindow?.document.getElementById('pr-root')", "the Proposals page in the app")
+        b.js(f"""{frame}.contentWindow.eval(`(() => {{
+          const real = window.fetch;
+          const kept = {{ id: 'keptodo1', text: 'The retry has no limit', urgent: false, at: '2026-01-01T10:31:00+00:00', choice: 'todo', decided: '2026-01-01T10:40:00+00:00', busy: false }};
+          const group = {{ from: {{ kind: 'session', conversation: 'c-todo', machine: 'hp', name: 'hp-todo-kept', since: '' }}, work: {{ label: 'the branch fix-todo' }}, now: false, there: false, items: [kept] }};
+          window.fetch = async (url, how) => String(url.url || url) === '/api/follow-ups'
+            ? new Response(JSON.stringify({{ open: [], decided: [group] }}), {{ status: 200, headers: {{ 'Content-Type': 'application/json' }} }})
+            : real(url, how);
+          document.dispatchEvent(new Event('visibilitychange'));
+          return true;
+        }})()`)""")
+        link = f"[...{frame}.contentDocument.querySelectorAll('.fu-card')].find((x) => x.textContent.includes('hp-todo-kept'))?.querySelector('.fu-state a')"
+        b.wait(link, "Moved to To do on the Proposals page in the app")
+        b.js(f"{link}.click()")
+        b.wait("location.pathname === '/ui/todo' && document.querySelector('[data-todo-page]')", "the app on its To do page")
+        inside = b.js(f"{frame}?.contentWindow.location.pathname")
+        if inside not in (None, "/proposals"):
+            raise Failure(f"the Proposals page loaded {inside} inside itself")
+        self.check_errors("opening To do from a moved follow-up")
+
     # Hands both Settings pages what the server says when a team has no state with that name.
     def with_linear_trouble(self):
         self.b.js("""(() => {
@@ -10435,6 +11105,18 @@ class Suite:
 
     def log_lines(self):
         return self.b.js("[...document.querySelectorAll('main li[data-what]')].map((x) => [x.dataset.what, x.innerText.replace(/\\s+/g, ' ').trim()])")
+
+    def test_activity_log_gives_to_do_lines_their_own_icons(self):
+        b = self.b
+        kinds = ["todo.added", "todo.edited", "todo.moved", "todo.started", "todo.done", "todo.reopened", "todo.deleted"]
+        self.seed_log(*[(10 - n, {"who": "you", "what": what, "text": f"Wombat {what}", "machine": MACHINE}) for n, what in enumerate(kinds)])
+        b.goto(self.url("/ui/activity?tab=log&by=day&q=wombat"))
+        b.wait("document.querySelectorAll('li[data-what^=\"todo.\"]').length === 7", "the To do lines")
+        icons = b.js("Object.fromEntries([...document.querySelectorAll('li[data-what^=\"todo.\"]')].map((x) => [x.dataset.what, [...x.querySelector('svg').classList].find((c) => c.startsWith('lucide-'))]))")
+        warned = sorted(what for what, icon in icons.items() if icon == "lucide-triangle-alert")
+        if warned or len(set(icons.values())) != len(kinds):
+            raise Failure(f"the To do lines show {icons}")
+        self.check_errors("To do lines in the Activity log")
 
     def test_activity_log_by_day_with_filters(self):
         b = self.b
@@ -12089,8 +12771,8 @@ class Suite:
         return self.b.js("[...document.querySelectorAll('[data-now]')].map((x) => x.dataset.now)")
 
     def menu_numbers(self):
-        rows = self.b.js("[...document.querySelectorAll('nav[aria-label=Pages] button')].map((x) => x.innerText.trim().split(/\\s+/))")
-        return {row[0]: int(row[1]) if len(row) > 1 else 0 for row in rows}
+        rows = self.b.js("[...document.querySelectorAll('nav[aria-label=Pages] button')].map((x) => x.innerText.trim().replace(/\\s+/g, ' '))")
+        return {m[1]: int(m[2] or 0) for m in (re.fullmatch(r"(.*?)(?: (\d+))?", row) for row in rows)}
 
     def now_step(self, n):
         return self.now_card(f"step:{NOW_CHAT}:nowstep{n}")

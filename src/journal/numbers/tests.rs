@@ -241,9 +241,14 @@ fn followups_are_counted_by_what_was_chosen() {
         chose("followup.ticket", "c"),
         chose("followup.dropped", "d"),
         chose("followup.undone", "d"),
+        chose("followup.later", "e"),
+        chose("followup.todo", "e"),
     ];
     let became = |log: &[Entry]| shown(numbers(log, at(1, 0, 0)).followups);
-    assert_eq!(became(&log), [("Made a ticket", 2), ("Dropped", 1)]);
+    assert_eq!(
+        became(&log),
+        [("Made a ticket", 2), ("Dropped", 1), ("Moved to To do", 1)]
+    );
     log.push(chose("followup.ticket", "b").run("r1", "ticket-to-pr"));
     let another = "the same words in another run are another one";
     assert_eq!(became(&log)[0].1, 3, "{another}");

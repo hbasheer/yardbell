@@ -926,6 +926,9 @@ const RULE_STEPS: Record<string, string> = {
   set_pipeline_enabled: 'Turn a pipeline on or off',
   run_pipeline: 'Run a pipeline',
   answer_run: 'Answer a run',
+  add_todo: 'Add to the To do list',
+  update_todo: 'Change a To do item',
+  delete_todo: 'Delete a To do item',
   remember: "Change Dispatch's memory"
 }
 const UNPLACED = new Set([
@@ -939,7 +942,10 @@ const UNPLACED = new Set([
   'save_pipeline',
   'set_pipeline_enabled',
   'run_pipeline',
-  'answer_run'
+  'answer_run',
+  'add_todo',
+  'update_todo',
+  'delete_todo'
 ])
 type Rule = { action: string; machine: string; folder: string; approval: string }
 

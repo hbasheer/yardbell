@@ -9,7 +9,7 @@ import type { PairedServer } from '../servers/store'
 import { ActionSheet } from '../ui/ActionSheet'
 import { colors, feedback, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { decideFollowUps, undoFollowUps, type Team } from './api'
-import { chosenOf, deletableOf, originOf, outcomeOf, saidAfter, waits, type Choice, type FollowUp, type FollowUpGroup } from './model'
+import { chosenOf, deletableOf, keptOnly, offersTodo, originOf, outcomeOf, saidAfter, waits, type Choice, type FollowUp, type FollowUpGroup } from './model'
 
 type Props = {
   server: PairedServer
@@ -49,7 +49,7 @@ export function FollowUps({ server, group, reload, inList = false, head, onDropp
           setQuestion({ ids: picked, teams: reply.teams })
         } else {
           setTicked([])
-          setSaid(saidAfter(group, what, reply.made ?? []))
+          setSaid(saidAfter(group, what, reply.made ?? [], reply.added ?? []))
           if (what === 'drop') onDropped?.(picked)
         }
       }
@@ -62,8 +62,8 @@ export function FollowUps({ server, group, reload, inList = false, head, onDropp
   }
 
   const toggle = (id: string) => setTicked(ticked.includes(id) ? ticked.filter((x) => x !== id) : [...ticked, id])
-  const button = (choice: Choice, label: string) => (
-    <CardButton label={label} busy={sending === choice} disabled={sending !== null || !ids.length} onPress={() => void send(choice, ids)} />
+  const button = (choice: Choice, label: string, off = false) => (
+    <CardButton label={label} busy={sending === choice} disabled={sending !== null || !ids.length || off} onPress={() => void send(choice, ids)} />
   )
   const heading = inList ? (
     head
@@ -111,6 +111,7 @@ export function FollowUps({ server, group, reload, inList = false, head, onDropp
           {group.now ? button('now', 'Do it now') : null}
           {button('ticket', ids.length > 1 ? `${ids.length} Linear tickets` : 'Linear ticket')}
           {later ? button('later', 'Later') : null}
+          {offersTodo(group, inList) ? button('todo', 'Add to To do', !keptOnly(group, ids)) : null}
           {button('drop', 'Drop')}
         </Buttons>
       ) : null}

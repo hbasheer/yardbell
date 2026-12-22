@@ -1165,6 +1165,16 @@ async fn carry_out(world: &dyn World, cfg: &Cfg, run: &Run, effect: &Effect) -> 
                     "this item came from a webhook, so there is nowhere to update it".into(),
                 ))];
             }
+            if ticket.source == crate::todos::SOURCE {
+                let said = format!(
+                    "{} is a To do item; there is nothing in Linear to update.",
+                    ticket.id
+                );
+                return vec![Seen::Ended {
+                    step: step.clone(),
+                    result: StepResult::new(Outcome::Pass, said),
+                }];
+            }
             if !ticket.is_linear() {
                 let (call, value) = match action {
                     UpdateAction::Move => ("move", state),
@@ -1496,6 +1506,13 @@ impl Live {
     }
 
     async fn ticket_fate(&self, run: &Run, id: &str) -> Fate {
+        if let Some(item) = crate::todos::id_of(id) {
+            return match self.app.todos.get(item) {
+                Some(todo) if todo.open() => Fate::Open,
+                Some(_) => Fate::Done,
+                None => Fate::Gone(format!("{id} is no longer in the To do list")),
+            };
+        }
         let pattern = self.cfg.ticket_regex();
         let named = |branch: &str, title: &str| {
             super::triggers::ticket_in(branch, title, pattern.as_ref()).as_deref() == Some(id)
@@ -1907,7 +1924,12 @@ impl World for Live {
         ticket: &'a TicketRef,
     ) -> BoxFuture<'a, Result<(TicketText, bool), String>> {
         Box::pin(async move {
-            if ticket.source == WEBHOOK_SOURCE || ticket.source == crate::diagrams::SOURCE {
+            let kept = [
+                WEBHOOK_SOURCE,
+                crate::diagrams::SOURCE,
+                crate::todos::SOURCE,
+            ];
+            if kept.contains(&ticket.source.as_str()) {
                 let text = TicketText {
                     description: ticket.description.clone(),
                     ..TicketText::default()

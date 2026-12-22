@@ -29,6 +29,7 @@ import { inboxHref } from '@/inbox/model'
 import { nowHref } from '@/now/model'
 import { pipelinesHref } from '@/pipelines/screenModel'
 import { reviewsHref } from '@/reviews/model'
+import { todoHref } from '@/todo/model'
 import { machineHref, sessionHref } from './presentation'
 import { SessionsTab } from './SessionsTab'
 import { UsageTab } from './UsageTab'
@@ -202,6 +203,7 @@ export function HomeScreen() {
           onOpenInbox={(serverId) => router.push(inboxHref(serverId) as never)}
           onOpenPipelines={(serverId) => router.push(pipelinesHref(serverId) as never)}
           onOpenReviews={(serverId) => router.push(reviewsHref(serverId) as never)}
+          onOpenTodo={(serverId) => router.push(todoHref(serverId) as never)}
           dispatchRows={dispatchRows}
           dispatchActive={dispatchActive}
           onOpenChat={openChat}

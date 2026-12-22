@@ -953,6 +953,7 @@ They are on the run's card, and on the session's newest card in Dispatch. Choose
 | **Do it now** | The agent does it as part of this change, and tests, commits and pushes as before. A run goes back to its step that writes the code, so the steps after it run again and you approve the new result. It is offered while a run waits for your approval, or while the session is still there and asks nothing. |
 | **Linear ticket** | Makes a ticket in the team of the ticket that the work is for, with links to that ticket and to the pull request. It has no assignee and no priority. |
 | **Later** | Keeps it in the list of things to decide. |
+| **Add to To do** | For one kept for later, on the **Proposals** page and in the phone's **Inbox**: makes it an item of the [To do](usage.md#to-do) list, in the project of the folder its run or session worked in, and closes it as **Moved to To do**. |
 | **Drop** | Takes it away. **Undo** brings it back. |
 
 The list is on the **Proposals** page, and in the **Inbox** on the phone. It also gets what you did not

@@ -276,12 +276,10 @@ fn finished(before: &Run, after: &Run) -> Option<Entry> {
     if after.state != RunState::Done || before.state == RunState::Done {
         return None;
     }
-    let last = after.history.last();
-    let failed = last.is_some_and(|e| e.outcome == Some(Outcome::Fail));
     let took = super::took(&after.started, chrono::Local::now());
-    let (how, why) = match failed {
-        true => ("ended on a failed step", "fail"),
-        false => ("finished", "pass"),
+    let (how, why) = match after.ended_on_a_fail() {
+        Some(_) => ("ended on a failed step", "fail"),
+        None => ("finished", "pass"),
     };
     let entry = Entry::by(
         Who::Pipeline,

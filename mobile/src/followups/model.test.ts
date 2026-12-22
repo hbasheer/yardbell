@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DispatchEvent } from '../dispatch/types'
-import { chosenOf, countItems, deletableOf, groupOnCard, originOf, outcomeOf, saidAfter, waits, type FollowUp, type FollowUpGroup } from './model'
+import { chosenOf, countItems, deletableOf, groupOnCard, keptOnly, offersTodo, originOf, outcomeOf, saidAfter, waits, type FollowUp, type FollowUpGroup } from './model'
 
 const item = (id: string, over: Partial<FollowUp> = {}): FollowUp => ({ id, text: `Work ${id}`, urgent: false, choice: null, busy: false, ...over })
 
@@ -37,6 +37,16 @@ describe('which follow-ups still wait', () => {
     expect(chosenOf(several, ['b', 'c', 'gone'], false)).toEqual(['b'])
   })
 
+  it('offers Add to To do in the list, for ones kept for later only', () => {
+    const group = session('fix', [item('a', { choice: 'later' }), item('b'), item('c', { choice: 'todo' })])
+    expect(offersTodo(group, true)).toBe(true)
+    expect(offersTodo(group, false)).toBe(false)
+    expect(offersTodo(session('fix', [item('b'), item('c', { choice: 'todo' })]), true)).toBe(false)
+    expect(keptOnly(group, ['a'])).toBe(true)
+    expect(keptOnly(group, ['a', 'b'])).toBe(false)
+    expect(keptOnly(group, [])).toBe(false)
+  })
+
   it('counts them in every group', () => {
     expect(countItems([session('fix', [item('a'), item('b')]), run()])).toBe(3)
     expect(countItems([])).toBe(0)
@@ -68,6 +78,8 @@ describe('the words', () => {
     expect(outcomeOf(item('a', { choice: 'now' }))).toBe('In this change')
     expect(outcomeOf(item('a', { choice: 'later' }))).toBe('Kept for later')
     expect(outcomeOf(item('a', { choice: 'drop' }))).toBe('Dropped')
+    expect(outcomeOf(item('a', { choice: 'todo' }))).toBe('Moved to To do')
+    expect(outcomeOf(item('a', { busy: true, choice: 'todo' }))).toBe('Adding to To do')
     expect(outcomeOf(item('a', { choice: 'ticket', made: { id: 'COM-41', url: 'https://linear.app/x' } }))).toBe('COM-41')
   })
 
@@ -76,6 +88,7 @@ describe('the words', () => {
     expect(saidAfter(session('fix', []), 'now', [])).toBe('Sent to fix.')
     expect(saidAfter(run(), 'ticket', [{ id: 'COM-41', url: '' }, { id: 'COM-42', url: '' }])).toBe('Made COM-41, COM-42.')
     expect(saidAfter(run(), 'drop', [])).toBe('')
+    expect(saidAfter(run(), 'todo', [], ['TODO-14', 'TODO-15'])).toBe('Added TODO-14, TODO-15 to To do.')
   })
 
   it('say where a group comes from, and open it only while it is there', () => {

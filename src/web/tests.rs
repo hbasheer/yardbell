@@ -28,6 +28,7 @@ mod mcp_auth;
 mod mcp_change;
 mod mcp_pipeline;
 mod mcp_read;
+mod mcp_todos;
 mod memory;
 mod merge_asked;
 mod now;
@@ -42,6 +43,7 @@ mod stop;
 mod stuck;
 mod term;
 mod ticket_mover;
+mod todos;
 mod transcript;
 mod worktrees;
 
@@ -174,6 +176,7 @@ fn rig() -> Rig {
         crate::dispatch::Dispatch::new(fake.clone(), dir.path().join("dispatch"))
             .with_journal(journal.clone()),
     );
+    let todos = Arc::new(crate::todos::Todos::load(dir.path().join("todos.json")));
     let services = Services {
         state,
         ports: Arc::new(FakePorts),
@@ -213,7 +216,8 @@ fn rig() -> Rig {
             crate::pipeline::Pipelines::new(dir.path().join("pipelines-state"))
                 .with_stop(stop.clone())
                 .with_journal(journal.clone())
-                .with_follow_ups(dispatch.follow_ups().clone()),
+                .with_follow_ups(dispatch.follow_ups().clone())
+                .with_todos(todos.clone()),
         ),
         proposals: Arc::new(crate::proposals::Proposals::load(
             dir.path().join("proposals.json"),
@@ -244,6 +248,7 @@ fn rig() -> Rig {
         reviews: Arc::new(crate::reviews::Reviews::load(
             dir.path().join("reviews.json"),
         )),
+        todos,
         refresh: {
             let refreshes = refreshes.clone();
             Arc::new(move |machine: Option<String>| {
@@ -1965,6 +1970,9 @@ async fn mcp_initialize_lists_tools_and_accepts_notifications() {
             "set_pipeline_enabled",
             "run_pipeline",
             "answer_run",
+            "add_todo",
+            "update_todo",
+            "delete_todo",
             "list_diagrams",
             "read_diagram",
             "read_settings",
@@ -1979,6 +1987,7 @@ async fn mcp_initialize_lists_tools_and_accepts_notifications() {
             "read_insights",
             "read_activity",
             "list_pulls",
+            "list_todos",
             "read_usage"
         ]
     );

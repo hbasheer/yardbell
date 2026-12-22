@@ -220,7 +220,7 @@ pub async fn serve_in(
                 .map(|m| m.name.as_str())
                 .collect();
             let runs = pipelines.runs();
-            if let Err(e) = after_hands.observe(&view.sessions, &up, &runs) {
+            if let Err(e) = after_hands.observe(&view.sessions, &up, &runs, chrono::Local::now()) {
                 tracing::warn!(error = %e, "could not let go of ended sessions");
             }
             let fresh = || Config::load(&after_path).ok();
@@ -321,11 +321,13 @@ pub async fn serve_in(
             });
         }
     });
+    let todos = Arc::new(crate::todos::Todos::load(dir.join("todos.json")));
     let pipelines = Arc::new(
         crate::pipeline::Pipelines::new(dir.clone())
             .with_stop(stop.clone())
             .with_journal(journal.clone())
-            .with_follow_ups(dispatch.follow_ups().clone()),
+            .with_follow_ups(dispatch.follow_ups().clone())
+            .with_todos(todos.clone()),
     );
     let _ = runs_later.set(pipelines.clone());
     let (runs, asked, own) = (pipelines.clone(), dispatch.clone(), reviews.clone());
@@ -442,6 +444,7 @@ pub async fn serve_in(
         automatic,
         now,
         reviews: reviews.clone(),
+        todos,
         releases: crate::about::github(),
         refresh: Arc::new(move |machine: Option<String>| {
             let poller = poller.clone();

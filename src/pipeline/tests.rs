@@ -1941,6 +1941,167 @@ mod pipelines {
         id
     }
 
+    fn a_to_do_item(id: u64) -> Subject {
+        Subject {
+            ticket: Some(TicketRef {
+                source: crate::todos::SOURCE.into(),
+                item_id: id.to_string(),
+                id: crate::todos::label(id),
+                title: "Fix the inbox".into(),
+                ..Default::default()
+            }),
+            pr: None,
+        }
+    }
+
+    #[test]
+    fn a_run_given_a_place_starts_there() {
+        let (p, _dir) = pipelines();
+        let def = p
+            .library()
+            .copy_template("Implement my tickets", &cfg())
+            .unwrap();
+        let place = crate::pipeline::record::Place {
+            machine: "hp".into(),
+            folder: "slot2".into(),
+            branch: "todo-3-fix-the-inbox".into(),
+            path: "/r/slots/slot2".into(),
+        };
+        let run = p
+            .start_in(&def.id, a_to_do_item(3), place.clone(), "you")
+            .unwrap();
+        assert_eq!(run.place, place);
+        assert_eq!(run.started_by, "you");
+        assert_eq!(
+            run.pending,
+            Some(Effect::Plan {
+                step: "plan".into()
+            })
+        );
+        assert_eq!(p.run(&run.id).unwrap().place, place);
+        let again = p.start_in(&def.id, a_to_do_item(3), place, "you");
+        assert!(again.unwrap_err().contains("TODO-3"));
+    }
+
+    #[test]
+    fn a_to_do_run_s_end_finishes_puts_back_or_keeps_its_item() {
+        use crate::todos::{By, State, Todos};
+        let dir = tempfile::tempdir().unwrap();
+        let todos = Arc::new(Todos::load(dir.path().join("todos.json")));
+        let p = Pipelines::new(dir.path().to_path_buf()).with_todos(todos.clone());
+        let def = p
+            .library()
+            .copy_template("Implement my tickets", &cfg())
+            .unwrap();
+        let fake = Fake::default();
+        let now = chrono::Local::now();
+        let ends = |step: &str, outcome| Seen::Ended {
+            step: step.into(),
+            result: StepResult::new(outcome, "it ended"),
+        };
+        let cases = [
+            ("report", ends("report", Outcome::Pass), State::Done, ""),
+            (
+                "report",
+                ends("report", Outcome::Fail),
+                State::Open,
+                "The run failed at Report to me",
+            ),
+            (
+                "implement",
+                ends("implement", Outcome::Fail),
+                State::Started,
+                "",
+            ),
+        ];
+        for (at, seen, want, note) in cases {
+            let project = format!("hp:/r/{at}-{want:?}");
+            todos
+                .add(Some(&project), "Before it", "", By::You, now)
+                .unwrap();
+            let item = todos
+                .add(Some(&project), "Fix the inbox", "", By::You, now)
+                .unwrap();
+            let run = p
+                .start_in(&def.id, a_to_do_item(item.id), Default::default(), "you")
+                .unwrap();
+            todos
+                .start_run(item.id, By::You, &run.id, false, now)
+                .unwrap();
+            let mut run = p.run(&run.id).unwrap();
+            run.step = at.into();
+            run.state = RunState::Running;
+            run.pending = None;
+            run.state_of(at).typed = true;
+            run.history.push(crate::pipeline::record::Entry {
+                step: at.into(),
+                ..Default::default()
+            });
+            let id = run.id.clone();
+            p.put(run);
+            p.apply(&fake, &id, seen, now);
+            let after = todos.get(item.id).unwrap();
+            assert_eq!(after.state, want, "{at} {note}");
+            assert_eq!(after.note, note);
+            if want == State::Open {
+                assert_eq!(after.order, 0, "first in its project");
+                assert_eq!(after.note_run.as_deref(), Some(id.as_str()));
+            }
+        }
+
+        let item = todos.add(None, "Dropped", "", By::You, now).unwrap();
+        let run = p
+            .start_in(&def.id, a_to_do_item(item.id), Default::default(), "you")
+            .unwrap();
+        todos
+            .start_run(item.id, By::You, &run.id, false, now)
+            .unwrap();
+        p.drop_run(&run.id).unwrap();
+        let after = todos.get(item.id).unwrap();
+        assert_eq!(
+            (after.state, after.note.as_str()),
+            (State::Open, "The run was dropped")
+        );
+    }
+
+    #[test]
+    fn a_run_that_ended_before_its_item_was_linked_still_ends_the_item() {
+        use crate::todos::{By, State, Todos};
+        let dir = tempfile::tempdir().unwrap();
+        let todos = Arc::new(Todos::load(dir.path().join("todos.json")));
+        let p = Pipelines::new(dir.path().to_path_buf()).with_todos(todos.clone());
+        let def = p
+            .library()
+            .copy_template("Implement my tickets", &cfg())
+            .unwrap();
+        let now = chrono::Local::now();
+        let item = todos.add(None, "Fix the inbox", "", By::You, now).unwrap();
+        let run = p
+            .start_in(&def.id, a_to_do_item(item.id), Default::default(), "you")
+            .unwrap();
+        p.drop_run(&run.id).unwrap();
+        todos
+            .start_run(item.id, By::You, &run.id, false, now)
+            .unwrap();
+
+        p.todo_linked(&run.id, now);
+        let after = todos.get(item.id).unwrap();
+        assert_eq!(
+            (after.state, after.note.as_str()),
+            (State::Open, "The run was dropped")
+        );
+
+        let going = todos.add(None, "Still going", "", By::You, now).unwrap();
+        let run = p
+            .start_in(&def.id, a_to_do_item(going.id), Default::default(), "you")
+            .unwrap();
+        todos
+            .start_run(going.id, By::You, &run.id, false, now)
+            .unwrap();
+        p.todo_linked(&run.id, now);
+        assert_eq!(todos.get(going.id).unwrap().state, State::Started);
+    }
+
     #[tokio::test]
     async fn a_config_with_no_memory_limit_never_holds_a_run_even_at_high_memory() {
         for section in ["{}", "per_machine: 2"] {
@@ -2476,11 +2637,23 @@ mod pipelines {
 
     #[tokio::test]
     async fn follow_ups_are_kept_with_the_work_they_come_from() {
-        for (source, team_of) in [("", "COM-1"), ("jira", "")] {
+        let ways = [
+            ("", "COM-1", "/r/app", "", ("hp", "/r/app")),
+            ("jira", "", "", "", ("hp", "/r/app-worktrees/com-1")),
+            ("", "COM-1", "/r/app", "/r/todo", ("devbox1", "/r/todo")),
+        ];
+        for (source, team_of, repo, place, there) in ways {
             let (p, _dir) = pipelines();
             let (id, marker, fake) = quiet_review(&p);
             let mut run = p.run(&id).unwrap();
             run.subject.ticket.as_mut().unwrap().source = source.into();
+            run.place.machine = "devbox1".into();
+            run.place.path = place.into();
+            let st = run.state_of("implement");
+            st.runs = 1;
+            st.machine = "hp".into();
+            st.path = "/r/app-worktrees/com-1".into();
+            st.repo = repo.into();
             p.put(run);
             let said = result(&marker, "pass", "Reviewed it.").replace(
                 "END RESULT",
@@ -2498,6 +2671,8 @@ mod pipelines {
                 ]
             );
             assert_eq!(kept[0].work.label, "COM-1 Fix");
+            let folder = (kept[0].work.machine.as_str(), kept[0].work.path.as_str());
+            assert_eq!(folder, there, "the folder its work was done in");
             assert_eq!(
                 kept[0].work.ticket, team_of,
                 "only a Linear ticket has a Linear team"
@@ -3759,6 +3934,29 @@ async fn a_webhook_item_cannot_be_updated() {
         matches!(&seen[..], [Seen::Linear(Err(e))] if e.contains("webhook")),
         "{seen:?}"
     );
+}
+
+#[tokio::test]
+async fn a_to_do_item_has_nothing_in_linear_to_update_and_the_run_ends_well() {
+    for action in ["move", "comment"] {
+        let fake = Fake::default();
+        let (mut run, effect) = update_run(crate::todos::SOURCE, action);
+        run.subject.ticket.as_mut().unwrap().id = "TODO-14".into();
+        let seen = act(&fake, &Pipelines::default(), &run, &effect).await;
+        let said = "TODO-14 is a To do item; there is nothing in Linear to update.";
+        assert!(
+            matches!(&seen[..], [Seen::Ended { step, result }]
+                if step == "update" && result.outcome == Outcome::Pass && result.report == said),
+            "{action}: {seen:?}"
+        );
+        assert!(fake.calls().is_empty(), "{action}: {:?}", fake.calls());
+        run.state = RunState::Running;
+        run.step = "update".into();
+        let seen = seen.into_iter().next().unwrap();
+        let (run, _) = engine::step(run, seen, &engine::tests::cfg(), engine::tests::at(5));
+        assert_eq!(run.state, RunState::Done, "{action}");
+        assert_eq!(run.ended_on_a_fail(), None, "{action}");
+    }
 }
 
 #[test]

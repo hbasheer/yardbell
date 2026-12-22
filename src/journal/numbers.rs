@@ -318,7 +318,7 @@ fn approvals(entries: &[Entry]) -> [(&'static str, usize); 4] {
 // What became of each one in the end: one that was kept for later can still become a ticket.
 // Deleting a decided one only tidies the list, so it keeps its decision, and counts nothing when
 // that was made before the window.
-fn followups(entries: &[Entry]) -> [(&'static str, usize); 4] {
+fn followups(entries: &[Entry]) -> [(&'static str, usize); 5] {
     let mut became: HashMap<_, &str> = HashMap::new();
     for e in entries.iter().filter(|e| e.what.starts_with("followup.")) {
         let key = (&e.machine, &e.session, &e.run, &e.outside);
@@ -336,6 +336,7 @@ fn followups(entries: &[Entry]) -> [(&'static str, usize); 4] {
         ("Made a ticket", chose("followup.ticket")),
         ("Kept for later", chose("followup.later")),
         ("Dropped", chose("followup.dropped")),
+        ("Moved to To do", chose("followup.todo")),
     ]
 }
 
@@ -391,8 +392,8 @@ pub fn suggestions(entries: &[Entry], merges_by_itself: bool) -> Vec<Suggestion>
         suggest("lost", HEALTH, format!("{lost} of {started} sessions got stuck or ended without a result. Look at their machine: whether the agent is signed in, the memory, and the setup of the repository."))
     });
 
-    let [(_, done), (_, ticket), (_, later), (_, dropped)] = followups(entries);
-    let decided = done + ticket + later + dropped;
+    let [(_, done), (_, ticket), (_, later), (_, dropped), (_, todo)] = followups(entries);
+    let decided = done + ticket + later + dropped + todo;
     let many_dropped = (decided >= ENOUGH && dropped * 2 > decided).then(|| {
         suggest("followups_dropped", NOTES, format!("You dropped {dropped} of {decided} follow-ups. Write into the notes of that folder which ones are not worth listing."))
     });

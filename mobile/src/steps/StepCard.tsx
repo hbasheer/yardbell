@@ -10,6 +10,8 @@ import {
   Clock,
   GitMerge,
   Keyboard,
+  ListPlus,
+  ListTodo,
   Pencil,
   Play,
   Plug,
@@ -79,6 +81,9 @@ const ICONS: Record<string, ComponentType<IconProps>> = {
   set_pipeline_enabled: ToggleRight,
   run_pipeline: Play,
   answer_run: MessageSquare,
+  add_todo: ListPlus,
+  update_todo: ListTodo,
+  delete_todo: Trash2,
   draw_diagram: Shapes
 }
 

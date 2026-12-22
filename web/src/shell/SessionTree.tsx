@@ -12,6 +12,7 @@ import {
   GitBranch,
   Hand,
   House,
+  ListTodo,
   LoaderCircle,
   MoreHorizontal,
   PanelsTopLeft,
@@ -45,6 +46,7 @@ export type TreeActions = {
   onNewSession: (machine: string, path: string) => void
   onShell: (machine: string) => void
   onDashboard: (machine: string) => void
+  onTodo: (project: string) => void
   onClose: (key: string) => void
 }
 
@@ -425,6 +427,7 @@ function ProjectBlock({
   const isOpen = open[p.id] ?? (p.live.length > 0 || p.live.some((s) => keyOf(s) === actions.selected))
   const items: MenuEntry[] = [
     { label: 'New session', icon: Plus, onSelect: () => actions.onNewSession(p.machine, p.path) },
+    { label: 'To do', icon: ListTodo, onSelect: () => actions.onTodo(p.id) },
     { label: 'Copy path', icon: Copy, onSelect: () => copy(p.path, 'the path') },
     'separator',
     {

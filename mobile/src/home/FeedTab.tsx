@@ -1,5 +1,5 @@
 import { PauseAiButton } from '@/mode/PauseAiButton'
-import { Bell, Eye, History, Inbox, Plus, Settings, Workflow } from 'lucide-react-native'
+import { Bell, Eye, History, Inbox, ListTodo, Plus, Settings, Workflow } from 'lucide-react-native'
 import { RefreshControl, ScrollView, Text, View } from 'react-native'
 import { ChatRow } from '@/dispatch/ChatRow'
 import type { ConversationRow } from '@/dispatch/listModel'
@@ -7,6 +7,7 @@ import { inboxRows, inboxRowSubtitle } from '@/inbox/model'
 import { nowRows, nowRowSubtitle } from '@/now/model'
 import { pipelineFeedRows, pipelineFeedSubtitle } from '@/pipelines/screenModel'
 import { reviewFeedRows, reviewFeedSubtitle } from '@/reviews/model'
+import { todoFeedRows, todoFeedSubtitle } from '@/todo/model'
 import { feedSections, machineRows, type MachineRow, type ServerSession, type ServerState } from '@/state/views'
 import { LIST_LEADING_INSET, ListGroup } from '@/ui/ListGroup'
 import { ListRow } from '@/ui/ListRow'
@@ -30,6 +31,7 @@ type Props = {
   onOpenInbox: (serverId: string) => void
   onOpenPipelines: (serverId: string) => void
   onOpenReviews: (serverId: string) => void
+  onOpenTodo: (serverId: string) => void
   dispatchRows: ConversationRow[]
   dispatchActive: number
   onOpenChat: (row: ConversationRow) => void
@@ -46,7 +48,8 @@ export function FeedTab(props: Props) {
   const inbox = inboxRows(props.servers)
   const pipelines = pipelineFeedRows(props.servers)
   const reviews = reviewFeedRows(props.servers)
-  const topCount = now.length + inbox.length + pipelines.length + reviews.length
+  const todos = todoFeedRows(props.servers)
+  const topCount = now.length + inbox.length + pipelines.length + reviews.length + todos.length
   const isLocal = (row: MachineRow) =>
     props.servers.find((s) => s.server.id === row.serverId)?.state?.machines.find((m) => m.name === row.machine)?.local ?? false
 
@@ -145,6 +148,25 @@ export function FeedTab(props: Props) {
                   onPress={() => props.onOpenReviews(row.serverId)}
                 />
               ))}
+              {todos.map((row) => (
+                <ListRow
+                  key={`todo:${row.serverId}`}
+                  title="To do"
+                  subtitle={todoFeedSubtitle(row, props.servers.length)}
+                  subtitleLines={1}
+                  leading={<ListTodo size={18} color={colors.textSecondary} strokeWidth={2} />}
+                  accessory={
+                    row.open > 0 ? (
+                      <View style={[styles.count, styles.quiet]}>
+                        <Text style={[styles.countText, styles.quietText]}>{row.open > 99 ? '99+' : row.open}</Text>
+                      </View>
+                    ) : undefined
+                  }
+                  navigates
+                  accessibilityLabel={`To do, ${todoFeedSubtitle(row, props.servers.length)}`}
+                  onPress={() => props.onOpenTodo(row.serverId)}
+                />
+              ))}
             </ListGroup>
           </View>
         ) : null}
@@ -216,5 +238,7 @@ const styles = themedStyleSheet(() => ({
     justifyContent: 'center'
   },
   countText: { fontSize: 12, fontWeight: '700', color: fixedColors.black, fontVariant: ['tabular-nums'] },
+  quiet: { backgroundColor: colors.bgRaised },
+  quietText: { color: colors.textSecondary },
   hint: { marginTop: spacing.md, fontSize: 13, color: colors.textMuted, textAlign: 'center' }
 }))

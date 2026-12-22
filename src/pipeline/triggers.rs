@@ -105,13 +105,18 @@ pub fn in_a_state(states: &[String], state: &str) -> bool {
 pub fn ticket_in(branch: &str, title: &str, pattern: Option<&Regex>) -> Option<String> {
     let shape = Regex::new(r"(?i)\b([a-z][a-z0-9]+-\d+)").expect("static regex");
     for text in [branch, title] {
+        let shaped = shape.captures(text).map(|c| c[1].to_uppercase());
+        // Work on a To do item names no Linear ticket, even where a narrower pattern finds one.
+        if shaped.as_deref().is_some_and(crate::todos::is_label) {
+            return None;
+        }
         let found = match pattern {
-            Some(p) => p.find(text).map(|m| m.as_str().to_string()),
+            Some(p) => p.find(text).map(|m| m.as_str().to_uppercase()),
             None => None,
         }
-        .or_else(|| shape.captures(text).map(|c| c[1].to_string()));
+        .or(shaped);
         if let Some(id) = found {
-            return Some(id.to_uppercase());
+            return (!crate::todos::is_label(&id)).then_some(id);
         }
     }
     None
@@ -622,6 +627,21 @@ pub(crate) mod tests {
             ticket_in("x-eng-9-y", "", Some(&pattern)),
             Some("ENG-9".into())
         );
+    }
+
+    #[test]
+    fn a_to_do_item_is_never_taken_for_a_linear_ticket() {
+        let theirs = regex::Regex::new(r"^[a-z]+-\d+").unwrap();
+        let narrow = regex::Regex::new(r"(?i)com-\d+").unwrap();
+        for (branch, title, pattern) in [
+            ("todo-14-fix-the-login", "", None),
+            ("todo-14-fix-the-login", "", Some(&theirs)),
+            ("todo-14-fix-com-123", "", Some(&narrow)),
+            ("main", "TODO-3: Tidy up", None),
+            ("main", "Tidy todo-3", Some(&narrow)),
+        ] {
+            assert_eq!(ticket_in(branch, title, pattern), None, "{branch} {title}");
+        }
     }
 
     fn item(id: &str, state: &str, board: &str) -> crate::connectors::client::Item {

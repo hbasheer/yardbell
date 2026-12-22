@@ -49,6 +49,9 @@ const tools: ActionEvent[] = [
   step('t17', 'run_pipeline', { id: 'nightly-import', name: 'Nightly import', tickets: ['COM-1234', 'https://linear.app/acme/issue/COM-1235'], prs: [] }, { by: 'client', from: 'Codex' }),
   step('t18', 'answer_run', { pipeline: 'Nightly import', subject: 'Run 14', action: 'answer', text: 'Yes, use the staging data.', waiting: { step: 'Run the import', reason: 'The import asks which database to use.', screen: 'Which database?\n  1. staging\n  2. production' } }, { by: 'client', from: 'Codex' }),
   step('t19', 'draw_diagram', { folder: 'yardbell' }),
+  step('t24', 'add_todo', { title: 'Fix the flaky login spec', notes: 'It fails on CI about once a day.', project: 'hp:/home/dev/Projects/shop', place: 'shop', ai: true }),
+  step('t25', 'update_todo', { id: 3, label: 'TODO-3', item: 'Clean up the old webhook rows', place: 'yardbell', title: 'Clean up the old webhook rows after the dedup fix', order: 0, before: { title: 'Clean up the old webhook rows', notes: '' } }, { by: 'client', from: 'Claude Code' }),
+  step('t26', 'delete_todo', { id: 5, label: 'TODO-5', title: 'Try the new staging server', place: 'yardbell' }),
   step('t20', 'start_session', { machine: 'hp', path: '/home/dev/Projects/yardbell', prompt: 'Review the branch. Run the tests, change no files.' }, { by: 'you', review: { name: 'yardbell-2', branch: 'fix-webhook-dedup', pull: { number: 412, base: 'main', forge: 'github' } } }),
   step('t21', 'start_session', { machine: 'hp', path: '/home/dev/Projects/yardbell', prompt: 'Look through all of the code for dead code.' }, { by: 'you', review: { scan: 'dead_code', path: '/home/dev/Projects/yardbell' } }),
   step('t22', 'a_connected_tool_with_an_extremely_long_name_that_has_to_be_cut_somewhere_before_the_buttons', { machine: 'a-machine-with-a-very-long-name-as-well', name: 'a-session-name-that-is-long-too' })

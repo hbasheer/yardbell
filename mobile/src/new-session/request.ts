@@ -11,6 +11,8 @@ export type NewSessionChoice = {
   path: string
   agent: string
   branch: BranchChoice
+  task?: string
+  todo?: number
 }
 
 export type NewSessionBody = {
@@ -22,6 +24,8 @@ export type NewSessionBody = {
   branch?: string
   new_branch?: true
   base?: string
+  prompt?: string
+  todo?: number
 }
 
 export type Listing = {
@@ -41,7 +45,7 @@ export type Branches = {
   worktrees: Record<string, string>
 }
 
-export type NewSessionOpen = { serverId?: string; machine?: string; folder?: string }
+export type NewSessionOpen = { serverId?: string; machine?: string; folder?: string; task?: string; todo?: number }
 
 export type Started = {
   machine: string
@@ -96,7 +100,24 @@ export function buildNewSessionBody(choice: NewSessionChoice): NewSessionBody {
     body.new_branch = true
     body.base = choice.branch.base
   }
+  const task = choice.task?.trim()
+  if (task) body.prompt = task
+  if (choice.todo !== undefined) body.todo = choice.todo
   return body
+}
+
+// A To do item belongs to its project's machine, so its start never quietly moves to another one.
+export function awayMachine(request: NewSessionOpen, up: string[]): string | null {
+  return request.todo !== undefined && request.machine && !up.includes(request.machine) ? request.machine : null
+}
+
+// A To do id names an item only on the server whose list it came from.
+export function todoMachines<T extends { serverId: string }>(options: T[], request: NewSessionOpen): T[] {
+  return request.todo !== undefined && request.serverId ? options.filter((option) => option.serverId === request.serverId) : options
+}
+
+export function todoFor(request: NewSessionOpen, target: { serverId: string } | null): number | undefined {
+  return target && target.serverId === request.serverId ? request.todo : undefined
 }
 
 export function startBlocker(choice: Partial<NewSessionChoice>): string | null {

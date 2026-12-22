@@ -1,6 +1,6 @@
 use super::{card, Card, Kind};
 use crate::config::EndedOnNow;
-use crate::pipeline::definition::{Definition, Outcome, StepKind};
+use crate::pipeline::definition::{Definition, StepKind};
 use crate::pipeline::record::{Run, RunState};
 use crate::pulls::PullView;
 use chrono::{DateTime, Duration, Local};
@@ -82,16 +82,13 @@ pub fn of_ended(run: &Run, e: &Ended) -> Option<Card> {
     if fate.is_some_and(|f| f == "merged" || f == "closed") {
         return None;
     }
-    let last = run.history.last();
-    let failed = done && last.is_some_and(|h| h.outcome == Some(Outcome::Fail));
-    let (outcome, step) = match (done, failed) {
+    let (outcome, step) = match (done, run.ended_on_a_fail()) {
         (false, _) => ("dropped", String::new()),
-        (true, true) => {
-            let id = last.map(|h| h.step.as_str()).unwrap_or_default();
+        (true, Some(id)) => {
             let name = def.and_then(|d| d.step(id)).map(|s| s.name.clone());
             ("failed", name.unwrap_or_else(|| id.to_string()))
         }
-        (true, false) => ("done", String::new()),
+        (true, None) => ("done", String::new()),
     };
     let said = first_lines(&run.report);
     if outcome == "done" && said.is_empty() && url.is_empty() {
@@ -132,6 +129,7 @@ pub fn of_ended(run: &Run, e: &Ended) -> Option<Card> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::definition::Outcome;
     use crate::pipeline::engine::tests::run_of;
     use crate::pipeline::record::{Entry, PullRef};
 

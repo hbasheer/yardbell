@@ -37,6 +37,10 @@ describe('rules', () => {
   it('trims the folder and clears the place of an unplaced step on save', () => {
     expect(cleanRule(rule({ folder: '  acme/web ' })).folder).toBe('acme/web')
     expect(cleanRule(rule({ action: 'run_trigger', folder: 'x' }))).toMatchObject({ machine: 'any', folder: '' })
+    for (const action of ['add_todo', 'update_todo', 'delete_todo']) {
+      expect(cleanRule(rule({ action, folder: 'x' }))).toMatchObject({ machine: 'any', folder: '' })
+    }
+    expect(ruleSummary(rule({ action: 'add_todo', approval: 'allow' }))).toEqual({ title: 'Add to the To do list', detail: 'Allow' })
   })
 
   it('names a step, a machine or an answer the server would refuse', () => {

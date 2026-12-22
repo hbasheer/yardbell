@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearFollowUps, deleteFollowUps, NEEDS_NEWER_SERVER } from './api'
+import { clearFollowUps, decideFollowUps, deleteFollowUps, NEEDS_NEWER_SERVER, NEEDS_TODO_SERVER } from './api'
 
 const server = { id: 'http://h:1', address: 'http://h:1', token: 'ybd_t', machine: 'M', deviceId: '1' }
 
@@ -44,5 +44,23 @@ describe('deleting follow-ups', () => {
   it('passes on why the server refused', async () => {
     reply({ error: 'x is being sent' }, 409)
     await expect(deleteFollowUps(server, ['f1'])).rejects.toThrow('x is being sent')
+  })
+})
+
+describe('moving follow-ups to To do', () => {
+  it('sends the chosen ones and answers the items made', async () => {
+    const f = reply({ ok: true, added: ['TODO-14'] })
+    expect(await decideFollowUps(server, ['f1'], 'todo')).toEqual({ ok: true, added: ['TODO-14'] })
+    expect(call(f)).toEqual({ url: 'http://h:1/api/follow-ups/decide', method: 'POST', body: { ids: ['f1'], choice: 'todo' } })
+  })
+
+  it('says to update Yardbell when the server does not know the To do list', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('Failed to deserialize the JSON body: unknown variant `todo`', { status: 422 })))
+    await expect(decideFollowUps(server, ['f1'], 'todo')).rejects.toThrow(NEEDS_TODO_SERVER)
+  })
+
+  it('passes on why the server refused', async () => {
+    reply({ error: '"x" is not kept for later' }, 409)
+    await expect(decideFollowUps(server, ['f1'], 'todo')).rejects.toThrow('"x" is not kept for later')
   })
 })

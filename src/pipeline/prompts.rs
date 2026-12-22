@@ -267,7 +267,21 @@ pub fn agent(run: &Run, step: &Step, t: &TicketText, answer: Option<&str>, notes
 }
 
 pub fn plan(run: &Run, t: &TicketText, machines: &[String]) -> String {
-    let list = machines.join(", ");
+    let (list, home) = match run.home() {
+        Some(h) => (
+            h.machine.clone(),
+            format!(
+                " {} is a To do item of the folder {} on {}. Work there: pick the machine {} and \
+the folder {}.",
+                run.subject.ticket.as_ref().map_or("", |t| t.id.as_str()),
+                h.folder,
+                h.machine,
+                h.machine,
+                h.folder
+            ),
+        ),
+        None => (machines.join(", "), String::new()),
+    };
     let subject = match &run.subject.pr {
         Some(pr) => format!(
             "the merge request {} on the branch {} of {}",
@@ -310,7 +324,7 @@ pub fn plan(run: &Run, t: &TicketText, machines: &[String]) -> String {
         "Plan {subject} for Yardbell's pipeline {}.\n\nDecide whether it is clear enough to work on \
 without asking anything, and if so where. Look with list_machines and list_folders, then pick one \
 of these machines: {list}, and the folder on it that holds the repository it is about. Propose no \
-steps: Yardbell starts the work itself.{answered}\n\n{}\n\nEnd your reply with this block and \
+steps: Yardbell starts the work itself.{home}{answered}\n\n{}\n\nEnd your reply with this block and \
 nothing after it:\n\n{TRIAGE}\ndecision: start or ask\nmachine: one of {list}\nfolder: the folder, \
 as list_folders names it\nbranch: {id}-short-description\nreason: one sentence on why this \
 machine and folder\n- one line per question, only when decision is ask\n{TRIAGE_END}",
@@ -380,7 +394,10 @@ pub fn parse_plan(reply: &str, machines: &[String], run: &Run) -> Result<Plan, S
         }
         "ask" => Ok(p),
         "start" => {
-            if !machines.contains(&p.machine) {
+            // A To do run's plan is read wherever it points, so the run can stop with a card
+            // that says it planned outside the item's project.
+            let home_judges = run.home().is_some() && !p.machine.is_empty();
+            if !home_judges && !machines.contains(&p.machine) {
                 let named = if p.machine.is_empty() {
                     "no machine"
                 } else {
@@ -1458,6 +1475,43 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("devbox is not one of hp, mini"), "{err}");
         assert!(parse_plan(&plan(&run, &ticket(), &machines), &machines, &run).is_err());
+    }
+
+    #[test]
+    fn a_to_do_run_is_told_to_plan_in_its_project() {
+        let mut run = run_of("Implement my tickets");
+        run.subject.ticket = Some(crate::pipeline::record::TicketRef {
+            source: crate::todos::SOURCE.into(),
+            item_id: "14".into(),
+            id: "TODO-14".into(),
+            title: "Fix the inbox".into(),
+            ..Default::default()
+        });
+        run.place = crate::pipeline::record::Place {
+            machine: "hp".into(),
+            folder: "slot2".into(),
+            branch: "todo-14-fix-the-inbox".into(),
+            path: "/r/slots/slot2".into(),
+        };
+        let machines = vec!["mini".to_string(), "devbox".to_string()];
+        let text = plan(&run, &ticket(), &machines);
+        assert!(
+            text.contains("TODO-14 is a To do item of the folder slot2 on hp. Work there: pick the machine hp and the folder slot2."),
+            "{text}"
+        );
+        assert!(text.contains("pick one of these machines: hp,"), "{text}");
+        assert!(!text.contains("devbox"), "{text}");
+
+        let elsewhere = START
+            .replace("machine: hp", "machine: devbox")
+            .replace("com-1-fix-login", "todo-14-inbox");
+        let p = parse_plan(&elsewhere, &machines, &run).unwrap();
+        assert_eq!(
+            (p.machine.as_str(), p.branch.as_str()),
+            ("devbox", "todo-14-inbox"),
+            "a plan elsewhere is read, so the run can stop with a card that says so"
+        );
+        assert!(parse_plan(&START.replace("machine: hp", "machine:"), &machines, &run).is_err());
     }
 
     #[test]
