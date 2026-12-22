@@ -9724,6 +9724,28 @@ class Suite:
             raise Failure("Add to To do is still offered for one that nobody kept for later")
         self.check_errors("moving a follow-up to To do")
 
+        b.goto(self.url("/ui/proposals"))
+        frame = "document.querySelector('iframe[title=Proposals]')"
+        b.wait(f"{frame}?.contentWindow?.document.getElementById('pr-root')", "the Proposals page in the app")
+        b.js(f"""{frame}.contentWindow.eval(`(() => {{
+          const real = window.fetch;
+          const kept = {{ id: 'keptodo1', text: 'The retry has no limit', urgent: false, at: '2026-01-01T10:31:00+00:00', choice: 'todo', decided: '2026-01-01T10:40:00+00:00', busy: false }};
+          const group = {{ from: {{ kind: 'session', conversation: 'c-todo', machine: 'hp', name: 'hp-todo-kept', since: '' }}, work: {{ label: 'the branch fix-todo' }}, now: false, there: false, items: [kept] }};
+          window.fetch = async (url, how) => String(url.url || url) === '/api/follow-ups'
+            ? new Response(JSON.stringify({{ open: [], decided: [group] }}), {{ status: 200, headers: {{ 'Content-Type': 'application/json' }} }})
+            : real(url, how);
+          document.dispatchEvent(new Event('visibilitychange'));
+          return true;
+        }})()`)""")
+        link = f"[...{frame}.contentDocument.querySelectorAll('.fu-card')].find((x) => x.textContent.includes('hp-todo-kept'))?.querySelector('.fu-state a')"
+        b.wait(link, "Moved to To do on the Proposals page in the app")
+        b.js(f"{link}.click()")
+        b.wait("location.pathname === '/ui/todo' && document.querySelector('[data-todo-page]')", "the app on its To do page")
+        inside = b.js(f"{frame}?.contentWindow.location.pathname")
+        if inside not in (None, "/proposals"):
+            raise Failure(f"the Proposals page loaded {inside} inside itself")
+        self.check_errors("opening To do from a moved follow-up")
+
     # Hands both Settings pages what the server says when a team has no state with that name.
     def with_linear_trouble(self):
         self.b.js("""(() => {

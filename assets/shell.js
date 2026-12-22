@@ -9,7 +9,7 @@
       if (!a || a.target || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
       const url = new URL(a.href, location.href);
       if (url.origin !== location.origin || url.pathname === location.pathname) return;
-      if (!["/", "/workspace", "/pipeline", "/diagrams", "/dispatch", "/ui/activity", "/proposals", "/settings"].includes(url.pathname)) return;
+      if (!["/", "/workspace", "/pipeline", "/diagrams", "/dispatch", "/ui/activity", "/ui/todo", "/proposals", "/settings"].includes(url.pathname)) return;
       e.preventDefault();
       parent.postMessage({ yardbell: "go", href: url.pathname + url.search }, location.origin);
     }, true);
