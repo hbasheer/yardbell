@@ -22,6 +22,53 @@ impl Mode {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentMode {
+    #[serde(default, skip_serializing_if = "Mode::is_human")]
+    pub everywhere: Mode,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub machines: BTreeMap<String, Mode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear_to: Option<String>,
+}
+
+impl AgentMode {
+    pub fn is_default(&self) -> bool {
+        *self == AgentMode::default()
+    }
+}
+
+// The nearest choice wins: the deepest project that made one, then the machine, then everywhere.
+pub fn mode_at(cfg: &Config, machine: &str, path: Option<&str>) -> Mode {
+    let chosen = path.and_then(|path| {
+        let mut owners: Vec<&Added> = cfg
+            .projects
+            .added
+            .iter()
+            .filter(|a| a.machine == machine && crate::projects::holds(&a.path, path))
+            .collect();
+        owners.sort_by_key(|a| std::cmp::Reverse(a.path.len()));
+        owners.into_iter().find_map(|a| a.mode)
+    });
+    chosen
+        .or_else(|| cfg.agent_mode.machines.get(machine).copied())
+        .unwrap_or(cfg.agent_mode.everywhere)
+}
+
+pub fn works_anywhere(cfg: &Config) -> bool {
+    cfg.agent_mode.everywhere == Mode::Ai
+        || cfg
+            .agent_mode
+            .machines
+            .iter()
+            .any(|(m, mode)| *mode == Mode::Ai && cfg.machine(m).is_some())
+        || cfg
+            .projects
+            .added
+            .iter()
+            .any(|a| a.mode == Some(Mode::Ai) && cfg.machine(&a.machine).is_some())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Driver {
@@ -202,9 +249,10 @@ pub fn session_driver(
     s: &SessionView,
     runs: &[Run],
 ) -> Option<Driver> {
-    let project = crate::projects::of_session(&cfg.projects.added, s)?;
+    let place = crate::projects::place(s);
+    let place = (!place.is_empty()).then_some(place);
     let hand = hands.get(&key_for(&s.machine, name_of(s), runs));
-    driver(project.mode, hand.as_ref())
+    driver(mode_at(cfg, &s.machine, place), hand.as_ref())
 }
 
 // Where a run works: its current step's folder, else any step's, else where it was placed.
@@ -229,8 +277,11 @@ pub fn run_project<'a>(added: &'a [Added], run: &Run) -> Option<&'a Added> {
 }
 
 pub fn run_driver(cfg: &Config, hands: &Hands, run: &Run) -> Option<Driver> {
-    let project = run_project(&cfg.projects.added, run)?;
-    driver(project.mode, hands.get(&run_key(&run.id)).as_ref())
+    let (machine, path) = run_place(run)?;
+    driver(
+        mode_at(cfg, machine, Some(path)),
+        hands.get(&run_key(&run.id)).as_ref(),
+    )
 }
 
 // The session a run shows as its name: the one its current step works in.
@@ -278,7 +329,7 @@ mod tests {
         for (path, mode) in projects {
             cfg.projects.add("hp", path);
             cfg.projects
-                .set_mode(&crate::projects::id_of("hp", path), *mode)
+                .set_mode(&crate::projects::id_of("hp", path), Some(*mode))
                 .unwrap();
         }
         cfg
@@ -326,6 +377,86 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hands = Hands::load(dir.path().join("agent_mode.json"));
         (dir, hands)
+    }
+
+    fn two_machines() -> Config {
+        serde_yaml::from_str(
+            "machines:\n  - name: hp\n    local: true\n    root: /r\n  - name: mini\n    host: mini\n    root: /r\n",
+        )
+        .unwrap()
+    }
+
+    fn with_project(cfg: &mut Config, machine: &str, path: &str, mode: Option<Mode>) {
+        cfg.projects.add(machine, path);
+        cfg.projects
+            .set_mode(&crate::projects::id_of(machine, path), mode)
+            .unwrap();
+    }
+
+    #[test]
+    fn nothing_set_is_human_everywhere() {
+        let cfg = two_machines();
+        assert_eq!(mode_at(&cfg, "hp", Some("/x")), Mode::Human);
+        assert_eq!(mode_at(&cfg, "hp", None), Mode::Human);
+    }
+
+    #[test]
+    fn a_machine_set_to_ai_covers_every_folder_on_it() {
+        let mut cfg = two_machines();
+        cfg.agent_mode.machines.insert("hp".into(), Mode::Ai);
+        assert_eq!(mode_at(&cfg, "hp", Some("/any")), Mode::Ai);
+        assert_eq!(mode_at(&cfg, "hp", None), Mode::Ai);
+        assert_eq!(mode_at(&cfg, "mini", Some("/any")), Mode::Human);
+    }
+
+    #[test]
+    fn a_project_choice_wins_over_its_machine() {
+        let mut cfg = two_machines();
+        cfg.agent_mode.machines.insert("hp".into(), Mode::Ai);
+        with_project(&mut cfg, "hp", "/r/feed", Some(Mode::Human));
+        assert_eq!(mode_at(&cfg, "hp", Some("/r/feed/sub")), Mode::Human);
+        assert_eq!(
+            mode_at(&cfg, "hp", Some("/r/feed-worktrees/b")),
+            Mode::Human
+        );
+        assert_eq!(mode_at(&cfg, "hp", Some("/r/other")), Mode::Ai);
+    }
+
+    #[test]
+    fn everywhere_ai_is_overridden_by_a_human_machine() {
+        let mut cfg = two_machines();
+        cfg.agent_mode.everywhere = Mode::Ai;
+        cfg.agent_mode.machines.insert("mini".into(), Mode::Human);
+        assert_eq!(mode_at(&cfg, "hp", Some("/x")), Mode::Ai);
+        assert_eq!(mode_at(&cfg, "mini", Some("/x")), Mode::Human);
+    }
+
+    #[test]
+    fn a_nested_project_without_a_choice_follows_the_one_around_it() {
+        let mut cfg = two_machines();
+        with_project(&mut cfg, "hp", "/r", Some(Mode::Ai));
+        with_project(&mut cfg, "hp", "/r/app", None);
+        assert_eq!(mode_at(&cfg, "hp", Some("/r/app/x")), Mode::Ai);
+    }
+
+    #[test]
+    fn a_session_outside_any_project_follows_its_machine() {
+        let (_dir, hands) = hands();
+        let mut cfg = two_machines();
+        let s = session("loose", "/tmp/loose");
+        assert_eq!(session_driver(&cfg, &hands, &s, &[]), None);
+        cfg.agent_mode.machines.insert("hp".into(), Mode::Ai);
+        assert_eq!(session_driver(&cfg, &hands, &s, &[]), Some(Driver::Ai));
+    }
+
+    #[test]
+    fn the_ai_works_anywhere_only_when_a_level_says_so() {
+        let mut cfg = two_machines();
+        assert!(!works_anywhere(&cfg));
+        with_project(&mut cfg, "hp", "/r/web", Some(Mode::Human));
+        assert!(!works_anywhere(&cfg));
+        cfg.agent_mode.machines.insert("mini".into(), Mode::Ai);
+        assert!(works_anywhere(&cfg));
     }
 
     fn yours(hands: &Hands, key: &str) {

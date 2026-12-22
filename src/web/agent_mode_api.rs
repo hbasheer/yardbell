@@ -28,12 +28,18 @@ pub(super) struct AiView {
 }
 
 pub(super) fn ai_view(cfg: &Config, paused: Option<crate::stop::Stopped>) -> AiView {
-    let projects = cfg
-        .projects
-        .added
-        .iter()
-        .filter(|a| a.mode == Mode::Ai && cfg.machine(&a.machine).is_some())
-        .count();
+    let am = &cfg.agent_mode;
+    let projects = usize::from(am.everywhere == Mode::Ai)
+        + am.machines
+            .iter()
+            .filter(|(m, mode)| **mode == Mode::Ai && cfg.machine(m).is_some())
+            .count()
+        + cfg
+            .projects
+            .added
+            .iter()
+            .filter(|a| a.mode == Some(Mode::Ai) && cfg.machine(&a.machine).is_some())
+            .count();
     AiView { projects, paused }
 }
 
@@ -43,7 +49,7 @@ pub(super) fn with_drivers(
     cfg: &Config,
     view: &mut StateView,
 ) -> Vec<(String, String)> {
-    if !cfg.projects.added.iter().any(|a| a.mode == Mode::Ai) {
+    if !agent_mode::works_anywhere(cfg) {
         return Vec::new();
     }
     let runs = app.pipelines.runs();
@@ -105,9 +111,8 @@ impl AppState {
         }) else {
             return;
         };
-        let in_ai = crate::projects::owner(&cfg.projects.added, machine, &cwd)
-            .is_some_and(|a| a.mode == Mode::Ai);
-        if !in_ai {
+        let place = (!cwd.is_empty()).then_some(cwd.as_str());
+        if agent_mode::mode_at(cfg, machine, place) != Mode::Ai {
             return;
         }
         let runs = self.pipelines.runs();

@@ -41,8 +41,8 @@ async fn the_mode_is_saved_for_one_project() {
     assert_eq!(text.matches("mode: ai").count(), 1, "{text}");
     let cfg = Config::load(&yml(&r)).unwrap();
     let web = cfg.projects.get("hp:/r/web").unwrap();
-    assert_eq!(web.mode, Mode::Ai);
-    assert_eq!(cfg.projects.get("hp:/r/app").unwrap().mode, Mode::Human);
+    assert_eq!(web.mode, Some(Mode::Ai));
+    assert_eq!(cfg.projects.get("hp:/r/app").unwrap().mode, None);
 
     let (status, body) = post(
         &r,
@@ -52,7 +52,9 @@ async fn the_mode_is_saved_for_one_project() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["mode"], "human");
-    assert!(!std::fs::read_to_string(yml(&r)).unwrap().contains("mode:"));
+    assert!(std::fs::read_to_string(yml(&r))
+        .unwrap()
+        .contains("mode: human"));
 }
 
 #[tokio::test]
