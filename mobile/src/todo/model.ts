@@ -83,7 +83,13 @@ export function projectChoices(projects: Heading[], kept?: string): ProjectChoic
   return kept && !projects.some((h) => h.id === kept) ? [...choices, { id: kept, label: `${kept} (no longer a project)` }] : choices
 }
 
-export const editRequest = (t: Todo, text: string, project: string | null): TodoEdit => ({ id: t.id, ...split(text), project })
+export type Opened = { text: string; project: string | null }
+
+export function editRequest(t: Todo, text: string, project: string | null, opened?: Opened): TodoEdit {
+  const words = opened && text === opened.text ? { title: t.title, notes: t.notes ?? '' } : split(text)
+  const place = opened && project === opened.project ? (t.project ?? null) : project
+  return { id: t.id, ...words, project: place }
+}
 
 export const task = (t: Todo) => (t.notes ? `${t.title}\n\n${t.notes}` : t.title)
 

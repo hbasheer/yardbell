@@ -172,6 +172,14 @@ describe('editing', () => {
     expect(editRequest(t, joined(t), null)).toEqual({ id: 14, title: 'Fix the login', notes: 'It fails on Safari.', project: null })
     expect(editRequest(t, joined(t), 'hp:/p/app')).toEqual({ id: 14, title: 'Fix the login', notes: 'It fails on Safari.', project: 'hp:/p/app' })
   })
+
+  it('keeps what changed elsewhere while the editor was open, for anything left as it was', () => {
+    const opened = todo({ notes: 'It fails on Safari.', project: 'hp:/p/app' })
+    const now = todo({ title: 'Fix the login page', notes: 'Since 17.2', project: 'nas:/p/api' })
+    const start = { text: joined(opened), project: opened.project ?? null }
+    expect(editRequest(now, joined(opened), 'nas:/p/web', start)).toEqual({ id: 14, title: 'Fix the login page', notes: 'Since 17.2', project: 'nas:/p/web' })
+    expect(editRequest(now, 'Fix it\nNow', 'hp:/p/app', start)).toEqual({ id: 14, title: 'Fix it', notes: 'Now', project: 'nas:/p/api' })
+  })
 })
 
 describe('the Feed', () => {

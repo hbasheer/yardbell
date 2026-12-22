@@ -303,8 +303,9 @@ function Item({ todo, projects, server, reload, onStart }: ItemProps & { todo: T
 
 function Editor({ todo, projects, server, reload, onClose }: { todo: Todo; projects: Heading[]; server: PairedServer; reload: () => Promise<unknown>; onClose: () => void }) {
   useColorScheme()
-  const [text, setText] = useState(() => joined(todo))
-  const [project, setProject] = useState<string | null>(todo.project ?? null)
+  const [opened] = useState(() => ({ text: joined(todo), project: todo.project ?? null }))
+  const [text, setText] = useState(opened.text)
+  const [project, setProject] = useState<string | null>(opened.project)
   const [picking, setPicking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
@@ -316,7 +317,7 @@ function Editor({ todo, projects, server, reload, onClose }: { todo: Todo; proje
     setBusy(true)
     setProblem('')
     try {
-      await editTodo(server, editRequest(todo, text, project))
+      await editTodo(server, editRequest(todo, text, project, opened))
     } catch (error) {
       if (!routeIfSignedOut(error, server.id)) setProblem(`Could not save ${todo.label}: ${messageOf(error)}`)
       setBusy(false)
@@ -337,7 +338,7 @@ function Editor({ todo, projects, server, reload, onClose }: { todo: Todo; proje
         selectionColor={colors.accentBlue}
         accessibilityLabel={`Edit ${todo.label}`}
         editable={!busy}
-        style={styles.input}
+        style={[styles.input, styles.editInput]}
       />
       <Pressable
         onPress={() => setPicking(true)}
@@ -373,6 +374,7 @@ const styles = themedStyleSheet(() => ({
   pressed: { opacity: feedback.pressedOpacity },
   add: { gap: spacing.sm, marginBottom: spacing.md },
   compose: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm },
+  editInput: { flex: 0, alignSelf: 'stretch' },
   input: {
     flex: 1,
     minHeight: 48,
