@@ -57,7 +57,11 @@ export function LogTab({ server, state, filter, onClear, poll, bottom }: Props) 
     setProblem(null)
     try {
       const next = await readLog(server, filter, shown.cursor)
-      setPage(withOlder(shown, next))
+      if (next.delete_number === shown.delete_number) setPage(withOlder(shown, next))
+      else {
+        setPage(null)
+        await newest.refetch()
+      }
     } catch (error) {
       if (!routeIfSignedOut(error, server.id)) setProblem(messageOf(error))
     }

@@ -230,8 +230,9 @@ Every key is optional. The values above are the defaults. Older configs may stil
 
 ### `activity_log` (optional)
 
-Which entries the log in **Activity** shows before you pick a kind. Everything is still written down.
-The **Activity log** section of the Settings page edits these.
+Which entries the log in **Activity** shows before you pick a kind, and how long the
+[Activity log](usage.md#activity) is kept. Kinds left out are still written down. The **Activity
+log** section of the Settings page edits these, and Dispatch cannot change them.
 
 ```yaml
 activity_log:
@@ -241,7 +242,13 @@ activity_log:
   decisions: true
   settings: true
   small: false    # also what says little, such as a session that went idle
+  keep_months: 6   # 3, 6 or 12; without it the log is kept forever
 ```
+
+A month goes once its last day is more than that many months ago, so at least that much is kept:
+with 3 months on 21 December 2026, August 2026 and earlier go. Yardbell checks when it starts and
+every hour, and each delete leaves a Settings line in the Activity log. Saving a shorter time in
+Settings asks first when months would go.
 
 ### `health_checks` (optional)
 
@@ -820,6 +827,7 @@ yourself keeps its mode until Yardbell first saves it, so run `chmod 600` on it.
 | `worktree_setup` | for the next worktree Yardbell creates |
 | passcode, "Log out everywhere" (from Settings) | immediately |
 | `port`, `listen_ip`, the host machine's `mesh_ip` | after restarting Yardbell |
+| `activity_log.keep_months` | within the hour, and at once when saved in Settings after asking |
 
 Settings that need a restart are flagged on the Settings page, which also offers a **Restart Yardbell**
 button when Yardbell runs as a service (`yardbell install-agent`).
@@ -854,6 +862,7 @@ Yardbell refuses to start or save an invalid file and says why:
 | `trigger "x": schedule "daily 9am" has a time that is not HH:MM...` | write the schedule as `daily 09:00`, `weekdays 09:00`, `every 4h` or `cron 30 9 * * 1-5` |
 | `trigger "x" is listed twice` | trigger names must be unique |
 | `phone_notifications.token must be at most 200 characters without spaces` | paste the token again, with no spaces or line breaks |
+| `activity_log.keep_months must be 3, 6 or 12, or left out to keep the log forever` | use 3, 6 or 12, or remove the key |
 | `cannot read ...yardbell.yml` | the file is missing; Yardbell prints an example to start from |
 
 ## 8. Common setups

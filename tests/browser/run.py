@@ -713,6 +713,16 @@ def ago_stamp(minutes):
     return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - minutes * 60))
 
 
+def month_back(n):
+    now = time.localtime()
+    months = now.tm_year * 12 + now.tm_mon - 1 - n
+    return f"{months // 12:04d}-{months % 12 + 1:02d}"
+
+
+def month_name(month):
+    return time.strftime("%B %Y", time.strptime(month, "%Y-%m"))
+
+
 def review_pipeline():
     def agent(id, name, x, machine, workspace, nxt, instructions):
         return {"id": id, "name": name, "kind": "agent", "instructions": instructions, "agent": "",
@@ -10187,6 +10197,14 @@ class Suite:
                 f.write(entry if isinstance(entry, str) else json.dumps({"at": at, **entry}))
                 f.write("\n")
 
+    def seed_month(self, month, *entries):
+        path = os.path.join(self.y.state, "activity", f"{month}.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as f:
+            for entry in entries:
+                f.write(json.dumps({"at": f"{month}-15T12:00:00+00:00", **entry}) + "\n")
+        return path
+
     def log_lines(self):
         return self.b.js("[...document.querySelectorAll('main li[data-what]')].map((x) => [x.dataset.what, x.innerText.replace(/\\s+/g, ' ').trim()])")
 
@@ -10400,6 +10418,313 @@ class Suite:
         finally:
             shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
         self.check_errors("the numbers")
+
+    MORE = "[aria-label='More for the log']"
+    DIALOG = "document.querySelector('[role=dialog]')"
+    SHOW_OLDER = "[...document.querySelectorAll('main button')].find((x) => x.textContent === 'Show older')"
+
+    def more_item(self, label):
+        return f"[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.startsWith({json.dumps(label)}))"
+
+    def toasted(self, text):
+        return f"[...document.querySelectorAll('[data-sonner-toast]')].some((x) => x.textContent.includes({json.dumps(text)}))"
+
+    def test_activity_deletes_old_months_and_names_the_unread(self):
+        b = self.b
+        started = lambda text: {"who": "yardbell", "what": "session.started", "text": text}
+        self.seed_month(month_back(3), started("Started the quokka long ago"), started("Started the quokka again long ago"))
+        os.chmod(self.seed_month(month_back(2), started("Started the quokka in a locked month")), 0)
+        self.seed_month(month_back(1), started("Started the quokka last month"))
+        self.seed_month(month_back(0), started("Started the quokka this month"))
+        old = self.more_item("Delete old entries…")
+        name = month_name(month_back(1))
+        try:
+            b.goto(self.url("/ui/activity?tab=log&by=day"))
+            b.wait("document.querySelector('main').innerText.includes('Started the quokka long ago')", "the oldest month in the log")
+            b.click(self.MORE)
+            b.wait(f"{old} && !{old}.hasAttribute('data-disabled')", "Delete old entries… in the More menu")
+            b.js(f"{old}.click()")
+            b.wait(f"{self.DIALOG}?.querySelector('select')", "the dialog")
+            offered = b.js(f"[...{self.DIALOG}.querySelectorAll('option')].map((x) => [x.value, x.textContent])")
+            if offered != [[m, month_name(m)] for m in (month_back(0), month_back(1), month_back(2))]:
+                raise Failure(f"the dialog offers {offered}")
+            picked, said = b.js(f"[{self.DIALOG}.querySelector('select').value, {self.DIALOG}.innerText]")
+            if picked != month_back(2) or "can't be read" in said:
+                raise Failure(f"the dialog starts on {picked}, not on the oldest month offered: {said}")
+            b.js(f"""(() => {{
+              const el = {self.DIALOG}.querySelector('select');
+              Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, {json.dumps(month_back(1))});
+              el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+            }})()""")
+            b.wait(f"{self.DIALOG}.innerText.includes({json.dumps(f'Delete the log before {name}?')})", "the title of the month picked")
+            said = b.js(f"{self.DIALOG}.innerText")
+            for want in ("Delete everything before", f"Entries from {name} on are kept. Shipped and Numbers lose what goes.",
+                         f"The entries of {month_name(month_back(2))} can't be read. They are deleted unread."):
+                if want not in said:
+                    raise Failure(f"the dialog does not say {want!r}: {said}")
+            self.press_named("[role=dialog]", "Delete")
+            b.wait(self.toasted("Deleted 2 entries."), "the toast")
+            b.wait("document.querySelector('main li[data-what=\"log.deleted\"]')", "the log read again")
+            shown = b.js("document.querySelector('main').innerText")
+            if "long ago" in shown or "Started the quokka last month" not in shown:
+                raise Failure(f"the log after the delete reads {shown}")
+        finally:
+            shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.check_errors("deleting old months")
+
+    def test_activity_deletes_the_whole_log(self):
+        b = self.b
+        started = lambda text: {"who": "yardbell", "what": "session.started", "text": text}
+        os.chmod(self.seed_month(month_back(2), started("Started the quokka in a locked month")), 0)
+        self.seed_month(month_back(0), started("Started the quokka this month"))
+        whole = self.more_item("Delete the whole log…")
+        old = self.more_item("Delete old entries…")
+        part = lambda name: f"document.getElementById({self.DIALOG}.getAttribute({json.dumps(name)}))?.textContent"
+        try:
+            b.goto(self.url("/ui/activity?tab=log&by=day"))
+            b.wait("document.querySelector('main').innerText.includes('Started the quokka this month')", "the log")
+            b.click(self.MORE)
+            b.wait(f"{whole} && !{whole}.hasAttribute('data-disabled')", "Delete the whole log… in the More menu")
+            b.js(f"{whole}.click()")
+            b.wait(f"{self.DIALOG} && {part('aria-labelledby')} === 'Delete the whole log?'", "the confirmation")
+            body = b.js(part("aria-describedby"))
+            want = ("Every entry goes, and Shipped and Numbers start again from nothing. One line stays saying you deleted it.\n"
+                    f"The entries of {month_name(month_back(2))} can't be read. They are deleted unread.")
+            if body != want:
+                raise Failure(f"the confirmation says {body!r}")
+            danger = b.js(f"[...{self.DIALOG}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Delete')?.dataset.variant")
+            if danger != "destructive":
+                raise Failure(f"Delete is a {danger} button")
+            self.press_named("[role=dialog]", "Delete")
+            b.wait(self.toasted("Deleted 1 entry."), "the toast")
+            b.wait("document.querySelector('main li[data-what=\"log.deleted\"]')", "the log read again")
+            lines = self.log_lines()
+            if len(lines) != 1 or "Deleted the whole log: 1 entry" not in lines[0][1]:
+                raise Failure(f"the log after the delete reads {lines}")
+            b.click(self.MORE)
+            b.wait(f"{old}?.textContent.includes('The log only holds this month.') && {old}.hasAttribute('data-disabled')", "the hint on Delete old entries…")
+            b.goto(self.url("/ui/activity"))
+            b.wait("document.querySelector('nav[aria-label=Activity] [aria-current=page]')?.textContent === 'Open'", "the Open tab")
+            if b.js(f"Boolean(document.querySelector({json.dumps(self.MORE)}))"):
+                raise Failure("the Open tab has the More menu of the log")
+        finally:
+            shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.check_errors("deleting the whole log")
+
+    # A shown tab reads again by itself, which also drops what a delete took, so the page is hidden
+    # first and only Show older can do it.
+    def delete_and_show_older(self, before):
+        self.b.js(f"""(async () => {{
+          Object.defineProperty(document, 'visibilityState', {{ configurable: true, get: () => 'hidden' }});
+          const r = await fetch('/api/activity/delete', {{
+            method: 'POST',
+            headers: {{ 'Content-Type': 'application/json', Accept: 'application/json' }},
+            body: JSON.stringify({{ before: {json.dumps(before)} }}),
+          }});
+          if (!r.ok) throw new Error(`the delete answered ${{r.status}} ${{await r.text()}}`);
+          {self.SHOW_OLDER}.click();
+        }})()""")
+
+    def test_activity_drops_what_another_delete_took(self):
+        b = self.b
+        started = lambda text: {"who": "yardbell", "what": "session.started", "text": text}
+        self.seed_month(month_back(2), *[started(f"Started an older quokka {n}") for n in range(60)])
+        self.seed_month(month_back(1), *[started(f"Started a newer quokka {n}") for n in range(60)])
+        lines = "document.querySelectorAll('main li[data-what]').length"
+        try:
+            b.goto(self.url("/ui/activity?tab=log&by=day"))
+            b.wait(f"{lines} === 50 && {self.SHOW_OLDER}", "the first page")
+            b.js(f"{self.SHOW_OLDER}.click()")
+            b.wait(f"{lines} === 100 && {self.SHOW_OLDER} && document.querySelector('main').innerText.includes('older quokka')", "the second page")
+            self.delete_and_show_older(month_back(1))
+            b.wait(f"{lines} === 50 && {self.SHOW_OLDER} && !document.querySelector('main').innerText.includes('older quokka')", "the log read again from the top")
+            first = self.log_lines()[0]
+            if first[0] != "log.deleted":
+                raise Failure(f"the log starts with {first}")
+        finally:
+            shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.check_errors("the log after another delete")
+
+    def test_activity_shipped_drops_what_another_delete_took(self):
+        b = self.b
+
+        def merged(number):
+            pull = {"forge": "github", "number": number, "url": f"https://github.com/acme/quokka/pull/{number}", "title": f"Quokka change {number}", "repo": "acme/quokka"}
+            return {"who": "you", "what": "pull.merged", "text": f"Merged #{number}", "pull": pull, "how": "one_tap"}
+
+        shown = lambda number: f"document.querySelector('[data-pull=\"#{number}\"]')"
+        self.seed_log((24 * 60, merged(13)))
+        self.seed_month(month_back(2), merged(60))
+        self.seed_month(month_back(3), merged(75))
+        try:
+            b.goto(self.url("/ui/activity?tab=shipped"))
+            b.wait(f"{shown(13)} && {self.SHOW_OLDER}", "what shipped this week")
+            b.js(f"{self.SHOW_OLDER}.click()")
+            b.wait(f"{shown(60)} && {self.SHOW_OLDER}", "an older merge")
+            self.delete_and_show_older(month_back(1))
+            b.wait(f"{shown(13)} && !{shown(60)} && !{shown(75)} && !{self.SHOW_OLDER}", "what shipped read again from the top")
+        finally:
+            shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.check_errors("what shipped after another delete")
+
+    EXPORT = "[aria-label='Export the log']"
+    MENU = "(document.querySelector('[role=menu]')?.innerText || '')"
+
+    def export_link(self, label):
+        return f"[...document.querySelectorAll('[role=menu] [role=menuitem]')].find((x) => x.textContent === {json.dumps(label)})"
+
+    def exported(self, link):
+        status, named, text = self.b.js(f"""(async () => {{
+          const r = await fetch({link}.href);
+          return [r.status, r.headers.get('content-disposition'), await r.text()];
+        }})()""")
+        if status != 200:
+            raise Failure(f"the export answered {status}: {text}")
+        return named, [json.loads(line) for line in text.splitlines()]
+
+    def test_activity_exports_what_the_log_filters_show(self):
+        b = self.b
+        pull = lambda repo, number: {"forge": "github", "number": number, "url": f"https://github.com/{repo}/pull/{number}", "title": "Quokka", "repo": repo}
+        shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.seed_log(
+            (9, {"who": "yardbell", "what": "session.started", "text": "Started on the quokka", "folder": "work/quokka"}),
+            (8, {"who": "outside tool", "what": "pull.ready", "text": "Pull request #31 in acme/quokka is ready", "pull": pull("acme/quokka", 31)}),
+            (7, {"who": "yardbell", "what": "session.started", "text": "Started on the demo app", "folder": "work/demo-app"}),
+            (6, {"who": "you", "what": "pull.merged", "text": "Merged pull request #32 in acme/demo-app", "pull": pull("acme/demo-app", 32)}),
+        )
+        locked = self.seed_month(month_back(2), {"who": "yardbell", "what": "session.started", "text": "Started the quokka in a locked month"})
+        filtered = "Uses the Log's filters."
+        left_out = f"The entries of {month_name(month_back(2))} can't be read and are left out."
+        try:
+            b.goto(self.url("/ui/activity?tab=log&place=acme/quokka"))
+            b.click(self.EXPORT)
+            b.wait(f"{self.MENU}.includes({json.dumps(filtered)})", "the Export menu and its note on the Log's filters")
+            links = b.js("[...document.querySelectorAll('[role=menu] [role=menuitem]')].map((x) => [x.textContent, x.tagName, x.hasAttribute('download'), x.hasAttribute('target')])")
+            if links != [[label, "A", True, False] for label in ("Last 7 days", "Last 30 days", "This year", "Everything")]:
+                raise Failure(f"the Export menu holds {links}")
+            named, lines = self.exported(self.export_link("Last 7 days"))
+            if [line["text"] for line in lines] != ["Started on the quokka", "Pull request #31 in acme/quokka is ready"]:
+                raise Failure(f"Last 7 days gave {lines}")
+            if named != f'attachment; filename="{time.strftime("yardbell-activity-%Y-%m-%d.jsonl")}"':
+                raise Failure(f"the download is named {named!r}")
+
+            os.chmod(locked, 0)
+            b.key("Escape")
+            b.wait("!document.querySelector('[role=menu]')", "the Export menu to close")
+            b.click(self.EXPORT)
+            b.wait(f"{self.MENU}.includes({json.dumps(left_out)})", "the month that cannot be read")
+
+            b.goto(self.url("/ui/activity?tab=log"))
+            b.click(self.EXPORT)
+            b.wait(f"{self.MENU}.includes({json.dumps(left_out)})", "the Export menu with no filter set")
+            if filtered in b.js(self.MENU):
+                raise Failure("with no filter set, the Export menu still says it uses the Log's filters")
+
+            b.goto(self.url("/ui/activity"))
+            b.wait("document.querySelector('nav[aria-label=Activity] [aria-current=page]')?.textContent === 'Open'", "the Open tab")
+            if b.js(f"Boolean(document.querySelector({json.dumps(self.EXPORT)}))"):
+                raise Failure("the Open tab has the Export menu of the log")
+
+            b.viewport(390, 844, 3)
+            b.goto(self.url("/ui/activity?tab=log&place=acme/quokka"))
+            b.wait(f"document.querySelector({json.dumps(self.EXPORT)})", "the Export button at 390 px")
+            if b.js("document.documentElement.scrollWidth > innerWidth"):
+                raise Failure("the Log tab scrolls sideways at 390 px")
+        finally:
+            b.viewport(1280, 800)
+            shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.check_errors("exporting the log")
+
+    def test_activity_exports_a_search_for_a_pull_request(self):
+        b = self.b
+        pull = lambda number: {"forge": "github", "number": number, "url": f"https://github.com/acme/quokka/pull/{number}", "title": f"Quokka change {number}", "repo": "acme/quokka"}
+        shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.seed_log(
+            (40 * 24 * 60, {"who": "outside tool", "what": "pull.ready", "text": "Pull request #9041 in acme/quokka is ready", "pull": pull(9041)}),
+            (30, {"who": "you", "what": "pull.merged", "text": "Merged pull request #9041 in acme/quokka", "pull": pull(9041), "how": "one_tap"}),
+            (20, {"who": "you", "what": "pull.merged", "text": "Merged pull request #9042 in acme/quokka", "pull": pull(9042), "how": "one_tap"}),
+            (10, {"who": "yardbell", "what": "session.started", "text": "Started on the quokka", "folder": "work/quokka"}),
+        )
+        everything = self.export_link("Everything")
+        try:
+            b.goto(self.url("/ui/activity?tab=log&q=%239041"))
+            b.click(self.EXPORT)
+            href = b.wait(f"{everything}?.getAttribute('href')", "Everything in the Export menu")
+            if "q=%239041" not in href or "#" in href:
+                raise Failure(f"Everything links to {href}")
+            _, lines = self.exported(everything)
+            if [line.get("pull", {}).get("number") for line in lines] != [9041, 9041]:
+                raise Failure(f"the export of the search for #9041 gave {lines}")
+        finally:
+            shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.check_errors("exporting a search for a pull request")
+
+    KEEP_FOR = "[role=radiogroup][aria-label='Keep the log for']"
+
+    def test_settings_keeps_the_log_for_a_set_time(self):
+        b = self.b
+        folder = os.path.join(self.y.state, "activity")
+        started = lambda text: {"who": "yardbell", "what": "session.started", "text": text}
+        options = f"[...document.querySelectorAll(\"{self.KEEP_FOR} [role=radio]\")]"
+        chosen = f"{options}.find((x) => x.getAttribute('aria-checked') === 'true')?.textContent"
+        part = lambda name: f"document.getElementById({self.DIALOG}.getAttribute({json.dumps(name)}))?.textContent"
+
+        def holds_the_folders_months(what):
+            months = sorted(name[:7] for name in os.listdir(folder) if re.fullmatch(r"\d{4}-\d{2}\.jsonl", name))
+            count = "1 month" if len(months) == 1 else f"{len(months)} months"
+            said = f"The log holds {count}, from {month_name(months[0])}, "
+            b.wait(f"document.querySelector('[data-log-holds]')?.textContent.startsWith({json.dumps(said)})", what)
+            return months
+
+        def choose(label):
+            b.js(f"{options}.find((x) => x.textContent === {json.dumps(label)}).click()")
+
+        shutil.rmtree(folder, ignore_errors=True)
+        self.seed_month(month_back(5), started("Started the quokka five months back"))
+        self.seed_month(month_back(4), started("Started the quokka four months back"))
+        # A line the server writes while the test runs would otherwise add this month's file.
+        self.seed_month(month_back(0), started("Started the quokka this month"))
+        try:
+            b.goto(self.url("/ui/settings#activity"))
+            general = b.js("""(() => {
+              const groups = [...document.querySelectorAll('nav[aria-label="Settings sections"] > div')];
+              const general = groups.find((g) => g.querySelector('p')?.textContent === 'General');
+              return [...general.querySelectorAll('button')].map((x) => x.textContent);
+            })()""")
+            if general[general.index("Security") + 1:][:1] != ["Activity log"]:
+                raise Failure(f"General lists {general}")
+            months = holds_the_folders_months("what the log holds")
+            if months != [month_back(5), month_back(4), month_back(0)]:
+                raise Failure(f"the log folder holds {months}")
+            labels = b.js(f"{options}.map((x) => x.textContent)")
+            if labels != ["Forever", "12 months", "6 months", "3 months"] or b.js(chosen) != "Forever":
+                raise Failure(f"Keep the log for offers {labels}, with {b.js(chosen)} chosen")
+            hint = "Older months are deleted by themselves, a whole month at a time, once all of it is older than this."
+            if hint not in b.js("document.querySelector('main').innerText"):
+                raise Failure("Keep the log for does not say how old months go")
+
+            choose("3 months")
+            b.wait(f"{self.DIALOG} && {part('aria-labelledby')} === 'Keep the log for 3 months?'", "the question before the delete")
+            body = b.js(part("aria-describedby"))
+            if body != f"Entries before {month_name(month_back(3))} are deleted now, and Shipped and Numbers lose them.":
+                raise Failure(f"the question says {body!r}")
+            danger = b.js(f"[...{self.DIALOG}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Delete and save')?.dataset.variant")
+            if danger != "destructive":
+                raise Failure(f"Delete and save is a {danger} button")
+            self.press_named("[role=dialog]", "Delete and save")
+            b.wait(self.toasted("Saved. Deleted 2 entries."), "the toast")
+            b.wait(f"{chosen} === '3 months'", "3 months chosen")
+            months = holds_the_folders_months("what the log holds after the delete")
+            if months != [month_back(0)]:
+                raise Failure(f"after the delete the log folder holds {months}")
+
+            choose("Forever")
+            b.wait("[...document.querySelectorAll('[data-sonner-toast]')].some((x) => x.textContent.trim() === 'Saved')", "Saved, with nothing to ask")
+            b.wait(f"{chosen} === 'Forever'", "Forever chosen")
+        finally:
+            self.api("POST", "/api/settings/activity-log/keep", {"keep_months": None})
+            shutil.rmtree(folder, ignore_errors=True)
+        self.check_errors("keeping the log for a set time")
 
     def test_a_diagram_can_start_a_pipeline_run(self):
         b = self.b

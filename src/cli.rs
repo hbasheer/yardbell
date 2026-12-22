@@ -105,21 +105,32 @@ pub async fn serve(
     no_open: bool,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
+    serve_in(path, state_dir(), no_open, shutdown).await
+}
+
+pub async fn serve_in(
+    path: PathBuf,
+    state: PathBuf,
+    no_open: bool,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> Result<()> {
     let cfg = Config::load(&path)?;
     if cfg.passcode_hash.is_none() {
         bail!("no passcode set, run `yardbell passcode` first");
     }
     let secrets = crate::secrets::Secrets::for_config(&path)?;
     cfg.cookie_key(&secrets).map_err(anyhow::Error::msg)?;
-    let dir = state_dir();
+    // A Yardbell that cannot have the port must not start a second writer or watcher on this
+    // state folder.
+    let listeners = listen(&cfg).await?;
+    let dir = state;
     let journal = journal(&dir, &path);
     let runner: Arc<dyn Runner> = Arc::new(RealRunner::default());
     let ssh = Ssh::new(dir.clone());
     let state = State::default();
-    let binds = cfg.bind_addresses();
     let tunnels = Arc::new(Tunnels::new(
         runner.clone(),
-        binds.clone(),
+        cfg.bind_addresses(),
         dir.join("logs"),
         Arc::new(Instant::now),
     ));
@@ -437,6 +448,7 @@ pub async fn serve(
     crate::web::stuck::start(app.clone());
     crate::web::limits::start_loop(app.clone());
     crate::web::now_api::start_loop(app.clone());
+    crate::web::activity_api::start_loop(app.clone());
     crate::shipped::Shipped::load(dir.join("shipped.json")).start_loop(app.clone());
     crate::web::ticket_mover::start_loop(
         app.clone(),
@@ -448,23 +460,7 @@ pub async fn serve(
         Arc::new(crate::triggers::Live::new(runner.clone())),
     );
     let mut servers = Vec::new();
-    for ip in &binds {
-        let addr: SocketAddr = format!("{ip}:{}", cfg.port)
-            .parse()
-            .with_context(|| format!("bad listen address {ip}"))?;
-        let listener = match tokio::net::TcpListener::bind(addr).await {
-            Ok(listener) => listener,
-            // The mesh address only exists while the VPN is on; localhost keeps working.
-            Err(e)
-                if e.kind() == std::io::ErrorKind::AddrNotAvailable && !addr.ip().is_loopback() =>
-            {
-                tracing::warn!(
-                    "{addr} is not on this machine right now, is the mesh VPN off? Serving on localhost only until Yardbell restarts"
-                );
-                continue;
-            }
-            Err(e) => return Err(e).with_context(|| format!("cannot listen on {addr}")),
-        };
+    for (addr, listener) in listeners {
         tracing::info!("listening on http://{addr}");
         let svc = router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
         servers.push(tokio::spawn(
@@ -484,6 +480,30 @@ pub async fn serve(
         .await
         .ok();
     Ok(())
+}
+
+async fn listen(cfg: &Config) -> Result<Vec<(SocketAddr, tokio::net::TcpListener)>> {
+    let mut listeners = Vec::new();
+    for ip in cfg.bind_addresses() {
+        let addr: SocketAddr = format!("{ip}:{}", cfg.port)
+            .parse()
+            .with_context(|| format!("bad listen address {ip}"))?;
+        let listener = match tokio::net::TcpListener::bind(addr).await {
+            Ok(listener) => listener,
+            // The mesh address only exists while the VPN is on; localhost keeps working.
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AddrNotAvailable && !addr.ip().is_loopback() =>
+            {
+                tracing::warn!(
+                    "{addr} is not on this machine right now, is the mesh VPN off? Serving on localhost only until Yardbell restarts"
+                );
+                continue;
+            }
+            Err(e) => return Err(e).with_context(|| format!("cannot listen on {addr}")),
+        };
+        listeners.push((addr, listener));
+    }
+    Ok(listeners)
 }
 
 fn journal(dir: &std::path::Path, cfg_path: &std::path::Path) -> Journal {
@@ -513,5 +533,61 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_second_yardbell_on_a_taken_port_leaves_the_state_folder_alone() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yardbell.yml");
+        let passcode = crate::auth::hash("secret-1");
+        std::fs::write(
+            &path,
+            format!("port: {port}\npasscode_hash: {passcode}\nmachines: []\n"),
+        )
+        .unwrap();
+        let state = dir.path().join("state");
+
+        let err = serve_in(path, state.clone(), true, std::future::ready(()))
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains(&format!("cannot listen on 127.0.0.1:{port}")),
+            "{err:#}"
+        );
+        assert!(
+            !state.exists(),
+            "a Yardbell that could not listen made {}",
+            state.display()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mesh_address_that_is_not_on_this_machine_is_skipped() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let cfg: Config = serde_yaml::from_str(&format!(
+            "port: {port}\nlisten_ip: 192.0.2.1\nmachines: []\n"
+        ))
+        .unwrap();
+
+        let bound: Vec<SocketAddr> = listen(&cfg)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(addr, _)| addr)
+            .collect();
+
+        assert_eq!(bound, [SocketAddr::from(([127, 0, 0, 1], port))]);
     }
 }

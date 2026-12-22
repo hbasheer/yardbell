@@ -228,7 +228,6 @@ impl HealthChecks {
     }
 }
 
-// Which kinds of entries the log in Activity shows before somebody picks one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActivityLog {
@@ -238,6 +237,8 @@ pub struct ActivityLog {
     pub decisions: bool,
     pub settings: bool,
     pub small: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_months: Option<u32>,
 }
 
 impl Default for ActivityLog {
@@ -249,6 +250,7 @@ impl Default for ActivityLog {
             decisions: true,
             settings: true,
             small: false,
+            keep_months: None,
         }
     }
 }
@@ -256,6 +258,16 @@ impl Default for ActivityLog {
 impl ActivityLog {
     pub fn is_default(&self) -> bool {
         *self == ActivityLog::default()
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        match self.keep_months {
+            None | Some(3 | 6 | 12) => Ok(()),
+            Some(_) => Err(
+                "activity_log.keep_months must be 3, 6 or 12, or left out to keep the log forever"
+                    .into(),
+            ),
+        }
     }
 
     pub fn hidden(&self) -> Vec<crate::journal::Kind> {
@@ -1079,6 +1091,7 @@ impl Config {
         self.health_checks
             .validate()
             .map_err(ConfigError::Invalid)?;
+        self.activity_log.validate().map_err(ConfigError::Invalid)?;
         if self.pull_requests.poll_seconds < PULL_POLL_MIN {
             return invalid(format!(
                 "pull_requests.poll_seconds must be at least {PULL_POLL_MIN}"
@@ -1760,6 +1773,33 @@ mod tests {
             Config::load(&path).unwrap().health_checks,
             cfg.health_checks
         );
+    }
+
+    #[test]
+    fn the_log_is_kept_forever_unless_set_to_3_6_or_12_months() {
+        let cfg = load_str(BASE).unwrap();
+        assert_eq!(cfg.activity_log.keep_months, None);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yardbell.yml");
+        cfg.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("activity_log"), "{saved}");
+        let kept_for =
+            |months: u32| load_str(&format!("{BASE}activity_log:\n  keep_months: {months}\n"));
+        for months in [3, 6, 12] {
+            let kept = ActivityLog {
+                keep_months: Some(months),
+                ..ActivityLog::default()
+            };
+            assert_eq!(kept_for(months).unwrap().activity_log, kept);
+        }
+        match kept_for(5) {
+            Err(ConfigError::Invalid(got)) => assert_eq!(
+                got,
+                "activity_log.keep_months must be 3, 6 or 12, or left out to keep the log forever"
+            ),
+            other => panic!("5 months was not refused: {other:?}"),
+        }
     }
 
     #[test]

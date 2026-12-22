@@ -493,6 +493,10 @@ Settings shows one section at a time; pick it from the section list (a row of bu
   the cup in the sidebar's foot. Yardbell holds `systemd-inhibit` on Linux or `caffeinate` on a Mac,
   lets go when it is off or Yardbell stops, and says so when neither is installed.
 - **Security:** change the passcode (takes effect immediately) and log out every other device.
+- **Activity log:** which kinds the log shows when you open it, and **Keep the log for**: **Forever**
+  (the default), 12, 6 or 3 months. Older months are then deleted by themselves, a whole month at a
+  time, and a shorter time that deletes months now asks first. The section says what the log holds,
+  such as **The log holds 14 months, from November 2025, 38 MB.**, see [Activity](#activity).
 - **About:** which Yardbell the server runs: its version and build, the machine, system and
   architecture it runs on, how long it has been running, and where its config and state live, with
   links to this version's release notes, the changelog and the docs. Opening it asks GitHub for the
@@ -1447,8 +1451,8 @@ finding opens the file at that line, and a notification about a review opens tha
 
 ### Activity
 
-**Activity** in the sidebar (under **More** on a phone) keeps a permanent record of what Yardbell
-did and what you decided. Nothing in Yardbell deletes it. In the phone app it opens with the clock
+**Activity** in the sidebar (under **More** on a phone) keeps a record of what Yardbell
+did and what you decided, until you delete it. In the phone app it opens with the clock
 at the top of the Feed, or from the menu of Dispatch. It has four tabs, and the
 phone app has the last three.
 
@@ -1500,13 +1504,15 @@ conversation or the part of Settings it is about.
   checks that finished or a ticket that Yardbell did not move. Equal entries in a row are one line
   with a count.
 - **Show older** in the log by day reads on, fifty entries at a time.
-- **Settings, Activity log** chooses which kinds the log shows when you open it. Nothing is left out
-  of the files, and picking a kind or **Show all** shows the rest. The phone app follows it too, and
-  shows the log by day.
+- **Settings, Activity log** chooses which kinds the log shows when you open it, and how long the
+  log is kept. Kinds it hides are still in the files, and picking a kind or **Show all** shows them.
+  The phone app follows it too, and shows the log by day.
 
 The log is in `activity/` in the state folder (`~/.local/state/yardbell`), one file for each month
-with one line of JSON for each entry. When it cannot be written, such as on a full disk, your action
-still goes through, the page says so, and the entries are added once it works again.
+with one line of JSON for each entry. Beside them, `deleted.json` holds the delete number and the
+first month kept, and `deleted-merges.json` the merges a delete took, kept 31 days so Shipped does
+not list them again. When the log cannot be written, such as on a full disk, your action still goes
+through, the page says so, and the entries are added once it works again.
 
 **Numbers** counts the last 7 or 30 days of the log: what was merged, the time from ready to
 approved, work that was sent back, runs that waited for your answer, sessions that got stuck or
@@ -1515,5 +1521,24 @@ follow-ups. What never happened is left out. **Suggestions** look at the last 30
 only with enough cases, says the numbers it comes from and opens the setting it is about, such as
 merging low-risk pull requests by themselves after you merged five of them with one tap.
 
+**Export**, beside the tabs on **Shipped**, **Log** and **Numbers** (not in the phone app), downloads
+the **Last 7 days**, the **Last 30 days**, **This year** (from 1 January) or **Everything** as
+`yardbell-activity-YYYY-MM-DD.jsonl`, named for the day you export. It holds the entries that match
+the Log's who, kind, where and search filters, and the menu says **Uses the Log's filters.** when one
+is set. The file has one entry per line of JSON, oldest first, with the quiet entries and the kinds
+**Settings, Activity log** hides, and the value of any secret hidden. Months that cannot be read are
+left out, and the menu names them before you download. In the desktop app the file goes to your
+Downloads folder, and the app says where it went, or that it failed.
+
+**More** (the three dots beside **Export**, also in the phone app) deletes the log. **Delete old
+entries…** deletes every month before the one you pick, and **Delete the whole log…** deletes all of
+it. Both ask first, and name months that cannot be read, which are deleted unread. Shipped and
+Numbers lose what goes, and after the whole log they start again from nothing. One line stays
+saying who deleted what and how many entries went, such as **Deleted the log before December 2026:
+1,234 entries**, and it shows whatever kinds **Settings, Activity log** hides. Activity pages open
+elsewhere, on the web or a phone, drop what they showed and start again from the top. Only you, or a
+paired phone, can delete the log: Dispatch and other agents cannot.
+
 Dispatch reads the log too: ask "what happened while I was away?" or "who approved the commit of
-#77?".
+#77?". It can also count it, such as merges by who over a quarter, but it cannot delete or export
+it.
