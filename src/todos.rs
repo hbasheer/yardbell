@@ -461,9 +461,10 @@ mod tests {
     const P: &str = "hp:/r/app";
     const Q: &str = "mini:/Users/h/feedgest";
 
+    // delete, edit, move_to and reopen prune against the wall clock, so test times stay near it.
     fn at(minute: i64) -> DateTime<Local> {
-        use chrono::TimeZone;
-        Local.with_ymd_and_hms(2026, 12, 22, 10, 0, 0).unwrap() + Duration::minutes(minute)
+        static START: std::sync::LazyLock<DateTime<Local>> = std::sync::LazyLock::new(Local::now);
+        *START + Duration::minutes(minute)
     }
 
     fn store(dir: &tempfile::TempDir) -> Todos {
