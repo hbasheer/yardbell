@@ -55,7 +55,7 @@ async fn levels(
             ));
         }
     }
-    app.keep_running_yours(&cfg);
+    app.keep_running_yours();
     app.settings
         .change(|cfg| {
             let am = &mut cfg.agent_mode;
@@ -75,7 +75,7 @@ async fn levels(
         })
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
     app.state.touch();
-    let kept = app.keep_running_yours(&app.config()?);
+    let kept = app.keep_running_yours();
     Ok(Json(json!({ "kept": kept })).into_response())
 }
 
@@ -144,13 +144,18 @@ pub(super) fn with_lines(reply: &mut serde_json::Value, lines: &[(String, String
 }
 
 impl AppState {
-    pub fn keep_running_yours(&self, cfg: &Config) -> usize {
-        let view = self.state.view(cfg, self.ports.as_ref(), "");
+    pub fn keep_running_yours(&self) -> usize {
+        let Ok(cfg) = self.config() else {
+            return 0;
+        };
+        let view = self.state.view(&cfg, self.ports.as_ref(), "");
         let runs = self.pipelines.runs();
-        match self
-            .hands
-            .keep_running_yours(cfg, &view.sessions, &runs, chrono::Local::now())
-        {
+        match self.hands.keep_running_yours(
+            || self.config().ok(),
+            &view.sessions,
+            &runs,
+            chrono::Local::now(),
+        ) {
             Ok(0) => 0,
             Ok(kept) => {
                 self.state.touch();

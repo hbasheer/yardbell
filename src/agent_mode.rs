@@ -271,15 +271,21 @@ impl Hands {
 impl Hands {
     // Whatever made running work the AI's (a switch, Undo, a hand-edited file), it stays the
     // person's; only what starts after the change is the AI's. The first look only remembers.
+    // The config is read under the lock: one read before another look stored a newer one would
+    // turn the cover back, and the next look would take work started since as the person's.
     pub fn keep_running_yours(
         &self,
-        cfg: &Config,
+        load: impl FnOnce() -> Option<Config>,
         sessions: &[SessionView],
         runs: &[Run],
         at: DateTime<Local>,
     ) -> Result<usize, String> {
-        let now = Cover::of(cfg);
         let mut covered = self.covered.lock().expect("cover lock");
+        let Some(cfg) = load() else {
+            return Ok(0);
+        };
+        let cfg = &cfg;
+        let now = Cover::of(cfg);
         let Some(before) = covered.as_ref() else {
             *covered = Some(now);
             return Ok(0);

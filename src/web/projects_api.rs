@@ -182,8 +182,8 @@ async fn mode(
     if cfg.projects.get(&req.id).is_none() {
         return Err(missing());
     }
-    app.keep_running_yours(&cfg);
+    app.keep_running_yours();
     saved(&app, |cfg| cfg.projects.set_mode(&req.id, req.mode))?;
-    let kept = app.keep_running_yours(&app.config()?);
+    let kept = app.keep_running_yours();
     Ok(Json(json!({ "mode": req.mode, "kept": kept })).into_response())
 }

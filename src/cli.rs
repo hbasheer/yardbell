@@ -175,6 +175,7 @@ pub async fn serve(
     let after_awake = awake.clone();
     let after_stop = stop.clone();
     let after_hands = hands.clone();
+    let after_path = path.clone();
     // The pipelines are made after this check is, so it finds them here once they exist.
     let runs_later: Arc<std::sync::OnceLock<Arc<crate::pipeline::Pipelines>>> = Arc::default();
     let after_runs = runs_later.clone();
@@ -210,7 +211,9 @@ pub async fn serve(
             if let Err(e) = after_hands.observe(&view.sessions, &up, &runs) {
                 tracing::warn!(error = %e, "could not let go of ended sessions");
             }
-            match after_hands.keep_running_yours(cfg, &view.sessions, &runs, chrono::Local::now()) {
+            let fresh = || Config::load(&after_path).ok();
+            match after_hands.keep_running_yours(fresh, &view.sessions, &runs, chrono::Local::now())
+            {
                 Ok(0) => {}
                 Ok(_) => after_state.touch(),
                 Err(e) => tracing::warn!(error = %e, "could not keep running sessions yours"),
