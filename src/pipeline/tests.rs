@@ -3761,6 +3761,29 @@ async fn a_webhook_item_cannot_be_updated() {
     );
 }
 
+#[tokio::test]
+async fn a_to_do_item_has_nothing_in_linear_to_update_and_the_run_ends_well() {
+    for action in ["move", "comment"] {
+        let fake = Fake::default();
+        let (mut run, effect) = update_run(crate::todos::SOURCE, action);
+        run.subject.ticket.as_mut().unwrap().id = "TODO-14".into();
+        let seen = act(&fake, &Pipelines::default(), &run, &effect).await;
+        let said = "TODO-14 is a To do item; there is nothing in Linear to update.";
+        assert!(
+            matches!(&seen[..], [Seen::Ended { step, result }]
+                if step == "update" && result.outcome == Outcome::Pass && result.report == said),
+            "{action}: {seen:?}"
+        );
+        assert!(fake.calls().is_empty(), "{action}: {:?}", fake.calls());
+        run.state = RunState::Running;
+        run.step = "update".into();
+        let seen = seen.into_iter().next().unwrap();
+        let (run, _) = engine::step(run, seen, &engine::tests::cfg(), engine::tests::at(5));
+        assert_eq!(run.state, RunState::Done, "{action}");
+        assert_eq!(run.ended_on_a_fail(), None, "{action}");
+    }
+}
+
 #[test]
 fn saving_says_when_a_connection_lacks_the_update() {
     let mut cfg = super::definition::tests::cfg();

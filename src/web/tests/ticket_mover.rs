@@ -2,7 +2,7 @@ use super::activity::{logged, one};
 use super::followups::run_lists;
 use super::*;
 use crate::pipeline::forge::Forge;
-use crate::pipeline::record::{PullRef, RunState};
+use crate::pipeline::record::{Fate, PullRef, RunState};
 use crate::pipeline::run::{Live, World};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -456,4 +456,77 @@ async fn the_log_has_each_move_and_each_ticket_that_was_left() {
         .filter(|e| e.what == "linear.moved")
         .count();
     assert_eq!(moves, 1);
+}
+
+#[tokio::test]
+async fn a_to_do_branch_or_run_reaches_nothing_in_linear() {
+    let m = moving(&[("TODO-14", "me", "Todo")]).await;
+    let id = m.works_on("TODO-14");
+    m.change(&id, |run| {
+        let ticket = run.subject.ticket.as_mut().unwrap();
+        (ticket.source, ticket.item_id) = (crate::todos::SOURCE.into(), "14".into());
+        opened(run);
+    });
+    let pull = crate::pulls::PullView {
+        forge: "github".into(),
+        url: "https://github.com/acme/app/pull/13".into(),
+        state: "open".into(),
+        ..merge_request("abc")
+    };
+    let branch = "todo-14-fix-com-12";
+    let mut snap = m.r.app.state.snapshot("hp").unwrap();
+    snap.sessions[0].branch = branch.into();
+    m.r.app.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: chrono::Local::now(),
+    });
+    let key = ("hp".into(), "/r/slots/slot2".into(), branch.into());
+    m.r.app.state.set_pulls([(key, pull)].into());
+    let mut cfg = m.r.app.config().unwrap();
+    cfg.ticket_pattern = r"(?i)com-\d+".into();
+    cfg.save(&m.r._dir.path().join("yardbell.yml")).unwrap();
+    assert!(m.round(1).await.is_empty());
+    assert!(m.asked().is_empty());
+}
+
+#[tokio::test]
+async fn a_to_do_ticket_is_read_and_waited_on_from_the_list_not_linear() {
+    let m = mover(&[]).await;
+    let app = &m.r.app;
+    let cfg = app.config().unwrap();
+    let live = Live::new(app.clone(), cfg, app.pipelines.linear(), m.forge.clone());
+    let item = app
+        .todos
+        .add(
+            None,
+            "Fix the login",
+            "It loops.",
+            crate::todos::By::You,
+            chrono::Local::now(),
+        )
+        .unwrap();
+    let label = crate::todos::label(item.id);
+    let ticket = crate::pipeline::record::TicketRef {
+        source: crate::todos::SOURCE.into(),
+        item_id: item.id.to_string(),
+        id: label.clone(),
+        title: item.title.clone(),
+        description: item.notes.clone(),
+        ..Default::default()
+    };
+    let (text, closed) = live.ticket(&ticket).await.unwrap();
+    assert_eq!((text.description.as_str(), closed), ("It loops.", false));
+    let run = crate::pipeline::record::Run::default();
+    assert_eq!(live.fate(&run, &label).await, Fate::Open);
+    app.todos.done(item.id, chrono::Local::now()).unwrap();
+    assert_eq!(live.fate(&run, &label).await, Fate::Done);
+    app.todos.delete(item.id).unwrap();
+    assert!(
+        matches!(live.fate(&run, &label).await, Fate::Gone(why) if why.contains(&label)),
+        "a deleted item is gone"
+    );
+    assert!(m.asked().is_empty());
 }

@@ -8,6 +8,8 @@ const NOTES_MAX: usize = 8000;
 const MOST_OPEN: usize = 200;
 const KEEP_DONE_DAYS: i64 = 30;
 
+pub const SOURCE: &str = "todo";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum By {
@@ -71,6 +73,16 @@ impl Todo {
 
 pub fn label(id: u64) -> String {
     format!("TODO-{id}")
+}
+
+pub fn id_of(label: &str) -> Option<u64> {
+    let (prefix, id) = label.split_once('-')?;
+    let digits = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+    (prefix.eq_ignore_ascii_case("todo") && digits).then(|| id.parse().ok())?
+}
+
+pub fn is_label(id: &str) -> bool {
+    id_of(id).is_some()
 }
 
 #[derive(Debug, Clone, PartialEq)]
