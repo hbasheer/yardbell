@@ -376,6 +376,44 @@ fn equal_entries_at_the_edge_of_a_page_stay_together() {
 }
 
 #[test]
+fn each_line_says_where_to_go_on_after_it() {
+    let r = rig();
+    r.put(note("first", at(12, 1, 8, 0)));
+    for minute in 0..3 {
+        r.put(note("same", at(12, 1, 9, minute)));
+    }
+    r.put(note("between", at(12, 1, 10, 0)));
+    for minute in 0..2 {
+        r.put(note("same", at(12, 1, 11, minute)));
+    }
+    r.put(note("last", at(12, 1, 12, 0)));
+    let shown = |lines: &[Line]| -> Vec<(String, usize)> {
+        lines
+            .iter()
+            .map(|l| (l.entry.text.clone(), l.count))
+            .collect()
+    };
+    let lines = r.journal.page(&Filter::default(), None, 50).entries;
+    let all = [
+        ("last", 1),
+        ("same", 2),
+        ("between", 1),
+        ("same", 3),
+        ("first", 1),
+    ];
+    assert_eq!(shown(&lines), all.map(|(text, n)| (text.to_string(), n)));
+    for (i, line) in lines.iter().enumerate() {
+        let rest = r.journal.page(&Filter::default(), Some(&line.next), 50);
+        assert_eq!(shown(&rest.entries), shown(&lines[i + 1..]), "after {i}");
+    }
+
+    let by_ticket = r.journal.tickets(&Filter::default(), at(11, 1, 0, 0), None);
+    let mut steps = by_ticket.groups[0].steps.clone();
+    steps.reverse();
+    assert_eq!(steps, lines);
+}
+
+#[test]
 fn merges_of_two_commits_never_fold() {
     let r = rig();
     let merge = |commit: &str| {
@@ -500,6 +538,23 @@ fn a_time_range_ends_the_reading() {
     let texts: Vec<&str> = since.iter().map(|e| e.text.as_str()).collect();
     assert_eq!(texts, ["old", "new"]);
     assert_eq!(r.journal.since(at(11, 1, 0, 0)).len(), 1);
+}
+
+#[test]
+fn a_time_range_far_back_starts_at_its_month() {
+    let r = rig();
+    r.put(note("january", at(1, 15, 9, 0)));
+    let newer = json!({ "at": stamp(at(2, 1, 9, 0)), "what": "session.started", "text": "newer" });
+    let newer = format!("{newer}\n").repeat(read::SCAN + 10_000);
+    std::fs::write(r.file("2026-02"), newer).unwrap();
+    let january = Filter {
+        from: Some(at(1, 1, 0, 0)),
+        to: Some(at(1, 31, 0, 0)),
+        ..Filter::default()
+    };
+    let page = r.journal.page(&january, None, 50);
+    let texts: Vec<&str> = page.entries.iter().map(|l| l.entry.text.as_str()).collect();
+    assert_eq!((texts, page.cursor), (vec!["january"], None));
 }
 
 #[test]
@@ -857,6 +912,400 @@ mod of_steps {
         assert_eq!(e.pull.unwrap().number, 7);
         assert_eq!(e.outside, "One thing is off.");
         assert!(e.text.ends_with("changes needed, 1 high"), "{}", e.text);
+    }
+}
+
+mod of_deletes {
+    use super::super::delete::deleted_line;
+    use super::super::pulls;
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn this_month() -> String {
+        Local::now().format("%Y-%m").to_string()
+    }
+
+    fn month_files(r: &Rig) -> Vec<String> {
+        let folder = std::fs::read_dir(r.dir.path().join("activity")).unwrap();
+        let mut names: Vec<String> = folder
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".jsonl"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    // Writing to the month fails, as its file is a link to a folder.
+    fn unwritable(r: &Rig, month: &str) {
+        let folder = r.dir.path().join(format!("folder-{month}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(r.dir.path().join("activity")).unwrap();
+        std::os::unix::fs::symlink(&folder, r.file(month)).unwrap();
+    }
+
+    fn deletes(r: &Rig) -> Vec<Value> {
+        let lines = r.lines(&this_month()).into_iter();
+        lines.filter(|l| l["what"] == "log.deleted").collect()
+    }
+
+    #[test]
+    fn deleting_old_months_leaves_every_kept_line_where_it_was() {
+        let r = rig();
+        r.put(note("september", at(9, 15, 9, 0)));
+        r.put(note("october", at(10, 15, 9, 0)));
+        r.put(note("november", at(11, 15, 9, 0)));
+        let kept = |r: &Rig| -> Vec<(String, String)> {
+            let page = r.journal.page(&Filter::default(), None, 50);
+            let lines = page.entries.into_iter();
+            let lines = lines.filter(|l| l.entry.what != "log.deleted");
+            lines.map(|l| (l.id, l.entry.text)).collect()
+        };
+        let before = kept(&r);
+        assert_eq!(before.len(), 3);
+
+        let deleted = r
+            .journal
+            .delete(Delete::before("2026-10", Who::You))
+            .unwrap();
+        assert_eq!((deleted.entries, deleted.months), (1, 1));
+        assert!(deleted.unread.is_empty());
+        assert!(!r.file("2026-09").exists());
+        assert_eq!(kept(&r), before[..2].to_vec());
+        let lines = deletes(&r);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["who"], "you");
+        assert_eq!(
+            lines[0]["text"],
+            "Deleted the log before October 2026: 1 entry"
+        );
+
+        let again = r.journal.delete(Delete::before("2026-10", Who::You));
+        let nothing = Deleted {
+            delete_number: deleted.delete_number,
+            ..Deleted::default()
+        };
+        assert_eq!(again, Ok(nothing));
+        assert_eq!(deletes(&r).len(), 1);
+
+        for (month, refusal) in [
+            (
+                "2999-01",
+                "deleting before January 2999 would take this month too",
+            ),
+            (
+                "2026-13",
+                "\"2026-13\" is not a month, write it like 2026-12",
+            ),
+            (
+                "2026-00",
+                "\"2026-00\" is not a month, write it like 2026-12",
+            ),
+        ] {
+            let refused = r.journal.delete(Delete::before(month, Who::You));
+            assert_eq!(refused, Err(refusal.to_string()));
+        }
+        assert_eq!(kept(&r), before[..2].to_vec());
+        assert_eq!(r.journal.delete_number(), deleted.delete_number);
+        assert_eq!(deletes(&r).len(), 1);
+    }
+
+    #[test]
+    fn deleting_the_whole_log_leaves_one_line_and_no_month_comes_back() {
+        let r = rig();
+        r.put(note("older", at(10, 15, 9, 0)));
+        r.put(note("newer", Local::now()));
+        assert_eq!(r.journal.delete_number(), 0);
+
+        let deleted = r.journal.delete(Delete::whole(Who::You)).unwrap();
+        assert_eq!((deleted.entries, deleted.months), (2, 2));
+        assert!(deleted.delete_number > 0);
+        assert_eq!(r.journal.delete_number(), deleted.delete_number);
+        let restarted = Journal::start(r.dir.path().join("activity"), Box::new(Vec::new));
+        assert_eq!(restarted.delete_number(), deleted.delete_number);
+
+        assert_eq!(month_files(&r), [format!("{}.jsonl", this_month())]);
+        let lines = r.lines(&this_month());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["what"], "log.deleted");
+        assert_eq!(lines[0]["who"], "you");
+        assert_eq!(lines[0]["text"], "Deleted the whole log: 2 entries");
+
+        r.put(note("too old", at(1, 15, 9, 0)));
+        restarted.record(note("too old", at(1, 15, 9, 0)));
+        restarted.flush();
+        assert!(!r.file("2026-01").exists());
+        assert_eq!(r.journal.problem(), None);
+        let saved = r.dir.path().join("activity").join("deleted.json");
+        assert_eq!(mode(&saved), 0o600);
+
+        let off = Journal::default().delete(Delete::whole(Who::You));
+        assert_eq!(off, Err("the activity log is off".to_string()));
+    }
+
+    #[test]
+    fn what_waits_for_a_deleted_month_goes_with_it_and_no_gap_tells_of_it() {
+        let r = rig();
+        unwritable(&r, "2026-11");
+        for i in 0..KEPT_WAITING + 3 {
+            r.journal.record(note(&format!("{i}"), at(11, 15, 9, 0)));
+        }
+        r.journal.flush();
+        let problem = r.journal.problem().expect("the month cannot be written");
+        assert_eq!((problem.waiting, problem.lost), (KEPT_WAITING, 3));
+
+        let deleted = r
+            .journal
+            .delete(Delete::before("2026-12", Who::You))
+            .unwrap();
+        assert_eq!((deleted.entries, deleted.months), (KEPT_WAITING as u64, 1));
+        assert_eq!(deleted.unread, ["2026-11"]);
+        assert_eq!(r.journal.problem(), None);
+        assert!(std::fs::symlink_metadata(r.file("2026-11")).is_err());
+        let whats: Vec<Value> = r
+            .lines(&this_month())
+            .into_iter()
+            .map(|l| l["what"].clone())
+            .collect();
+        assert_eq!(whats, ["log.deleted"]);
+    }
+
+    #[test]
+    fn a_deleted_merge_is_remembered_for_31_days() {
+        let r = rig();
+        let now = Local::now();
+        let url = |n: u64| format!("https://github.com/acme/demo-app/pull/{n}");
+        for (n, days) in [(1, 20), (2, 40)] {
+            let pull = PullNote::at(&url(n)).unwrap();
+            let merged = stamp(now - Span::days(days));
+            r.put(pulls::merged_outside(&pull, false, &merged, now));
+        }
+        r.journal.delete(Delete::whole(Who::You)).unwrap();
+        assert!(r.journal.merge_deleted(&url(1), now));
+        assert!(!r.journal.merge_deleted(&url(2), now));
+        assert!(!r.journal.merge_deleted(&url(1), now + Span::days(12)));
+        let restarted = Journal::start(r.dir.path().join("activity"), Box::new(Vec::new));
+        assert!(restarted.merge_deleted(&url(1), now));
+        let saved = r.dir.path().join("activity").join("deleted-merges.json");
+        assert_eq!(mode(&saved), 0o600);
+    }
+
+    #[test]
+    fn a_merge_still_waiting_is_remembered_too() {
+        let r = rig();
+        unwritable(&r, &this_month());
+        let url = "https://github.com/acme/demo-app/pull/3";
+        r.put(Entry::by(Who::You, "pull.merged", "Merged pull request #3").pull_at(url));
+        assert_eq!(r.journal.problem().map(|p| p.waiting), Some(1));
+        r.journal.delete(Delete::whole(Who::You)).unwrap();
+        assert!(r.journal.merge_deleted(url, Local::now()));
+    }
+
+    #[test]
+    fn a_delete_that_cannot_be_saved_removes_nothing_and_remembers_no_merge() {
+        let r = rig();
+        let now = Local::now();
+        let folder = r.dir.path().join("activity");
+        let url = |n: u64| format!("https://github.com/acme/demo-app/pull/{n}");
+        let merge = |n: u64, month: u32| {
+            let pull = PullNote::at(&url(n)).unwrap();
+            let merged = stamp(now - Span::days(10));
+            let line = pulls::merged_outside(&pull, false, &merged, now);
+            r.put(line.at(at(month, 15, 9, 0)));
+        };
+        let held = || -> Value {
+            let text = std::fs::read_to_string(folder.join("deleted-merges.json"));
+            text.map_or(json!({}), |text| serde_json::from_str(&text).unwrap())
+        };
+        // Saving deleted.json fails, as its temporary file is a folder.
+        let blocked = folder.join("deleted.tmp");
+        let refused = |before: &str| {
+            let files = month_files(&r);
+            let lines = deletes(&r).len();
+            let number = r.journal.delete_number();
+            let answer = r.journal.delete(Delete::before(before, Who::You));
+            let saving = format!("could not save {}: ", folder.join("deleted.json").display());
+            assert!(
+                answer.as_ref().is_err_and(|e| e.starts_with(&saving)),
+                "{answer:?}"
+            );
+            assert_eq!(month_files(&r), files);
+            assert_eq!(deletes(&r).len(), lines);
+            assert_eq!(r.journal.delete_number(), number);
+        };
+
+        merge(1, 9);
+        std::fs::create_dir(&blocked).unwrap();
+        refused("2026-10");
+        assert_eq!(held(), json!({}));
+        assert!(!r.journal.merge_deleted(&url(1), now));
+
+        std::fs::remove_dir(&blocked).unwrap();
+        r.journal
+            .delete(Delete::before("2026-10", Who::You))
+            .unwrap();
+        let before = held();
+        assert!(before.get(url(1)).is_some(), "{before}");
+        merge(2, 10);
+        std::fs::create_dir(&blocked).unwrap();
+        refused("2026-11");
+        assert_eq!(held(), before);
+        let restarted = Journal::start(folder.clone(), Box::new(Vec::new));
+        for journal in [&r.journal, &restarted] {
+            assert!(journal.merge_deleted(&url(1), now));
+            assert!(!journal.merge_deleted(&url(2), now));
+        }
+    }
+
+    #[test]
+    fn the_readers_list_months_read_forward_and_pass_over_a_month_that_is_gone() {
+        let r = rig();
+        r.put(note("locked", at(8, 15, 9, 0)));
+        r.put(note("first", at(9, 15, 9, 0)));
+        r.put(Entry::by(Who::Yardbell, "session.idle", "idle").at(at(9, 15, 9, 1)));
+        r.put(note("same", at(9, 15, 9, 2)));
+        r.put(note("same", at(9, 15, 9, 3)));
+        r.put(note("gone", at(11, 15, 9, 0)));
+        let size = |month: &str| std::fs::metadata(r.file(month)).unwrap().len();
+        let listed = |month: &str, unread: bool| Month {
+            month: month.to_string(),
+            bytes: size(month),
+            unread,
+        };
+        let locked = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(r.file("2026-08"), locked).unwrap();
+        assert_eq!(
+            r.journal.months(),
+            [
+                listed("2026-08", true),
+                listed("2026-09", false),
+                listed("2026-11", false)
+            ]
+        );
+
+        let mut forward = r.journal.forward(None, None);
+        std::fs::remove_file(r.file("2026-11")).unwrap();
+        let texts: Vec<String> = forward.by_ref().map(|e| e.text).collect();
+        assert_eq!(texts, ["first", "idle", "same", "same"]);
+        assert_eq!(forward.unread, ["2026-08"]);
+
+        std::os::unix::fs::symlink(r.dir.path().join("nowhere"), r.file("2026-10")).unwrap();
+        r.put(note("after", at(11, 15, 9, 0)));
+        assert_eq!(r.texts(&Filter::default()), ["after", "same", "first"]);
+        let page = r.journal.page(&Filter::default(), None, 50);
+        assert_eq!(page.unread, ["2026-08"]);
+
+        std::fs::create_dir(r.file("2026-07")).unwrap();
+        let folder = Month {
+            month: "2026-07".to_string(),
+            bytes: 0,
+            unread: true,
+        };
+        assert_eq!(
+            r.journal.months(),
+            [
+                folder,
+                listed("2026-08", true),
+                listed("2026-09", false),
+                listed("2026-11", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_delete_line_says_what_went_and_how_many() {
+        let before = Delete::before("2026-12", Who::You);
+        let one = deleted_line(&before, 1);
+        assert_eq!(one.text, "Deleted the log before December 2026: 1 entry");
+        assert_eq!(
+            deleted_line(&before, 1_234_567).text,
+            "Deleted the log before December 2026: 1,234,567 entries"
+        );
+        let whole = deleted_line(&Delete::whole(Who::You), 5678);
+        assert_eq!(whole.text, "Deleted the whole log: 5,678 entries");
+        assert_eq!((one.who, one.what.as_str()), (Who::You, "log.deleted"));
+        assert!(!one.is_quiet());
+
+        let kept = Delete::kept_for(3, at(12, 21, 9, 0), Who::Yardbell);
+        let cut = Cut::Before("2026-09".to_string());
+        assert_eq!(
+            (&kept.cut, kept.who, kept.kept_for),
+            (&cut, Who::Yardbell, Some(3))
+        );
+        let expired = deleted_line(&kept, 1234);
+        assert_eq!(
+            expired.text,
+            "Deleted the log before September 2026, kept for 3 months: 1,234 entries"
+        );
+        let said = (expired.who, expired.what.as_str(), expired.area.as_str());
+        assert_eq!(said, (Who::Yardbell, "log.expired", "activity_log"));
+        assert!(!expired.is_quiet());
+
+        assert!(Kind::Decisions.holds(&one) && !Kind::Settings.holds(&one));
+        assert!(Kind::Settings.holds(&expired) && !Kind::Decisions.holds(&expired));
+        let hidden = Filter {
+            without: vec![Kind::Decisions, Kind::Settings],
+            ..Filter::default()
+        };
+        assert!(hidden.holds(&one) && hidden.holds(&expired));
+        let runs = Filter {
+            kind: Some(Kind::Runs),
+            ..Filter::default()
+        };
+        assert!(!runs.holds(&one) && !runs.holds(&expired));
+
+        let may = Delete::kept_for(3, at(5, 31, 9, 0), Who::Yardbell);
+        assert_eq!(may.cut, Cut::Before("2026-02".to_string()));
+    }
+
+    #[test]
+    fn a_forward_read_goes_on_when_months_are_deleted_under_it() {
+        let r = rig();
+        let september = |i: i64| at(9, 1, 0, 0) + Span::minutes(i);
+        for i in 0..1000 {
+            r.journal
+                .record(note(&format!("september {i}"), september(i)));
+        }
+        for (month, name) in [(10, "october"), (11, "november")] {
+            for i in 0..2 {
+                r.journal
+                    .record(note(&format!("{name} {i}"), at(month, 15, 9, i)));
+            }
+        }
+        r.journal.flush();
+        assert!(std::fs::metadata(r.file("2026-09")).unwrap().len() > read::BLOCK);
+
+        let mut forward = r.journal.forward(None, Some(at(12, 1, 0, 0)));
+        let first = forward.next().map(|e| e.text);
+        assert_eq!(first.as_deref(), Some("september 0"));
+        r.journal
+            .delete(Delete::before("2026-11", Who::You))
+            .unwrap();
+        assert!(!r.file("2026-09").exists() && !r.file("2026-10").exists());
+
+        let rest: Vec<String> = forward.by_ref().map(|e| e.text).collect();
+        let mut expected: Vec<String> = (1..1000).map(|i| format!("september {i}")).collect();
+        expected.extend(["november 0".to_string(), "november 1".to_string()]);
+        assert_eq!(rest, expected);
+        assert!(forward.unread.is_empty(), "{:?}", forward.unread);
+    }
+
+    #[test]
+    fn a_forward_read_skips_a_broken_line_and_reads_on() {
+        let r = rig();
+        r.put(note("one", at(12, 1, 9, 0)));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(r.file("2026-12"))
+            .unwrap();
+        file.write_all(b"{\"at\":\"2026-12-01T09:00:30+02:00\",\"wh")
+            .unwrap();
+        r.put(note("two", at(12, 1, 9, 1)));
+        let texts: Vec<String> = r.journal.forward(None, None).map(|e| e.text).collect();
+        assert_eq!(texts, ["one", "two"]);
     }
 }
 

@@ -255,6 +255,41 @@ fn followups_are_counted_by_what_was_chosen() {
 }
 
 #[test]
+fn numbers_need_only_the_lines_they_read() {
+    let links = of_pull("run.finished", 7, at(5, 7, 0)).run("r7", "ticket-to-pr");
+    let log = vec![
+        links,
+        entry(Who::Yardbell, "session.idle", at(5, 7, 1)),
+        entry(Who::You, "settings.changed", at(5, 7, 2)),
+        entry(Who::You, "session.started", at(5, 7, 3)),
+        entry(Who::Yardbell, "session.stuck", at(5, 7, 4)).session("laptop", "a"),
+        of_run("run.waiting", "r7", "wait_step", at(5, 8, 0)),
+        of_pull("pull.ready", 7, at(5, 8, 5)),
+        of_run("run.rejected", "r7", "wait_step", at(5, 9, 0)),
+        of_pull("pull.sent_back", 7, at(5, 9, 30)),
+        of_run("run.approved", "r7", "wait_step", at(5, 10, 0)).how(How::Card),
+        of_pull("repair.sent", 7, at(5, 10, 5)),
+        of_pull("repair.gave_up", 7, at(5, 10, 6)),
+        of_pull("pull.merged", 7, at(5, 11, 0)).how(How::OneTap),
+        entry(Who::You, "followup.ticket", at(5, 11, 1)).outside("a"),
+    ];
+    let dropped: Vec<&str> = log
+        .iter()
+        .filter(|e| !needs(e))
+        .map(|e| e.what.as_str())
+        .collect();
+    assert_eq!(dropped, ["session.idle", "settings.changed"]);
+    let kept: Vec<Entry> = log.iter().filter(|e| needs(e)).cloned().collect();
+    let all = numbers(&log, at(1, 0, 0));
+    assert_eq!(numbers(&kept, at(1, 0, 0)), all);
+    let unlinked = numbers(&kept[1..], at(1, 0, 0));
+    assert_ne!(
+        unlinked, all,
+        "the run and its pull request are one piece of work"
+    );
+}
+
+#[test]
 fn a_deleted_follow_up_counts_as_dropped_unless_it_was_decided() {
     let chose = |what: &str, title: &str| entry(Who::You, what, at(5, 8, 0)).outside(title);
     let log = vec![

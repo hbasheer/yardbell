@@ -30,7 +30,7 @@ export type Entry = {
   since: string
 }
 export type Problem = { since: string; why: string; waiting: number; lost: number }
-export type Page = { entries: Entry[]; cursor?: string | null; unread?: string[]; problem?: Problem | null; hidden?: string[] }
+export type Page = { entries: Entry[]; cursor?: string | null; unread?: string[]; problem?: Problem | null; hidden?: string[]; delete_number: number }
 export type Group = {
   id: string
   sort: 'ticket' | 'branch' | 'folder' | 'other'
@@ -45,14 +45,14 @@ export type Group = {
   steps: Entry[]
   left_out: number
 }
-export type Tickets = { groups: Group[]; older: boolean; unread?: string[]; problem?: Problem | null; hidden?: string[] }
+export type Tickets = { groups: Group[]; older: boolean; unread?: string[]; problem?: Problem | null; hidden?: string[]; delete_number: number }
 export type Places = { machines: string[]; repositories: string[] }
 export type Opened = { pull: PullInfo; machine: string; branch: string; ticket: string; session: string; review?: unknown }
 export type LeftPull = { pull: PullNote; machine: string; branch: string; ticket: string; seen: string }
 export type Without = { machine: string; branch: string; ticket: string; session: string; why?: string }
 export type OpenPulls = { pulls: Opened[]; left: LeftPull[]; without: Without[]; enabled: boolean }
 export type Merged = PullNote & { merged: string; says?: string; release?: string; release_url?: string }
-export type Shipped = { pulls: Merged[]; older?: string | null }
+export type Shipped = { pulls: Merged[]; older?: string | null; delete_number: number }
 export type Share = { label: string; count: number }
 export type Numbers = {
   numbers: { id: string; value: string; label: string; detail: string }[]
@@ -60,7 +60,11 @@ export type Numbers = {
   followups: Share[]
   begins?: string | null
   suggestions: { id: string; text: string; setting: string; href: string }[]
+  delete_number: number
 }
+export type Month = { month: string; bytes: number; unread: boolean }
+export type Months = { months: Month[]; before: string[] }
+export type Deleted = { ok: boolean; entries: number; months: number; unread: string[]; delete_number: number }
 
 export const WHO: [Who, string][] = [
   ['you', 'You'],
@@ -212,10 +216,11 @@ const older = (a: string, b: string) => {
 }
 
 // The newest entries again, with the older ones that were already loaded kept below them. When
-// nothing joins the two, entries between them were never read, so the list starts over.
+// nothing joins the two, entries between them were never read, so the list starts over. It also
+// starts over after a delete, which may have taken what was loaded.
 export function refreshed(old: Page | null, fresh: Page): Page {
   const last = fresh.entries[fresh.entries.length - 1]
-  if (!old || !last || !fresh.cursor) return fresh
+  if (!old || old.delete_number !== fresh.delete_number || !last || !fresh.cursor) return fresh
   const kept = old.entries.filter((e) => older(e.id, last.id))
   const joined = kept.length > 0 && old.entries.some((e) => !older(e.id, last.id))
   return joined ? { ...fresh, entries: [...fresh.entries, ...kept], cursor: old.cursor } : fresh
@@ -254,5 +259,38 @@ export function shippedText(pulls: Merged[], now = new Date()): string {
 }
 
 // The newest days again, above the older ones that were loaded. When the days have moved on, the
-// two no longer join, so the list starts over.
-export const shippedAgain = (old: Shipped[], fresh: Shipped): Shipped[] => (old[0]?.older === fresh.older ? [fresh, ...old.slice(1)] : [fresh])
+// two no longer join, so the list starts over, as it does after a delete.
+export const shippedAgain = (old: Shipped[], fresh: Shipped): Shipped[] =>
+  old[0]?.older === fresh.older && old[0]?.delete_number === fresh.delete_number ? [fresh, ...old.slice(1)] : [fresh]
+
+// These go into English sentences, so they are English whatever the browser's language.
+export function monthName(month: string): string {
+  const [year, number] = month.split('-').map(Number)
+  return new Date(year, number - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+}
+
+export function monthNames(months: string[]): string {
+  const names = months.map(monthName)
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join('')
+}
+
+export const entriesText = (n: number) => (n === 1 ? '1 entry' : `${n.toLocaleString('en-US')} entries`)
+export const deletedText = (n: number) => `Deleted ${entriesText(n)}.`
+export const unreadBefore = (months: Months, before?: string) => months.months.filter((m) => m.unread && (!before || m.month < before)).map((m) => m.month)
+export const unreadText = (months: string[]) => `The entries of ${monthNames(months)} can't be read. They are deleted unread.`
+export const leftOutText = (months: string[]) => `The entries of ${monthNames(months)} can't be read and are left out.`
+
+export const RANGES: [string, string][] = [
+  ['7', 'Last 7 days'],
+  ['30', 'Last 30 days'],
+  ['year', 'This year'],
+  ['all', 'Everything']
+]
+const LOG_FILTERS = ['who', 'kind', 'place', 'q']
+
+export function exportHref(range: string, params: URLSearchParams): string {
+  const filters = LOG_FILTERS.flatMap((name) => (params.get(name) ? [[name, params.get(name)!]] : []))
+  return `/api/activity/export?${new URLSearchParams([['range', range], ...filters])}`
+}
+
+export const logFiltered = (params: URLSearchParams) => LOG_FILTERS.some((name) => params.get(name))

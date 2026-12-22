@@ -54,6 +54,7 @@ const GROUPS: { title: string; items: Entry[] }[] = [
       { id: 'power', title: 'Power', icon: PowerIcon, words: 'keep awake sleep', native: true },
       { id: 'phone', title: 'Notifications', icon: Bell, words: 'phone push notify alerts desktop sound bell', native: true },
       { id: 'security', title: 'Security', icon: Shield, words: 'passcode password log out devices', native: true },
+      { id: 'activity', title: 'Activity log', icon: History, words: 'log entries kinds show hide history keep delete months forever', native: true },
       { id: 'about', title: 'About', icon: Info, words: 'version update build', native: true }
     ]
   },
@@ -76,8 +77,7 @@ const GROUPS: { title: string; items: Entry[] }[] = [
       { id: 'triggers', title: 'Triggers', icon: Zap, words: 'schedule cron task', native: true },
       { id: 'worktree-setup', title: 'Worktree setup', icon: GitBranch, words: 'setup command install', native: true },
       { id: 'diagrams', title: 'Diagrams', icon: Workflow, words: 'archify', native: true },
-      { id: 'health', title: 'Health checks', icon: Activity, words: 'ci memory queued waiting nudge stuck', native: true },
-      { id: 'activity', title: 'Activity log', icon: History, words: 'log entries kinds show hide', native: true }
+      { id: 'health', title: 'Health checks', icon: Activity, words: 'ci memory queued waiting nudge stuck', native: true }
     ]
   },
   {

@@ -1,7 +1,9 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { cn } from '@/lib/class-names'
 import type { Session } from '@/lib/state'
 import { useQuery } from '@/pipelines/PipelinesPage'
+import { MoreMenu } from './DeleteLog'
+import { ExportMenu } from './ExportMenu'
 import { LogTab } from './LogTab'
 import { NumbersTab } from './NumbersTab'
 import { OpenTab } from './OpenTab'
@@ -18,12 +20,13 @@ type Props = { sessions: Session[]; collapsed: boolean; onOpenSession: (machine:
 
 export function ActivityPage({ sessions, collapsed, onOpenSession }: Props) {
   const [query, setQuery] = useQuery()
+  const [reloads, setReloads] = useState(0)
   const asked = query.get('tab') || ''
   const tab = TABS.some(([id]) => id === asked) ? asked : TABS[0][0]
   const live = useMemo(() => new Set(sessions.filter((s) => s.tmux).map((s) => `${s.machine}/${s.tmux}`)), [sessions])
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <header className="shrink-0 border-b border-border/60">
+      <header className="@container/activity shrink-0 border-b border-border/60">
         <div className={cn('flex min-h-12 w-full items-center gap-3 px-3 md:px-5', collapsed && 'pl-8 md:pl-8')}>
           <nav aria-label="Activity" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
             {TABS.map(([id, name]) => (
@@ -41,12 +44,20 @@ export function ActivityPage({ sessions, collapsed, onOpenSession }: Props) {
               </button>
             ))}
           </nav>
+          {tab !== 'open' && (
+            <>
+              <ExportMenu params={query} />
+              <MoreMenu onDeleted={() => setReloads((n) => n + 1)} />
+            </>
+          )}
         </div>
       </header>
       {tab === 'open' && <OpenTab onOpenSession={onOpenSession} />}
-      {tab === 'shipped' && <ShippedTab />}
-      {tab === 'log' && <LogTab query={query} setQuery={setQuery} live={live} onOpenSession={onOpenSession} />}
-      {tab === 'numbers' && <NumbersTab days={query.get('days') === '7' ? '7' : '30'} onDays={(days) => setQuery({ days: days === '30' ? null : days })} />}
+      {tab === 'shipped' && <ShippedTab key={reloads} />}
+      {tab === 'log' && <LogTab key={reloads} query={query} setQuery={setQuery} live={live} onOpenSession={onOpenSession} />}
+      {tab === 'numbers' && (
+        <NumbersTab key={reloads} days={query.get('days') === '7' ? '7' : '30'} onDays={(days) => setQuery({ days: days === '30' ? null : days })} />
+      )}
     </div>
   )
 }

@@ -65,7 +65,9 @@ const ICONS: [string, LucideIcon][] = [
   ['todo.started', Play],
   ['todo.done', SquareCheck],
   ['todo.reopened', Undo2],
-  ['todo.deleted', Trash2]
+  ['todo.deleted', Trash2],
+  ['log.deleted', Trash2],
+  ['log.expired', Trash2]
 ]
 const iconOf = (what: string) => ICONS.find(([start]) => what.startsWith(start))?.[1] || TriangleAlert
 const failed = (what: string) => /\.(failed|merge_failed|gave_up|gap|stuck|red)$/.test(what)
@@ -451,13 +453,18 @@ function DayList({ asked, live, onOpenSession }: { asked: string } & Opens) {
   const current = useRef(asked)
   current.current = asked
 
-  const read = useCallback(async (cursor?: string | null) => {
+  const read = useCallback(async (cursor?: string | null, number?: number) => {
     const filter = current.current
     const q = new URLSearchParams(filter)
     if (cursor) q.set('cursor', cursor)
     try {
       const got = await api<Page>('GET', `/api/activity?${q}`)
       if (filter !== current.current) return
+      if (cursor && got.delete_number !== number) {
+        setPage(null)
+        await read()
+        return
+      }
       setPage((old) => (cursor && old ? { ...got, problem: old.problem, entries: [...old.entries, ...got.entries] } : refreshed(old, got)))
       setError('')
     } catch (e) {
@@ -473,7 +480,7 @@ function DayList({ asked, live, onOpenSession }: { asked: string } & Opens) {
   }, [asked, read])
   const more = async () => {
     setBusy(true)
-    await read(page?.cursor)
+    await read(page?.cursor, page?.delete_number)
     setBusy(false)
   }
   return (

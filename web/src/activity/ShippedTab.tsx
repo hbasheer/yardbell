@@ -72,11 +72,17 @@ export function ShippedTab() {
   const [pages, setPages] = useState<Shipped[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const older = pages[pages.length - 1]?.older
+  const last = pages[pages.length - 1]
+  const older = last?.older
 
-  const read = useCallback(async (before?: string) => {
+  const read = useCallback(async (before?: string, number?: number) => {
     try {
       const got = await api<Shipped>('GET', `/api/activity/shipped${before ? `?before=${encodeURIComponent(before)}` : ''}`)
+      if (before && got.delete_number !== number) {
+        setPages([])
+        await read()
+        return
+      }
       setPages((old) => {
         if (!before) return shippedAgain(old, got)
         return old[old.length - 1]?.older === before ? [...old, got] : old
@@ -94,7 +100,7 @@ export function ShippedTab() {
 
   const more = async () => {
     setBusy(true)
-    await read(older || '')
+    await read(older || '', last?.delete_number)
     setBusy(false)
   }
   const week = pages[0]?.pulls || []

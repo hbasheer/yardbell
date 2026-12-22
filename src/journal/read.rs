@@ -3,10 +3,10 @@ use chrono::{DateTime, Duration, FixedOffset, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Split};
 use std::path::{Path, PathBuf};
 
-const BLOCK: u64 = 64 * 1024;
+pub(super) const BLOCK: u64 = 64 * 1024;
 const PLACES_READ: usize = 10_000;
 const PLACES_SHOWN: usize = 30;
 // Lines read for one page at most, so a search for a rare word answers and can be continued.
@@ -22,7 +22,7 @@ pub enum Kind {
     Settings,
 }
 
-const KINDS: [Kind; 5] = [
+pub(super) const KINDS: [Kind; 5] = [
     Kind::Pulls,
     Kind::Runs,
     Kind::Sessions,
@@ -56,6 +56,7 @@ impl Kind {
                         "run.answered",
                         "review.settled",
                         "tool.accepted",
+                        "log.deleted",
                     ])
                     || is(&["pull.merged"]) && e.who == Who::You
             }
@@ -69,6 +70,7 @@ impl Kind {
                         "save_task",
                         "remember",
                     ])
+                    || is(&["log.expired"])
             }
         }
     }
@@ -90,34 +92,38 @@ pub struct Filter {
 }
 
 impl Filter {
-    pub(super) fn holds(&self, e: &Entry) -> bool {
+    pub(crate) fn holds(&self, e: &Entry) -> bool {
         (self.all || !e.is_quiet())
             && !self.leaves_out(e)
             && self.who.is_none_or(|who| e.who == who)
             && self.kind.is_none_or(|kind| kind.holds(e))
             && (self.place.is_empty() || at_place(e, &self.place.to_lowercase()))
-            && self.in_time(e)
+            && in_time(e, self.from, self.to)
             && says(e, &self.text)
     }
 
-    // An entry of two kinds stays while one of them is shown.
+    // An entry of two kinds stays while one of them is shown. Who deleted what always stays, as
+    // the person was promised a line of it.
     fn leaves_out(&self, e: &Entry) -> bool {
+        if matches!(e.what.as_str(), "log.deleted" | "log.expired") {
+            return false;
+        }
         let mut kinds = KINDS.iter().filter(|kind| kind.holds(e)).peekable();
         kinds.peek().is_some() && kinds.all(|kind| self.without.contains(kind))
     }
-
-    fn in_time(&self, e: &Entry) -> bool {
-        if self.from.is_none() && self.to.is_none() {
-            return true;
-        }
-        let Some(at) = time(&e.at) else {
-            return false;
-        };
-        self.from.is_none_or(|from| at >= from) && self.to.is_none_or(|to| at < to)
-    }
 }
 
-fn last_of(path: &str) -> &str {
+fn in_time(e: &Entry, from: Option<DateTime<Local>>, to: Option<DateTime<Local>>) -> bool {
+    if from.is_none() && to.is_none() {
+        return true;
+    }
+    let Some(at) = time(&e.at) else {
+        return false;
+    };
+    from.is_none_or(|from| at >= from) && to.is_none_or(|to| at < to)
+}
+
+pub(super) fn last_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or_default()
 }
 
@@ -180,6 +186,9 @@ pub struct Line {
     // How many equal entries in a row this line stands for, and when the first of them was.
     pub count: usize,
     pub since: String,
+    // Where to read on after this line and every entry folded into it.
+    #[serde(skip)]
+    pub next: Cursor,
 }
 
 // Newest first. The cursor is there while there may be more to read.
@@ -201,8 +210,8 @@ pub(super) fn same(a: &Entry, b: &Entry) -> bool {
         && day(a) == day(b)
 }
 
-// Where a line starts: its month's file and the byte in it. Files only grow, so this stays right
-// while new entries arrive.
+// Where a line starts: its month's file and the byte in it. New entries go at the end of their
+// month and a delete removes whole months, so this stays right while its month is there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cursor {
     month: String,
@@ -225,7 +234,7 @@ impl std::fmt::Display for Cursor {
     }
 }
 
-pub(super) fn is_month(text: &str) -> bool {
+pub(crate) fn is_month(text: &str) -> bool {
     text.len() == 7
         && text.char_indices().all(|(i, c)| match i {
             4 => c == '-',
@@ -236,7 +245,11 @@ pub(super) fn is_month(text: &str) -> bool {
 impl Journal {
     pub fn page(&self, filter: &Filter, after: Option<&Cursor>, limit: usize) -> Page {
         let mut page = Page::default();
-        let Some(mut walk) = self.walk(after) else {
+        let walk = match (after, filter.to) {
+            (None, Some(to)) => self.walk_before(to),
+            _ => self.walk(after),
+        };
+        let Some(mut walk) = walk else {
             return page;
         };
         let mut last: Option<Cursor> = None;
@@ -252,6 +265,7 @@ impl Journal {
                 if let Some(line) = equal {
                     line.count += 1;
                     line.since = entry.at;
+                    line.next = at.clone();
                 } else if page.entries.len() == limit {
                     page.cursor = last.map(|c| c.to_string());
                     break;
@@ -260,6 +274,7 @@ impl Journal {
                         id: at.to_string(),
                         count: 1,
                         since: entry.at.clone(),
+                        next: at.clone(),
                         entry,
                     });
                 }
@@ -335,10 +350,7 @@ impl Journal {
 
     // When the log begins.
     pub fn begins(&self) -> Option<DateTime<Local>> {
-        let first = self.walk(None)?.months.first()?.clone();
-        let file = File::open(self.dir()?.join(format!("{first}.jsonl"))).ok()?;
-        let mut lines = BufReader::new(file).split(b'\n').map_while(Result::ok);
-        let entry = lines.find_map(|line| parsed(&line))?;
+        let entry = self.forward(None, None).next()?;
         time(&entry.at).map(|at| at.with_timezone(&Local))
     }
 
@@ -352,24 +364,67 @@ impl Journal {
 
     pub(super) fn walk(&self, after: Option<&Cursor>) -> Option<Walk> {
         let dir = self.dir()?.to_path_buf();
-        let mut months: Vec<String> = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|f| {
-                let name = f.file_name().into_string().ok()?;
-                let month = name.strip_suffix(".jsonl")?;
-                is_month(month).then(|| month.to_string())
-            })
-            .filter(|month| after.is_none_or(|c| *month <= c.month))
-            .collect();
-        months.sort();
+        let mut months = month_names(&dir);
+        months.retain(|month| after.is_none_or(|c| *month <= c.month));
         Some(Walk {
             dir,
             months,
             after: after.cloned(),
             open: None,
             unread: Vec::new(),
+        })
+    }
+}
+
+pub(super) fn month_names(dir: &Path) -> Vec<String> {
+    let mut months: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|f| {
+            let name = f.file_name().into_string().ok()?;
+            let month = name.strip_suffix(".jsonl")?;
+            is_month(month).then(|| month.to_string())
+        })
+        .collect();
+    months.sort();
+    months
+}
+
+pub(super) fn month_file(dir: &Path, month: &str) -> PathBuf {
+    dir.join(format!("{month}.jsonl"))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Month {
+    pub month: String,
+    pub bytes: u64,
+    pub unread: bool,
+}
+
+impl Month {
+    pub(super) fn of(dir: &Path, month: String) -> Option<Month> {
+        let path = month_file(dir, &month);
+        let file = match std::fs::metadata(&path) {
+            Ok(file) if file.is_file() => file,
+            // A delete took it after the months were listed.
+            Err(e) if e.kind() == ErrorKind::NotFound => return None,
+            _ => {
+                return Some(Month {
+                    month,
+                    bytes: 0,
+                    unread: true,
+                })
+            }
+        };
+        let unread = match File::open(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return None,
+            opened => opened.is_err(),
+        };
+        Some(Month {
+            month,
+            bytes: file.len(),
+            unread,
         })
     }
 }
@@ -411,11 +466,82 @@ impl Iterator for Walk {
                 .as_ref()
                 .filter(|c| c.month == month)
                 .map(|c| c.at);
-            match Backward::open(&self.dir.join(format!("{month}.jsonl")), until) {
+            match Backward::open(&month_file(&self.dir, &month), until) {
                 Ok(lines) => self.open = Some((month, lines)),
+                // A delete took it after the months were listed.
+                Err(e) if e.kind() == ErrorKind::NotFound => self.open = None,
                 Err(e) => {
                     tracing::warn!(error = %e, "the action log of {month} cannot be read");
                     self.open = None;
+                    self.unread.push(month);
+                }
+            }
+        }
+    }
+}
+
+pub struct Forward {
+    dir: PathBuf,
+    months: std::vec::IntoIter<String>,
+    from: Option<DateTime<Local>>,
+    to: Option<DateTime<Local>>,
+    open: Option<(String, Split<BufReader<File>>)>,
+    pub unread: Vec<String>,
+}
+
+impl Forward {
+    pub(super) fn new(
+        dir: PathBuf,
+        mut months: Vec<String>,
+        from: Option<DateTime<Local>>,
+        to: Option<DateTime<Local>>,
+    ) -> Forward {
+        let month = |at: DateTime<Local>| at.format("%Y-%m").to_string();
+        let (first, last) = (from.map(month), to.map(month));
+        months.retain(|m| {
+            first.as_ref().is_none_or(|first| m >= first)
+                && last.as_ref().is_none_or(|last| m <= last)
+        });
+        Forward {
+            dir,
+            months: months.into_iter(),
+            from,
+            to,
+            open: None,
+            unread: Vec::new(),
+        }
+    }
+}
+
+impl Iterator for Forward {
+    type Item = Entry;
+
+    fn next(&mut self) -> Option<Entry> {
+        loop {
+            if let Some((month, lines)) = &mut self.open {
+                match lines.next() {
+                    Some(Ok(line)) => match parsed(&line) {
+                        Some(e) if in_time(&e, self.from, self.to) => return Some(e),
+                        _ => continue,
+                    },
+                    Some(Err(e)) => {
+                        tracing::warn!(error = %e, "the action log of {month} cannot be read");
+                        self.unread.push(month.clone());
+                    }
+                    None => {}
+                }
+            }
+            self.open = None;
+            let month = self.months.next()?;
+            match File::open(month_file(&self.dir, &month)) {
+                Ok(file) => {
+                    let lines = BufReader::with_capacity(BLOCK as usize, file).split(b'\n');
+                    self.open = Some((month, lines));
+                }
+                // A delete took it after the months were listed.
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "the action log of {month} cannot be read");
                     self.unread.push(month);
                 }
             }

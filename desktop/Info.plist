@@ -7,6 +7,8 @@
 		<key>NSAllowsArbitraryLoadsInWebContent</key>
 		<true/>
 	</dict>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Yardbell saves what you download, such as an export of the Activity log, in your Downloads folder.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Dispatch uses the microphone to take dictation.</string>
 </dict>

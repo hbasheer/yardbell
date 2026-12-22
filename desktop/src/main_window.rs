@@ -8,6 +8,7 @@ use tauri::{
     WebviewUrl, Wry,
 };
 
+use crate::downloads;
 use crate::tabs::{Change, TabView, Tabs, DASHBOARD};
 use crate::windows::{self, Backdrop, CONNECT, MAIN};
 use crate::Session;
@@ -116,11 +117,19 @@ fn add_bar_and_dashboard(app: &AppHandle, window: &Window, server: &str) -> taur
             windows::show_once(&webview.window(), &on_load);
         }
     });
-    window.add_child(
+    // On Linux all webviews share one WebKit context, where the first one's handler decides every
+    // download and wry's failed flag outlives a failed download, so Linux watches the context.
+    let dashboard = if cfg!(target_os = "macos") {
+        dashboard.on_download(|webview, event| downloads::on_download(&webview, event))
+    } else {
+        dashboard
+    };
+    let dashboard = window.add_child(
         painted(dashboard, Backdrop::Paper, theme),
         content.position(),
         content.size(),
     )?;
+    downloads::watch(app, &dashboard);
     // WKWebView reports no finished load for a page that fails, and a stalled
     // subresource holds it back, so the window must not wait on it forever.
     let window = window.clone();

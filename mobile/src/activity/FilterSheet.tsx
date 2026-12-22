@@ -12,6 +12,7 @@ type Part = 'kind' | 'who' | 'place'
 const TITLES: Record<Part, string> = { kind: 'Kind', who: 'Who', place: 'Where' }
 const ANY: Record<Part, string> = { kind: 'All kinds', who: 'Anyone', place: 'Everywhere' }
 const PARTS: Part[] = ['kind', 'who', 'place']
+const KEPT_NOTE = "The log is kept on the computer Yardbell runs on, one file per month, until you delete it. In the web app's Settings, Keep the log for can delete old months by itself."
 
 export function FilterSheet({
   visible,
@@ -84,7 +85,7 @@ export function FilterSheet({
               <ListRow key="clear" title="Clear the filters" accent onPress={() => onChange({ ...NO_FILTER, text: filter.text, all: filter.all })} />
             </ListGroup>
           ) : null}
-          <Text style={styles.note}>The log is kept for good, one file per month, on the computer Yardbell runs on.</Text>
+          <Text style={styles.note}>{KEPT_NOTE}</Text>
         </View>
       )}
     </BottomDrawer>

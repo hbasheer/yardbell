@@ -649,9 +649,21 @@ impl Settings {
         self.save(&cfg, backup, None)
     }
 
+    // How long the log is kept changes only through set_keep_months, so saving the kinds from a
+    // page loaded earlier never shortens or clears it.
     pub fn set_activity_log(&self, log: &crate::config::ActivityLog) -> Result<(), String> {
         self.change(|cfg| {
-            cfg.activity_log = log.clone();
+            cfg.activity_log = crate::config::ActivityLog {
+                keep_months: cfg.activity_log.keep_months,
+                ..log.clone()
+            };
+            Ok(())
+        })
+    }
+
+    pub fn set_keep_months(&self, keep_months: Option<u32>) -> Result<(), String> {
+        self.change(|cfg| {
+            cfg.activity_log.keep_months = keep_months;
             Ok(())
         })
     }

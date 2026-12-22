@@ -28,10 +28,13 @@ export type Entry = {
   since: string
 }
 export type Problem = { since: string; why: string; waiting: number; lost: number }
-export type LogPage = { entries: Entry[]; cursor?: string | null; unread?: string[]; problem?: Problem | null }
+export type LogPage = { entries: Entry[]; cursor?: string | null; unread?: string[]; problem?: Problem | null; delete_number: number }
 export type Places = { machines: string[]; repositories: string[] }
 export type Merged = PullNote & { merged: string; says?: string; release?: string }
-export type Shipped = { pulls: Merged[]; older?: string | null }
+export type Shipped = { pulls: Merged[]; older?: string | null; delete_number: number }
+export type Month = { month: string; bytes: number; unread: boolean }
+export type Months = { months: Month[]; before: string[] }
+export type Deleted = { ok: boolean; entries: number; months: number; unread: string[]; delete_number: number }
 export type Days = '7' | '30'
 export type Share = { label: string; count: number }
 export type Numbers = {
@@ -172,10 +175,11 @@ function older(a: string, b: string): boolean {
 }
 
 // The newest entries again, with the older ones that were already loaded kept below them. When
-// nothing joins the two, entries between them were never read, so the list starts over.
+// nothing joins the two, entries between them were never read, so the list starts over. It also
+// starts over after a delete, which may have taken what was loaded.
 export function refreshed(old: LogPage | null, fresh: LogPage): LogPage {
   const last = fresh.entries[fresh.entries.length - 1]
-  if (!old || !last || !fresh.cursor) return fresh
+  if (!old || old.delete_number !== fresh.delete_number || !last || !fresh.cursor) return fresh
   const kept = old.entries.filter((entry) => older(entry.id, last.id))
   const joined = kept.length > 0 && kept.length < old.entries.length
   return joined ? { ...fresh, entries: [...fresh.entries, ...kept], cursor: old.cursor } : fresh
@@ -211,6 +215,47 @@ export function shippedText(pulls: readonly Merged[], now: Date): string {
 }
 
 // The newest days again, above the older ones that were loaded. When the days have moved on, the
-// two no longer join, so the list starts over.
+// two no longer join, so the list starts over, as it does after a delete.
 export const shippedAgain = (old: Shipped[], fresh: Shipped): Shipped[] =>
-  old[0]?.older === fresh.older ? [fresh, ...old.slice(1)] : [fresh]
+  old[0]?.older === fresh.older && old[0]?.delete_number === fresh.delete_number ? [fresh, ...old.slice(1)] : [fresh]
+
+export function shippedOlder(pages: Shipped[], older: string, next: Shipped): Shipped[] {
+  const end = pages[pages.length - 1]
+  return end?.older === older && end.delete_number === next.delete_number ? [...pages, next] : pages
+}
+
+// These go into English sentences, so they are English whatever the phone's language.
+export function monthName(month: string): string {
+  const [year, number] = month.split('-').map(Number)
+  return new Date(year, number - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+}
+
+export function monthNames(months: string[]): string {
+  const names = months.map(monthName)
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join('')
+}
+
+export const entriesText = (n: number) => (n === 1 ? '1 entry' : `${n.toLocaleString('en-US')} entries`)
+export const deletedText = (n: number) => `Deleted ${entriesText(n)}.`
+export const unreadText = (months: string[]) => `The entries of ${monthNames(months)} can't be read. They are deleted unread.`
+
+// An empty hint still holds the item back: while the months load there is nothing to say yet.
+export function cannotDelete(months: Months | undefined, error?: string): { old: string | null; whole: string | null } {
+  if (error) return { old: error, whole: error }
+  if (!months) return { old: '', whole: '' }
+  if (months.months.length === 0) return { old: 'The log is empty.', whole: 'The log is empty.' }
+  return { old: months.before.length > 0 ? null : 'The log only holds this month.', whole: null }
+}
+
+const WHOLE = 'Every entry goes, and Shipped and Numbers start again from nothing. One line stays saying you deleted it.'
+
+export function deleteConfirm(before: string | null, months: Months): { title: string; message: string; confirmLabel: string; destructive: boolean } {
+  const unread = months.months.filter((m) => m.unread && (before === null || m.month < before)).map((m) => m.month)
+  const said = before === null ? WHOLE : `Entries from ${monthName(before)} on are kept. Shipped and Numbers lose what goes.`
+  return {
+    title: before === null ? 'Delete the whole log?' : `Delete the log before ${monthName(before)}?`,
+    message: unread.length > 0 ? `${said}\n\n${unreadText(unread)}` : said,
+    confirmLabel: 'Delete',
+    destructive: true
+  }
+}

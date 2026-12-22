@@ -1,5 +1,5 @@
 use super::read::{long_before, same, time};
-use super::{Entry, Filter, Journal, Line};
+use super::{Cursor, Entry, Filter, Journal, Line};
 use crate::snapshot::ticket as ticket_in;
 use chrono::{DateTime, Local};
 use regex::Regex;
@@ -174,19 +174,20 @@ impl Known {
     }
 }
 
-fn group((sort, name, machine): Key, all: &[(String, Entry)], filter: &Filter) -> Option<Group> {
+fn group((sort, name, machine): Key, all: &[(Cursor, Entry)], filter: &Filter) -> Option<Group> {
     let mut steps: Vec<Line> = Vec::new();
-    for (id, entry) in all.iter().filter(|(_, e)| filter.holds(e)) {
+    for (at, entry) in all.iter().filter(|(_, e)| filter.holds(e)) {
         match steps.last_mut().filter(|line| same(&line.entry, entry)) {
             Some(line) => {
                 line.count += 1;
-                line.id = id.clone();
+                line.id = at.to_string();
                 line.entry = entry.clone();
             }
             None => steps.push(Line {
-                id: id.clone(),
+                id: at.to_string(),
                 count: 1,
                 since: entry.at.clone(),
+                next: at.clone(),
                 entry: entry.clone(),
             }),
         }
@@ -233,9 +234,9 @@ impl Journal {
         let Some(mut walk) = self.walk(None) else {
             return Tickets::default();
         };
-        let mut read: Vec<(String, Entry)> = walk
+        let mut read: Vec<(Cursor, Entry)> = walk
             .by_ref()
-            .filter_map(|(at, entry)| Some((at.to_string(), entry?)))
+            .filter_map(|(at, entry)| Some((at, entry?)))
             .take_while(|(_, e)| !long_before(e, from))
             .filter(|(_, e)| time(&e.at).is_some_and(|at| at >= from))
             .collect();
@@ -246,10 +247,10 @@ impl Journal {
             let key = known.key_of(e, pattern);
             known.learn(e, &key);
         }
-        let mut by_key: HashMap<Key, Vec<(String, Entry)>> = HashMap::new();
-        for (id, e) in read {
+        let mut by_key: HashMap<Key, Vec<(Cursor, Entry)>> = HashMap::new();
+        for (at, e) in read {
             let key = known.key_of(&e, pattern);
-            by_key.entry(key).or_default().push((id, e));
+            by_key.entry(key).or_default().push((at, e));
         }
         let mut groups: Vec<Group> = by_key
             .into_iter()

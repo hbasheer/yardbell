@@ -62,6 +62,26 @@ pub fn numbers(entries: &[Entry], from: DateTime<Local>) -> Numbers {
     }
 }
 
+// The lines numbers() reads, so a long range keeps only these in memory.
+pub fn needs(e: &Entry) -> bool {
+    let what = e.what.as_str();
+    what.starts_with("pull.")
+        || what.starts_with("followup.")
+        || is(
+            e,
+            &[
+                "run.approved",
+                "run.rejected",
+                "run.waiting",
+                "repair.sent",
+                "repair.gave_up",
+                "session.started",
+                "session.stuck",
+            ],
+        )
+        || !e.run.is_empty() && e.pull.is_some()
+}
+
 fn url(e: &Entry) -> &str {
     e.pull.as_ref().map_or("", |p| p.url.as_str())
 }
@@ -119,13 +139,17 @@ impl<'a> Works<'a> {
     }
 }
 
-fn merged(entries: &[Entry], from: DateTime<Local>) -> Option<Number> {
-    let by: BTreeMap<&str, Who> = entries
+pub fn merges(entries: &[Entry], from: DateTime<Local>) -> BTreeMap<&str, Who> {
+    entries
         .iter()
         .filter(|e| is(e, &["pull.merged", "pull.auto_merged"]))
         .filter(|e| merged_at(e).is_some_and(|at| at >= from))
         .map(|e| (url(e), e.who))
-        .collect();
+        .collect()
+}
+
+fn merged(entries: &[Entry], from: DateTime<Local>) -> Option<Number> {
+    let by = merges(entries, from);
     let outside = by.values().filter(|who| **who == Who::OutsideTool).count();
     let detail = match (by.len() - outside, outside) {
         (_, 0) => String::new(),

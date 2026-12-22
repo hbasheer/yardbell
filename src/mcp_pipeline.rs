@@ -3,7 +3,7 @@ use crate::connectors::Connector;
 use crate::dispatch::diff::words;
 use crate::mcp::tool;
 use crate::pipeline::definition::{
-    check as check_definition, slug, Definition, Outcome, StepKind, END, WAIT,
+    check as check_definition, slug, Definition, Outcome, StepKind, Trigger, END, WAIT,
 };
 use crate::pipeline::engine::Who;
 use crate::pipeline::record::{PrRef, Run, RunState, Waiting};
@@ -132,6 +132,9 @@ pub fn tools() -> Vec<Value> {
         ),
     ]
 }
+
+// The trigger's first check after a switch only notes what is already there, so nothing old starts at once.
+const WAITING_NOT_STARTED: &str = "Tickets already waiting are not started: the first check only notes them, and only new ones start a run. Start one with run_pipeline.";
 
 const ACTIONS: [&str; 8] = [
     "answer",
@@ -476,7 +479,16 @@ pub async fn perform(app: &AppState, tool: &str, input: Value) -> Result<Value, 
         "set_pipeline_enabled" => {
             let e: Enabled = arg(input)?;
             let def = library.set_enabled(&e.id, e.on, &cfg).map_err(not_saved)?;
-            json!({ "id": def.id, "enabled": def.enabled })
+            let mut out = json!({ "id": def.id, "enabled": def.enabled });
+            if def.enabled
+                && matches!(
+                    def.trigger,
+                    Trigger::Linear { .. } | Trigger::Connector { .. }
+                )
+            {
+                out["note"] = json!(WAITING_NOT_STARTED);
+            }
+            out
         }
         "run_pipeline" => {
             let r: RunPipeline = arg(input)?;

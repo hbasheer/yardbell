@@ -276,7 +276,7 @@ impl Shipped {
     }
 
     pub fn start_loop(mut self, app: Arc<AppState>) -> JoinHandle<()> {
-        self.tell_left(&app);
+        self.tell_left(&app, Local::now());
         tokio::spawn(async move {
             // By then the machines and their pull requests have been read once.
             let first = tokio::time::Instant::now() + ROUND;
@@ -316,23 +316,31 @@ impl Shipped {
             self.hear(app, &cfg, &sights).await;
             self.ask(app, &cfg, &sights, now).await;
         }
-        self.tell_left(app);
+        self.tell_left(app, now);
         self.save();
     }
 
-    fn tell_left(&self, app: &AppState) {
-        let open = self.known.values().filter(|k| k.state == "open");
-        let left = open.map(|k| Left {
+    fn tell_left(&self, app: &AppState, now: DateTime<Local>) {
+        // A merge whose line a delete took is not asked about, so its record may still say open.
+        let deleted = |url: &str| app.journal.merge_deleted(url, now);
+        let open = self
+            .known
+            .iter()
+            .filter(|(url, k)| k.state == "open" && !deleted(url));
+        let left = open.map(|(_, k)| Left {
             pull: k.pull.clone(),
             machine: k.machine.clone(),
             branch: k.branch.clone(),
             seen: k.seen.clone(),
         });
         app.state.set_left_pulls(left.collect());
-        let fates = self
-            .known
-            .iter()
-            .map(|(url, k)| (url.clone(), k.state.clone()));
+        let fates = self.known.iter().map(|(url, k)| {
+            let fate = match deleted(url) {
+                true => "merged".to_string(),
+                false => k.state.clone(),
+            };
+            (url.clone(), fate)
+        });
         app.state.set_pull_fates(fates.collect());
     }
 
@@ -361,6 +369,10 @@ impl Shipped {
     async fn ask(&mut self, app: &AppState, cfg: &Config, sights: &Sights, now: DateTime<Local>) {
         let asking = self.known.iter().filter_map(|(url, known)| {
             let ask = known.asks(sights.contains_key(url), now)?;
+            // A delete took its merge line, and what the forge says would log the merge again.
+            if app.journal.merge_deleted(url, now) {
+                return None;
+            }
             let m = asking_machine(app, cfg, &known.machine)?;
             Some((ask, m, PrRef::parse(url)?, url.clone()))
         });
