@@ -5,6 +5,9 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **The AI mark on a To do project says what the AI does today.** Its tooltip said the AI takes the
+  top open item. It does not take items from the list yet, so the tooltip now says to start them yourself.
+
 ## [0.11.123] - 2026-12-23
 
 - **A To do list for work you have not started yet.** **To do**, under **Now** in the sidebar and in

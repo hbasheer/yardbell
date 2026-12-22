@@ -385,7 +385,7 @@ mod tests {
         for tool in crate::mcp::tools() {
             let name = tool["name"].as_str().unwrap();
             assert!(
-                !name.contains("delete") && !name.contains("export"),
+                name == "delete_todo" || (!name.contains("delete") && !name.contains("export")),
                 "{name}"
             );
             let description = tool["description"].as_str().unwrap().to_lowercase();

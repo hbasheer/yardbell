@@ -5771,7 +5771,7 @@ class Suite:
             if heads != ["No project yet", "demo-api · hp Human", "demo-app · hp AI"]:
                 raise Failure(f"the headings are {heads}")
             marks = b.js("[...document.querySelectorAll('[data-todo-group] h2 span[title]')].map((m) => [m.textContent, m.title])")
-            if marks != [["Human", "You decide here. Nothing starts without you."], ["AI", "The AI works here. It takes the top open item, never one you started."]]:
+            if marks != [["Human", "You decide here. Nothing starts without you."], ["AI", "The AI works here. It does not take items from this list yet, so start them yourself."]]:
                 raise Failure(f"the project marks explain {marks}")
             if self.todo_titles("none") != ["Clean up old cron jobs"]:
                 raise Failure(f"No project yet holds {self.todo_titles('none')}")
