@@ -5,6 +5,13 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **The AI can work everywhere, on a machine or in a project.** Settings, **Agent mode** says
+  plainly what **Human** and **AI** do today, and that the AI does not act yet. **Everywhere**, each
+  machine and each project choose **Human** or **AI**, and the nearest choice wins, so a whole machine
+  can be the AI's with one project left to you. A line at the top says where the AI works. **Add
+  project** is on the page now, and **Linear tickets go to** picks the one project that gets Linear
+  tickets. Sessions already running stay yours however a change reaches them, Settings' **Undo**
+  included, and each change has a line on the Activity page.
 - **Delete a branch's reviews.** On the **Reviews** page and in the phone's **Reviews**, a trash icon at
   the end of each branch deletes all its reviews after you confirm, for a branch that is gone or a
   history you no longer need. The branch and its code stay. It is hidden while a review is queued or

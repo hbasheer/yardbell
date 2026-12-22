@@ -23,7 +23,11 @@ pub fn routes() -> Router<Arc<AppState>> {
 
 pub(super) fn group(cfg: &Config, view: &StateView) -> Vec<Project> {
     let machines: Vec<&str> = cfg.machines.iter().map(|m| m.name.as_str()).collect();
-    crate::projects::group(&view.sessions, &machines, &cfg.projects)
+    let mut projects = crate::projects::group(&view.sessions, &machines, &cfg.projects);
+    for p in &mut projects {
+        p.mode = crate::agent_mode::mode_at(cfg, &p.machine, Some(&p.path));
+    }
+    projects
 }
 
 fn current(app: &AppState) -> Result<Vec<Project>, ApiError> {
@@ -133,6 +137,9 @@ async fn delete(
     }
     saved(&app, |cfg| {
         cfg.projects.delete(&req.id);
+        if cfg.agent_mode.linear_to.as_deref() == Some(req.id.as_str()) {
+            cfg.agent_mode.linear_to = None;
+        }
         Ok(())
     })?;
     Ok(Json(json!({ "deleted": req.id })).into_response())
@@ -163,7 +170,8 @@ async fn rename(
 #[derive(Deserialize)]
 struct ModeReq {
     id: String,
-    mode: crate::agent_mode::Mode,
+    #[serde(default)]
+    mode: Option<crate::agent_mode::Mode>,
 }
 
 async fn mode(
@@ -174,16 +182,8 @@ async fn mode(
     if cfg.projects.get(&req.id).is_none() {
         return Err(missing());
     }
-    let was = cfg.projects.get(&req.id).map(|a| a.mode);
-    let kept = if req.mode == crate::agent_mode::Mode::Ai && was != Some(req.mode) {
-        let view = app.state.view(&cfg, app.ports.as_ref(), "");
-        let keys = super::agent_mode_api::running_in(&app, &cfg, &req.id, &view);
-        app.hands
-            .take_all(&keys, chrono::Local::now())
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
-    } else {
-        0
-    };
+    app.keep_running_yours();
     saved(&app, |cfg| cfg.projects.set_mode(&req.id, req.mode))?;
+    let kept = app.keep_running_yours();
     Ok(Json(json!({ "mode": req.mode, "kept": kept })).into_response())
 }
