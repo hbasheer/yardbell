@@ -1,6 +1,6 @@
 import { ApiClient, ServerError } from '../api/client'
 import type { PairedServer } from '../servers/store'
-import type { Todo, TodoList } from './model'
+import type { Todo, TodoEdit, TodoList } from './model'
 
 const ROOT = '/api/todos'
 
@@ -20,7 +20,6 @@ async function todos<T>(server: PairedServer, asked: Promise<T>): Promise<T> {
 const client = (server: PairedServer, fetchImpl?: typeof fetch) => new ApiClient(server, fetchImpl)
 
 export type NewTodo = { project?: string; title: string; notes: string }
-export type TodoEdit = { id: number; title: string; notes: string; project?: string }
 
 export const readTodos = (server: PairedServer, fetchImpl?: typeof fetch) => todos(server, client(server, fetchImpl).get<TodoList>(ROOT))
 
@@ -40,6 +39,9 @@ export async function moveTodo(server: PairedServer, id: number, project: string
 
 export const doneTodo = (server: PairedServer, id: number, fetchImpl?: typeof fetch) =>
   todos(server, client(server, fetchImpl).post<{ item: Todo }>(`${ROOT}/done`, { id }))
+
+export const reopenTodo = (server: PairedServer, id: number, fetchImpl?: typeof fetch) =>
+  todos(server, client(server, fetchImpl).post<{ item: Todo }>(`${ROOT}/reopen`, { id }))
 
 export const deleteTodo = (server: PairedServer, id: number, fetchImpl?: typeof fetch) =>
   todos(server, client(server, fetchImpl).post<{ deleted: number }>(`${ROOT}/delete`, { id }))

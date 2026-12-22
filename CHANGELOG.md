@@ -5,6 +5,9 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Edit a To do item on the phone.** Tap the title of an open or started item to change its words
+  and its project, then **Save**. An item under **No longer a project** has **Move to…**, and
+  **Put back** in the **Done** fold opens a done item again.
 - **The AI mark on a To do project says what the AI does today.** Its tooltip said the AI takes the
   top open item. It does not take items from the list yet, so the tooltip now says to start them yourself.
 
