@@ -98,6 +98,7 @@ pub struct AppState {
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
     pub reviews: Arc<crate::reviews::Reviews>,
+    pub todos: Arc<crate::todos::Todos>,
     tasks: std::sync::Mutex<HashMap<(String, String), String>>,
     installed: std::sync::Mutex<HashMap<String, (Instant, Vec<String>)>>,
     models: std::sync::Mutex<HashMap<(String, String), ListedModels>>,
@@ -138,6 +139,7 @@ pub struct Services {
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
     pub reviews: Arc<crate::reviews::Reviews>,
+    pub todos: Arc<crate::todos::Todos>,
     pub refresh: Refresh,
     pub releases: crate::about::Fetch,
 }
@@ -204,6 +206,7 @@ impl AppState {
             automatic,
             now,
             reviews,
+            todos,
             refresh,
             releases,
         } = services;
@@ -250,6 +253,7 @@ impl AppState {
             automatic,
             now,
             reviews,
+            todos,
             tasks: std::sync::Mutex::new(HashMap::new()),
             installed: std::sync::Mutex::new(HashMap::new()),
             models: std::sync::Mutex::new(HashMap::new()),
@@ -858,6 +862,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(now_api::routes())
         .merge(reviews_api::routes())
         .merge(projects_api::routes())
+        .merge(todos_api::routes())
         .merge(agent_mode_api::routes())
         .merge(ai_pause_api::routes())
         .merge(files_api::routes())
@@ -1066,6 +1071,7 @@ struct StateReply {
     now: usize,
     #[serde(skip_serializing_if = "is_zero")]
     now_ended: usize,
+    todos: usize,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -1101,6 +1107,7 @@ async fn state_json(
         follow_ups: noticed.listed,
         now,
         now_ended,
+        todos: app.todos.list().iter().filter(|t| t.open()).count(),
     };
     let mut reply = serde_json::to_value(reply)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -3176,6 +3183,7 @@ mod stop_api;
 pub mod stuck;
 mod term_api;
 pub mod ticket_mover;
+mod todos_api;
 mod transcript_api;
 mod triggers_api;
 mod voice_api;

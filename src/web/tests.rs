@@ -42,6 +42,7 @@ mod stop;
 mod stuck;
 mod term;
 mod ticket_mover;
+mod todos;
 mod transcript;
 mod worktrees;
 
@@ -244,6 +245,7 @@ fn rig() -> Rig {
         reviews: Arc::new(crate::reviews::Reviews::load(
             dir.path().join("reviews.json"),
         )),
+        todos: Arc::new(crate::todos::Todos::load(dir.path().join("todos.json"))),
         refresh: {
             let refreshes = refreshes.clone();
             Arc::new(move |machine: Option<String>| {

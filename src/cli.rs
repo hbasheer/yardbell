@@ -431,6 +431,7 @@ pub async fn serve(
         automatic,
         now,
         reviews: reviews.clone(),
+        todos: Arc::new(crate::todos::Todos::load(dir.join("todos.json"))),
         releases: crate::about::github(),
         refresh: Arc::new(move |machine: Option<String>| {
             let poller = poller.clone();
