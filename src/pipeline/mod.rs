@@ -525,6 +525,18 @@ impl Pipelines {
         if !todo || !before.state.active() || run.state.active() {
             return;
         }
+        self.end_todo(run, now);
+    }
+
+    // The item is linked after the run is stored, and a run can end in between, before
+    // todo_ended has an item to find.
+    pub fn todo_linked(&self, id: &str, now: chrono::DateTime<chrono::Local>) {
+        if let Some(run) = self.run(id).filter(|r| !r.state.active()) {
+            self.end_todo(&run, now);
+        }
+    }
+
+    fn end_todo(&self, run: &Run, now: chrono::DateTime<chrono::Local>) {
         let end = match (run.state, run.ended_on_a_fail()) {
             (RunState::Dropped, _) => RunEnd::Dropped,
             (_, Some(step)) => {

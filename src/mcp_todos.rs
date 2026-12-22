@@ -237,8 +237,7 @@ pub fn check(app: &AppState, cfg: &Config, tool: &str, input: &Value) -> Result<
     plan(app, cfg, tool, input.clone()).map(|_| ())
 }
 
-// One line for an update, named for the biggest thing it did.
-fn updated_line(cfg: &Config, before: &Todo, after: &Todo) -> Entry {
+fn updated_line(app: &AppState, cfg: &Config, before: &Todo, after: &Todo) -> Entry {
     let finished = after.state == State::Done && before.state != State::Done;
     let reopened = before.state != State::Open && after.state == State::Open;
     let moved = before.project != after.project;
@@ -249,7 +248,7 @@ fn updated_line(cfg: &Config, before: &Todo, after: &Todo) -> Entry {
         _ if moved || reworded => "todo.edited",
         _ => "todo.moved",
     };
-    entry(cfg, after, what, |id, place| match () {
+    entry(app, cfg, after, what, |id, place| match () {
         _ if finished => format!("Finished {id} in {place}"),
         _ if reopened => format!("Put {id} back in {place}"),
         _ if moved => format!("Moved {id} to {place}"),
@@ -270,9 +269,11 @@ pub async fn perform(app: &AppState, tool: &str, input: Value) -> Result<Value, 
                 .todos
                 .add(project, &a.title, &a.notes, By::Dispatch, now)
                 .map_err(refused)?;
-            let line = entry(&cfg, &todo, "todo.added", |id, place| match &todo.project {
-                Some(_) => format!("Added {id} to {place}"),
-                None => format!("Added {id} with no project yet"),
+            let line = entry(app, &cfg, &todo, "todo.added", |id, place| {
+                match &todo.project {
+                    Some(_) => format!("Added {id} to {place}"),
+                    None => format!("Added {id} with no project yet"),
+                }
             });
             app.journal.record(line);
             json!({ "item": item(app, &cfg, todo) })
@@ -285,13 +286,13 @@ pub async fn perform(app: &AppState, tool: &str, input: Value) -> Result<Value, 
                 .todos
                 .update(before.id, &c.update, By::Dispatch, now)
                 .map_err(refused)?;
-            app.journal.record(updated_line(&cfg, &before, &todo));
+            app.journal.record(updated_line(app, &cfg, &before, &todo));
             json!({ "item": item(app, &cfg, todo) })
         }
         "delete_todo" => {
             let d: Delete = arg(input)?;
             let todo = app.todos.delete(id_of(&d.id)?).map_err(refused)?;
-            let line = entry(&cfg, &todo, "todo.deleted", |id, place| {
+            let line = entry(app, &cfg, &todo, "todo.deleted", |id, place| {
                 format!("Deleted {id} from {place}")
             });
             app.journal.record(line);

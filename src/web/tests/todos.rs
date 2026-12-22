@@ -106,7 +106,8 @@ async fn an_added_item_is_listed_with_its_project_counted_and_logged() {
     assert_eq!(line.outside, "Fix the flaky login spec");
     assert_eq!(
         (line.machine.as_str(), line.folder.as_str()),
-        ("hp", "/r/app")
+        ("hp", "r/app"),
+        "a folder Yardbell does not list is named like a session started there"
     );
     assert!(line.ticket.is_empty(), "a to do is never a ticket");
 
@@ -461,8 +462,12 @@ async fn a_session_started_from_an_item_is_yours_where_the_ai_works() {
     assert_eq!(line.text, "Started a session for TODO-1 in slot2");
     assert_eq!(line.outside, "Fix the inbox");
     assert_eq!(
-        (line.machine.as_str(), line.session.as_str()),
-        ("hp", "hp-eng-1301-2")
+        (
+            line.machine.as_str(),
+            line.folder.as_str(),
+            line.session.as_str()
+        ),
+        ("hp", "slot2", "hp-eng-1301-2")
     );
     assert!(
         logged(&r)
@@ -517,6 +522,29 @@ async fn an_unknown_started_or_done_item_starts_no_session() {
 
     assert!(!ran(&r, "tmux new"), "no session was started");
     assert!(r.app.hands.get("session:hp:hp-eng-1301-2").is_none());
+}
+
+#[tokio::test]
+async fn an_item_being_started_starts_no_second_session_or_run() {
+    let r = rig();
+    an_ai_slot(&r);
+    let pipeline = a_pipeline(&r).await;
+    let id = add(&r, Some(SLOT), "Fix the inbox").await;
+    let starting = r.app.todos.hold(id).unwrap();
+    let (status, body) = start(&r, id).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains("TODO-1 is starting already"),
+        "{body}"
+    );
+    assert!(!ran(&r, "tmux new"), "no session was started");
+    let (status, body) = run(&r, id, &pipeline).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(r.app.pipelines.runs().is_empty(), "no run was started");
+
+    drop(starting);
+    let (status, body) = start(&r, id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]
@@ -634,7 +662,8 @@ async fn a_run_from_an_item_works_in_its_project_and_is_yours() {
             line.folder.as_str(),
             line.run.as_str()
         ),
-        ("hp", "/r/slots/slot2", run_id.as_str())
+        ("hp", "slot2", run_id.as_str()),
+        "the folder's name, as session lines give it"
     );
     assert!(line.ticket.is_empty());
     assert!(
@@ -727,6 +756,82 @@ async fn a_run_is_refused_for_a_started_item_or_one_with_nowhere_to_work() {
         "TODO-1 is started already",
     );
     assert_eq!(r.app.pipelines.runs().len(), 1, "one run for one item");
+}
+
+#[tokio::test]
+async fn a_second_run_is_refused_while_the_first_still_works_on_the_item() {
+    let r = rig();
+    an_ai_slot(&r);
+    let pipeline = a_pipeline(&r).await;
+    let id = add(&r, Some(SLOT), "Fix the inbox").await;
+    let (status, body) = run(&r, id, &pipeline).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post(&r, "/api/todos/reopen", json!({ "id": id })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(item(&r, id).await["state"], "open");
+
+    let (status, body) = post(
+        &r,
+        "/api/pipelines",
+        json!({ "template": "Implement from a diagram" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = run(&r, id, body["id"].as_str().unwrap()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string()
+            .contains("TODO-1 is started already in a run of Implement my tickets"),
+        "{body}"
+    );
+    assert_eq!(r.app.pipelines.runs().len(), 1, "one run for one item");
+    assert_eq!(item(&r, id).await["state"], "open");
+}
+
+#[tokio::test]
+async fn a_run_can_start_from_an_item_whose_session_ended() {
+    let r = rig();
+    an_ai_slot(&r);
+    let pipeline = a_pipeline(&r).await;
+    let id = add(&r, Some(SLOT), "Fix the inbox").await;
+    let (status, body) = start(&r, id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let later = chrono::Local::now() + chrono::Duration::seconds(11);
+    looked(&r, &["hp-eng-1301-2"], later);
+    let (status, body) = run(&r, id, &pipeline).await;
+    assert_eq!(status, StatusCode::CONFLICT, "the session goes on: {body}");
+
+    looked(&r, &[], later);
+    assert_eq!(item(&r, id).await["session_ended"], true);
+    let (status, body) = run(&r, id, &pipeline).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let todo = item(&r, id).await;
+    assert_eq!(todo["state"], "started");
+    assert_eq!(todo["started"]["run"], body["run"]["id"]);
+    assert!(todo["started"].get("session").is_none(), "{todo}");
+}
+
+#[tokio::test]
+async fn an_item_of_a_removed_project_starts_no_session_or_run() {
+    let r = rig();
+    an_ai_slot(&r);
+    let pipeline = a_pipeline(&r).await;
+    let id = add(&r, Some(SLOT), "Fix the inbox").await;
+    let (status, _) = post(&r, "/api/projects/delete", json!({ "id": SLOT })).await;
+    assert_eq!(status, StatusCode::OK);
+    let says =
+        "TODO-1 is in hp:/r/slots/slot2, which is no longer a project. Move it to one first.";
+
+    let (status, body) = start(&r, id).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains(says), "{body}");
+    assert!(!ran(&r, "tmux new"), "no session was started");
+
+    let (status, body) = run(&r, id, &pipeline).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains(says), "{body}");
+    assert!(r.app.pipelines.runs().is_empty(), "no run was started");
+    assert_eq!(item(&r, id).await["state"], "open");
 }
 
 #[tokio::test]

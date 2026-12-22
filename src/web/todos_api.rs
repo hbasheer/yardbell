@@ -2,7 +2,7 @@ use super::{ApiError, AppState};
 use crate::agent_mode::Mode;
 use crate::config::Config;
 use crate::journal::Entry;
-use crate::pipeline::record::{Place, Subject, TicketRef};
+use crate::pipeline::record::{Place, Run, Subject, TicketRef};
 use crate::probe::SNAPSHOT_TIMEOUT;
 use crate::state::StateView;
 use crate::todos::{label, By, Refusal, State, Todo, SOURCE};
@@ -125,17 +125,30 @@ fn session_ended(app: &AppState, view: &StateView, todo: &Todo) -> bool {
     answers && looked_since && !listed
 }
 
-// Said before any session starts. The answer is whether the item's last session ended, which
-// lets a Started item start again.
-pub(super) fn may_start_session(app: &AppState, id: u64) -> Result<bool, ApiError> {
+fn no_longer_a_project(id: u64, project: &str) -> ApiError {
+    ApiError(
+        StatusCode::CONFLICT,
+        format!(
+            "{} is in {project}, which is no longer a project. Move it to one first.",
+            label(id)
+        ),
+    )
+}
+
+pub(super) fn may_start(app: &AppState, id: u64) -> Result<bool, ApiError> {
     let cfg = app.config()?;
     let view = app.state.view(&cfg, app.ports.as_ref(), "");
-    let ended = app
-        .todos
-        .get(id)
-        .is_some_and(|todo| session_ended(app, &view, &todo));
+    let todo = app.todos.get(id);
+    let ended = todo
+        .as_ref()
+        .is_some_and(|todo| session_ended(app, &view, todo));
     app.todos.may_start(id, ended).map_err(refused)?;
-    Ok(ended)
+    match todo.as_ref().and_then(|t| t.project.as_deref()) {
+        Some(project) if cfg.projects.get(project).is_none() => {
+            Err(no_longer_a_project(id, project))
+        }
+        _ => Ok(ended),
+    }
 }
 
 // The hand comes first: a session the AI could drive matters more than the item's line.
@@ -157,7 +170,7 @@ pub(super) fn session_started(
         .start_session(id, By::You, machine, name, ended, now)
         .map_err(|r| but(refused(r)))?;
     let cfg = app.config()?;
-    let line = entry(&cfg, &todo, "todo.started", |id, place| {
+    let line = entry(app, &cfg, &todo, "todo.started", |id, place| {
         format!("Started a session for {id} in {place}")
     });
     app.journal.record(line.session(machine, name));
@@ -241,7 +254,15 @@ pub(crate) fn name_of(cfg: &Config, project: Option<&str>) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
+fn listed_folder(app: &AppState, machine: &str, path: &str) -> Option<String> {
+    app.state
+        .snapshot(machine)
+        .and_then(|snap| snap.folder_paths.into_iter().find(|(_, p)| p == path))
+        .map(|(folder, _)| folder)
+}
+
 pub(crate) fn entry(
+    app: &AppState,
     cfg: &Config,
     todo: &Todo,
     what: &str,
@@ -249,13 +270,13 @@ pub(crate) fn entry(
 ) -> Entry {
     let text = text(&label(todo.id), name_of(cfg, todo.project.as_deref()));
     let entry = Entry::acted(what, text).outside(&todo.title);
-    match todo.project.as_deref().and_then(|id| id.split_once(':')) {
-        Some((machine, path)) => entry.machine(machine).folder(path),
-        None => entry,
-    }
+    let Some((machine, path)) = todo.project.as_deref().and_then(|id| id.split_once(':')) else {
+        return entry;
+    };
+    let folder = listed_folder(app, machine, path).unwrap_or_else(|| super::label_of(path));
+    entry.machine(machine).folder(&folder)
 }
 
-// Done twice, or a move to where it already is, answers as asked but writes no line.
 fn saved(app: &AppState, cfg: &Config, before: Option<Todo>, entry: Entry, todo: Todo) -> Response {
     if before.as_ref() != Some(&todo) {
         app.journal.record(entry);
@@ -283,9 +304,11 @@ async fn add(
         .todos
         .add(project, &req.title, &req.notes, By::You, Local::now())
         .map_err(refused)?;
-    let line = entry(&cfg, &todo, "todo.added", |id, place| match &todo.project {
-        Some(_) => format!("Added {id} to {place}"),
-        None => format!("Added {id} with no project yet"),
+    let line = entry(&app, &cfg, &todo, "todo.added", |id, place| {
+        match &todo.project {
+            Some(_) => format!("Added {id} to {place}"),
+            None => format!("Added {id} with no project yet"),
+        }
     });
     Ok(saved(&app, &cfg, None, line, todo))
 }
@@ -313,7 +336,7 @@ async fn edit(
         .edit(req.id, &req.title, &req.notes, project)
         .map_err(refused)?;
     let moved = before.as_ref().is_some_and(|b| b.project != todo.project);
-    let line = entry(&cfg, &todo, "todo.edited", |id, place| match moved {
+    let line = entry(&app, &cfg, &todo, "todo.edited", |id, place| match moved {
         true => format!("Moved {id} to {place}"),
         false => format!("Changed {id} in {place}"),
     });
@@ -333,7 +356,7 @@ async fn move_to(
     let cfg = app.config()?;
     let before = app.todos.get(req.id);
     let todo = app.todos.move_to(req.id, req.index).map_err(refused)?;
-    let line = entry(&cfg, &todo, "todo.moved", |id, place| {
+    let line = entry(&app, &cfg, &todo, "todo.moved", |id, place| {
         format!("Moved {id} to place {} in {place}", todo.order + 1)
     });
     Ok(saved(&app, &cfg, before, line, todo))
@@ -351,7 +374,7 @@ async fn done(
     let cfg = app.config()?;
     let before = app.todos.get(req.id);
     let todo = app.todos.done(req.id, Local::now()).map_err(refused)?;
-    let line = entry(&cfg, &todo, "todo.done", |id, place| {
+    let line = entry(&app, &cfg, &todo, "todo.done", |id, place| {
         format!("Finished {id} in {place}")
     });
     Ok(saved(&app, &cfg, before, line, todo))
@@ -364,7 +387,7 @@ async fn reopen(
     let cfg = app.config()?;
     let before = app.todos.get(req.id);
     let todo = app.todos.reopen(req.id).map_err(refused)?;
-    let line = entry(&cfg, &todo, "todo.reopened", |id, place| {
+    let line = entry(&app, &cfg, &todo, "todo.reopened", |id, place| {
         format!("Put {id} back in {place}")
     });
     Ok(saved(&app, &cfg, before, line, todo))
@@ -376,7 +399,7 @@ async fn delete(
 ) -> Result<Response, ApiError> {
     let cfg = app.config()?;
     let todo = app.todos.delete(req.id).map_err(refused)?;
-    let line = entry(&cfg, &todo, "todo.deleted", |id, place| {
+    let line = entry(&app, &cfg, &todo, "todo.deleted", |id, place| {
         format!("Deleted {id} from {place}")
     });
     app.journal.record(line);
@@ -394,9 +417,7 @@ fn place_of(app: &AppState, cfg: &Config, todo: &Todo) -> Result<Place, ApiError
     };
     let refused = |why: String| ApiError(StatusCode::CONFLICT, why);
     let Some(added) = cfg.projects.get(project) else {
-        return Err(refused(format!(
-            "{id} is in {project}, which is no longer a project. Move it to one first."
-        )));
+        return Err(no_longer_a_project(todo.id, project));
     };
     let (machine, path) = (&added.machine, &added.path);
     let view = app.state.view(cfg, app.ports.as_ref(), "");
@@ -405,21 +426,28 @@ fn place_of(app: &AppState, cfg: &Config, todo: &Todo) -> Result<Place, ApiError
             "{machine} is not reached, so the run cannot start there"
         )));
     }
-    let folder = app
-        .state
-        .snapshot(machine)
-        .and_then(|snap| snap.folder_paths.into_iter().find(|(_, p)| p == path))
-        .map(|(folder, _)| folder)
-        .ok_or_else(|| {
-            refused(format!(
-                "Yardbell does not list the folder {path} on {machine}, so the run cannot start there"
-            ))
-        })?;
+    let folder = listed_folder(app, machine, path).ok_or_else(|| {
+        refused(format!(
+            "Yardbell does not list the folder {path} on {machine}, so the run cannot start there"
+        ))
+    })?;
     Ok(Place {
         machine: machine.clone(),
         folder,
         branch: crate::pipeline::prompts::branch_for(&id, &todo.title),
         path: path.clone(),
+    })
+}
+
+fn run_for(app: &AppState, id: u64) -> Option<Run> {
+    let item = id.to_string();
+    app.pipelines.runs().into_iter().find(|run| {
+        run.state.active()
+            && run
+                .subject
+                .ticket
+                .as_ref()
+                .is_some_and(|t| t.source == SOURCE && t.item_id == item)
     })
 }
 
@@ -446,13 +474,24 @@ async fn run(
             format!("{} has no steps yet", def.name),
         ));
     }
-    app.todos.may_start(req.id, false).map_err(refused)?;
+    let _starting = app.todos.hold(req.id).map_err(refused)?;
+    let ended = may_start(&app, req.id)?;
     let todo = app.todos.get(req.id).ok_or_else(|| {
         refused(Refusal::Missing(format!(
             "{} is not there any more",
             label(req.id)
         )))
     })?;
+    if let Some(going) = run_for(&app, todo.id) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!(
+                "{} is started already in a run of {}",
+                label(todo.id),
+                going.pipeline_name
+            ),
+        ));
+    }
     let place = place_of(&app, &cfg, &todo)?;
     let ticket = TicketRef {
         source: SOURCE.into(),
@@ -477,7 +516,7 @@ async fn run(
         .map_err(ApiError::internal)
         .and_then(|()| {
             app.todos
-                .start_run(todo.id, By::You, &run.id, now)
+                .start_run(todo.id, By::You, &run.id, ended, now)
                 .map_err(refused)
         });
     // A run nobody's item points to, or that the AI could drive, is not left going.
@@ -488,10 +527,12 @@ async fn run(
             return Err(ApiError(status, format!("{why}, so the run was dropped")));
         }
     };
-    let line = entry(&cfg, &todo, "todo.started", |id, place| {
+    let line = entry(&app, &cfg, &todo, "todo.started", |id, place| {
         format!("Started a run of {} for {id} in {place}", def.name)
     });
     app.journal.record(line.run(&run.id, &run.pipeline));
+    app.pipelines.todo_linked(&run.id, now);
+    let todo = app.todos.get(todo.id).unwrap_or(todo);
     app.state.touch();
     let view = app.state.view(&cfg, app.ports.as_ref(), "");
     Ok(Json(json!({ "item": shown(&app, &cfg, &view, todo), "run": run })).into_response())

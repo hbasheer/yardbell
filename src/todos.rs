@@ -1,5 +1,6 @@
 use chrono::{DateTime, Duration, Local};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -139,6 +140,24 @@ struct Stored {
 pub struct Todos {
     file: PathBuf,
     all: Mutex<Stored>,
+    starting: Mutex<HashSet<u64>>,
+}
+
+// A session start waits on tmux, possibly over ssh, before the item is marked Started, so a
+// second start in that gap would pass every check.
+pub struct Hold<'a> {
+    todos: &'a Todos,
+    id: u64,
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.todos
+            .starting
+            .lock()
+            .expect("todos starting lock")
+            .remove(&self.id);
+    }
 }
 
 fn when(stamp: &str) -> Option<DateTime<Local>> {
@@ -361,6 +380,7 @@ impl Todos {
         Todos {
             file,
             all: Mutex::new(stored),
+            starting: Mutex::default(),
         }
     }
 
@@ -500,6 +520,14 @@ impl Todos {
         })
     }
 
+    pub fn hold(&self, id: u64) -> Result<Hold<'_>, Refusal> {
+        let mut starting = self.starting.lock().expect("todos starting lock");
+        if !starting.insert(id) {
+            return Err(Refusal::Taken(format!("{} is starting already", label(id))));
+        }
+        Ok(Hold { todos: self, id })
+    }
+
     pub fn may_start(&self, id: u64, ended: bool) -> Result<(), Refusal> {
         startable(&self.get(id).ok_or(missing(id))?, ended)
     }
@@ -532,12 +560,13 @@ impl Todos {
         id: u64,
         by: By,
         run: &str,
+        ended: bool,
         at: DateTime<Local>,
     ) -> Result<Todo, Refusal> {
         self.start(
             id,
             at,
-            false,
+            ended,
             Started {
                 by,
                 session: None,
@@ -844,7 +873,7 @@ mod tests {
             })
         );
         assert_eq!(
-            todos.start_run(a, By::You, "r1", at(6)),
+            todos.start_run(a, By::You, "r1", false, at(6)),
             Err(Refusal::Taken("TODO-1 is started already".into()))
         );
         assert!(matches!(
@@ -852,9 +881,9 @@ mod tests {
             Err(Refusal::Taken(_))
         ));
         let b = add(&todos, Some(P), "B");
-        todos.start_run(b, By::You, "r2", at(7)).unwrap();
+        todos.start_run(b, By::You, "r2", false, at(7)).unwrap();
         assert!(matches!(
-            todos.start_run(b, By::You, "r3", at(8)),
+            todos.start_run(b, By::You, "r3", false, at(8)),
             Err(Refusal::Taken(_))
         ));
         assert_eq!(
@@ -867,9 +896,26 @@ mod tests {
             Err(Refusal::Taken("TODO-2 is done".into()))
         );
         assert!(matches!(
-            todos.start_run(7, By::You, "r4", at(10)),
+            todos.start_run(7, By::You, "r4", false, at(10)),
             Err(Refusal::Missing(_))
         ));
+    }
+
+    #[test]
+    fn an_item_being_started_cannot_be_started_again_until_that_start_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let todos = store(&dir);
+        let a = add(&todos, Some(P), "A");
+        let b = add(&todos, Some(P), "B");
+        let first = todos.hold(a).unwrap();
+        assert_eq!(
+            todos.hold(a).err(),
+            Some(Refusal::Taken("TODO-1 is starting already".into()))
+        );
+        let other = todos.hold(b).unwrap();
+        drop(first);
+        drop(other);
+        assert!(todos.hold(a).is_ok());
     }
 
     #[test]
@@ -890,7 +936,7 @@ mod tests {
         assert_eq!(started.at, at(2).to_rfc3339());
 
         let b = add(&todos, Some(P), "B");
-        todos.start_run(b, By::You, "r1", at(3)).unwrap();
+        todos.start_run(b, By::You, "r1", false, at(3)).unwrap();
         assert!(
             matches!(todos.may_start(b, true), Err(Refusal::Taken(_))),
             "a run is not a session that ended"
@@ -911,7 +957,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let todos = store(&dir);
         let a = add(&todos, Some(P), "A");
-        todos.start_run(a, By::You, "r1", at(1)).unwrap();
+        todos.start_run(a, By::You, "r1", false, at(1)).unwrap();
         let done = todos.run_ended("r1", RunEnd::Well, at(9)).unwrap().unwrap();
         assert_eq!(done.state, State::Done);
         assert_eq!(done.done_at, Some(at(9).to_rfc3339()));
@@ -926,8 +972,8 @@ mod tests {
         add(&todos, Some(P), "A");
         let b = add(&todos, Some(P), "B");
         let c = add(&todos, Some(P), "C");
-        todos.start_run(b, By::You, "r1", at(1)).unwrap();
-        todos.start_run(c, By::You, "r2", at(1)).unwrap();
+        todos.start_run(b, By::You, "r1", false, at(1)).unwrap();
+        todos.start_run(c, By::You, "r2", false, at(1)).unwrap();
 
         let failed = todos
             .run_ended("r1", RunEnd::FailedAt("Review".into()), at(9))
@@ -947,7 +993,7 @@ mod tests {
         assert_eq!(dropped.note_run.as_deref(), Some("r2"));
         assert_eq!(titles(&store(&dir), Some(P)), ["C", "B", "A"]);
 
-        let again = todos.start_run(b, By::You, "r3", at(10)).unwrap();
+        let again = todos.start_run(b, By::You, "r3", false, at(10)).unwrap();
         assert_eq!(again.note, "");
         assert_eq!(again.note_run, None);
 
@@ -998,7 +1044,7 @@ mod tests {
         assert_eq!(orders(&todos, Some(P)), pairs(&["B", "E", "F", "G"]));
         todos.delete(x).unwrap();
         assert_eq!(orders(&todos, Some(Q)), pairs(&["D"]));
-        todos.start_run(e, By::You, "r1", at(2)).unwrap();
+        todos.start_run(e, By::You, "r1", false, at(2)).unwrap();
         todos.run_ended("r1", RunEnd::Well, at(3)).unwrap();
         assert_eq!(orders(&store(&dir), Some(P)), pairs(&["B", "F", "G"]));
 

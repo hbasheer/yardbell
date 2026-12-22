@@ -535,8 +535,6 @@ async fn make_tickets(app: &Arc<AppState>, ids: &[String], team: &str) -> Result
     Ok(json!({ "made": made }))
 }
 
-// Each one goes to the project its folder belongs to. One from before folders were kept, or from a
-// folder in no project, has no project yet.
 fn to_do(app: &AppState, ids: &[String]) -> Result<Value, ApiError> {
     let chosen = chosen(app, ids)?;
     if let Some(f) = chosen.iter().find(|f| f.choice != Some(Choice::Later)) {

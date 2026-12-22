@@ -2025,7 +2025,9 @@ mod pipelines {
             let run = p
                 .start_in(&def.id, a_to_do_item(item.id), Default::default(), "you")
                 .unwrap();
-            todos.start_run(item.id, By::You, &run.id, now).unwrap();
+            todos
+                .start_run(item.id, By::You, &run.id, false, now)
+                .unwrap();
             let mut run = p.run(&run.id).unwrap();
             run.step = at.into();
             run.state = RunState::Running;
@@ -2051,13 +2053,53 @@ mod pipelines {
         let run = p
             .start_in(&def.id, a_to_do_item(item.id), Default::default(), "you")
             .unwrap();
-        todos.start_run(item.id, By::You, &run.id, now).unwrap();
+        todos
+            .start_run(item.id, By::You, &run.id, false, now)
+            .unwrap();
         p.drop_run(&run.id).unwrap();
         let after = todos.get(item.id).unwrap();
         assert_eq!(
             (after.state, after.note.as_str()),
             (State::Open, "The run was dropped")
         );
+    }
+
+    #[test]
+    fn a_run_that_ended_before_its_item_was_linked_still_ends_the_item() {
+        use crate::todos::{By, State, Todos};
+        let dir = tempfile::tempdir().unwrap();
+        let todos = Arc::new(Todos::load(dir.path().join("todos.json")));
+        let p = Pipelines::new(dir.path().to_path_buf()).with_todos(todos.clone());
+        let def = p
+            .library()
+            .copy_template("Implement my tickets", &cfg())
+            .unwrap();
+        let now = chrono::Local::now();
+        let item = todos.add(None, "Fix the inbox", "", By::You, now).unwrap();
+        let run = p
+            .start_in(&def.id, a_to_do_item(item.id), Default::default(), "you")
+            .unwrap();
+        p.drop_run(&run.id).unwrap();
+        todos
+            .start_run(item.id, By::You, &run.id, false, now)
+            .unwrap();
+
+        p.todo_linked(&run.id, now);
+        let after = todos.get(item.id).unwrap();
+        assert_eq!(
+            (after.state, after.note.as_str()),
+            (State::Open, "The run was dropped")
+        );
+
+        let going = todos.add(None, "Still going", "", By::You, now).unwrap();
+        let run = p
+            .start_in(&def.id, a_to_do_item(going.id), Default::default(), "you")
+            .unwrap();
+        todos
+            .start_run(going.id, By::You, &run.id, false, now)
+            .unwrap();
+        p.todo_linked(&run.id, now);
+        assert_eq!(todos.get(going.id).unwrap().state, State::Started);
     }
 
     #[tokio::test]
