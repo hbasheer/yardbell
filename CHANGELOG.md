@@ -5,6 +5,10 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Exporting a diagram works in the Linux desktop app.** **Export** on a diagram did nothing there,
+  because the app blocked the link a diagram saves its file through. The file now goes to your
+  Downloads folder, as it already did on the Mac.
+
 ## [0.11.119] - 2026-12-22
 
 - **Delete is an icon on the card.** On the **Proposals** page and in the phone's **Inbox**, Delete is the
