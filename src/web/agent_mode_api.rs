@@ -25,6 +25,9 @@ pub fn routes() -> Router<Arc<AppState>> {
 pub(super) struct AiView {
     pub projects: usize,
     pub paused: Option<crate::stop::Stopped>,
+    pub everywhere: Mode,
+    pub machines: std::collections::BTreeMap<String, Mode>,
+    pub linear_to: Option<String>,
 }
 
 pub(super) fn ai_view(cfg: &Config, paused: Option<crate::stop::Stopped>) -> AiView {
@@ -40,7 +43,13 @@ pub(super) fn ai_view(cfg: &Config, paused: Option<crate::stop::Stopped>) -> AiV
             .iter()
             .filter(|a| a.mode == Some(Mode::Ai) && cfg.machine(&a.machine).is_some())
             .count();
-    AiView { projects, paused }
+    AiView {
+        projects,
+        paused,
+        everywhere: am.everywhere,
+        machines: am.machines.clone(),
+        linear_to: am.linear_to.clone(),
+    }
 }
 
 // The line the person gave the AI comes back by session id, for the mark's title.
@@ -140,7 +149,7 @@ impl AppState {
 fn not_ai(name: &str) -> ApiError {
     ApiError(
         StatusCode::CONFLICT,
-        format!("{name} is not in a project in AI mode. Switch its project to AI in Settings, Agent mode."),
+        format!("{name} is not where the AI works. Choose where it works in Settings, Agent mode."),
     )
 }
 

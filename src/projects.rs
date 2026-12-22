@@ -52,6 +52,7 @@ pub struct Project {
     pub name: String,
     pub repo: String,
     pub mode: Mode,
+    pub chosen: Option<Mode>,
     // Ids of the sessions running in the folder, below it or in one of its worktrees.
     pub sessions: Vec<String>,
 }
@@ -204,6 +205,7 @@ pub fn group(sessions: &[SessionView], machines: &[&str], settings: &Projects) -
                 },
                 repo,
                 mode: a.mode.unwrap_or_default(),
+                chosen: a.mode,
                 sessions: Vec::new(),
             }
         })

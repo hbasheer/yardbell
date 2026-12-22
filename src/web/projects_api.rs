@@ -23,7 +23,11 @@ pub fn routes() -> Router<Arc<AppState>> {
 
 pub(super) fn group(cfg: &Config, view: &StateView) -> Vec<Project> {
     let machines: Vec<&str> = cfg.machines.iter().map(|m| m.name.as_str()).collect();
-    crate::projects::group(&view.sessions, &machines, &cfg.projects)
+    let mut projects = crate::projects::group(&view.sessions, &machines, &cfg.projects);
+    for p in &mut projects {
+        p.mode = crate::agent_mode::mode_at(cfg, &p.machine, Some(&p.path));
+    }
+    projects
 }
 
 fn current(app: &AppState) -> Result<Vec<Project>, ApiError> {

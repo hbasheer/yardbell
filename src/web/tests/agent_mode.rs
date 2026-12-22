@@ -116,8 +116,13 @@ async fn dispatch_reads_the_modes() {
     assert_eq!(web["mode"], "ai");
     assert_eq!(web["machine"], "hp");
     assert_eq!(web["name"], "web");
+    assert_eq!(web["chosen"], "ai");
     let app = projects.iter().find(|p| p["path"] == "/r/app").unwrap();
     assert_eq!(app["mode"], "human");
+    assert!(app["chosen"].is_null());
+    assert_eq!(value["everywhere"], "human");
+    assert_eq!(value["machines"], json!({}));
+    assert!(value["linear_to"].is_null());
     assert_eq!(value["paused"], false);
     assert_eq!(
         value["change_in"],
@@ -199,6 +204,68 @@ fn a_run(id: &str, session: &str) -> crate::pipeline::record::Run {
         },
     );
     run
+}
+
+fn with_levels(r: &Rig, edit: impl FnOnce(&mut crate::agent_mode::AgentMode)) {
+    let mut cfg = Config::load(&yml(r)).unwrap();
+    edit(&mut cfg.agent_mode);
+    cfg.save(&yml(r)).unwrap();
+}
+
+#[tokio::test]
+async fn a_machine_set_to_ai_marks_its_sessions_in_and_out_of_projects() {
+    let r = rig();
+    with_levels(&r, |am| {
+        am.machines.insert("hp".into(), Mode::Ai);
+    });
+    let outside = state(&r).await;
+    assert_eq!(driver_of(&outside, SLOT), "ai", "{outside}");
+    assert_eq!(outside["ai"]["projects"], 1);
+    with_projects(&r, &["/r/slots"]);
+    let inside = state(&r).await;
+    assert_eq!(driver_of(&inside, SLOT), "ai");
+    assert_eq!(inside["projects"][0]["mode"], "ai");
+    assert!(inside["projects"][0]["chosen"].is_null(), "{inside}");
+}
+
+#[tokio::test]
+async fn the_ai_count_is_above_zero_when_only_everywhere_is_ai() {
+    let r = rig();
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let s = state(&r).await;
+    assert_eq!(s["ai"]["projects"], 1, "{s}");
+    assert_eq!(driver_of(&s, SLOT), "ai");
+}
+
+#[tokio::test]
+async fn typing_takes_over_on_an_ai_machine_outside_a_project() {
+    let r = rig();
+    with_levels(&r, |am| {
+        am.machines.insert("hp".into(), Mode::Ai);
+    });
+    let c = cookie(&r.app).await;
+    r.fake.stub("send-keys", Output::ok_with(""));
+    let url = format!("/sessions/hp/{SLOT}/keys");
+    let (status, _, body) = post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn the_state_says_the_levels() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    with_levels(&r, |am| {
+        am.everywhere = Mode::Ai;
+        am.machines.insert("hp".into(), Mode::Human);
+        am.linear_to = Some("hp:/r/slots".into());
+    });
+    let s = state(&r).await;
+    assert_eq!(s["ai"]["everywhere"], "ai", "{s}");
+    assert_eq!(s["ai"]["machines"]["hp"], "human");
+    assert_eq!(s["ai"]["linear_to"], "hp:/r/slots");
+    assert_eq!(s["projects"][0]["mode"], "human");
+    assert!(s["projects"][0]["chosen"].is_null());
 }
 
 #[tokio::test]
@@ -386,7 +453,7 @@ async fn a_session_of_a_run_hands_over_the_run() {
 }
 
 #[tokio::test]
-async fn hand_to_ai_outside_an_ai_project_is_refused() {
+async fn hand_to_ai_where_the_ai_does_not_work_is_refused() {
     let r = rig();
     with_projects(&r, &["/r/slots"]);
     let c = cookie(&r.app).await;
@@ -396,7 +463,7 @@ async fn hand_to_ai_outside_an_ai_project_is_refused() {
         assert_eq!(status, StatusCode::CONFLICT, "{route}: {body}");
         assert!(
             body.contains(&format!(
-                "{SLOT} is not in a project in AI mode. Switch its project to AI in Settings, Agent mode."
+                "{SLOT} is not where the AI works. Choose where it works in Settings, Agent mode."
             )),
             "{body}"
         );

@@ -450,6 +450,17 @@ mod tests {
     }
 
     #[test]
+    fn a_session_without_a_folder_follows_its_machine() {
+        let (_dir, hands) = hands();
+        let mut cfg = two_machines();
+        cfg.agent_mode.machines.insert("hp".into(), Mode::Ai);
+        let mut s = session("bare", "");
+        s.folder = String::new();
+        s.path = String::new();
+        assert_eq!(session_driver(&cfg, &hands, &s, &[]), Some(Driver::Ai));
+    }
+
+    #[test]
     fn the_ai_works_anywhere_only_when_a_level_says_so() {
         let mut cfg = two_machines();
         assert!(!works_anywhere(&cfg));
