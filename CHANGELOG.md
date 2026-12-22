@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.121] - 2026-12-22
+
 - **Exporting a diagram works in the Linux desktop app.** **Export** on a diagram did nothing there,
   because the app blocked the link a diagram saves its file through. The file now goes to your
   Downloads folder, as it already did on the Mac.
