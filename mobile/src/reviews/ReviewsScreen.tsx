@@ -8,17 +8,18 @@ import { pullRef } from '../activity/model'
 import { messageOf, Problem, TabScroll } from '../activity/parts'
 import { routeIfSignedOut } from '../api/signedOut'
 import { Findings, Verdict } from '../dispatch/cards/ReviewCard'
-import { Buttons, CardButton, Fold, NoteLine, toneColor } from '../dispatch/cards/parts'
+import { Buttons, CardButton, DeleteButton, Fold, NoteLine, toneColor } from '../dispatch/cards/parts'
 import { verdictBox } from '../dispatch/cards/model'
 import type { PairedServer } from '../servers/store'
 import { clock } from '../steps/model'
+import { ConfirmModal } from '../ui/ConfirmModal'
 import { ListGroup } from '../ui/ListGroup'
 import { NavBar } from '../ui/NavBar'
 import { NavBarButton } from '../ui/NavBarButton'
 import { LoadErrorState, StateView } from '../ui/StateView'
 import { colors, feedback, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { useAppActive } from '../ui/useAppActive'
-import { askReview, cancelReview, fixFindings, readReviews } from './api'
+import { askReview, cancelReview, deleteReviews, fixFindings, readReviews } from './api'
 import { arranged, asEvent, firstPicks, isOpen, keyOf, nameOf, needYou, readBy, sentWords, standing, subtitleOf, type Review, type Row } from './model'
 
 const REFRESH_MS = 4000
@@ -113,32 +114,66 @@ function Branch({ row, server, open, stopped, onToggle, reload, onPlace }: Branc
   useColorScheme()
   const at = standing(row)
   const subtitle = subtitleOf(row)
+  const [deleting, setDeleting] = useState(false)
+  const [problem, setProblem] = useState('')
+  const many = row.reviews.length > 1
+  const remove = async () => {
+    setDeleting(false)
+    setProblem('')
+    try {
+      await deleteReviews(server, { machine: row.machine, path: row.path, branch: row.branch })
+    } catch (error) {
+      if (!routeIfSignedOut(error, server.id)) setProblem(`Could not delete the reviews: ${messageOf(error)}`)
+    }
+    await reload().catch(() => {})
+  }
   return (
     <View ref={onPlace} collapsable={false}>
-      <Pressable
-        onPress={onToggle}
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityLabel={`${nameOf(row)}, ${at.word}, ${subtitle}`}
-        style={({ pressed }) => [styles.head, pressed && styles.pressed]}
-      >
-        <View style={styles.main}>
-          <View style={styles.titleRow}>
-            <Text style={styles.title} numberOfLines={1}>
-              {nameOf(row)}
+      <View style={styles.headRow}>
+        <Pressable
+          onPress={onToggle}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          accessibilityLabel={`${nameOf(row)}, ${at.word}, ${subtitle}`}
+          style={({ pressed }) => [styles.head, pressed && styles.pressed]}
+        >
+          <View style={styles.main}>
+            <View style={styles.titleRow}>
+              <Text style={styles.title} numberOfLines={1}>
+                {nameOf(row)}
+              </Text>
+              {row.pull ? <Text style={styles.number}>{pullRef(row.pull)}</Text> : null}
+            </View>
+            <Text style={styles.subtitle} numberOfLines={1}>
+              {subtitle}
             </Text>
-            {row.pull ? <Text style={styles.number}>{pullRef(row.pull)}</Text> : null}
+            <View style={styles.standing}>
+              <View style={[styles.dot, { backgroundColor: toneColor(at.tone) }]} />
+              <Text style={[styles.standingText, at.tone !== 'muted' && { color: toneColor(at.tone) }]}>{at.word}</Text>
+            </View>
           </View>
-          <Text style={styles.subtitle} numberOfLines={1}>
-            {subtitle}
-          </Text>
-          <View style={styles.standing}>
-            <View style={[styles.dot, { backgroundColor: toneColor(at.tone) }]} />
-            <Text style={[styles.standingText, at.tone !== 'muted' && { color: toneColor(at.tone) }]}>{at.word}</Text>
+          <ChevronDown size={18} color={colors.textMuted} strokeWidth={2} style={open ? undefined : styles.closed} />
+        </Pressable>
+        {row.reviews.length > 0 && !isOpen(row.reviews[0]) ? (
+          <View style={styles.trash}>
+            <DeleteButton label={`Delete the reviews of ${nameOf(row)}`} onPress={() => setDeleting(true)} />
           </View>
+        ) : null}
+      </View>
+      {problem ? (
+        <View style={styles.problem}>
+          <NoteLine text={problem} tone="error" />
         </View>
-        <ChevronDown size={18} color={colors.textMuted} strokeWidth={2} style={open ? undefined : styles.closed} />
-      </Pressable>
+      ) : null}
+      <ConfirmModal
+        visible={deleting}
+        title={`Delete ${many ? `the ${row.reviews.length} reviews` : 'the review'} of ${nameOf(row)}?`}
+        message={`${many ? 'Their reports go' : 'Its report goes'} too. The branch and its code stay.`}
+        confirmLabel="Delete"
+        destructive
+        onConfirm={() => void remove()}
+        onCancel={() => setDeleting(false)}
+      />
       {open ? <BranchBody row={row} server={server} stopped={stopped} help={at.help} reload={reload} /> : null}
     </View>
   )
@@ -244,7 +279,10 @@ const styles = themedStyleSheet(() => ({
   screen: { flex: 1, backgroundColor: colors.bgBase },
   fill: { flex: 1 },
   resting: { marginTop: spacing.md, gap: spacing.sm },
-  head: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
+  headRow: { flexDirection: 'row', alignItems: 'center' },
+  head: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
+  trash: { marginLeft: -spacing.sm, paddingRight: spacing.md },
+  problem: { paddingHorizontal: spacing.lg, paddingBottom: spacing.sm },
   pressed: { opacity: feedback.pressedOpacity },
   closed: { transform: [{ rotate: '-90deg' }] },
   main: { flex: 1, minWidth: 0, gap: 2 },
