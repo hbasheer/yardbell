@@ -1,6 +1,8 @@
 import { html, nothing } from "/vendor/lit-html/lit-html.js";
 import { inline } from "/markdown.js";
 
+const TRASH = html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>`;
+
 let ctx = null;
 const ticked = new Set();
 const sending = new Set();
@@ -176,5 +178,5 @@ export function card(group) {
   const chosen = group.items.some((i) => !i.busy && ticked.has(i.id));
   const what = chosen ? "Deletes the chosen follow-ups" : "Deletes every follow-up on this card";
   const off = !deletable(group).length || sending.has(keyOf(group));
-  return html`<div class="pr-item"><article class="step-card fu-card"><header class="step-card-head">${origin(group)}</header>${followUps(group, true)}</article><button class="btn quiet danger pr-delete" type="button" title=${what} aria-label=${what} ?disabled=${off} @click=${() => remove(group)}>Delete</button></div>`;
+  return html`<article class="step-card fu-card"><header class="step-card-head">${origin(group)}<button class="btn quiet danger pr-delete" type="button" title=${what} aria-label=${what} ?disabled=${off} @click=${() => remove(group)}>${TRASH}</button></header>${followUps(group, true)}</article>`;
 }

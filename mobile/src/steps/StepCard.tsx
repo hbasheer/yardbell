@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ComponentType } from 'react'
+import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
   ArrowRightLeft,
@@ -89,6 +89,7 @@ export type StepCardProps = {
   machines?: string[]
   agents?: AgentChoice[]
   bodyMaxHeight?: number
+  corner?: ReactNode
 }
 
 export function StepCard(props: StepCardProps) {
@@ -116,7 +117,7 @@ function toneColor(tone: Tone): string {
   }
 }
 
-function PendingCard({ step, onDecide, machines, agents, bodyMaxHeight = 320 }: StepCardProps) {
+function PendingCard({ step, onDecide, machines, agents, bodyMaxHeight = 320, corner }: StepCardProps) {
   useColorScheme()
   const [busy, setBusy] = useState<Decision | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -190,6 +191,7 @@ function PendingCard({ step, onDecide, machines, agents, bodyMaxHeight = 320 }: 
             {note.label}
           </Text>
         </View>
+        {corner}
       </View>
 
       <ScrollView style={{ maxHeight: bodyMaxHeight, flexGrow: 0 }} contentContainerStyle={styles.bodyContent} nestedScrollEnabled showsVerticalScrollIndicator={false}>
@@ -293,7 +295,7 @@ function EditNote({ step }: { step: ActionEvent }) {
   )
 }
 
-function Receipt({ step, onOpenSession }: StepCardProps) {
+function Receipt({ step, onOpenSession, corner }: StepCardProps) {
   useColorScheme()
   const [open, setOpen] = useState(false)
   const state = stepState(step)
@@ -307,24 +309,27 @@ function Receipt({ step, onOpenSession }: StepCardProps) {
 
   return (
     <View style={styles.receipt}>
-      <Pressable
-        onPress={() => setOpen(!open)}
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityLabel={`${stepTitle(step)}, ${line}`}
-        style={({ pressed }) => [styles.receiptRow, pressed && styles.pressed]}
-      >
-        <Mark size={16} color={toneColor(tone)} strokeWidth={2} />
-        <View style={styles.titles}>
-          <Text style={styles.receiptTitle} numberOfLines={1}>
-            {stepTitle(step)}
-          </Text>
-          <Text style={[styles.receiptLine, { color: tone === 'muted' || tone === 'ok' ? colors.textMuted : toneColor(tone) }]} numberOfLines={open ? undefined : 2}>
-            {line}
-          </Text>
-        </View>
-        <ChevronDown size={14} color={colors.textMuted} strokeWidth={2} style={open ? undefined : styles.closed} />
-      </Pressable>
+      <View style={styles.receiptHead}>
+        <Pressable
+          onPress={() => setOpen(!open)}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          accessibilityLabel={`${stepTitle(step)}, ${line}`}
+          style={({ pressed }) => [styles.receiptRow, pressed && styles.pressed]}
+        >
+          <Mark size={16} color={toneColor(tone)} strokeWidth={2} />
+          <View style={styles.titles}>
+            <Text style={styles.receiptTitle} numberOfLines={1}>
+              {stepTitle(step)}
+            </Text>
+            <Text style={[styles.receiptLine, { color: tone === 'muted' || tone === 'ok' ? colors.textMuted : toneColor(tone) }]} numberOfLines={open ? undefined : 2}>
+              {line}
+            </Text>
+          </View>
+          <ChevronDown size={14} color={colors.textMuted} strokeWidth={2} style={open ? undefined : styles.closed} />
+        </Pressable>
+        {corner}
+      </View>
       {open ? (
         <View style={styles.details}>
           <Text style={styles.where}>{whereLine(step)}</Text>
@@ -386,7 +391,8 @@ const styles = themedStyleSheet(() => ({
   edited: { gap: spacing.xs },
   editedText: { fontSize: 13, color: colors.textSecondary },
   receipt: { paddingVertical: spacing.xs },
-  receiptRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44 },
+  receiptHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  receiptRow: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44 },
   receiptTitle: { fontSize: 14, fontWeight: '600', color: colors.textPrimary },
   receiptLine: { fontSize: 13, lineHeight: 18 },
   details: {
