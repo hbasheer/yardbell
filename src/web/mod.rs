@@ -2319,6 +2319,9 @@ pub struct NewSession {
     wait: bool,
     #[serde(default)]
     name_tag: String,
+    // A To do item the person starts: it is marked Started with this session, which is theirs.
+    #[serde(default)]
+    todo: Option<u64>,
 }
 
 impl NewSession {
@@ -2355,8 +2358,15 @@ async fn new_session(
     AxState(app): AxState<Arc<AppState>>,
     Json(req): Json<NewSession>,
 ) -> Result<Response, ApiError> {
-    let (machine, wait) = (req.machine.clone(), req.wait);
+    let (machine, wait, todo) = (req.machine.clone(), req.wait, req.todo);
+    let ended = todo
+        .map(|id| todos_api::may_start_session(&app, id))
+        .transpose()?;
     let started = start_session(&app, req).await?;
+    if let (Some(id), Some(ended)) = (todo, ended) {
+        let name = started["name"].as_str().unwrap_or_default();
+        todos_api::session_started(&app, id, ended, &machine, name)?;
+    }
     if wait {
         app.check(&machine).await;
     } else {

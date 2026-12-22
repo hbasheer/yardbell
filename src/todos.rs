@@ -180,9 +180,13 @@ fn place(items: &mut [Todo], id: u64, index: usize) {
     }
 }
 
-fn startable(todo: &Todo) -> Result<(), Refusal> {
+// `ended` says the item's last session is known to have ended, so it may start again; a run
+// that is still there never is.
+fn startable(todo: &Todo, ended: bool) -> Result<(), Refusal> {
+    let session_ended = ended && todo.started.as_ref().is_some_and(|s| s.session.is_some());
     match todo.state {
         State::Open => Ok(()),
+        State::Started if session_ended => Ok(()),
         State::Started => Err(Refusal::Taken(format!(
             "{} is started already",
             label(todo.id)
@@ -367,17 +371,23 @@ impl Todos {
         })
     }
 
+    pub fn may_start(&self, id: u64, ended: bool) -> Result<(), Refusal> {
+        startable(&self.get(id).ok_or(missing(id))?, ended)
+    }
+
     pub fn start_session(
         &self,
         id: u64,
         by: By,
         machine: &str,
         session: &str,
+        ended: bool,
         at: DateTime<Local>,
     ) -> Result<Todo, Refusal> {
         self.start(
             id,
             at,
+            ended,
             Started {
                 by,
                 session: Some(session.to_string()),
@@ -398,6 +408,7 @@ impl Todos {
         self.start(
             id,
             at,
+            false,
             Started {
                 by,
                 session: None,
@@ -408,10 +419,16 @@ impl Todos {
         )
     }
 
-    fn start(&self, id: u64, at: DateTime<Local>, started: Started) -> Result<Todo, Refusal> {
+    fn start(
+        &self,
+        id: u64,
+        at: DateTime<Local>,
+        ended: bool,
+        started: Started,
+    ) -> Result<Todo, Refusal> {
         self.changed(id, at, |items| {
             let todo = find(items, id)?;
-            startable(todo)?;
+            startable(todo, ended)?;
             todo.state = State::Started;
             todo.started = Some(started);
             todo.note.clear();
@@ -675,7 +692,7 @@ mod tests {
         let todos = store(&dir);
         let a = add(&todos, Some(P), "A");
         let started = todos
-            .start_session(a, By::You, "hp", "hp-app", at(5))
+            .start_session(a, By::You, "hp", "hp-app", false, at(5))
             .unwrap();
         assert_eq!(started.state, State::Started);
         assert_eq!(
@@ -693,7 +710,7 @@ mod tests {
             Err(Refusal::Taken("TODO-1 is started already".into()))
         );
         assert!(matches!(
-            todos.start_session(a, By::You, "hp", "hp-app-2", at(6)),
+            todos.start_session(a, By::You, "hp", "hp-app-2", false, at(6)),
             Err(Refusal::Taken(_))
         ));
         let b = add(&todos, Some(P), "B");
@@ -708,11 +725,45 @@ mod tests {
         );
         todos.done(b, at(9)).unwrap();
         assert_eq!(
-            todos.start_session(b, By::You, "hp", "hp-app", at(10)),
+            todos.start_session(b, By::You, "hp", "hp-app", false, at(10)),
             Err(Refusal::Taken("TODO-2 is done".into()))
         );
         assert!(matches!(
             todos.start_run(7, By::You, "r4", at(10)),
+            Err(Refusal::Missing(_))
+        ));
+    }
+
+    #[test]
+    fn an_item_whose_session_ended_can_start_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let todos = store(&dir);
+        let a = add(&todos, Some(P), "A");
+        todos
+            .start_session(a, By::You, "hp", "hp-app", false, at(1))
+            .unwrap();
+        assert!(matches!(todos.may_start(a, false), Err(Refusal::Taken(_))));
+        assert_eq!(todos.may_start(a, true), Ok(()));
+        let again = todos
+            .start_session(a, By::You, "hp", "hp-app-2", true, at(2))
+            .unwrap();
+        let started = again.started.unwrap();
+        assert_eq!(started.session.as_deref(), Some("hp-app-2"));
+        assert_eq!(started.at, at(2).to_rfc3339());
+
+        let b = add(&todos, Some(P), "B");
+        todos.start_run(b, By::You, "r1", at(3)).unwrap();
+        assert!(
+            matches!(todos.may_start(b, true), Err(Refusal::Taken(_))),
+            "a run is not a session that ended"
+        );
+        todos.done(a, at(4)).unwrap();
+        assert_eq!(
+            todos.may_start(a, true),
+            Err(Refusal::Taken("TODO-1 is done".into()))
+        );
+        assert!(matches!(
+            todos.may_start(9, false),
             Err(Refusal::Missing(_))
         ));
     }

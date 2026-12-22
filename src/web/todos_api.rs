@@ -121,6 +121,46 @@ fn session_ended(app: &AppState, view: &StateView, todo: &Todo) -> bool {
     answers && looked_since && !listed
 }
 
+// Said before any session starts. The answer is whether the item's last session ended, which
+// lets a Started item start again.
+pub(super) fn may_start_session(app: &AppState, id: u64) -> Result<bool, ApiError> {
+    let cfg = app.config()?;
+    let view = app.state.view(&cfg, app.ports.as_ref(), "");
+    let ended = app
+        .todos
+        .get(id)
+        .is_some_and(|todo| session_ended(app, &view, &todo));
+    app.todos.may_start(id, ended).map_err(refused)?;
+    Ok(ended)
+}
+
+// The hand comes first: a session the AI could drive matters more than the item's line.
+pub(super) fn session_started(
+    app: &AppState,
+    id: u64,
+    ended: bool,
+    machine: &str,
+    name: &str,
+) -> Result<(), ApiError> {
+    let now = Local::now();
+    let but =
+        |ApiError(status, why): ApiError| ApiError(status, format!("{name} started, but {why}"));
+    app.hands
+        .mine(&crate::agent_mode::session_key(machine, name), now)
+        .map_err(|e| but(ApiError::internal(e)))?;
+    let todo = app
+        .todos
+        .start_session(id, By::You, machine, name, ended, now)
+        .map_err(|r| but(refused(r)))?;
+    let cfg = app.config()?;
+    let line = entry(&cfg, &todo, "todo.started", |id, place| {
+        format!("Started a session for {id} in {place}")
+    });
+    app.journal.record(line.session(machine, name));
+    app.state.touch();
+    Ok(())
+}
+
 fn items(app: &AppState, cfg: &Config, view: &StateView, headings: &[Heading]) -> Vec<Item> {
     let rank = |todo: &Todo| match todo.project.as_deref() {
         None => (0, String::new()),

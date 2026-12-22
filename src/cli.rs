@@ -209,7 +209,7 @@ pub async fn serve(
                 .map(|m| m.name.as_str())
                 .collect();
             let runs = pipelines.runs();
-            if let Err(e) = after_hands.observe(&view.sessions, &up, &runs) {
+            if let Err(e) = after_hands.observe(&view.sessions, &up, &runs, chrono::Local::now()) {
                 tracing::warn!(error = %e, "could not let go of ended sessions");
             }
             let fresh = || Config::load(&after_path).ok();

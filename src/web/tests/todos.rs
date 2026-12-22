@@ -302,7 +302,7 @@ async fn a_started_session_is_known_to_have_ended_only_from_a_look_after_its_sta
         let todo = r.app.todos.add(Some(APP), title, "", By::You, now).unwrap();
         r.app
             .todos
-            .start_session(todo.id, By::You, machine, session, at)
+            .start_session(todo.id, By::You, machine, session, false, at)
             .unwrap()
             .id
     };
@@ -338,7 +338,7 @@ async fn a_look_that_was_under_way_at_the_start_does_not_end_the_session() {
     let todo = r.app.todos.add(Some(APP), "New", "", By::You, now).unwrap();
     r.app
         .todos
-        .start_session(todo.id, By::You, "hp", "hp-new", now)
+        .start_session(todo.id, By::You, "hp", "hp-new", false, now)
         .unwrap();
     let looked = |at| {
         r.app.state.update(MachineStatus {
@@ -379,4 +379,175 @@ async fn an_item_dispatch_added_says_so() {
         )
         .unwrap();
     assert_eq!(item(&r, todo.id).await["by"], "dispatch");
+}
+
+const SLOT: &str = "hp:/r/slots/slot2";
+
+fn an_ai_slot(r: &Rig) {
+    r.app
+        .settings
+        .change(|cfg| {
+            cfg.projects.add("hp", "/r/slots/slot2");
+            cfg.projects
+                .set_mode(SLOT, Some(crate::agent_mode::Mode::Ai))
+        })
+        .unwrap();
+}
+
+async fn start(r: &Rig, todo: u64) -> (StatusCode, serde_json::Value) {
+    r.fake.stub("tmux new", Output::ok_with("hp-eng-1301-2\n"));
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
+    post(
+        r,
+        "/sessions",
+        json!({ "machine": "hp", "folder": "slot2", "prompt": "Fix the inbox", "todo": todo }),
+    )
+    .await
+}
+
+fn looked(r: &Rig, sessions: &[&str], at: chrono::DateTime<chrono::Local>) {
+    let mut snap = r.app.state.snapshot("hp").unwrap();
+    snap.sessions.retain(|s| s.tmux.is_none());
+    for name in sessions {
+        snap.sessions.push(crate::snapshot::Session {
+            machine: "hp".into(),
+            agent: "claude".into(),
+            pid: 10,
+            cwd: "/r/slots/slot2".into(),
+            folder: "slot2".into(),
+            branch: "eng-1301-inbox".into(),
+            ticket: "ENG-1301".into(),
+            tmux: Some(name.to_string()),
+            activity: crate::snapshot::Activity::Idle,
+            stopped: None,
+            resets: None,
+        });
+    }
+    r.app.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: at,
+    });
+}
+
+fn driver(state: &serde_json::Value, tmux: &str) -> serde_json::Value {
+    state["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tmux"] == tmux)
+        .unwrap_or_else(|| panic!("no {tmux} in {state}"))["driver"]
+        .clone()
+}
+
+#[tokio::test]
+async fn a_session_started_from_an_item_is_yours_where_the_ai_works() {
+    let r = rig();
+    an_ai_slot(&r);
+    let id = add(&r, Some(SLOT), "Fix the inbox").await;
+    let (status, body) = start(&r, id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "hp-eng-1301-2");
+
+    let todo = item(&r, id).await;
+    assert_eq!(todo["state"], "started");
+    assert_eq!(todo["started"]["by"], "you");
+    assert_eq!(todo["started"]["machine"], "hp");
+    assert_eq!(todo["started"]["session"], "hp-eng-1301-2");
+    assert_eq!(todo["session_ended"], false);
+    let line = one(&r, "todo.started");
+    assert_eq!(line.text, "Started a session for TODO-1 in slot2");
+    assert_eq!(line.outside, "Fix the inbox");
+    assert_eq!(
+        (line.machine.as_str(), line.session.as_str()),
+        ("hp", "hp-eng-1301-2")
+    );
+    assert!(
+        logged(&r)
+            .iter()
+            .all(|e| !e.what.starts_with("mode.") || e.what == "mode.set"),
+        "starting is not taking over"
+    );
+
+    let key = crate::agent_mode::session_key("hp", "hp-eng-1301-2");
+    let cfg = r.app.config().unwrap();
+    let before_tmux = r.app.state.view(&cfg, r.app.ports.as_ref(), "");
+    r.app
+        .hands
+        .observe(&before_tmux.sessions, &["hp"], &[], chrono::Local::now())
+        .unwrap();
+    assert_eq!(
+        r.app.hands.get(&key).map(|h| h.driver),
+        Some(crate::agent_mode::Driver::You),
+        "a tick from before tmux made the session keeps the hand"
+    );
+    looked(&r, &["hp-eng-1301-2"], chrono::Local::now());
+    let (_, state) = get(&r, "/state").await;
+    assert_eq!(driver(&state, "hp-eng-1301-2"), "you", "{state}");
+}
+
+#[tokio::test]
+async fn an_unknown_started_or_done_item_starts_no_session() {
+    let r = rig();
+    an_ai_slot(&r);
+    let now = chrono::Local::now();
+    let (status, body) = start(&r, 99).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(
+        body.to_string().contains("TODO-99 is not there any more"),
+        "{body}"
+    );
+
+    let running = add(&r, Some(SLOT), "Running").await;
+    r.app
+        .todos
+        .start_session(running, By::You, "hp", "hp-eng-1301", false, now)
+        .unwrap();
+    let (status, body) = start(&r, running).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("is started already"), "{body}");
+
+    let finished = add(&r, Some(SLOT), "Finished").await;
+    r.app.todos.done(finished, now).unwrap();
+    let (status, body) = start(&r, finished).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("is done"), "{body}");
+
+    assert!(!ran(&r, "tmux new"), "no session was started");
+    assert!(r.app.hands.get("session:hp:hp-eng-1301-2").is_none());
+}
+
+#[tokio::test]
+async fn an_item_whose_session_ended_shows_it_and_can_start_again() {
+    let r = rig();
+    an_ai_slot(&r);
+    let id = add(&r, Some(SLOT), "Fix the inbox").await;
+    let (status, body) = start(&r, id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let later = chrono::Local::now() + chrono::Duration::seconds(11);
+    looked(&r, &["hp-eng-1301-2"], later);
+    assert_eq!(item(&r, id).await["session_ended"], false);
+    let (status, body) = start(&r, id).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    looked(&r, &[], later);
+    assert_eq!(item(&r, id).await["session_ended"], true);
+    let first = item(&r, id).await["started"]["at"].clone();
+    let (status, body) = start(&r, id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let todo = item(&r, id).await;
+    assert_eq!(todo["state"], "started");
+    assert_ne!(
+        todo["started"]["at"], first,
+        "the start again is a new start"
+    );
+    assert_eq!(
+        logged(&r)
+            .iter()
+            .filter(|e| e.what == "todo.started")
+            .count(),
+        2
+    );
 }
