@@ -39,19 +39,34 @@ function machineMode(ai: AiState, machine: string): Mode {
   return ai.machines?.[machine] || ai.everywhere || 'human'
 }
 
+function holds(project: string, path: string): boolean {
+  if (project === '/') return path.startsWith('/')
+  if (!path.startsWith(project)) return false
+  const rest = path.slice(project.length)
+  return rest === '' || rest.startsWith('/') || (rest.startsWith('-worktrees/') && rest.length > '-worktrees/'.length)
+}
+
+function around(ai: AiState, projects: Project[], p: Project): Mode {
+  const outer = projects
+    .filter((o) => o.id !== p.id && o.machine === p.machine && holds(o.path, p.path))
+    .sort((a, b) => b.path.length - a.path.length)[0]
+  return outer ? outer.mode || 'human' : machineMode(ai, p.machine)
+}
+
 export function worksOn(ai: AiState, projects: Project[]): string {
   const everywhere = ai.everywhere || 'human'
-  const machines = Object.entries(ai.machines || {})
-  const effective = (p: Project): Mode => p.mode || 'human'
-  const against = projects.filter((p) => effective(p) !== machineMode(ai, p.machine))
+  const machines = Object.entries(ai.machines || {}).filter(([, m]) => m !== everywhere)
+  const against = projects.filter((p) => (p.mode || 'human') !== around(ai, projects, p))
+  const ais = against.filter((p) => p.mode === 'ai').map((p) => p.name)
+  const humans = against.filter((p) => p.mode !== 'ai').map((p) => p.name)
   if (everywhere === 'ai') {
-    const out = [...machines.filter(([, m]) => m === 'human').map(([n]) => n), ...against.filter((p) => effective(p) === 'human').map((p) => p.name)]
-    return out.length ? `The AI works everywhere, except ${names(out)}.` : 'The AI works everywhere.'
+    const out = [...machines.map(([n]) => n), ...humans]
+    if (!out.length) return 'The AI works everywhere.'
+    return `The AI works everywhere, except ${names(out)}${ais.length ? `, but it works on ${names(ais)}` : ''}.`
   }
-  const places = [...machines.filter(([, m]) => m === 'ai').map(([n]) => n), ...against.filter((p) => effective(p) === 'ai').map((p) => p.name)]
+  const places = [...machines.map(([n]) => n), ...ais]
   if (!places.length) return 'The AI works nowhere.'
-  const out = against.filter((p) => effective(p) === 'human').map((p) => p.name)
-  return `The AI works on ${names(places)}${out.length ? `, except ${names(out)}` : ''}.`
+  return `The AI works on ${names(places)}${humans.length ? `, except ${names(humans)}` : ''}.`
 }
 
 function counts(state: YardbellState, inside: (machine: string, id: string) => boolean): string {

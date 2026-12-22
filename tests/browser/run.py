@@ -6799,6 +6799,28 @@ class Suite:
             self.reset_agent_mode()
         self.check_errors("Agent mode levels")
 
+    def test_agent_mode_summary_says_what_the_server_does(self):
+        b = self.b
+        self.reset_projects()
+        self.reset_agent_mode()
+        outer = os.path.join(self.y.root, "outer-proj")
+        inner = os.path.join(outer, "inner-proj")
+        os.makedirs(inner, exist_ok=True)
+        for folder in (outer, inner):
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+        summary = "document.querySelector('[data-agent-summary]')?.textContent"
+        try:
+            self.api("POST", "/api/projects/mode", {"id": f"{MACHINE}:{outer}", "mode": "ai"})
+            self.api("POST", "/api/projects/mode", {"id": f"{MACHINE}:{inner}", "mode": "human"})
+            b.goto(self.url("/ui/settings#agent-mode"))
+            b.wait(f"{summary} === 'The AI works on outer-proj, except inner-proj.'", "a Human project inside an AI one")
+            self.api("POST", "/api/agent-mode", {"everywhere": "ai", "machines": {MACHINE: "human"}})
+            b.wait(f"{summary} === 'The AI works everywhere, except {MACHINE} and inner-proj, but it works on outer-proj.'", "an AI project on a Human machine")
+        finally:
+            self.reset_agent_mode()
+            self.reset_projects()
+        self.check_errors("Agent mode summary")
+
     def test_agent_mode_adds_a_project_on_the_page(self):
         b = self.b
         self.reset_projects()
