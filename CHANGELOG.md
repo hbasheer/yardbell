@@ -5,6 +5,9 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **A queued review can be deleted.** The trash icon of a branch on the Reviews page, on the computer
+  and the phone, now shows while its review only waits for the session to be idle. Deleting cancels
+  that review, so it is never typed later, and the confirm says so. Only a review being read keeps it.
 - **The AI mark on a To do project says what the AI does today.** Its tooltip said the AI takes the
   top open item. It does not take items from the list yet, so the tooltip now says to start them yourself.
 

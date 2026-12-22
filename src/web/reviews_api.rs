@@ -903,7 +903,10 @@ async fn delete(
         .map_err(ApiError::internal)?
         .map_err(|kept| {
             let text = match kept {
-                Kept::Going => format!("A review of {} is going on. Cancel it first.", of.branch),
+                Kept::Going => format!(
+                    "A review of {} is being read. Stop waiting for it first.",
+                    of.branch
+                ),
                 Kept::Reader(name) => format!(
                     "{name} read a review of {} and is still open. Close it first.",
                     of.branch
@@ -918,10 +921,22 @@ async fn delete(
         ));
     };
     let deleted = gone.len();
+    let cancelled = gone.iter().any(|r| r.stage == Stage::Waiting);
     let text = match deleted {
+        1 if cancelled => format!("Cancelled the queued review of {}", of.branch),
         1 => format!("Deleted the review of {}", of.branch),
+        n if cancelled => format!(
+            "Deleted {n} reviews of {} and cancelled the queued one",
+            of.branch
+        ),
         n => format!("Deleted {n} reviews of {}", of.branch),
     };
+    for r in gone.iter().filter(|r| r.open()) {
+        for conversation in &r.conversations {
+            let dispatch = &app.dispatch;
+            dispatch.review_failed(conversation, &r.id, "you cancelled it on the Reviews page");
+        }
+    }
     let entry = entry_of(last, Entry::by(Who::You, "review.deleted", text));
     app.journal.record(entry);
     app.state.touch();

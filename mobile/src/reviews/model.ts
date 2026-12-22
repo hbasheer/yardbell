@@ -44,6 +44,17 @@ export const reviewsHref = (serverId: string, review?: string) =>
 export const keyOf = (r: Row) => `${r.machine}:${r.path}:${r.branch}`
 export const nameOf = (r: Row) => (r.ticket && r.ticket !== NO_TICKET ? r.ticket : r.branch)
 export const isOpen = (r?: Review) => r?.stage === 'waiting' || r?.stage === 'reading'
+export const deletable = (r: Row) => r.reviews.length > 0 && r.reviews[0].stage !== 'reading'
+
+export function deleteWords(r: Row): { title: string; message: string } {
+  const many = r.reviews.length > 1
+  const title = `Delete ${many ? `the ${r.reviews.length} reviews` : 'the review'} of ${nameOf(r)}?`
+  const gone =
+    r.reviews[0]?.stage === 'waiting'
+      ? `The queued review is cancelled${many ? ' and the reports of the others go too' : ''}.`
+      : `${many ? 'Their reports go' : 'Its report goes'} too.`
+  return { title, message: `${gone} The branch and its code stay.` }
+}
 
 const sentence = (text: string) => (text ? `${text[0].toUpperCase()}${text.slice(1)}.` : '')
 
