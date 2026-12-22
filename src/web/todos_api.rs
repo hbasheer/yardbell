@@ -2,6 +2,7 @@ use super::{ApiError, AppState};
 use crate::agent_mode::Mode;
 use crate::config::Config;
 use crate::journal::Entry;
+use crate::probe::SNAPSHOT_TIMEOUT;
 use crate::state::StateView;
 use crate::todos::{label, By, Refusal, State, Todo};
 use axum::extract::State as AxState;
@@ -103,12 +104,14 @@ fn session_ended(app: &AppState, view: &StateView, todo: &Todo) -> bool {
         return false;
     };
     let answers = view.machines.iter().any(|m| m.name == machine && m.up);
-    // A look from before the start cannot have seen the session yet.
+    // seen_at is when a look finished, and it may have read tmux up to a whole snapshot
+    // timeout earlier, so only a look that finished that long after the start has seen it.
+    let longest_look = chrono::Duration::from_std(SNAPSHOT_TIMEOUT).unwrap_or_default();
     let looked_since = match (
         app.state.seen_at(machine),
         DateTime::parse_from_rfc3339(&started.at),
     ) {
-        (Some(seen), Ok(at)) => seen >= at.with_timezone(&Local),
+        (Some(seen), Ok(at)) => seen >= at.with_timezone(&Local) + longest_look,
         _ => false,
     };
     let listed = view

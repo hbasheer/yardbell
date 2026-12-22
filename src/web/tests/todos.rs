@@ -331,6 +331,40 @@ async fn a_started_session_is_known_to_have_ended_only_from_a_look_after_its_sta
 }
 
 #[tokio::test]
+async fn a_look_that_was_under_way_at_the_start_does_not_end_the_session() {
+    let r = rig();
+    projects(&r);
+    let now = chrono::Local::now();
+    let todo = r.app.todos.add(Some(APP), "New", "", By::You, now).unwrap();
+    r.app
+        .todos
+        .start_session(todo.id, By::You, "hp", "hp-new", now)
+        .unwrap();
+    let looked = |at| {
+        r.app.state.update(MachineStatus {
+            name: "hp".into(),
+            up: true,
+            reason: None,
+            snapshot: Some(Snapshot::default()),
+            checked_at: at,
+        })
+    };
+
+    looked(now + chrono::Duration::seconds(1));
+    assert_eq!(
+        item(&r, todo.id).await["session_ended"],
+        false,
+        "the look may have read tmux before the session was made"
+    );
+    looked(now + chrono::Duration::seconds(11));
+    assert_eq!(
+        item(&r, todo.id).await["session_ended"],
+        true,
+        "a look that finished after the longest a look takes began after the start"
+    );
+}
+
+#[tokio::test]
 async fn an_item_dispatch_added_says_so() {
     let r = rig();
     let todo = r
