@@ -631,3 +631,40 @@ async fn deleting_a_branch_without_reviews_is_refused() {
         "{body}"
     );
 }
+
+fn read_by(d: &Desk, reader: &str) {
+    let id = finished(d, BRANCH, PATH);
+    d.r.app
+        .reviews
+        .edit(&id, |r| {
+            r.fresh = true;
+            r.name = reader.into();
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_branch_whose_reader_is_still_open_keeps_its_reviews() {
+    let d = desk().await;
+    read_by(&d, "hp-eng-1301");
+    let where_ = json!({ "machine": "hp", "path": PATH, "branch": BRANCH });
+    let (status, body) = d.post("/api/reviews/delete", where_).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains(
+            "hp-eng-1301 read a review of eng-1301-inbox and is still open. Close it first."
+        ),
+        "{body}"
+    );
+    assert!(d.r.app.reviews.is_reviewer("hp", "hp-eng-1301"));
+}
+
+#[tokio::test]
+async fn a_reader_that_was_closed_lets_the_reviews_go() {
+    let d = desk().await;
+    read_by(&d, "hp-reader-gone");
+    let where_ = json!({ "machine": "hp", "path": PATH, "branch": BRANCH });
+    let (status, body) = d.post("/api/reviews/delete", where_).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(d.r.app.reviews.all().is_empty());
+}

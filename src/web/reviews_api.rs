@@ -6,7 +6,7 @@ use crate::journal::{Entry, Who};
 use crate::moment::Hold;
 use crate::phone::Push;
 use crate::pulls::{Pull, Target};
-use crate::reviews::{Review, Sent, Stage};
+use crate::reviews::{Kept, Review, Sent, Stage};
 use crate::snapshot::{Activity, Session, Snapshot};
 use axum::extract::{Path as UrlPath, State as AxState};
 use axum::http::StatusCode;
@@ -886,15 +886,30 @@ async fn delete(
     AxState(app): AxState<Arc<AppState>>,
     Json(of): Json<OfBranch>,
 ) -> Result<Response, ApiError> {
+    let running: HashSet<String> = app
+        .state
+        .snapshot(&of.machine)
+        .map(|snap| {
+            snap.sessions
+                .iter()
+                .filter_map(|s| s.tmux.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let open = |name: &str| !name.is_empty() && running.contains(name);
     let gone = app
         .reviews
-        .remove_branch(&of.machine, &of.path, &of.branch)
+        .remove_branch(&of.machine, &of.path, &of.branch, open)
         .map_err(ApiError::internal)?
-        .ok_or_else(|| {
-            ApiError(
-                StatusCode::CONFLICT,
-                format!("A review of {} is going on. Cancel it first.", of.branch),
-            )
+        .map_err(|kept| {
+            let text = match kept {
+                Kept::Going => format!("A review of {} is going on. Cancel it first.", of.branch),
+                Kept::Reader(name) => format!(
+                    "{name} read a review of {} and is still open. Close it first.",
+                    of.branch
+                ),
+            };
+            ApiError(StatusCode::CONFLICT, text)
         })?;
     let Some(last) = gone.last() else {
         return Err(ApiError(
