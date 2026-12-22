@@ -6739,7 +6739,7 @@ class Suite:
         b = self.b
         self.reset_projects()
         b.goto(self.url("/ui/settings#agent-mode"))
-        b.wait("document.body.innerText.includes('A session outside a project is always yours.')", "the empty text with no projects")
+        b.wait("document.body.innerText.includes('No projects yet. Add one to choose its mode.')", "the empty text with no projects")
         folder = os.path.join(self.y.root, "mode-proj")
         os.makedirs(folder, exist_ok=True)
         self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
@@ -6747,7 +6747,7 @@ class Suite:
         radio = lambda word: f"[...document.querySelectorAll('[aria-label=\"{label}\"] [role=radio]')].find((x) => x.textContent === '{word}')"
         toast = "[...document.querySelectorAll('[data-sonner-toast]')].map((x) => x.textContent).join(' ')"
         try:
-            b.wait(f"{radio('Human')}?.getAttribute('aria-checked') === 'true'", "the new project as Human")
+            b.wait(f"{radio('As its machine')}?.getAttribute('aria-checked') === 'true'", "the new project as its machine")
             b.js(f"{radio('AI')}.click()")
             b.wait(f"{toast}.includes('mode-proj is AI now.')", "the toast after the switch to AI")
             b.wait(f"{radio('AI')}.getAttribute('aria-checked') === 'true'", "AI chosen")
@@ -6759,11 +6759,103 @@ class Suite:
             b.wait(f"{toast}.includes('mode-proj is Human now.')", "the toast after the switch to Human")
             with open(self.y.config) as f:
                 config = f.read()
+            if "mode: human" not in config:
+                raise Failure(f"yardbell.yml does not hold Human:\n{config}")
+            b.js(f"{radio('As its machine')}.click()")
+            b.wait(f"{toast}.includes('mode-proj follows its machine now.')", "the toast after As its machine")
+            with open(self.y.config) as f:
+                config = f.read()
             if "mode:" in config:
                 raise Failure(f"yardbell.yml still holds a mode:\n{config}")
         finally:
             self.reset_projects()
         self.check_errors("Agent mode in Settings")
+
+    def reset_agent_mode(self):
+        self.api("POST", "/api/agent-mode", {"everywhere": "human", "machines": {MACHINE: None}, "linear_to": None})
+
+    def test_agent_mode_machines_and_everywhere(self):
+        b = self.b
+        self.reset_projects()
+        self.reset_agent_mode()
+        b.goto(self.url("/ui/settings#agent-mode"))
+        summary = "document.querySelector('[data-agent-summary]')?.textContent"
+        radio = lambda label, word: f"[...document.querySelectorAll('[aria-label=\"{label}\"] [role=radio]')].find((x) => x.textContent === '{word}')"
+        try:
+            b.wait(f"{summary} === 'The AI works nowhere.'", "the summary with nothing set")
+            b.js(f"{radio('Agent mode everywhere', 'AI')}.click()")
+            b.wait(f"{summary} === 'The AI works everywhere.'", "the summary with everywhere AI")
+            b.wait(f"{radio('Agent mode for ' + MACHINE, 'As everywhere')}?.getAttribute('aria-checked') === 'true'", "the machine as everywhere")
+            b.js(f"{radio('Agent mode for ' + MACHINE, 'Human')}.click()")
+            b.wait(f"{summary} === 'The AI works everywhere, except {MACHINE}.'", "the machine left out")
+            with open(self.y.config) as f:
+                config = f.read()
+            if "agent_mode:" not in config or "everywhere: ai" not in config:
+                raise Failure(f"yardbell.yml does not hold the levels:\n{config}")
+            text = "document.body.innerText"
+            for line in ["You follow each session and decide. Yardbell works as it always has.", "The AI does not act on them yet.", "In both, only you merge."]:
+                b.wait(f"{text}.includes({json.dumps(line)})", f"the page says: {line}")
+        finally:
+            self.reset_agent_mode()
+        self.check_errors("Agent mode levels")
+
+    def test_agent_mode_adds_a_project_on_the_page(self):
+        b = self.b
+        self.reset_projects()
+        folder = os.path.join(self.y.root, "page-proj")
+        os.makedirs(folder, exist_ok=True)
+        b.goto(self.url("/ui/settings#agent-mode"))
+        try:
+            b.wait("[...document.querySelectorAll('button')].some((x) => x.textContent.trim() === 'Add project')", "Add project on the page")
+            b.js("[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Add project').click()")
+            b.wait("[...document.querySelectorAll('[role=dialog] h2')].some((x) => x.textContent === 'Add project')", "the Add project dialog")
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+            b.js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+            b.wait("document.querySelector('[aria-label=\"Agent mode for page-proj\"]')", "the new project on the page")
+        finally:
+            self.reset_projects()
+        self.check_errors("Add project in Agent mode")
+
+    def test_agent_mode_linear_tickets_go_to(self):
+        b = self.b
+        self.reset_projects()
+        self.reset_agent_mode()
+        folder = os.path.join(self.y.root, "work-proj")
+        os.makedirs(folder, exist_ok=True)
+        self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+        b.goto(self.url("/ui/settings#agent-mode"))
+        select = "document.querySelector('select[aria-label=\"Linear tickets go to\"]')"
+        try:
+            b.wait(f"{select} && {select}.value === ''", "Linear tickets go to None")
+            b.js(f"(() => {{ const s = {select}; s.value = {json.dumps(MACHINE + ':' + folder)}; s.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()")
+            b.wait("document.body.innerText.includes('Linear tickets come here.')", "the project says Linear tickets come here")
+            with open(self.y.config) as f:
+                config = f.read()
+            if "linear_to:" not in config:
+                raise Failure(f"yardbell.yml does not hold linear_to:\n{config}")
+        finally:
+            self.reset_agent_mode()
+            self.reset_projects()
+        self.check_errors("Linear tickets go to")
+
+    def test_agent_mode_follows_a_change_made_elsewhere(self):
+        b = self.b
+        self.reset_projects()
+        folder = os.path.join(self.y.root, "else-proj")
+        os.makedirs(folder, exist_ok=True)
+        self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+        b.goto(self.url("/ui/settings#agent-mode"))
+        label = "Agent mode for else-proj"
+        radio = lambda word: f"[...document.querySelectorAll('[aria-label=\"{label}\"] [role=radio]')].find((x) => x.textContent === '{word}')"
+        try:
+            b.wait(f"{radio('As its machine')}?.getAttribute('aria-checked') === 'true'", "the project as its machine")
+            b.js(f"{radio('AI')}.click()")
+            b.wait(f"{radio('AI')}.getAttribute('aria-checked') === 'true'", "AI chosen here")
+            self.api("POST", "/api/projects/mode", {"id": f"{MACHINE}:{folder}", "mode": "human"})
+            b.wait(f"{radio('Human')}.getAttribute('aria-checked') === 'true'", "the change made elsewhere, without a reload")
+        finally:
+            self.reset_projects()
+        self.check_errors("Agent mode follows changes")
 
     def test_take_over_and_hand_to_the_ai(self):
         b = self.b
