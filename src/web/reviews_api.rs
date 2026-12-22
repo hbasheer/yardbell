@@ -33,6 +33,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/reviews", get(list).post(ask))
         .route("/api/reviews/{id}/fix", post(fix))
         .route("/api/reviews/{id}/cancel", post(cancel))
+        .route("/api/reviews/delete", post(delete))
 }
 
 pub fn start(app: Arc<AppState>) -> tokio::task::JoinHandle<()> {
@@ -872,6 +873,44 @@ async fn cancel(
     }
     app.state.touch();
     Ok(Json(json!({ "ok": true })).into_response())
+}
+
+#[derive(Deserialize)]
+struct OfBranch {
+    machine: String,
+    path: String,
+    branch: String,
+}
+
+async fn delete(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(of): Json<OfBranch>,
+) -> Result<Response, ApiError> {
+    let gone = app
+        .reviews
+        .remove_branch(&of.machine, &of.path, &of.branch)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::CONFLICT,
+                format!("A review of {} is going on. Cancel it first.", of.branch),
+            )
+        })?;
+    let Some(last) = gone.last() else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!("{} has no reviews on {}", of.branch, of.machine),
+        ));
+    };
+    let deleted = gone.len();
+    let text = match deleted {
+        1 => format!("Deleted the review of {}", of.branch),
+        n => format!("Deleted {n} reviews of {}", of.branch),
+    };
+    let entry = entry_of(last, Entry::by(Who::You, "review.deleted", text));
+    app.journal.record(entry);
+    app.state.touch();
+    Ok(Json(json!({ "deleted": deleted })).into_response())
 }
 
 fn found(app: &AppState, id: &str) -> Result<Review, ApiError> {

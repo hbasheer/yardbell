@@ -276,6 +276,25 @@ impl Reviews {
     }
 
     // Whether the session exists only to review, so it is not one that works on the branch.
+    // None while one of them is being read or waits for its session.
+    pub fn remove_branch(
+        &self,
+        machine: &str,
+        path: &str,
+        branch: &str,
+    ) -> Result<Option<Vec<Review>>, String> {
+        self.change(|all| {
+            let of = |r: &Review| r.is_of(machine, path, branch);
+            let going = |r: &Review| matches!(r.stage, Stage::Waiting | Stage::Reading);
+            if all.iter().any(|r| of(r) && going(r)) {
+                return None;
+            }
+            let gone = all.iter().filter(|r| of(r)).cloned().collect();
+            all.retain(|r| !of(r));
+            Some(gone)
+        })
+    }
+
     pub fn is_reviewer(&self, machine: &str, name: &str) -> bool {
         let all = self.all.lock().expect("reviews lock");
         all.iter()
