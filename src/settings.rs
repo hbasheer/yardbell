@@ -498,6 +498,9 @@ impl Settings {
             for entry in journal::settings::changed(&old, cfg) {
                 self.journal.record(entry);
             }
+            for entry in journal::mode::levels_changed(&old, cfg) {
+                self.journal.record(entry);
+            }
         }
         *self.last.lock().expect("settings lock") = Some(Undo {
             config: backup,

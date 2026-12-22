@@ -5666,6 +5666,46 @@ class Suite:
         b.wait("window.__sent.includes('/api/reviews')", "the start")
         self.check_errors("an offered review")
 
+    def test_reviews_page_deletes_a_branch_from_its_header(self):
+        b = self.b
+        self.pull_session()
+        b.goto(self.url("/ui/activity?tab=numbers"))
+        b.js("""(() => {
+          const real = window.fetch;
+          window.__sent = [];
+          window.fetch = async (url, how) => {
+            const path = String(url.url || url);
+            if (!path.startsWith('/api/reviews')) return real(url, how);
+            if (how?.method === 'POST') { window.__sent.push([path, JSON.parse(how.body)]); return new Response('{"deleted":2}'); }
+            const body = await (await real(url, how)).json();
+            const at = body.rows.find((r) => r.branch === 'fix-login' && r.sessions.length);
+            const review = (id, branch, path, stage) => ({machine: 'hp', path, branch, ticket: '-', asked: new Date().toISOString(), note: 'it stopped', standing: '', pull: null, pin: null, id, stage, by_itself: false, report: null, sent: null, started: '', done: new Date().toISOString()});
+            if (at) at.reviews.unshift(review('going1', at.branch, at.path, 'reading'));
+            body.rows.push({machine: 'hp', path: '/gone/eng-9', folder: '', branch: 'eng-9-gone', ticket: '-', there: false, pull: null, sessions: [], reviews: [review('gone1', 'eng-9-gone', '/gone/eng-9', 'failed'), review('gone2', 'eng-9-gone', '/gone/eng-9', 'done')]});
+            return new Response(JSON.stringify(body), {headers: {'Content-Type': 'application/json'}});
+          };
+          [...document.querySelectorAll('nav a, nav button')].find((x) => x.textContent.trim() === 'Reviews').click();
+          return true;
+        })()""")
+        going = "[...document.querySelectorAll('[data-review-row=fix-login]')].find((r) => r.querySelector('[aria-label^=\"Open \"]'))"
+        b.wait(f"{going}?.querySelector('[data-standing]')", "the branch with a review going on", timeout=30)
+        if b.js(f"{going}.querySelector('[aria-label^=\"Delete the reviews of\"]') !== null"):
+            raise Failure("a branch whose review is going on can be deleted")
+        b.js("document.querySelector(\"section[aria-label='Without a session'] > button[aria-expanded=false]\")?.click()")
+        old = "document.querySelector('[data-review-row=eng-9-gone]')"
+        trash = f"{old}?.querySelector(':scope > div [aria-label^=\"Delete the reviews of\"]')"
+        b.wait(trash, "the trash icon in the card's header")
+        if b.js(f"{trash}.textContent.trim()") != "":
+            raise Failure("the delete control has words, not only an icon")
+        b.js(f"{trash}.click()")
+        b.wait("document.querySelector('[role=dialog]')?.innerText.includes('Delete the 2 reviews of eng-9-gone?') && document.querySelector('[role=dialog]').innerText.includes('Their reports go too. The branch and its code stay.')", "the confirm")
+        b.js("[...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent === 'Delete').click()")
+        b.wait("window.__sent.length === 1", "the delete sent")
+        path, body = b.js("window.__sent[0]")
+        if path != "/api/reviews/delete" or body != {"machine": MACHINE, "path": "/gone/eng-9", "branch": "eng-9-gone"}:
+            raise Failure(f"the delete asked for the wrong thing: {path} {body}")
+        self.check_errors("deleting a branch's reviews")
+
     def test_a_review_of_reviewed_code_offers_review_again(self):
         b = self.b
         b.goto(self.url(f"/dispatch?c={REVIEW_AGAIN_CHAT}"))
@@ -6749,7 +6789,7 @@ class Suite:
         b = self.b
         self.reset_projects()
         b.goto(self.url("/ui/settings#agent-mode"))
-        b.wait("document.body.innerText.includes('A session outside a project is always yours.')", "the empty text with no projects")
+        b.wait("document.body.innerText.includes('No projects yet. Add one to choose its mode.')", "the empty text with no projects")
         folder = os.path.join(self.y.root, "mode-proj")
         os.makedirs(folder, exist_ok=True)
         self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
@@ -6757,7 +6797,7 @@ class Suite:
         radio = lambda word: f"[...document.querySelectorAll('[aria-label=\"{label}\"] [role=radio]')].find((x) => x.textContent === '{word}')"
         toast = "[...document.querySelectorAll('[data-sonner-toast]')].map((x) => x.textContent).join(' ')"
         try:
-            b.wait(f"{radio('Human')}?.getAttribute('aria-checked') === 'true'", "the new project as Human")
+            b.wait(f"{radio('As its machine')}?.getAttribute('aria-checked') === 'true'", "the new project as its machine")
             b.js(f"{radio('AI')}.click()")
             b.wait(f"{toast}.includes('mode-proj is AI now.')", "the toast after the switch to AI")
             b.wait(f"{radio('AI')}.getAttribute('aria-checked') === 'true'", "AI chosen")
@@ -6769,11 +6809,125 @@ class Suite:
             b.wait(f"{toast}.includes('mode-proj is Human now.')", "the toast after the switch to Human")
             with open(self.y.config) as f:
                 config = f.read()
+            if "mode: human" not in config:
+                raise Failure(f"yardbell.yml does not hold Human:\n{config}")
+            b.js(f"{radio('As its machine')}.click()")
+            b.wait(f"{toast}.includes('mode-proj follows its machine now.')", "the toast after As its machine")
+            with open(self.y.config) as f:
+                config = f.read()
             if "mode:" in config:
                 raise Failure(f"yardbell.yml still holds a mode:\n{config}")
         finally:
             self.reset_projects()
         self.check_errors("Agent mode in Settings")
+
+    def reset_agent_mode(self):
+        self.api("POST", "/api/agent-mode", {"everywhere": "human", "machines": {MACHINE: None}, "linear_to": None})
+
+    def test_agent_mode_machines_and_everywhere(self):
+        b = self.b
+        self.reset_projects()
+        self.reset_agent_mode()
+        b.goto(self.url("/ui/settings#agent-mode"))
+        summary = "document.querySelector('[data-agent-summary]')?.textContent"
+        radio = lambda label, word: f"[...document.querySelectorAll('[aria-label=\"{label}\"] [role=radio]')].find((x) => x.textContent === '{word}')"
+        try:
+            b.wait(f"{summary} === 'The AI works nowhere.'", "the summary with nothing set")
+            b.js(f"{radio('Agent mode everywhere', 'AI')}.click()")
+            b.wait(f"{summary} === 'The AI works everywhere.'", "the summary with everywhere AI")
+            b.wait(f"{radio('Agent mode for ' + MACHINE, 'As everywhere')}?.getAttribute('aria-checked') === 'true'", "the machine as everywhere")
+            b.js(f"{radio('Agent mode for ' + MACHINE, 'Human')}.click()")
+            b.wait(f"{summary} === 'The AI works everywhere, except {MACHINE}.'", "the machine left out")
+            with open(self.y.config) as f:
+                config = f.read()
+            if "agent_mode:" not in config or "everywhere: ai" not in config:
+                raise Failure(f"yardbell.yml does not hold the levels:\n{config}")
+            text = "document.body.innerText"
+            for line in ["You follow each session and decide. Yardbell works as it always has.", "The AI does not act on them yet.", "In both, only you merge."]:
+                b.wait(f"{text}.includes({json.dumps(line)})", f"the page says: {line}")
+        finally:
+            self.reset_agent_mode()
+        self.check_errors("Agent mode levels")
+
+    def test_agent_mode_summary_says_what_the_server_does(self):
+        b = self.b
+        self.reset_projects()
+        self.reset_agent_mode()
+        outer = os.path.join(self.y.root, "outer-proj")
+        inner = os.path.join(outer, "inner-proj")
+        os.makedirs(inner, exist_ok=True)
+        for folder in (outer, inner):
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+        summary = "document.querySelector('[data-agent-summary]')?.textContent"
+        try:
+            self.api("POST", "/api/projects/mode", {"id": f"{MACHINE}:{outer}", "mode": "ai"})
+            self.api("POST", "/api/projects/mode", {"id": f"{MACHINE}:{inner}", "mode": "human"})
+            b.goto(self.url("/ui/settings#agent-mode"))
+            b.wait(f"{summary} === 'The AI works on outer-proj, except inner-proj.'", "a Human project inside an AI one")
+            self.api("POST", "/api/agent-mode", {"everywhere": "ai", "machines": {MACHINE: "human"}})
+            b.wait(f"{summary} === 'The AI works everywhere, except {MACHINE} and inner-proj, but it works on outer-proj.'", "an AI project on a Human machine")
+        finally:
+            self.reset_agent_mode()
+            self.reset_projects()
+        self.check_errors("Agent mode summary")
+
+    def test_agent_mode_adds_a_project_on_the_page(self):
+        b = self.b
+        self.reset_projects()
+        folder = os.path.join(self.y.root, "page-proj")
+        os.makedirs(folder, exist_ok=True)
+        b.goto(self.url("/ui/settings#agent-mode"))
+        try:
+            b.wait("[...document.querySelectorAll('button')].some((x) => x.textContent.trim() === 'Add project')", "Add project on the page")
+            b.js("[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Add project').click()")
+            b.wait("[...document.querySelectorAll('[role=dialog] h2')].some((x) => x.textContent === 'Add project')", "the Add project dialog")
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+            b.js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+            b.wait("document.querySelector('[aria-label=\"Agent mode for page-proj\"]')", "the new project on the page")
+        finally:
+            self.reset_projects()
+        self.check_errors("Add project in Agent mode")
+
+    def test_agent_mode_linear_tickets_go_to(self):
+        b = self.b
+        self.reset_projects()
+        self.reset_agent_mode()
+        folder = os.path.join(self.y.root, "work-proj")
+        os.makedirs(folder, exist_ok=True)
+        self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+        b.goto(self.url("/ui/settings#agent-mode"))
+        select = "document.querySelector('select[aria-label=\"Linear tickets go to\"]')"
+        try:
+            b.wait(f"{select} && {select}.value === ''", "Linear tickets go to None")
+            b.js(f"(() => {{ const s = {select}; s.value = {json.dumps(MACHINE + ':' + folder)}; s.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()")
+            b.wait("document.body.innerText.includes('Linear tickets come here.')", "the project says Linear tickets come here")
+            with open(self.y.config) as f:
+                config = f.read()
+            if "linear_to:" not in config:
+                raise Failure(f"yardbell.yml does not hold linear_to:\n{config}")
+        finally:
+            self.reset_agent_mode()
+            self.reset_projects()
+        self.check_errors("Linear tickets go to")
+
+    def test_agent_mode_follows_a_change_made_elsewhere(self):
+        b = self.b
+        self.reset_projects()
+        folder = os.path.join(self.y.root, "else-proj")
+        os.makedirs(folder, exist_ok=True)
+        self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+        b.goto(self.url("/ui/settings#agent-mode"))
+        label = "Agent mode for else-proj"
+        radio = lambda word: f"[...document.querySelectorAll('[aria-label=\"{label}\"] [role=radio]')].find((x) => x.textContent === '{word}')"
+        try:
+            b.wait(f"{radio('As its machine')}?.getAttribute('aria-checked') === 'true'", "the project as its machine")
+            b.js(f"{radio('AI')}.click()")
+            b.wait(f"{radio('AI')}.getAttribute('aria-checked') === 'true'", "AI chosen here")
+            self.api("POST", "/api/projects/mode", {"id": f"{MACHINE}:{folder}", "mode": "human"})
+            b.wait(f"{radio('Human')}.getAttribute('aria-checked') === 'true'", "the change made elsewhere, without a reload")
+        finally:
+            self.reset_projects()
+        self.check_errors("Agent mode follows changes")
 
     def test_take_over_and_hand_to_the_ai(self):
         b = self.b
@@ -7528,6 +7682,8 @@ class Suite:
         b.goto(self.url(f"/dispatch?c={SETTINGS_CHAT}"))
         card = "#dispatch-log .step-card.pending"
         b.wait(f"document.querySelector('{card} .change-diff')", "the settings step with its diff")
+        if b.js("!!document.querySelector('#dispatch-log .step-card .pr-delete')"):
+            raise Failure("a step card in Dispatch has the Delete of the Proposals page")
         seen = b.js(f"""(() => {{
           const c = document.querySelector('{card}');
           return {{ title: c.querySelector('.step-card-title strong').textContent,
@@ -8959,12 +9115,24 @@ class Suite:
         b.goto(self.url("/proposals"))
         b.wait(f"document.querySelector('{card}') && !document.querySelector('{card}.pending')", "the proposal among the decided")
 
+    def corner_delete(self, card):
+        return self.b.js(f"""((card) => {{
+          const x = card.querySelector(':scope > .step-card-head > .pr-delete');
+          if (!x) return null;
+          const r = x.getBoundingClientRect(), c = card.getBoundingClientRect();
+          return {{ text: x.innerText.trim(), icon: !!x.querySelector('svg'), label: x.getAttribute('aria-label'), title: x.title,
+                   last: !x.nextElementSibling, corner: c.right - r.right < 24 && r.top - c.top < 24 }};
+        }})({card})""")
+
     def test_proposals_can_be_deleted_and_cleared(self):
         b = self.b
         b.goto(self.url("/proposals"))
         card = '[aria-label="Save the task Inbox task"]'
         b.wait(f"document.querySelector('{card}')", "the task proposal")
-        b.click(f"{card} + .pr-delete")
+        seen = self.corner_delete(f"document.querySelector('{card}')")
+        if seen != {"text": "", "icon": True, "label": "Delete the proposal: save_task", "title": "Delete", "last": True, "corner": True}:
+            raise Failure(f"the proposal's Delete is {seen}")
+        b.click(f"{card} .pr-delete")
         b.wait("document.querySelector('dialog.confirm[open]')", "the delete confirmation")
         b.click("dialog.confirm[open] [data-answer=yes]")
         b.wait(f"!document.querySelector('{card}')", "the proposal gone")
@@ -9036,7 +9204,11 @@ class Suite:
         b.goto(self.url("/proposals?fresh"))
         closed = "[...document.querySelectorAll('.fu-card')].find((x) => x.textContent.includes('hp-demo-app-closed'))"
         b.wait(closed, "the follow-up of the closed session")
-        b.js(f"{closed}.parentElement.querySelector('.pr-delete').click()")
+        seen = self.corner_delete(closed)
+        every = "Deletes every follow-up on this card"
+        if seen != {"text": "", "icon": True, "label": every, "title": every, "last": True, "corner": True}:
+            raise Failure(f"the follow-up card's Delete is {seen}")
+        b.js(f"{closed}.querySelector('.pr-delete').click()")
         b.wait("document.querySelector('dialog.confirm[open]')?.textContent.includes('Delete this follow-up?')", "the delete confirmation")
         b.click("dialog.confirm[open] [data-answer=yes]")
         b.wait(f"!({closed})", "the follow-up gone")

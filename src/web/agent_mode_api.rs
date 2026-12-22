@@ -19,22 +19,95 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/sessions/{machine}/{name}/hand-to-ai", post(hand_session))
         .route("/api/runs/{id}/take-over", post(take_run))
         .route("/api/runs/{id}/hand-to-ai", post(hand_run))
+        .route("/api/agent-mode", post(levels))
+}
+
+fn given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+struct LevelsReq {
+    #[serde(default)]
+    everywhere: Option<Mode>,
+    #[serde(default)]
+    machines: std::collections::BTreeMap<String, Option<Mode>>,
+    #[serde(default, deserialize_with = "given")]
+    linear_to: Option<Option<String>>,
+}
+
+async fn levels(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<LevelsReq>,
+) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    if let Some(name) = req.machines.keys().find(|m| cfg.machine(m).is_none()) {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!("there is no machine {name}"),
+        ));
+    }
+    if let Some(Some(id)) = &req.linear_to {
+        if cfg.projects.get(id).is_none() {
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "there is no such project".into(),
+            ));
+        }
+    }
+    app.keep_running_yours();
+    app.settings
+        .change(|cfg| {
+            let am = &mut cfg.agent_mode;
+            if let Some(mode) = req.everywhere {
+                am.everywhere = mode;
+            }
+            for (name, mode) in req.machines {
+                match mode {
+                    Some(mode) => am.machines.insert(name, mode),
+                    None => am.machines.remove(&name),
+                };
+            }
+            if let Some(to) = req.linear_to {
+                am.linear_to = to;
+            }
+            Ok(())
+        })
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    app.state.touch();
+    let kept = app.keep_running_yours();
+    Ok(Json(json!({ "kept": kept })).into_response())
 }
 
 #[derive(Serialize)]
 pub(super) struct AiView {
     pub projects: usize,
     pub paused: Option<crate::stop::Stopped>,
+    pub everywhere: Mode,
+    pub machines: std::collections::BTreeMap<String, Mode>,
+    pub linear_to: Option<String>,
 }
 
 pub(super) fn ai_view(cfg: &Config, paused: Option<crate::stop::Stopped>) -> AiView {
-    let projects = cfg
-        .projects
-        .added
-        .iter()
-        .filter(|a| a.mode == Mode::Ai && cfg.machine(&a.machine).is_some())
-        .count();
-    AiView { projects, paused }
+    let am = &cfg.agent_mode;
+    let projects = usize::from(am.everywhere == Mode::Ai)
+        + am.machines
+            .iter()
+            .filter(|(m, mode)| **mode == Mode::Ai && cfg.machine(m).is_some())
+            .count()
+        + cfg
+            .projects
+            .added
+            .iter()
+            .filter(|a| a.mode == Some(Mode::Ai) && cfg.machine(&a.machine).is_some())
+            .count();
+    AiView {
+        projects,
+        paused,
+        everywhere: am.everywhere,
+        machines: am.machines.clone(),
+        linear_to: am.linear_to.clone(),
+    }
 }
 
 // The line the person gave the AI comes back by session id, for the mark's title.
@@ -43,7 +116,7 @@ pub(super) fn with_drivers(
     cfg: &Config,
     view: &mut StateView,
 ) -> Vec<(String, String)> {
-    if !cfg.projects.added.iter().any(|a| a.mode == Mode::Ai) {
+    if !agent_mode::works_anywhere(cfg) {
         return Vec::new();
     }
     let runs = app.pipelines.runs();
@@ -70,30 +143,33 @@ pub(super) fn with_lines(reply: &mut serde_json::Value, lines: &[(String, String
     }
 }
 
-// The keys of what runs in a project now, which stay the person's when it turns AI.
-pub(super) fn running_in(app: &AppState, cfg: &Config, id: &str, view: &StateView) -> Vec<String> {
-    let mine = |a: &crate::projects::Added| crate::projects::id_of(&a.machine, &a.path) == id;
-    let runs: Vec<Run> = app
-        .pipelines
-        .runs()
-        .into_iter()
-        .filter(|r| r.state.active())
-        .collect();
-    let sessions = view.sessions.iter().filter(|s| {
-        s.tmux.is_some() && crate::projects::of_session(&cfg.projects.added, s).is_some_and(mine)
-    });
-    let mut keys: Vec<String> = sessions
-        .map(|s| agent_mode::key_for(&s.machine, s.tmux.as_deref().unwrap_or_default(), &runs))
-        .collect();
-    keys.extend(
-        runs.iter()
-            .filter(|r| agent_mode::run_project(&cfg.projects.added, r).is_some_and(mine))
-            .map(|r| agent_mode::run_key(&r.id)),
-    );
-    keys
-}
-
 impl AppState {
+    pub fn keep_running_yours(&self) -> usize {
+        let Ok(cfg) = self.config() else {
+            return 0;
+        };
+        let seen = self.state.seen(&cfg);
+        let view = self.state.view(&cfg, self.ports.as_ref(), "");
+        let runs = self.pipelines.runs();
+        match self.hands.keep_running_yours(
+            || self.config().ok(),
+            &seen,
+            &view.sessions,
+            &runs,
+            chrono::Local::now(),
+        ) {
+            Ok(0) => 0,
+            Ok(kept) => {
+                self.state.touch();
+                kept
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "could not keep running sessions yours");
+                0
+            }
+        }
+    }
+
     // Typing that reaches a session through Yardbell takes it from the AI; any other typing
     // cannot be seen.
     pub fn typed_in(&self, cfg: &Config, machine: &str, name: &str) {
@@ -105,9 +181,8 @@ impl AppState {
         }) else {
             return;
         };
-        let in_ai = crate::projects::owner(&cfg.projects.added, machine, &cwd)
-            .is_some_and(|a| a.mode == Mode::Ai);
-        if !in_ai {
+        let place = (!cwd.is_empty()).then_some(cwd.as_str());
+        if agent_mode::mode_at(cfg, machine, place) != Mode::Ai {
             return;
         }
         let runs = self.pipelines.runs();
@@ -135,7 +210,7 @@ impl AppState {
 fn not_ai(name: &str) -> ApiError {
     ApiError(
         StatusCode::CONFLICT,
-        format!("{name} is not in a project in AI mode. Switch its project to AI in Settings, Agent mode."),
+        format!("{name} is not where the AI works. Choose where it works in Settings, Agent mode."),
     )
 }
 

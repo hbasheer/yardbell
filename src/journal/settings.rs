@@ -61,8 +61,14 @@ pub fn changed(old: &Config, new: &Config) -> Vec<Entry> {
     };
     let mut areas: Vec<(String, Vec<String>)> = Vec::new();
     for key in keys(old).union(&keys(new)) {
+        if key == "agent_mode" {
+            continue;
+        }
         let (a, b) = (section(old, key), section(new, key));
-        if OWN.contains(&key.as_str()) || a == b {
+        if OWN.contains(&key.as_str())
+            || a == b
+            || (key == "projects" && unmoded(&a) == unmoded(&b))
+        {
             continue;
         }
         let area = area_of(key).to_string();
@@ -86,6 +92,17 @@ pub fn changed(old: &Config, new: &Config) -> Vec<Entry> {
             note(&area, &format!("Changed the settings of {word}{names}"))
         })
         .collect()
+}
+
+// A change of mode has a line of its own (journal::mode::levels_changed).
+fn unmoded(projects: &Value) -> Value {
+    let mut projects = projects.clone();
+    for a in projects["added"].as_array_mut().into_iter().flatten() {
+        if let Some(a) = a.as_object_mut() {
+            a.remove("mode");
+        }
+    }
+    projects
 }
 
 pub fn note(area: &str, text: &str) -> Entry {

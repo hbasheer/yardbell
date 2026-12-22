@@ -186,6 +186,7 @@ pub async fn serve_in(
     let after_awake = awake.clone();
     let after_stop = stop.clone();
     let after_hands = hands.clone();
+    let after_path = path.clone();
     // The pipelines are made after this check is, so it finds them here once they exist.
     let runs_later: Arc<std::sync::OnceLock<Arc<crate::pipeline::Pipelines>>> = Arc::default();
     let after_runs = runs_later.clone();
@@ -204,6 +205,7 @@ pub async fn serve_in(
             .and_then(|text| reqwest::Url::parse(text).ok())
             .and_then(|url| url.host_str().map(str::to_string))
             .unwrap_or_else(|| "localhost".into());
+        let seen = after_state.seen(cfg);
         let view = after_state.view(cfg, after_tunnels.as_ref(), &host);
         let working = view.sessions.iter().any(|s| {
             s.activity == crate::snapshot::Activity::Active
@@ -217,8 +219,21 @@ pub async fn serve_in(
                 .filter(|m| m.up)
                 .map(|m| m.name.as_str())
                 .collect();
-            if let Err(e) = after_hands.observe(&view.sessions, &up, &pipelines.runs()) {
+            let runs = pipelines.runs();
+            if let Err(e) = after_hands.observe(&view.sessions, &up, &runs) {
                 tracing::warn!(error = %e, "could not let go of ended sessions");
+            }
+            let fresh = || Config::load(&after_path).ok();
+            match after_hands.keep_running_yours(
+                fresh,
+                &seen,
+                &view.sessions,
+                &runs,
+                chrono::Local::now(),
+            ) {
+                Ok(0) => {}
+                Ok(_) => after_state.touch(),
+                Err(e) => tracing::warn!(error = %e, "could not keep running sessions yours"),
             }
         }
         let changes = after_dispatch.observe(&view);

@@ -71,7 +71,7 @@ const GROUPS: { title: string; items: Entry[] }[] = [
     items: [
       { id: 'agents', title: 'Agents', icon: Boxes, words: 'claude codex gemini opencode aider goose install agent cli open source', native: true },
       { id: 'dispatch', title: 'Dispatch', icon: Bot, words: 'instructions approval rules model memory', native: true },
-      { id: 'agent-mode', title: 'Agent mode', icon: UserCog, words: 'human ai mode take over hand pause', native: true },
+      { id: 'agent-mode', title: 'Agent mode', icon: UserCog, words: 'human ai mode take over hand pause add project machine linear everywhere', native: true },
       { id: 'stats-usage', title: 'Stats & Usage', icon: BarChart3, words: 'tokens limits usage', native: true },
       { id: 'voice', title: 'Voice', icon: Mic, words: 'dictation whisper speech', native: true },
       { id: 'triggers', title: 'Triggers', icon: Zap, words: 'schedule cron task', native: true },

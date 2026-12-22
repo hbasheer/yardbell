@@ -181,6 +181,12 @@ fn new_id() -> String {
         .collect()
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Kept {
+    Going,
+    Reader(String),
+}
+
 pub struct Reviews {
     file: PathBuf,
     // Oldest first.
@@ -273,6 +279,32 @@ impl Reviews {
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
         self.change(|all| all.retain(|r| r.id != id))
+    }
+
+    pub fn remove_branch(
+        &self,
+        machine: &str,
+        path: &str,
+        branch: &str,
+        open: impl Fn(&str) -> bool,
+    ) -> Result<Result<Vec<Review>, Kept>, String> {
+        self.change(|all| {
+            let of = |r: &Review| r.is_of(machine, path, branch);
+            if all
+                .iter()
+                .any(|r| of(r) && matches!(r.stage, Stage::Waiting | Stage::Reading))
+            {
+                return Err(Kept::Going);
+            }
+            // A separate reader is known to be one only by its review, so that review stays while
+            // the session does.
+            if let Some(r) = all.iter().find(|r| of(r) && r.fresh && open(&r.name)) {
+                return Err(Kept::Reader(r.name.clone()));
+            }
+            let gone = all.iter().filter(|r| of(r)).cloned().collect();
+            all.retain(|r| !of(r));
+            Ok(gone)
+        })
     }
 
     // Whether the session exists only to review, so it is not one that works on the branch.

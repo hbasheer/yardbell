@@ -41,8 +41,8 @@ async fn the_mode_is_saved_for_one_project() {
     assert_eq!(text.matches("mode: ai").count(), 1, "{text}");
     let cfg = Config::load(&yml(&r)).unwrap();
     let web = cfg.projects.get("hp:/r/web").unwrap();
-    assert_eq!(web.mode, Mode::Ai);
-    assert_eq!(cfg.projects.get("hp:/r/app").unwrap().mode, Mode::Human);
+    assert_eq!(web.mode, Some(Mode::Ai));
+    assert_eq!(cfg.projects.get("hp:/r/app").unwrap().mode, None);
 
     let (status, body) = post(
         &r,
@@ -52,7 +52,9 @@ async fn the_mode_is_saved_for_one_project() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["mode"], "human");
-    assert!(!std::fs::read_to_string(yml(&r)).unwrap().contains("mode:"));
+    assert!(std::fs::read_to_string(yml(&r))
+        .unwrap()
+        .contains("mode: human"));
 }
 
 #[tokio::test]
@@ -114,8 +116,13 @@ async fn dispatch_reads_the_modes() {
     assert_eq!(web["mode"], "ai");
     assert_eq!(web["machine"], "hp");
     assert_eq!(web["name"], "web");
+    assert_eq!(web["chosen"], "ai");
     let app = projects.iter().find(|p| p["path"] == "/r/app").unwrap();
     assert_eq!(app["mode"], "human");
+    assert!(app["chosen"].is_null());
+    assert_eq!(value["everywhere"], "human");
+    assert_eq!(value["machines"], json!({}));
+    assert!(value["linear_to"].is_null());
     assert_eq!(value["paused"], false);
     assert_eq!(
         value["change_in"],
@@ -171,7 +178,7 @@ fn hands_file(r: &Rig) -> std::path::PathBuf {
 fn mode_lines(r: &Rig) -> Vec<crate::journal::Entry> {
     super::activity::logged(r)
         .into_iter()
-        .filter(|e| e.what.starts_with("mode."))
+        .filter(|e| e.what.starts_with("mode.") && e.what != "mode.set")
         .collect()
 }
 
@@ -197,6 +204,441 @@ fn a_run(id: &str, session: &str) -> crate::pipeline::record::Run {
         },
     );
     run
+}
+
+fn with_levels(r: &Rig, edit: impl FnOnce(&mut crate::agent_mode::AgentMode)) {
+    let mut cfg = Config::load(&yml(r)).unwrap();
+    edit(&mut cfg.agent_mode);
+    cfg.save(&yml(r)).unwrap();
+}
+
+#[tokio::test]
+async fn a_machine_set_to_ai_marks_its_sessions_in_and_out_of_projects() {
+    let r = rig();
+    with_levels(&r, |am| {
+        am.machines.insert("hp".into(), Mode::Ai);
+    });
+    let outside = state(&r).await;
+    assert_eq!(driver_of(&outside, SLOT), "ai", "{outside}");
+    assert_eq!(outside["ai"]["projects"], 1);
+    with_projects(&r, &["/r/slots"]);
+    let inside = state(&r).await;
+    assert_eq!(driver_of(&inside, SLOT), "ai");
+    assert_eq!(inside["projects"][0]["mode"], "ai");
+    assert!(inside["projects"][0]["chosen"].is_null(), "{inside}");
+}
+
+#[tokio::test]
+async fn the_ai_count_is_above_zero_when_only_everywhere_is_ai() {
+    let r = rig();
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let s = state(&r).await;
+    assert_eq!(s["ai"]["projects"], 1, "{s}");
+    assert_eq!(driver_of(&s, SLOT), "ai");
+}
+
+#[tokio::test]
+async fn typing_takes_over_on_an_ai_machine_outside_a_project() {
+    let r = rig();
+    with_levels(&r, |am| {
+        am.machines.insert("hp".into(), Mode::Ai);
+    });
+    let c = cookie(&r.app).await;
+    r.fake.stub("send-keys", Output::ok_with(""));
+    let url = format!("/sessions/hp/{SLOT}/keys");
+    let (status, _, body) = post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn the_state_says_the_levels() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    with_levels(&r, |am| {
+        am.everywhere = Mode::Ai;
+        am.machines.insert("hp".into(), Mode::Human);
+        am.linear_to = Some("hp:/r/slots".into());
+    });
+    let s = state(&r).await;
+    assert_eq!(s["ai"]["everywhere"], "ai", "{s}");
+    assert_eq!(s["ai"]["machines"]["hp"], "human");
+    assert_eq!(s["ai"]["linear_to"], "hp:/r/slots");
+    assert_eq!(s["projects"][0]["mode"], "human");
+    assert!(s["projects"][0]["chosen"].is_null());
+}
+
+#[tokio::test]
+async fn running_sessions_stay_yours_when_a_machine_turns_ai() {
+    let r = rig();
+    assert_eq!(r.app.keep_running_yours(), 0);
+    with_levels(&r, |am| {
+        am.machines.insert("hp".into(), Mode::Ai);
+    });
+    assert_eq!(r.app.keep_running_yours(), 1);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+    let later = a_run("r2", "hp-later");
+    let cfg = r.app.config().unwrap();
+    assert_eq!(
+        crate::agent_mode::run_driver(&cfg, &r.app.hands, &later),
+        Some(crate::agent_mode::Driver::Ai)
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_human_project_on_an_ai_machine_keeps_its_sessions_yours() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/slots", "mode": "human" }),
+    )
+    .await;
+    with_levels(&r, |am| {
+        am.machines.insert("hp".into(), Mode::Ai);
+    });
+    assert_eq!(r.app.keep_running_yours(), 0);
+    let (status, _) = post(&r, "/api/projects/delete", json!({ "id": "hp:/r/slots" })).await;
+    assert_eq!(status, StatusCode::OK);
+    r.app.keep_running_yours();
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn a_machine_added_while_everywhere_is_ai_keeps_its_sessions_yours() {
+    let r = rig();
+    let mut full = Config::load(&yml(&r)).unwrap();
+    full.agent_mode.everywhere = Mode::Ai;
+    let mut without = full.clone();
+    without.machines.retain(|m| m.name != "hp");
+    without.save(&yml(&r)).unwrap();
+    assert_eq!(r.app.keep_running_yours(), 0);
+    full.save(&yml(&r)).unwrap();
+    assert_eq!(r.app.keep_running_yours(), 1);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+fn seen_again(r: &Rig, snap: Snapshot) {
+    r.app.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: chrono::Local::now(),
+    });
+}
+
+#[tokio::test]
+async fn a_machine_whose_sessions_show_after_it_was_added_keeps_them_yours() {
+    let r = rig();
+    let snap = r.app.state.snapshot("hp").unwrap();
+    let mut full = Config::load(&yml(&r)).unwrap();
+    full.agent_mode.everywhere = Mode::Ai;
+    let mut without = full.clone();
+    without.machines.retain(|m| m.name != "hp");
+    without.save(&yml(&r)).unwrap();
+    r.app.state.remove_machine("hp");
+    assert_eq!(r.app.keep_running_yours(), 0);
+    full.save(&yml(&r)).unwrap();
+    assert_eq!(r.app.keep_running_yours(), 0, "nothing of hp was seen yet");
+    seen_again(&r, snap);
+    assert_eq!(r.app.keep_running_yours(), 1);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn a_known_machine_seen_again_keeps_the_ai_s_sessions() {
+    let r = rig();
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let snap = r.app.state.snapshot("hp").unwrap();
+    assert_eq!(r.app.keep_running_yours(), 0);
+    r.app.state.remove_machine("hp");
+    assert_eq!(r.app.keep_running_yours(), 0);
+    seen_again(&r, snap);
+    assert_eq!(r.app.keep_running_yours(), 0);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+}
+
+fn out_of_reach_at_the_start(r: &Rig) -> Snapshot {
+    let snap = r.app.state.snapshot("hp").unwrap();
+    r.app.state.remove_machine("hp");
+    assert_eq!(
+        r.app.keep_running_yours(),
+        0,
+        "the first look only remembers"
+    );
+    snap
+}
+
+#[tokio::test]
+async fn a_machine_out_of_reach_at_the_start_keeps_its_sessions_yours_after_a_switch() {
+    let r = rig();
+    let snap = out_of_reach_at_the_start(&r);
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    assert_eq!(r.app.keep_running_yours(), 0, "nothing of hp was seen yet");
+    seen_again(&r, snap);
+    assert_eq!(r.app.keep_running_yours(), 1);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn a_machine_out_of_reach_that_was_human_for_a_while_keeps_its_sessions_yours() {
+    let r = rig();
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let snap = out_of_reach_at_the_start(&r);
+    with_levels(&r, |am| {
+        am.machines.insert("hp".into(), Mode::Human);
+    });
+    assert_eq!(r.app.keep_running_yours(), 0);
+    with_levels(&r, |am| {
+        am.machines.remove("hp");
+    });
+    assert_eq!(r.app.keep_running_yours(), 0);
+    seen_again(&r, snap);
+    assert_eq!(r.app.keep_running_yours(), 1);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn a_run_on_a_machine_out_of_reach_is_kept_yours_once() {
+    let r = rig();
+    r.app.pipelines.put(a_run("r1", "hp-other"));
+    let snap = out_of_reach_at_the_start(&r);
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    assert_eq!(r.app.keep_running_yours(), 1);
+    with_projects(&r, &["/r/other"]);
+    assert_eq!(r.app.keep_running_yours(), 0, "the run is yours already");
+    seen_again(&r, snap);
+    assert_eq!(r.app.keep_running_yours(), 1, "the session that shows now");
+    assert_eq!(
+        r.app.hands.get("run:r1").map(|h| h.driver),
+        Some(crate::agent_mode::Driver::You)
+    );
+}
+
+#[tokio::test]
+async fn runs_the_ai_got_after_a_switch_stay_its_own_once_the_machine_shows() {
+    use crate::agent_mode::Driver;
+    let r = rig();
+    r.app.pipelines.put(a_run("r1", "hp-other"));
+    let snap = out_of_reach_at_the_start(&r);
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    assert_eq!(r.app.keep_running_yours(), 1);
+    r.app
+        .hands
+        .hand_to_ai("run:r1", "", chrono::Local::now())
+        .unwrap();
+    r.app.pipelines.put(a_run("r2", "hp-later"));
+    with_projects(&r, &["/r/other"]);
+    assert_eq!(r.app.keep_running_yours(), 0);
+    seen_again(&r, snap);
+    r.app.keep_running_yours();
+    let driver = |key: &str| r.app.hands.get(key).map(|h| h.driver);
+    assert_eq!(driver("run:r1"), Some(Driver::Ai), "handed to the AI");
+    assert_eq!(driver("run:r2"), None, "started after the switch");
+}
+
+#[tokio::test]
+async fn a_machine_out_of_reach_at_the_start_keeps_the_ai_s_sessions_when_nothing_changed() {
+    let r = rig();
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let snap = out_of_reach_at_the_start(&r);
+    with_projects(&r, &["/r/other"]);
+    assert_eq!(r.app.keep_running_yours(), 0);
+    seen_again(&r, snap);
+    assert_eq!(r.app.keep_running_yours(), 0);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+}
+
+#[tokio::test]
+async fn undo_that_turns_a_machine_ai_keeps_its_sessions_yours() {
+    let r = rig();
+    let set = |mode: Mode| {
+        r.app
+            .settings
+            .change(|cfg| {
+                cfg.agent_mode.machines.insert("hp".into(), mode);
+                Ok(())
+            })
+            .unwrap();
+        r.app.keep_running_yours()
+    };
+    assert_eq!(set(Mode::Ai), 0, "the first look only remembers");
+    assert_eq!(set(Mode::Human), 0);
+    r.app.settings.undo().unwrap();
+    assert_eq!(r.app.keep_running_yours(), 1);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn the_first_look_after_a_start_changes_nothing() {
+    let r = rig();
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    assert_eq!(r.app.keep_running_yours(), 0);
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+    assert!(!hands_file(&r).exists());
+}
+
+#[tokio::test]
+async fn the_everywhere_and_machine_levels_are_saved() {
+    let r = rig();
+    let (status, body) = post(&r, "/api/agent-mode", json!({ "everywhere": "ai" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kept"], 1, "{body}");
+    assert_eq!(
+        Config::load(&yml(&r)).unwrap().agent_mode.everywhere,
+        Mode::Ai
+    );
+    let (status, _) = post(
+        &r,
+        "/api/agent-mode",
+        json!({ "machines": { "hp": "human" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cfg = Config::load(&yml(&r)).unwrap();
+    assert_eq!(cfg.agent_mode.machines.get("hp"), Some(&Mode::Human));
+    assert_eq!(cfg.agent_mode.everywhere, Mode::Ai, "a key left out stays");
+    let (status, _) = post(&r, "/api/agent-mode", json!({ "machines": { "hp": null } })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(Config::load(&yml(&r))
+        .unwrap()
+        .agent_mode
+        .machines
+        .is_empty());
+    let (status, body) = post(
+        &r,
+        "/api/agent-mode",
+        json!({ "machines": { "nope": "ai" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        body.to_string().contains("there is no machine nope"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_project_can_go_back_to_as_its_machine() {
+    let r = rig();
+    with_projects(&r, &["/r/web"]);
+    post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/web", "mode": "ai" }),
+    )
+    .await;
+    let (status, body) = post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/web", "mode": null }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["mode"].is_null(), "{body}");
+    assert!(!std::fs::read_to_string(yml(&r)).unwrap().contains("mode:"));
+}
+
+#[tokio::test]
+async fn linear_tickets_go_to_one_project() {
+    let r = rig();
+    with_projects(&r, &["/r/web"]);
+    let (status, body) = post(&r, "/api/agent-mode", json!({ "linear_to": "hp:/r/web" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        Config::load(&yml(&r))
+            .unwrap()
+            .agent_mode
+            .linear_to
+            .as_deref(),
+        Some("hp:/r/web")
+    );
+    let (status, _) = post(&r, "/api/agent-mode", json!({ "linear_to": "hp:/r/none" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post(&r, "/api/agent-mode", json!({ "linear_to": null })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(Config::load(&yml(&r))
+        .unwrap()
+        .agent_mode
+        .linear_to
+        .is_none());
+    post(&r, "/api/agent-mode", json!({ "linear_to": "hp:/r/web" })).await;
+    let (status, body) = post(&r, "/api/projects/delete", json!({ "id": "hp:/r/web" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(Config::load(&yml(&r))
+        .unwrap()
+        .agent_mode
+        .linear_to
+        .is_none());
+}
+
+#[tokio::test]
+async fn removing_a_machine_forgets_its_mode() {
+    let r = rig();
+    let mut cfg = Config::load(&yml(&r)).unwrap();
+    cfg.projects.add("pro", "/r/far");
+    cfg.agent_mode.machines.insert("pro".into(), Mode::Ai);
+    cfg.agent_mode.linear_to = Some("pro:/r/far".into());
+    cfg.save(&yml(&r)).unwrap();
+    let c = cookie(&r.app).await;
+    let req = Request::post("/machines/pro/remove")
+        .header(header::COOKIE, c)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, body) = send(&r.app, req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("left unchanged"), "{body}");
+    let cfg = Config::load(&yml(&r)).unwrap();
+    assert!(cfg.machine("pro").is_none(), "{body}");
+    assert!(cfg.agent_mode.machines.is_empty());
+    assert!(cfg.agent_mode.linear_to.is_none());
+}
+
+#[tokio::test]
+async fn a_mode_change_writes_one_line_and_no_generic_one() {
+    let r = rig();
+    with_projects(&r, &["/r/web"]);
+    post(
+        &r,
+        "/api/projects/mode",
+        json!({ "id": "hp:/r/web", "mode": "ai" }),
+    )
+    .await;
+    post(&r, "/api/agent-mode", json!({ "machines": { "hp": "ai" } })).await;
+    post(
+        &r,
+        "/api/agent-mode",
+        json!({ "everywhere": "ai", "linear_to": "hp:/r/web" }),
+    )
+    .await;
+    let all = super::activity::logged(&r);
+    let set: Vec<&str> = all
+        .iter()
+        .filter(|e| e.what == "mode.set")
+        .map(|e| e.text.as_str())
+        .collect();
+    assert_eq!(
+        set,
+        [
+            "Set web to AI",
+            "Set hp to AI",
+            "Set everywhere to AI",
+            "Linear tickets go to web"
+        ],
+        "{all:?}"
+    );
+    assert!(!all.iter().any(|e| e.what == "settings.changed"), "{all:?}");
+    post(
+        &r,
+        "/api/projects/rename",
+        json!({ "id": "hp:/r/web", "name": "Web" }),
+    )
+    .await;
+    assert!(super::activity::logged(&r)
+        .iter()
+        .any(|e| e.what == "settings.changed"));
 }
 
 #[tokio::test]
@@ -384,7 +826,7 @@ async fn a_session_of_a_run_hands_over_the_run() {
 }
 
 #[tokio::test]
-async fn hand_to_ai_outside_an_ai_project_is_refused() {
+async fn hand_to_ai_where_the_ai_does_not_work_is_refused() {
     let r = rig();
     with_projects(&r, &["/r/slots"]);
     let c = cookie(&r.app).await;
@@ -394,7 +836,7 @@ async fn hand_to_ai_outside_an_ai_project_is_refused() {
         assert_eq!(status, StatusCode::CONFLICT, "{route}: {body}");
         assert!(
             body.contains(&format!(
-                "{SLOT} is not in a project in AI mode. Switch its project to AI in Settings, Agent mode."
+                "{SLOT} is not where the AI works. Choose where it works in Settings, Agent mode."
             )),
             "{body}"
         );

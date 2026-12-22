@@ -4,6 +4,7 @@ import * as noticed from "/followups.js";
 
 const $ = (id) => document.getElementById(id);
 const Shell = window.YardbellShell;
+const TRASH = html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>`;
 let proposals = null;
 let followUps = { open: [], decided: [] };
 let showing = "all";
@@ -61,7 +62,7 @@ async function clearDecided() {
 }
 
 function item(p) {
-  return html`<div class="pr-item">${steps.stepCard(p)}<button class="btn quiet danger pr-delete" type="button" aria-label=${`Delete the proposal: ${p.tool}`} @click=${() => remove(p)}>Delete</button></div>`;
+  return steps.stepCard(p, html`<button class="btn quiet danger pr-delete" type="button" title="Delete" aria-label=${`Delete the proposal: ${p.tool}`} @click=${() => remove(p)}>${TRASH}</button>`);
 }
 
 function section(id, title, list, action = nothing, draws = item) {

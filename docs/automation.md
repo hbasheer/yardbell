@@ -968,12 +968,12 @@ is also a card on the [Now](usage.md#now) page.
 - While the [emergency stop](usage.md#emergency-stop) is on, **Do it now** is refused for a session. A
   run takes it, and starts after **Resume**.
 - Decided ones are kept for 90 days.
-- **Delete** under a follow-up's card on the Proposals page and in the phone's Inbox deletes the ones
-  you ticked, or every one on the card. A deleted one does not come back, even when the agent lists it
-  again, and there is no Undo. One that is being sent or made into a ticket can be deleted once that
-  is done. **Clear decided** also clears decided follow-ups, except those of work that is still going.
-  The Activity log has each delete, and Numbers counts one that nobody had decided, or that was kept
-  for later, as dropped.
+- The trash icon in the corner of a follow-up's card on the Proposals page and in the phone's Inbox
+  deletes the ones you ticked, or every one on the card. A deleted one does not come back, even when
+  the agent lists it again, and there is no Undo. One that is being sent or made into a ticket can be
+  deleted once that is done. **Clear decided** also clears decided follow-ups, except those of work
+  that is still going. The Activity log has each delete, and Numbers counts one that nobody had
+  decided, or that was kept for later, as dropped.
 
 ### Linear tickets that move by themselves
 

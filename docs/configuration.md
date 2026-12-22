@@ -810,7 +810,8 @@ If you write entries yourself, test them from the host with `ssh -o BatchMode=ye
 | `cookie_key` | `yardbell passcode`, Settings, "Log out everywhere" | signs login cookies; changing it signs everyone out. Written as `${secret:yardbell-cookie-key}`, with the key in `secrets.yml` |
 | `machines[].recent` | New session | the last 8 folders per machine |
 | `phone_notifications.topic` | Settings, "Set up" | a generated name, `yardbell-` and 24 random letters and digits |
-| `projects.added` | the sidebar, Add project | each project's `machine` and `path`, its `name` when you rename it, and `mode: ai` when Settings, Agent mode switches it to AI. A project without `mode` is Human; `mode` takes `human` or `ai` and nothing else |
+| `projects.added` | the sidebar, Add project | each project's `machine` and `path`, its `name` when you rename it, and its `mode` when Settings, Agent mode sets it. `mode` takes `human` or `ai` and nothing else; a project without `mode` follows its machine |
+| `agent_mode` | Settings, Agent mode | `everywhere: human` or `ai` (left out when Human), `machines:` with a `human` or `ai` for each machine that chooses (left out when it follows everywhere), and `linear_to:`, the id (`machine:path`) of the one project that gets Linear tickets. A machine or project named here must exist; removing a machine or project drops it from here |
 | `mcp_token` | Settings, "Agent tools (MCP)" | `yb_` and 40 random letters and digits; absent means the MCP server is off. Written as `${secret:yardbell-mcp-token}`, with the token in `secrets.yml` |
 
 The secrets themselves go in `secrets.yml`, see [Secrets](#secrets). Keep both files private: the

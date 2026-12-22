@@ -1,69 +1,248 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
+import { FolderPlus } from 'lucide-react'
 import { api } from '@/pipelines/model'
-import { useYardbellState, type Mode } from '@/lib/state'
+import { useYardbellState, type AiState, type Mode, type Project, type YardbellState } from '@/lib/state'
 import { pauseAi, resumeAi } from '@/shell/AiPause'
-import { Group, Row, Section, Segmented, SwitchRow } from './ui'
+import { AddProject } from '@/shell/AddProject'
+import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/class-names'
+import { Group, Row, Section, Segmented, SwitchRow, inputClass } from './ui'
 
-export function switchedText(name: string, mode: Mode, kept: number): string {
+type Choice = Mode | 'inherit'
+
+const AI_LINE =
+  "New sessions and runs here are the AI's: they carry an AI mark, and you can take one over or hand it back. The AI does not act on them yet. When it does, it takes your To do items and, for the project they go to, your Linear tickets, runs them, answers what your instructions cover, and makes a card on Now for the rest."
+
+function kept(n: number): string {
+  if (n === 0) return ''
+  return n === 1 ? ' The session running in it stays yours.' : ` The ${n} sessions running in it stay yours.`
+}
+
+export function switchedText(name: string, mode: Mode | null, n: number): string {
+  if (mode === null) return `${name} follows its machine now.${kept(n)}`
   if (mode === 'human') return `${name} is Human now.`
-  if (kept === 0) return `${name} is AI now.`
-  const them = kept === 1 ? 'The session running in it stays yours.' : `The ${kept} sessions running in it stay yours.`
-  return `${name} is AI now. ${them}`
+  return `${name} is AI now.${kept(n)}`
+}
+
+function levelText(name: string, mode: Mode | null, n: number): string {
+  if (mode === null) return `${name} follows everywhere now.${kept(n)}`
+  return `${name} is ${mode === 'ai' ? 'AI' : 'Human'} now.${mode === 'ai' ? kept(n) : ''}`
+}
+
+function names(all: string[]): string {
+  if (all.length < 2) return all.join('')
+  return `${all.slice(0, -1).join(', ')} and ${all[all.length - 1]}`
+}
+
+function machineMode(ai: AiState, machine: string): Mode {
+  return ai.machines?.[machine] || ai.everywhere || 'human'
+}
+
+function holds(project: string, path: string): boolean {
+  if (project === '/') return path.startsWith('/')
+  if (!path.startsWith(project)) return false
+  const rest = path.slice(project.length)
+  return rest === '' || rest.startsWith('/') || (rest.startsWith('-worktrees/') && rest.length > '-worktrees/'.length)
+}
+
+function around(ai: AiState, projects: Project[], p: Project): Mode {
+  const outer = projects
+    .filter((o) => o.id !== p.id && o.machine === p.machine && holds(o.path, p.path))
+    .sort((a, b) => b.path.length - a.path.length)[0]
+  return outer ? outer.mode || 'human' : machineMode(ai, p.machine)
+}
+
+export function worksOn(ai: AiState, projects: Project[]): string {
+  const everywhere = ai.everywhere || 'human'
+  const machines = Object.entries(ai.machines || {}).filter(([, m]) => m !== everywhere)
+  const against = projects.filter((p) => (p.mode || 'human') !== around(ai, projects, p))
+  const ais = against.filter((p) => p.mode === 'ai').map((p) => p.name)
+  const humans = against.filter((p) => p.mode !== 'ai').map((p) => p.name)
+  if (everywhere === 'ai') {
+    const out = [...machines.map(([n]) => n), ...humans]
+    if (!out.length) return 'The AI works everywhere.'
+    return `The AI works everywhere, except ${names(out)}${ais.length ? `, but it works on ${names(ais)}` : ''}.`
+  }
+  const places = [...machines.map(([n]) => n), ...ais]
+  if (!places.length) return 'The AI works nowhere.'
+  return `The AI works on ${names(places)}${humans.length ? `, except ${names(humans)}` : ''}.`
+}
+
+function counts(state: YardbellState, inside: (machine: string, id: string) => boolean): string {
+  let yours = 0
+  let ai = 0
+  for (const s of state.sessions) {
+    if (!inside(s.machine, s.id)) continue
+    if (s.driver === 'ai') ai++
+    else if (s.driver === 'you') yours++
+  }
+  if (yours + ai === 0) return ''
+  const word = (n: number) => (n === 1 ? 'session is' : 'sessions are')
+  return `${yours} ${word(yours)} yours, ${ai} ${ai === 1 ? 'is' : 'are'} the AI's.`
 }
 
 export function AgentModeSection() {
   const { state } = useYardbellState()
-  const [chosen, setChosen] = useState<Record<string, Mode>>({})
+  const [pending, setPending] = useState<Record<string, Choice | string>>({})
+  const [adding, setAdding] = useState(false)
   const projects = state?.projects || []
+  const machines = state?.machines || []
+  const ai: AiState = state?.ai || { projects: 0 }
 
-  async function choose(id: string, name: string, mode: Mode) {
-    const before = chosen[id]
-    setChosen((c) => ({ ...c, [id]: mode }))
+  async function send(key: string, choice: Choice | string, url: string, body: object, said: (n: number) => string) {
+    setPending((p) => ({ ...p, [key]: choice }))
     try {
-      const res = await api<{ mode: Mode; kept: number }>('POST', '/api/projects/mode', { id, mode })
-      toast(switchedText(name, res.mode, res.kept))
+      const res = await api<{ kept?: number }>('POST', url, body)
+      toast(said(res.kept || 0))
     } catch (e) {
-      setChosen((c) => {
-        const next = { ...c }
-        if (before) next[id] = before
-        else delete next[id]
+      toast.error((e as Error).message)
+    } finally {
+      setPending((p) => {
+        const next = { ...p }
+        delete next[key]
         return next
       })
-      toast.error((e as Error).message)
     }
   }
 
+  const mode = (c: Choice): Mode | null => (c === 'inherit' ? null : c)
+  const everywhere = (pending.everywhere as Choice) || ai.everywhere || 'human'
+  const linearTo = (pending.linear as string | undefined) ?? ai.linear_to ?? ''
+
   return (
-    <Section
-      title="Agent mode"
-      description="Human: you follow each session and decide, as now. AI: Yardbell's AI follows the work and makes a card for what it cannot decide. Only you merge, in both."
-    >
-      <p className="text-[12.5px] text-muted-foreground">The AI does not decide anything yet. For now the mode sets who each session belongs to.</p>
-      <Group title="Projects">
-        {projects.length === 0 ? (
-          <Row label="No projects yet." description="Add a project in the sidebar. A session outside a project is always yours." />
-        ) : (
-          projects.map((p) => (
+    <Section title="Agent mode" description="Where Yardbell's AI works. Today it only marks sessions; see below for what it will do.">
+      <div className="space-y-1.5 text-[12.5px] leading-relaxed text-muted-foreground">
+        <p>
+          <span className="font-medium text-foreground">Human</span> You follow each session and decide. Yardbell works as it always has.
+        </p>
+        <p>
+          <span className="font-medium text-foreground">AI</span> {AI_LINE}
+        </p>
+        <p>In both, only you merge.</p>
+      </div>
+      <p data-agent-summary className="text-[13px] font-medium">
+        {worksOn(ai, projects)}
+      </p>
+
+      <Group>
+        <Row
+          label="Everywhere"
+          description="Every machine and folder, unless a machine or project below chooses otherwise."
+          control={
+            <Segmented<Choice>
+              label="Agent mode everywhere"
+              value={everywhere}
+              onChange={(c) => send('everywhere', c, '/api/agent-mode', { everywhere: c }, (n) => levelText('Everywhere', mode(c), n))}
+              options={[
+                ['human', 'Human'],
+                ['ai', 'AI']
+              ]}
+            />
+          }
+        />
+      </Group>
+
+      <Group title="Machines">
+        {machines.map((m) => {
+          const value = (pending[`m:${m.name}`] as Choice) || ai.machines?.[m.name] || 'inherit'
+          const shown = counts(state!, (machine) => machine === m.name)
+          return (
             <Row
-              key={p.id}
-              label={p.name}
-              description={`${p.machine} · ${p.path}`}
+              key={m.name}
+              label={m.name}
+              description={machineMode(ai, m.name) === 'ai' && shown ? shown : undefined}
               control={
-                <Segmented<Mode>
-                  label={`Agent mode for ${p.name}`}
-                  value={chosen[p.id] || p.mode || 'human'}
-                  onChange={(m) => choose(p.id, p.name, m)}
+                <Segmented<Choice>
+                  label={`Agent mode for ${m.name}`}
+                  value={value}
+                  onChange={(c) => send(`m:${m.name}`, c, '/api/agent-mode', { machines: { [m.name]: mode(c) } }, (n) => levelText(m.name, mode(c), n))}
                   options={[
                     ['human', 'Human'],
-                    ['ai', 'AI']
+                    ['ai', 'AI'],
+                    ['inherit', 'As everywhere']
                   ]}
                 />
               }
             />
-          ))
+          )
+        })}
+      </Group>
+
+      <Group
+        title="Projects"
+        action={
+          <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
+            <FolderPlus className="size-3.5" /> Add project
+          </Button>
+        }
+      >
+        {projects.length === 0 ? (
+          <Row label="No projects yet. Add one to choose its mode." />
+        ) : (
+          projects.map((p) => {
+            const value = (pending[`p:${p.id}`] as Choice) || p.chosen || 'inherit'
+            const lines = [`${p.machine} · ${p.path}`]
+            if (p.mode === 'ai') {
+              const shown = counts(state!, (_, id) => p.sessions.includes(id))
+              if (shown) lines.push(shown)
+            }
+            if (ai.linear_to === p.id) lines.push('Linear tickets come here.')
+            return (
+              <Row
+                key={p.id}
+                label={p.name}
+                description={lines.map((l, i) => (
+                  <span key={i} className="block">
+                    {l}
+                  </span>
+                ))}
+                control={
+                  <Segmented<Choice>
+                    label={`Agent mode for ${p.name}`}
+                    value={value}
+                    onChange={(c) => send(`p:${p.id}`, c, '/api/projects/mode', { id: p.id, mode: mode(c) }, (n) => switchedText(p.name, mode(c), n))}
+                    options={[
+                      ['human', 'Human'],
+                      ['ai', 'AI'],
+                      ['inherit', 'As its machine']
+                    ]}
+                  />
+                }
+              />
+            )
+          })
         )}
       </Group>
+
+      <Group>
+        <Row
+          label="Linear tickets go to"
+          description="Only this project gets Linear tickets."
+          control={
+            <select
+              aria-label="Linear tickets go to"
+              value={linearTo}
+              onChange={(e) => {
+                const to = e.target.value || null
+                const name = projects.find((p) => p.id === to)?.name
+                send('linear', e.target.value, '/api/agent-mode', { linear_to: to }, () =>
+                  name ? `Linear tickets go to ${name} now.` : 'Linear tickets go to no project now.'
+                )
+              }}
+              className={cn(inputClass, 'w-56')}
+            >
+              <option value="">None</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} · {p.machine}
+                </option>
+              ))}
+            </select>
+          }
+        />
+      </Group>
+
       <Group>
         <SwitchRow
           label="Pause the AI"
@@ -72,6 +251,7 @@ export function AgentModeSection() {
           onChange={(on) => void (on ? pauseAi() : resumeAi())}
         />
       </Group>
+      <AddProject open={adding} state={state} onClose={() => setAdding(false)} />
     </Section>
   )
 }
