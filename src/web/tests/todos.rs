@@ -749,3 +749,24 @@ async fn a_dropped_run_puts_its_item_back_first_with_a_note() {
     assert_eq!(todo["order"], 0);
     assert_eq!(item(&r, first).await["order"], 1);
 }
+
+#[tokio::test]
+async fn an_item_s_run_is_listed_with_its_pipeline_for_the_link() {
+    let r = rig();
+    an_ai_slot(&r);
+    let pipeline = a_pipeline(&r).await;
+    let id = add(&r, Some(SLOT), "Fix the inbox").await;
+    assert!(item(&r, id).await.get("pipeline").is_none());
+    let (_, body) = run(&r, id, &pipeline).await;
+    let run_id = body["run"]["id"].as_str().unwrap().to_string();
+    assert_eq!(item(&r, id).await["pipeline"], pipeline.as_str());
+
+    post(&r, &format!("/api/runs/{run_id}/drop"), json!({})).await;
+    let todo = item(&r, id).await;
+    assert_eq!(todo["note_run"], run_id.as_str());
+    assert_eq!(
+        todo["pipeline"],
+        pipeline.as_str(),
+        "the note links to the run"
+    );
+}

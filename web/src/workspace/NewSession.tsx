@@ -29,7 +29,7 @@ type Branches = { current?: string; local: string[]; remote: string[]; worktrees
 type From = 'smart' | 'branch' | 'name'
 type Pick = { kind: 'existing' | 'new'; name: string } | null
 
-export type NewSessionRequest = { machine?: string; path?: string }
+export type NewSessionRequest = { machine?: string; path?: string; task?: string; todo?: number }
 
 const mac = /Mac/.test(navigator.platform)
 const api = (m: string) => `/machines/${encodeURIComponent(m)}`
@@ -509,6 +509,7 @@ export function NewSession({
     const body: Record<string, unknown> = { machine, path: listing.path, agent, model, effort, resume, wait: false }
     if (target?.kind === 'existing') body.branch = target.name
     if (target?.kind === 'new') Object.assign(body, { branch: target.name, new_branch: true, base: newBase })
+    if (request?.todo) Object.assign(body, { prompt: request.task ?? '', todo: request.todo })
     setBusy(true)
     try {
       const res = await fetch('/sessions', {

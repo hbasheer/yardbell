@@ -45,6 +45,8 @@ struct Item {
     label: String,
     gone: bool,
     session_ended: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pipeline: Option<String>,
 }
 
 // Every configured project, whether or not its machine is still configured, so an item is
@@ -187,6 +189,11 @@ fn items(app: &AppState, cfg: &Config, view: &StateView, headings: &[Heading]) -
         .collect()
 }
 
+fn run_of(todo: &Todo) -> Option<&str> {
+    let started = todo.started.as_ref().and_then(|s| s.run.as_deref());
+    started.or(todo.note_run.as_deref())
+}
+
 fn shown(app: &AppState, cfg: &Config, view: &StateView, todo: Todo) -> Item {
     Item {
         label: label(todo.id),
@@ -195,6 +202,9 @@ fn shown(app: &AppState, cfg: &Config, view: &StateView, todo: Todo) -> Item {
             .as_deref()
             .is_some_and(|id| cfg.projects.get(id).is_none()),
         session_ended: session_ended(app, view, &todo),
+        pipeline: run_of(&todo)
+            .and_then(|id| app.pipelines.run(id))
+            .map(|run| run.pipeline),
         todo,
     }
 }

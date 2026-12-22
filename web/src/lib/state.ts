@@ -45,6 +45,7 @@ export type YardbellState = {
   now?: number
   proposals?: number
   follow_ups?: number
+  todos?: number
 }
 
 export async function getJson<T>(url: string): Promise<T> {
