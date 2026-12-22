@@ -13,7 +13,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::sync::Arc;
 
@@ -74,7 +74,7 @@ fn missing_project() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "there is no such project".into())
 }
 
-fn refused(r: Refusal) -> ApiError {
+pub(crate) fn refused(r: Refusal) -> ApiError {
     match r {
         Refusal::Missing(m) => ApiError(StatusCode::NOT_FOUND, m),
         Refusal::Taken(m) => ApiError(StatusCode::CONFLICT, m),
@@ -209,20 +209,28 @@ fn shown(app: &AppState, cfg: &Config, view: &StateView, todo: Todo) -> Item {
     }
 }
 
-async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+pub(crate) fn listed(app: &AppState) -> Result<Value, ApiError> {
     let cfg = app.config()?;
     let view = app.state.view(&cfg, app.ports.as_ref(), "");
     let headings = headings(&cfg);
-    let items = items(&app, &cfg, &view, &headings);
-    Ok(Json(json!({
+    let items = items(app, &cfg, &view, &headings);
+    Ok(json!({
         "items": items,
         "projects": headings,
         "stopped": app.stop.is_on(),
     }))
-    .into_response())
 }
 
-fn name_of(cfg: &Config, project: Option<&str>) -> String {
+async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+    Ok(Json(listed(&app)?).into_response())
+}
+
+pub(crate) fn item(app: &AppState, cfg: &Config, todo: Todo) -> Value {
+    let view = app.state.view(cfg, app.ports.as_ref(), "");
+    json!(shown(app, cfg, &view, todo))
+}
+
+pub(crate) fn name_of(cfg: &Config, project: Option<&str>) -> String {
     let Some(id) = project else {
         return "No project yet".into();
     };
@@ -233,7 +241,7 @@ fn name_of(cfg: &Config, project: Option<&str>) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
-fn entry(
+pub(crate) fn entry(
     cfg: &Config,
     todo: &Todo,
     what: &str,
@@ -253,8 +261,7 @@ fn saved(app: &AppState, cfg: &Config, before: Option<Todo>, entry: Entry, todo:
         app.journal.record(entry);
         app.state.touch();
     }
-    let view = app.state.view(cfg, app.ports.as_ref(), "");
-    Json(json!({ "item": shown(app, cfg, &view, todo) })).into_response()
+    Json(json!({ "item": item(app, cfg, todo) })).into_response()
 }
 
 #[derive(Deserialize)]

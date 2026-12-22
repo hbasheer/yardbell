@@ -3193,7 +3193,7 @@ mod stop_api;
 pub mod stuck;
 mod term_api;
 pub mod ticket_mover;
-mod todos_api;
+pub(crate) mod todos_api;
 mod transcript_api;
 mod triggers_api;
 mod voice_api;

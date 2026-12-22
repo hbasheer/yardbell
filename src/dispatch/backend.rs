@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 const RESULT_PREVIEW: usize = 4000;
-pub(super) const TOOLS: [&str; 44] = [
+pub(super) const TOOLS: [&str; 48] = [
     "save_connector",
     "list_machines",
     "list_sessions",
@@ -48,6 +48,10 @@ pub(super) const TOOLS: [&str; 44] = [
     "set_pipeline_enabled",
     "run_pipeline",
     "answer_run",
+    "list_todos",
+    "add_todo",
+    "update_todo",
+    "delete_todo",
     "list_integrations",
     "list_integration_tools",
     "read_integration",

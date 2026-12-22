@@ -31,6 +31,7 @@ pub mod mcp_client;
 pub mod mcp_integrations;
 pub mod mcp_pipeline;
 pub mod mcp_read;
+pub mod mcp_todos;
 pub mod mesh;
 pub mod models;
 pub mod moment;

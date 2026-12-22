@@ -28,6 +28,7 @@ mod mcp_auth;
 mod mcp_change;
 mod mcp_pipeline;
 mod mcp_read;
+mod mcp_todos;
 mod memory;
 mod merge_asked;
 mod now;
@@ -1969,6 +1970,9 @@ async fn mcp_initialize_lists_tools_and_accepts_notifications() {
             "set_pipeline_enabled",
             "run_pipeline",
             "answer_run",
+            "add_todo",
+            "update_todo",
+            "delete_todo",
             "list_diagrams",
             "read_diagram",
             "read_settings",
@@ -1983,6 +1987,7 @@ async fn mcp_initialize_lists_tools_and_accepts_notifications() {
             "read_insights",
             "read_activity",
             "list_pulls",
+            "list_todos",
             "read_usage"
         ]
     );

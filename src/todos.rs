@@ -92,6 +92,27 @@ pub enum RunEnd {
     Dropped,
 }
 
+// A field left out stays as it is, and an empty project is No project yet.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Update {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<bool>,
+}
+
+impl Update {
+    pub fn is_empty(&self) -> bool {
+        *self == Update::default()
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Refusal {
     Missing(String),
@@ -190,6 +211,88 @@ fn place(items: &mut [Todo], id: u64, index: usize) {
             t.order = at as u64;
         }
     }
+}
+
+fn reword(items: &mut [Todo], id: u64, title: &str, notes: &str) -> Result<(), Refusal> {
+    let (title, notes) = words(title, notes)?;
+    let todo = find(items, id)?;
+    todo.title = title;
+    todo.notes = notes;
+    Ok(())
+}
+
+fn rehome(items: &mut [Todo], id: u64, project: Option<String>) -> Result<(), Refusal> {
+    let todo = find(items, id)?;
+    if todo.project != project {
+        todo.project = project;
+        place(items, id, usize::MAX);
+    }
+    Ok(())
+}
+
+fn reorder(items: &mut [Todo], id: u64, index: usize) -> Result<(), Refusal> {
+    if !find(items, id)?.open() {
+        return Err(bad(format!(
+            "{} is done, so it has no place in the order.",
+            label(id)
+        )));
+    }
+    place(items, id, index);
+    Ok(())
+}
+
+fn finish(items: &mut [Todo], id: u64, at: DateTime<Local>) -> Result<(), Refusal> {
+    let todo = find(items, id)?;
+    if todo.state != State::Done {
+        todo.state = State::Done;
+        todo.done_at = Some(at.to_rfc3339());
+        todo.note.clear();
+        todo.note_run = None;
+    }
+    Ok(())
+}
+
+fn put_back(items: &mut [Todo], id: u64) -> Result<(), Refusal> {
+    match find(items, id)?.state {
+        State::Open => return Ok(()),
+        State::Done => room(items)?,
+        State::Started => {}
+    }
+    let todo = find(items, id)?;
+    todo.state = State::Open;
+    todo.started = None;
+    todo.done_at = None;
+    todo.note.clear();
+    todo.note_run = None;
+    place(items, id, 0);
+    Ok(())
+}
+
+fn apply(
+    items: &mut [Todo],
+    id: u64,
+    change: &Update,
+    by: By,
+    at: DateTime<Local>,
+) -> Result<(), Refusal> {
+    let todo = find(items, id)?;
+    let title = change.title.clone().unwrap_or_else(|| todo.title.clone());
+    let notes = change.notes.clone().unwrap_or_else(|| todo.notes.clone());
+    reword(items, id, &title, &notes)?;
+    if let Some(project) = &change.project {
+        rehome(items, id, project_of(Some(project)))?;
+    }
+    if change.done == Some(false) {
+        put_back(items, id)?;
+    }
+    if let Some(index) = change.order {
+        reorder(items, id, index)?;
+    }
+    if change.done == Some(true) {
+        finish(items, id, at)?;
+    }
+    find(items, id)?.by = by;
+    Ok(())
 }
 
 // `ended` says the item's last session is known to have ended, so it may start again; a run
@@ -317,63 +420,51 @@ impl Todos {
         notes: &str,
         project: Option<&str>,
     ) -> Result<Todo, Refusal> {
-        let (title, notes) = words(title, notes)?;
         let project = project_of(project);
         self.changed(id, Local::now(), |items| {
-            let todo = find(items, id)?;
-            todo.title = title;
-            todo.notes = notes;
-            if todo.project != project {
-                todo.project = project;
-                place(items, id, usize::MAX);
-            }
-            Ok(())
+            reword(items, id, title, notes)?;
+            rehome(items, id, project)
         })
     }
 
     pub fn move_to(&self, id: u64, index: usize) -> Result<Todo, Refusal> {
-        self.changed(id, Local::now(), |items| {
-            if !find(items, id)?.open() {
-                return Err(bad(format!(
-                    "{} is done, so it has no place in the order.",
-                    label(id)
-                )));
-            }
-            place(items, id, index);
-            Ok(())
-        })
+        self.changed(id, Local::now(), |items| reorder(items, id, index))
     }
 
     pub fn done(&self, id: u64, at: DateTime<Local>) -> Result<Todo, Refusal> {
-        self.changed(id, at, |items| {
-            let todo = find(items, id)?;
-            if todo.state != State::Done {
-                todo.state = State::Done;
-                todo.done_at = Some(at.to_rfc3339());
-                todo.note.clear();
-                todo.note_run = None;
-            }
-            Ok(())
-        })
+        self.changed(id, at, |items| finish(items, id, at))
     }
 
     pub fn reopen(&self, id: u64) -> Result<Todo, Refusal> {
-        self.changed(id, Local::now(), |items| {
-            let todo = find(items, id)?;
-            match todo.state {
-                State::Open => return Ok(()),
-                State::Done => room(items)?,
-                State::Started => {}
-            }
-            let todo = find(items, id)?;
-            todo.state = State::Open;
-            todo.started = None;
-            todo.done_at = None;
-            todo.note.clear();
-            todo.note_run = None;
-            place(items, id, 0);
-            Ok(())
-        })
+        self.changed(id, Local::now(), |items| put_back(items, id))
+    }
+
+    pub fn update(
+        &self,
+        id: u64,
+        change: &Update,
+        by: By,
+        at: DateTime<Local>,
+    ) -> Result<Todo, Refusal> {
+        self.changed(id, at, |items| apply(items, id, change, by, at))
+    }
+
+    // What an update would make of the item, without saving it.
+    pub fn updated(
+        &self,
+        id: u64,
+        change: &Update,
+        by: By,
+        at: DateTime<Local>,
+    ) -> Result<Todo, Refusal> {
+        let mut items = self.list();
+        apply(&mut items, id, change, by, at)?;
+        Ok(find(&mut items, id)?.clone())
+    }
+
+    pub fn may_add(&self, title: &str, notes: &str) -> Result<(), Refusal> {
+        words(title, notes)?;
+        room(&self.list())
     }
 
     pub fn delete(&self, id: u64) -> Result<Todo, Refusal> {
@@ -824,5 +915,78 @@ mod tests {
         let again = todos.start_run(b, By::You, "r3", at(10)).unwrap();
         assert_eq!(again.note, "");
         assert_eq!(again.note_run, None);
+    }
+
+    #[test]
+    fn an_update_changes_only_what_it_names_and_says_who_made_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let todos = store(&dir);
+        let a = todos.add(Some(P), "A", "Notes", By::You, at(0)).unwrap().id;
+        add(&todos, Some(P), "B");
+        let c = add(&todos, Some(P), "C");
+        let change = |json: serde_json::Value| -> Update { serde_json::from_value(json).unwrap() };
+
+        let renamed = todos
+            .update(
+                a,
+                &change(serde_json::json!({ "title": "A again" })),
+                By::Dispatch,
+                at(1),
+            )
+            .unwrap();
+        assert_eq!(
+            (renamed.title.as_str(), renamed.notes.as_str(), renamed.by),
+            ("A again", "Notes", By::Dispatch)
+        );
+        todos
+            .update(
+                c,
+                &change(serde_json::json!({ "order": 0 })),
+                By::Dispatch,
+                at(1),
+            )
+            .unwrap();
+        assert_eq!(titles(&todos, Some(P)), ["C", "A again", "B"]);
+
+        let loose = todos
+            .update(
+                a,
+                &change(serde_json::json!({ "project": "", "done": true })),
+                By::Dispatch,
+                at(2),
+            )
+            .unwrap();
+        assert_eq!((loose.project, loose.state), (None, State::Done));
+        assert!(matches!(
+            todos.update(
+                a,
+                &change(serde_json::json!({ "order": 0 })),
+                By::Dispatch,
+                at(3)
+            ),
+            Err(Refusal::Bad(_))
+        ));
+        todos
+            .update(
+                a,
+                &change(serde_json::json!({ "project": P, "done": false, "order": 1 })),
+                By::Dispatch,
+                at(3),
+            )
+            .unwrap();
+        assert_eq!(titles(&store(&dir), Some(P)), ["C", "A again", "B"]);
+
+        let before = todos.list();
+        let seen = todos
+            .updated(
+                a,
+                &change(serde_json::json!({ "title": "Not yet" })),
+                By::Dispatch,
+                at(4),
+            )
+            .unwrap();
+        assert_eq!(seen.title, "Not yet");
+        assert_eq!(todos.list(), before, "a look ahead saves nothing");
+        assert!(change(serde_json::json!({})).is_empty());
     }
 }
