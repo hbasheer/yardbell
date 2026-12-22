@@ -1,7 +1,7 @@
 use super::activity::{logged, one};
 use super::*;
 use crate::followups::{Choice, Listed, Source, Work};
-use crate::pipeline::record::{RunState, Subject, TicketRef, WaitKind, Waiting};
+use crate::pipeline::record::{Run, RunState, Subject, TicketRef, WaitKind, Waiting};
 use crate::snapshot::Activity;
 use std::sync::Mutex;
 
@@ -72,6 +72,30 @@ fn choices(r: &Rig) -> Vec<Value> {
 
 // A run that waits for approval after its step Implement listed these.
 pub(super) fn run_lists(r: &Rig, texts: &[&str]) -> String {
+    let run = linear_run(r, texts);
+    let id = run.id.clone();
+    let from = from_run(&run);
+    let work = Work {
+        label: run.subject.label(),
+        ticket: "COM-12".into(),
+        ticket_url: "https://linear.app/c/issue/COM-12".into(),
+        branch: "com-12".into(),
+        ..Work::default()
+    };
+    r.app.pipelines.put(run);
+    note(r, &from, Some(&work), texts);
+    id
+}
+
+fn from_run(run: &Run) -> Source {
+    Source::Run {
+        run: run.id.clone(),
+        pipeline: run.pipeline.clone(),
+        name: run.pipeline_name.clone(),
+    }
+}
+
+fn linear_run(r: &Rig, texts: &[&str]) -> Run {
     let cfg = r.app.config().unwrap();
     let def = r
         .app
@@ -109,22 +133,7 @@ pub(super) fn run_lists(r: &Rig, texts: &[&str]) -> String {
         screen: String::new(),
         tool_hash: String::new(),
     });
-    let id = run.id.clone();
-    let from = Source::Run {
-        run: id.clone(),
-        pipeline: run.pipeline.clone(),
-        name: run.pipeline_name.clone(),
-    };
-    let work = Work {
-        label: run.subject.label(),
-        ticket: "COM-12".into(),
-        ticket_url: "https://linear.app/c/issue/COM-12".into(),
-        branch: "com-12".into(),
-        ..Work::default()
-    };
-    r.app.pipelines.put(run);
-    note(r, &from, Some(&work), texts);
-    id
+    run
 }
 
 fn activity(r: &Rig, change: impl FnOnce(&mut crate::snapshot::Session)) {
@@ -938,6 +947,41 @@ async fn one_kept_for_later_moves_to_the_to_do_list_of_its_project() {
     let (status, _) = decide(&r, &c, &all[..1], "todo").await;
     assert_eq!(status, StatusCode::CONFLICT, "only once");
     assert_eq!(to_do(&r, &c).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_run_s_follow_up_moves_to_the_to_do_list_of_the_project_its_code_was_written_in() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    r.app
+        .settings
+        .change(|cfg| {
+            cfg.projects.add("hp", "/r/app");
+            Ok(())
+        })
+        .unwrap();
+    let mut run = linear_run(&r, &[A]);
+    let st = run.state_of("implement");
+    st.machine = "hp".into();
+    st.path = "/r/app-worktrees/com-12".into();
+    st.repo = "/r/app".into();
+    note(
+        &r,
+        &from_run(&run),
+        Some(&crate::pipeline::work_of(&run)),
+        &[A],
+    );
+    r.app.pipelines.put(run);
+    decide(&r, &c, &ids(&r), "later").await;
+    let (status, body) = decide(&r, &c, &ids(&r), "todo").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = to_do(&r, &c).await;
+    assert_eq!(
+        (&items[0]["title"], &items[0]["project"]),
+        (&json!(A), &json!("hp:/r/app"))
+    );
+    let e = one(&r, "followup.todo");
+    assert_eq!(e.text, "Moved a follow-up to To do as TODO-1 in app");
 }
 
 #[tokio::test]

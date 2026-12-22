@@ -142,17 +142,29 @@ fn source_of(run: &Run) -> Source {
     }
 }
 
-fn work_of(run: &Run) -> Work {
+pub(crate) fn work_of(run: &Run) -> Work {
     let ticket = run.subject.ticket.clone().unwrap_or_default();
     let in_linear = ticket.is_linear();
+    let (machine, path) = folder_of(run);
     Work {
         label: run.subject.label(),
         ticket: if in_linear { ticket.id } else { String::new() },
         ticket_url: ticket.url,
         branch: run.place.branch.clone(),
         pull: run.pull_url().cloned().unwrap_or_default(),
-        machine: run.place.machine.clone(),
-        path: run.place.path.clone(),
+        machine,
+        path,
+    }
+}
+
+// Only a run started from To do has its project's folder in its place, so any other run is
+// known by the folder its code was written in.
+fn folder_of(run: &Run) -> (String, String) {
+    let wrote = engine::wrote(run).and_then(|s| run.steps.get(&s.id));
+    match wrote.filter(|_| run.place.path.is_empty()) {
+        Some(st) if !st.repo.is_empty() => (st.machine.clone(), st.repo.clone()),
+        Some(st) => (st.machine.clone(), st.path.clone()),
+        None => (run.place.machine.clone(), run.place.path.clone()),
     }
 }
 

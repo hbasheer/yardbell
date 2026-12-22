@@ -2637,13 +2637,23 @@ mod pipelines {
 
     #[tokio::test]
     async fn follow_ups_are_kept_with_the_work_they_come_from() {
-        for (source, team_of) in [("", "COM-1"), ("jira", "")] {
+        let ways = [
+            ("", "COM-1", "/r/app", "", ("hp", "/r/app")),
+            ("jira", "", "", "", ("hp", "/r/app-worktrees/com-1")),
+            ("", "COM-1", "/r/app", "/r/todo", ("devbox1", "/r/todo")),
+        ];
+        for (source, team_of, repo, place, there) in ways {
             let (p, _dir) = pipelines();
             let (id, marker, fake) = quiet_review(&p);
             let mut run = p.run(&id).unwrap();
             run.subject.ticket.as_mut().unwrap().source = source.into();
-            run.place.machine = "hp".into();
-            run.place.path = "/r/app-worktrees/com-1".into();
+            run.place.machine = "devbox1".into();
+            run.place.path = place.into();
+            let st = run.state_of("implement");
+            st.runs = 1;
+            st.machine = "hp".into();
+            st.path = "/r/app-worktrees/com-1".into();
+            st.repo = repo.into();
             p.put(run);
             let said = result(&marker, "pass", "Reviewed it.").replace(
                 "END RESULT",
@@ -2662,7 +2672,7 @@ mod pipelines {
             );
             assert_eq!(kept[0].work.label, "COM-1 Fix");
             let folder = (kept[0].work.machine.as_str(), kept[0].work.path.as_str());
-            assert_eq!(folder, ("hp", "/r/app-worktrees/com-1"), "the run's folder");
+            assert_eq!(folder, there, "the folder its work was done in");
             assert_eq!(
                 kept[0].work.ticket, team_of,
                 "only a Linear ticket has a Linear team"
