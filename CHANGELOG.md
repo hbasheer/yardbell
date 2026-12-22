@@ -5,6 +5,12 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **A To do list for work you have not started yet.** **To do**, under **Now** in the sidebar and in
+  each project's menu, groups items by project with an **AI** or **Human** mark, to add, edit, move,
+  finish and delete. **Start** opens **New session** in its project with the item as its **Task**, or
+  runs a pipeline on it on a `todo-` branch that never reaches Linear, and it is yours even where the
+  AI works. Dispatch can keep the list, waiting for your tap where the AI works, a follow-up kept for
+  later can move into it, and the phone has a **To do** screen.
 - **A machine Yardbell could not reach when it started keeps its running work yours.** If the AI is
   switched on for it before Yardbell reaches it, the sessions already running there stay yours once
   they show, as on a machine Yardbell was watching the whole time.
