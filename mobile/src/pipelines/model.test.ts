@@ -8,6 +8,7 @@ import {
   flow,
   nodeState,
   splitRunItems,
+  waitingQuestion,
   staying,
   stateWord,
   took,
@@ -306,5 +307,19 @@ describe('waitKey', () => {
     expect(waitKey({ id: 'r1', step_since: '2026-12-20T10:00:00Z' })).toBe(waitKey({ id: 'r1', step_since: '2026-12-20T10:00:00Z' }))
     expect(waitKey({ id: 'r1', step_since: '2026-12-20T10:00:00Z' })).not.toBe(waitKey({ id: 'r1', step_since: '2026-12-20T10:20:00Z' }))
     expect(waitKey({ id: 'r1', step_since: 't' })).not.toBe(waitKey({ id: 'r2', step_since: 't' }))
+  })
+})
+
+describe('the question about waiting tickets', () => {
+  it('is asked only for a ticket trigger with tickets waiting', () => {
+    const one = [{ id: 'ENG-1', title: 'Fix login' }]
+    expect(waitingQuestion('Mine', 'manual', one)).toBeNull()
+    expect(waitingQuestion('Mine', 'linear', [])).toBeNull()
+    expect(waitingQuestion('Mine', 'linear', one)).toEqual({
+      title: '1 ticket is already waiting',
+      body: 'Mine starts only new tickets by itself. Start this one now too?\n\nENG-1 Fix login',
+      start: 'Start it',
+    })
+    expect(waitingQuestion('Mine', 'connector', [...one, { id: 'ENG-2', title: 'Docs' }])?.start).toBe('Start them')
   })
 })

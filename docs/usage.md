@@ -652,6 +652,10 @@ runs are running, waiting and done, and **Needs you** when one waits.
 - **Waiting for me** lists every run that waits for you, across all pipelines, and any run held for 30
   minutes because its machine is short of memory.
 - **New pipeline** starts an **Empty pipeline** or copies a template, switched off.
+- **Switching on** a pipeline that starts from tickets lists the tickets that already wait for it,
+  such as those already in **Todo**, because it starts only new ones by itself. **Start them** starts a
+  run for each now, and **Only new ones** leaves them. A ticket this pipeline already runs is not listed.
+  Dispatch's `set_pipeline_enabled` says the same and points at `run_pipeline`.
 - **Settings** sets the agent steps at once per machine, a step's time limit, an optional memory limit
   that holds new steps, ticket safety, and QA notes per folder.
 

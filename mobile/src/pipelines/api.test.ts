@@ -13,6 +13,7 @@ import {
   pipelineHistory,
   retryRun,
   setPipelineEnabled,
+  waitingTickets,
   setTokenLimit,
   startRuns,
   stepTranscript,
@@ -51,6 +52,13 @@ describe('pipelines api', () => {
     const f = reply()
     await setPipelineEnabled(server, 'p', false)
     expect(call(f)).toEqual({ url: 'http://h:1/api/pipelines/p/enabled', method: 'POST', body: { enabled: false } })
+  })
+
+  it('asks which tickets already wait for a pipeline', async () => {
+    const f = reply({ waiting: [] })
+    const trigger = { kind: 'linear', assigned: true, states: ['Todo'] } as const
+    await waitingTickets(server, { id: 'p', trigger })
+    expect(call(f)).toEqual({ url: 'http://h:1/api/pipelines/trigger-preview', method: 'POST', body: { trigger, pipeline: 'p' } })
   })
 
   it('starts runs with tickets and links, and clears ended runs', async () => {
