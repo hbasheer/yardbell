@@ -78,7 +78,7 @@ function AskBlock({ e }: { e: Event }) {
         </p>
       ))}
       <p className={cn('ml-[42px] text-xs max-sm:ml-0', e.status === 'answered' && said ? 'text-foreground' : 'text-muted-foreground')}>
-        {e.status === 'closed' ? e.closed?.why || 'Closed' : e.status === 'answered' && said ? `You answered: ${said}` : 'Waiting for your answer on Now'}
+        {e.status === 'closed' ? e.closed?.why || 'Closed' : e.status === 'dismissed' ? 'You asked not to be asked about this.' : e.status === 'answered' && said ? `You answered: ${said}` : 'Waiting for your answer on Now'}
       </p>
     </article>
   )
@@ -650,7 +650,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
 
   const shownTasks = tasks.filter((t) => !t.hidden)
   const openConvo = conversations.find((c) => c.id === current)
-  const openAsks = events.current.filter((e) => e.role === 'ask' && e.status === 'open').length
+  const openAsks = events.current.filter((e) => e.role === 'ask' && (e.status === 'open' || e.status === 'joined')).length
   const agentLabel = (name: string) => runsOn?.agents?.[name]?.label || (name === 'codex' ? 'Codex' : 'Claude Code')
   const agentModel = (name: string) => {
     const m = runsOn?.agents?.[name]?.model || ''

@@ -313,7 +313,7 @@ async fn list(
     let ask = asks
         .iter()
         .zip(&open)
-        .map(|(card, (_, event))| (card.id.clone(), now::asks::detail(event)))
+        .map(|(card, (_, event))| (card.id.clone(), now::asks::detail(event, &cfg)))
         .collect();
     let all_runs = app.pipelines.runs();
     let mut summaries = crate::ai::ready::summaries(&app.dispatch, &shown, &all_runs);

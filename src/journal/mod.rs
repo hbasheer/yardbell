@@ -150,6 +150,9 @@ pub struct Entry {
     pub pipeline: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub conversation: String,
+    // The remembered answer this line is about, by its id in ai_answers.json.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub answer: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub ticket: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -254,6 +257,11 @@ impl Entry {
 
     pub fn conversation(mut self, id: &str) -> Entry {
         self.conversation = id.to_string();
+        self
+    }
+
+    pub fn answer(mut self, id: &str) -> Entry {
+        self.answer = id.to_string();
         self
     }
 

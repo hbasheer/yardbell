@@ -34,6 +34,9 @@ pub enum Event {
         question: String,
         answer: String,
     },
+    Dismissed {
+        question: String,
+    },
     Handed {
         line: String,
     },
@@ -71,7 +74,10 @@ impl Event {
     fn is_the_persons(&self) -> bool {
         matches!(
             self,
-            Event::Answered { .. } | Event::SentBack { .. } | Event::Decided { .. }
+            Event::Answered { .. }
+                | Event::Dismissed { .. }
+                | Event::SentBack { .. }
+                | Event::Decided { .. }
         )
     }
 
@@ -87,6 +93,10 @@ impl Event {
             Event::Answered { question, answer } => {
                 format!("The person answered \"{question}\": {answer}")
             }
+            Event::Dismissed { question } => format!(
+                "The person will not answer \"{question}\" and asked not to be asked about it again. \
+Go on within your line without it, or call hand_back."
+            ),
             Event::Handed { line } if line.is_empty() => "The person handed this to you.".into(),
             Event::Handed { line } => format!("The person handed this to you: {line}"),
             Event::SentBack { line } => format!("The person sent it back: {line}"),
@@ -736,8 +746,10 @@ mod tests {
             "choices": [{ "key": "yes", "label": "Yes" }],
         }))
         .unwrap();
-        let event = dispatch.ask_person(id, &ask).unwrap();
-        event["id"].as_str().unwrap().to_string()
+        match dispatch.ask_person(id, &ask, None, None).unwrap() {
+            crate::dispatch::Asked::Open(event) => event["id"].as_str().unwrap().to_string(),
+            joined => panic!("not opened: {joined:?}"),
+        }
     }
 
     #[test]
@@ -1419,5 +1431,38 @@ The person answered \"Migrate?\": Yes\n\nThe person handed this to you: Finish i
             serde_json::to_value(Event::SentBack { line: "x".into() }).unwrap(),
             json!({ "kind": "sent_back", "line": "x" })
         );
+    }
+
+    #[test]
+    fn words_say_the_person_stopped_the_subject() {
+        let said = words(&[Event::Dismissed {
+            question: "Migrate?".into(),
+        }]);
+        assert!(
+            said.starts_with("The person will not answer \"Migrate?\""),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_dismissal_survives_its_work_going() {
+        let w = world();
+        w.look();
+        let work = AiWork {
+            key: "session:hp:hp-gone".into(),
+            title: "hp-gone on hp".into(),
+        };
+        let dismissed = Event::Dismissed {
+            question: "Migrate?".into(),
+        };
+        w.wakes.push(&work, Event::Finished);
+        w.look();
+        assert!(
+            w.wakes.queued(&work.key).is_empty(),
+            "news of gone work goes"
+        );
+        w.wakes.push(&work, dismissed.clone());
+        w.look();
+        assert_eq!(w.wakes.queued(&work.key), vec![dismissed]);
     }
 }

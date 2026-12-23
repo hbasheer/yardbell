@@ -486,10 +486,10 @@ async fn call_tool(app: &AppState, params: &Value, caller: &Caller) -> Value {
         .unwrap_or_else(|| json!({}));
     let outcome = match caller {
         Caller::Dispatch(conversation) if crate::mcp_ai::owns(name) => {
-            crate::mcp_ai::call(app, conversation.as_deref(), name, &args).await
+            crate::mcp_ai::call(app, conversation.as_deref(), true, name, &args).await
         }
         Caller::Client(_) if crate::mcp_ai::owns(name) => {
-            crate::mcp_ai::call(app, None, name, &args).await
+            crate::mcp_ai::call(app, None, false, name, &args).await
         }
         Caller::Client(from) if WAIT_FOR_PROPOSALS.contains(&name) => {
             client_proposal(app, from, name, args).await

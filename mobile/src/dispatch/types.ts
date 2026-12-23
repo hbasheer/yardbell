@@ -229,7 +229,7 @@ export type AskEvent = {
   advice?: string
   why?: string
   choices: { key: string; label: string }[]
-  status: 'open' | 'answered' | 'closed'
+  status: 'open' | 'joined' | 'answered' | 'dismissed' | 'closed'
   answer?: { key?: string; label?: string; text?: string; at?: string }
   closed?: { why: string; at?: string }
   at?: string

@@ -1,4 +1,5 @@
 use super::{Entry, Who};
+use crate::ai::answers::{day, Remembered};
 
 pub fn asked(conversation: &str, question: &str) -> Entry {
     Entry::by(Who::Ai, "ai.asked", "Asked you on Now")
@@ -52,4 +53,106 @@ pub fn next_skipped(id: &str) -> Entry {
         "ai.next_skipped",
         format!("You told the AI not to take {id}"),
     )
+}
+
+pub fn used_answer(conversation: &str, r: &Remembered) -> Entry {
+    Entry::by(
+        Who::Ai,
+        "ai.used_answer",
+        format!(
+            "The AI used your answer on {} from {} instead of asking",
+            r.about,
+            day(&r.at)
+        ),
+    )
+    .outside(&r.answer)
+    .conversation(conversation)
+    .answer(&r.id)
+}
+
+pub fn not_asked(conversation: &str, r: &Remembered) -> Entry {
+    Entry::by(
+        Who::Ai,
+        "ai.not_asked",
+        format!(
+            "The AI did not ask about {}: you asked it not to on {}",
+            r.about,
+            day(&r.at)
+        ),
+    )
+    .conversation(conversation)
+    .answer(&r.id)
+}
+
+pub fn joined(conversation: &str, about: &str, title: &str) -> Entry {
+    Entry::by(
+        Who::Ai,
+        "ai.joined",
+        format!("The AI waits for your answer on {about}, already asked for {title}"),
+    )
+    .conversation(conversation)
+}
+
+pub fn remembered(r: &Remembered, words: &str) -> Entry {
+    let which = match r.replaced {
+        Some(_) => "your new answer",
+        None => "your answer",
+    };
+    Entry::by(
+        Who::Ai,
+        "ai.remembered",
+        format!("The AI will remember {which} on {} for {words}", r.about),
+    )
+    .outside(&r.answer)
+    .conversation(&r.conversation)
+    .answer(&r.id)
+}
+
+pub fn dismissed(r: &Remembered, words: &str) -> Entry {
+    Entry::by(
+        Who::You,
+        "ai.dismissed",
+        format!("You asked the AI not to ask about {} for {words}", r.about),
+    )
+    .conversation(&r.conversation)
+    .answer(&r.id)
+}
+
+pub fn not_remembered(conversation: &str, about: &str, why: &str) -> Entry {
+    Entry::by(
+        Who::Ai,
+        "ai.not_remembered",
+        format!("Your answer on {about} was used once and not remembered: {why}"),
+    )
+    .conversation(conversation)
+}
+
+pub fn answer_edited(r: &Remembered, words: &str) -> Entry {
+    Entry::by(
+        Who::You,
+        "ai.answer_edited",
+        format!(
+            "You changed the remembered answer on {} for {words}",
+            r.about
+        ),
+    )
+    .outside(&r.answer)
+    .answer(&r.id)
+}
+
+pub fn forgot(r: &Remembered, undone: bool, restored: Option<&Remembered>) -> Entry {
+    let how = match undone {
+        true => "undid",
+        false => "deleted",
+    };
+    let back = match restored {
+        Some(_) => ", and the earlier answer is back",
+        None => "",
+    };
+    Entry::by(
+        Who::You,
+        "ai.forgot",
+        format!("You {how} the remembered answer on {}{back}", r.about),
+    )
+    .answer(&r.id)
 }

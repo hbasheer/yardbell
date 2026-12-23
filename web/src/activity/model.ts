@@ -20,6 +20,7 @@ export type Entry = {
   run?: string
   pipeline?: string
   conversation?: string
+  answer?: string
   ticket?: string
   pull?: PullNote
   commit?: string
@@ -160,9 +161,12 @@ const SECTIONS: Record<string, string> = {
   memory: 'dispatch'
 }
 
+export const answerHref = (id: string) => `/settings?${new URLSearchParams({ answer: id })}#ai-answers`
+
 export function linkOf(e: Entry): string {
   if (e.run) return `/pipeline?${new URLSearchParams({ p: e.pipeline || '', run: e.run })}`
   if (e.conversation) return `/dispatch?c=${encodeURIComponent(e.conversation)}`
+  if (e.answer) return answerHref(e.answer)
   if (e.what.startsWith('review.')) return '/ui/reviews'
   if (e.area === 'pipelines') return e.pipeline ? `/pipeline?p=${encodeURIComponent(e.pipeline)}` : '/pipeline'
   if (e.area && SECTIONS[e.area]) return `/settings#${SECTIONS[e.area]}`

@@ -430,6 +430,21 @@ fn merges_of_two_commits_never_fold() {
 }
 
 #[test]
+fn remembered_answers_of_two_ids_never_fold() {
+    let r = rig();
+    let remembered = |answer: &str| {
+        Entry::by(Who::Ai, "ai.remembered", "The AI will remember your answer")
+            .conversation("c1")
+            .answer(answer)
+            .at(at(12, 1, 9, 0))
+    };
+    r.put(remembered("a1"));
+    r.put(remembered("a2"));
+    let lines = r.journal.page(&Filter::default(), None, 50).entries;
+    assert_eq!(lines.len(), 2);
+}
+
+#[test]
 fn what_says_little_is_left_out_until_it_is_asked_for() {
     let r = rig();
     r.put(Entry::by(Who::Yardbell, "session.idle", "idle").at(at(12, 1, 9, 0)));

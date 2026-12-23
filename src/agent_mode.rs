@@ -435,7 +435,7 @@ fn yours(at: DateTime<Local>) -> Hand {
     }
 }
 
-fn name_of(s: &SessionView) -> &str {
+pub(crate) fn name_of(s: &SessionView) -> &str {
     s.tmux.as_deref().unwrap_or(&s.id)
 }
 
@@ -452,7 +452,7 @@ pub fn session_driver(
 }
 
 // Where a run works: its current step's folder, else any step's, else where it was placed.
-fn run_place(run: &Run) -> Option<(&str, &str)> {
+pub(crate) fn run_place(run: &Run) -> Option<(&str, &str)> {
     fn at(st: &crate::pipeline::record::StepState) -> Option<(&str, &str)> {
         (!st.machine.is_empty() && st.path.starts_with('/'))
             .then_some((st.machine.as_str(), st.path.as_str()))

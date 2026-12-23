@@ -317,7 +317,9 @@ async fn a_session_the_ai_asks_about_shows_only_the_ask_until_it_is_answered() {
     assert_eq!(kinds(&now(&r, &c).await), ["question"]);
     assert_eq!(count(&r, &c).await, 1);
 
-    dispatch_tool(&r, Some(&id), "ask_person", ask).await;
+    let mut other = ask;
+    other["about"] = json!("the merge order");
+    dispatch_tool(&r, Some(&id), "ask_person", other).await;
     assert_eq!(kinds(&now(&r, &c).await), Vec::<&str>::new());
     let (status, _) = step_post(&r, &c, "/sessions/hp/hp-eng-1301/take-over", json!({})).await;
     assert_eq!(status, StatusCode::OK);

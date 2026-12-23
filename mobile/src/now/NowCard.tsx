@@ -16,7 +16,7 @@ import { StepCard } from '../steps/StepCard'
 import type { AgentChoice } from '../steps/StepEditor'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import type { AskAnswer } from './api'
-import { askLines, summaryLines, summaryOf, type AskDetail, type Card, type Ended, type Kind, type NowList, type Summary } from './model'
+import { askLines, askNotes, summaryLines, summaryOf, type AskDetail, type Card, type Ended, type Kind, type NowList, type Summary } from './model'
 
 type IconProps = { size?: number; color?: string; strokeWidth?: number }
 
@@ -50,6 +50,7 @@ export type Acts = {
   problem: (card: Card) => string | null
   answer: (card: Card, key: string) => void
   answerAsk: (card: Card, answer: AskAnswer) => Promise<boolean>
+  dismissAsk: (card: Card) => void
   sendBack: (card: Card, summary: Summary) => void
   takeOver: (card: Card) => void
   openConversation: (conversation: string) => void
@@ -245,6 +246,16 @@ function AskCard({ card, detail, a }: { card: Card; detail?: AskDetail; a: Acts 
           />
         ))}
       </Buttons>
+      <Pressable
+        onPress={() => a.dismissAsk(card)}
+        disabled={doing !== null}
+        accessibilityRole="button"
+        hitSlop={6}
+        style={({ pressed }) => [styles.link, pressed && styles.pressed, doing !== null && styles.off]}
+      >
+        <Text style={styles.quiet}>Stop asking about this</Text>
+      </Pressable>
+      {detail ? askNotes(detail).map((note) => <NoteLine key={note} text={note} />) : null}
       <View style={styles.write}>
         <TextInput
           value={text}
@@ -331,6 +342,8 @@ export function NowCard({ card, list, a }: { card: Card; list: NowList; a: Acts 
 const styles = themedStyleSheet(() => ({
   link: { alignSelf: 'flex-start' },
   linkText: { fontSize: 13, fontWeight: '600', color: colors.accentBlue },
+  quiet: { fontSize: 13, fontWeight: '600', color: colors.textSecondary },
+  off: { opacity: feedback.disabledOpacity },
   text: { fontSize: typography.bodySize, lineHeight: 20, color: colors.textPrimary },
   strong: { fontWeight: '700' },
   subject: { fontSize: typography.metaSize, color: colors.textSecondary },
