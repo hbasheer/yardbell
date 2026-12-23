@@ -463,3 +463,269 @@ async fn the_ais_group_with_no_child_of_its_own_starts_nothing() {
         ]
     );
 }
+
+async fn now(r: &Rig, c: &str) -> serde_json::Value {
+    let (status, listed) = get_json(r, "/api/now".into(), c.into()).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    listed
+}
+
+fn docker_ask() -> serde_json::Value {
+    json!({ "about": "docker stack", "question": "Add a migration for refunds?", "found": "The ticket asks for it.",
+            "advice": "Yes", "why": "It is additive.",
+            "choices": [{ "key": "yes", "label": "Yes" }, { "key": "no", "label": "No" }] })
+}
+
+#[tokio::test]
+async fn the_ai_asks_with_a_card_and_the_person_answers() {
+    let r = rig();
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(&r, Some(&id), "ask_person", docker_ask()).await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(
+        text(&result),
+        "Asked. Stop here: the person's answer comes as the next message."
+    );
+    let listed = now(&r, &c).await;
+    let card = &listed["asks"][0];
+    assert_eq!(card["kind"], "ask", "{listed}");
+    assert_eq!(card["title"], "Add a migration for refunds?");
+    assert_eq!(card["text"], "Yes");
+    assert_eq!(card["conversation"], id.as_str());
+    assert_eq!(card["can_hide"], false);
+    assert_eq!(card["choices"][0]["key"], "yes");
+    let detail = &listed["ask"][card["id"].as_str().unwrap()];
+    assert_eq!(detail["why"], "It is additive.");
+    assert_eq!(detail["about"], "docker stack");
+    assert_eq!(detail["found"], "The ticket asks for it.");
+    let at = format!("/api/ai/asks/{id}/{}", card["about"].as_str().unwrap());
+    for wrong in [
+        json!({ "key": "maybe" }),
+        json!({}),
+        json!({ "key": "yes", "text": "Yes please" }),
+        json!({ "text": "  " }),
+        json!({ "text": "x".repeat(2001) }),
+    ] {
+        let (status, body) = step_post(&r, &c, &at, wrong.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}: {body}");
+    }
+    let unknown = format!("/api/ai/asks/{id}/zzzzzzzz");
+    assert_eq!(
+        step_post(&r, &c, &unknown, json!({ "key": "yes" })).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        step_post(&r, &c, &at, json!({ "key": "yes" })).await.0,
+        StatusCode::OK
+    );
+    assert!(now(&r, &c).await["asks"].as_array().unwrap().is_empty());
+    let (status, body) = step_post(&r, &c, &at, json!({ "key": "no" })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "it was already answered");
+    let asked = r
+        .app
+        .dispatch
+        .ask_event(&id, card["about"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(asked["status"], "answered");
+    assert_eq!(
+        (&asked["answer"]["key"], &asked["answer"]["label"]),
+        (&json!("yes"), &json!("Yes"))
+    );
+    let lines = super::activity::logged(&r);
+    assert!(lines
+        .iter()
+        .any(|e| e.who == Who::Ai && e.what == "ai.asked"));
+    let answered = lines.iter().find(|e| e.what == "ai.answered").unwrap();
+    assert_eq!(answered.who, Who::You);
+    assert!(answered.outside.contains("Add a migration for refunds?"));
+    assert!(answered.outside.contains("Yes"));
+}
+
+#[tokio::test]
+async fn a_written_answer_is_kept_with_the_question() {
+    let r = rig();
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    dispatch_tool(&r, Some(&id), "ask_person", docker_ask()).await;
+    let (_, ask) = r.app.dispatch.open_asks().pop().unwrap();
+    let at = format!("/api/ai/asks/{id}/{}", ask["id"].as_str().unwrap());
+    let (status, body) = step_post(&r, &c, &at, json!({ "text": " Only for refunds " })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let asked = r
+        .app
+        .dispatch
+        .ask_event(&id, ask["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(asked["answer"]["text"], "Only for refunds");
+    assert!(asked["answer"].get("key").is_none(), "{asked}");
+}
+
+#[tokio::test]
+async fn an_ask_rides_beside_the_cards_not_in_them() {
+    let r = rig();
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    dispatch_tool(&r, Some(&id), "ask_person", docker_ask()).await;
+    let listed = now(&r, &c).await;
+    let cards = listed["cards"].as_array().unwrap();
+    assert!(cards.iter().all(|c| c["kind"] != "ask"), "{listed}");
+    assert_eq!(listed["asks"].as_array().unwrap().len(), 1, "{listed}");
+    let state = get_json(&r, "/state".into(), c.clone()).await.1;
+    assert_eq!(state["now"], cards.len() + 1);
+}
+
+#[tokio::test]
+async fn only_the_ai_asks_with_a_card() {
+    let r = rig();
+    let plain = r.app.dispatch.open_conversation("plain");
+    let result = dispatch_tool(&r, Some(&plain), "ask_person", docker_ask()).await;
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(text(&result), "Only the AI asks with a card");
+    let result = dispatch_tool(&r, None, "ask_person", docker_ask()).await;
+    assert_eq!(text(&result), "Only the AI asks with a card");
+    assert!(r.app.dispatch.open_asks().is_empty());
+}
+
+#[tokio::test]
+async fn an_outside_client_cannot_ask_with_a_card() {
+    let r = rig();
+    mcp_on(&r);
+    let (_, listed) = mcp(
+        &r.app,
+        Some("yb_secret"),
+        None,
+        rpc("tools/list", json!({})),
+    )
+    .await;
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains(&"ask_person"), "{names:?}");
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = tool_call(&r, "ask_person", docker_ask()).await;
+    assert_eq!(text(&result), "Only the AI asks with a card", "{result}");
+    assert_eq!(r.app.dispatch.open_asks_in(&id), 0);
+}
+
+#[tokio::test]
+async fn an_ask_needs_a_subject_a_question_and_choices() {
+    let r = rig();
+    ai_everywhere(&r);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let with = |key: &str, value: serde_json::Value| {
+        let mut ask = docker_ask();
+        ask[key] = value;
+        ask
+    };
+    let five: Vec<_> = (0..5)
+        .map(|n| json!({ "key": format!("k{n}"), "label": format!("Choice {n}") }))
+        .collect();
+    let same = json!([{ "key": "yes", "label": "Yes" }, { "key": "yes", "label": "Sure" }]);
+    for ask in [
+        with("about", json!("")),
+        with("about", json!("a".repeat(81))),
+        with("question", json!("q".repeat(301))),
+        with("why", json!("w".repeat(601))),
+        with("choices", json!([])),
+        with("choices", json!(five)),
+        with("choices", same),
+        with("choices", json!([{ "key": "", "label": "Yes" }])),
+        with(
+            "choices",
+            json!([{ "key": "yes", "label": "l".repeat(61) }]),
+        ),
+        with("choices", json!("yes or no")),
+    ] {
+        let result = dispatch_tool(&r, Some(&id), "ask_person", ask.clone()).await;
+        assert_eq!(result["isError"], true, "{ask}: {result}");
+        assert!(text(&result).starts_with("Not asked:"), "{ask}: {result}");
+    }
+    assert_eq!(r.app.dispatch.open_asks_in(&id), 0);
+}
+
+#[tokio::test]
+async fn an_ask_waits_out_the_stop() {
+    let r = rig();
+    ai_everywhere(&r);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    r.app.stop.set("test", Local::now()).unwrap();
+    let result = dispatch_tool(&r, Some(&id), "ask_person", docker_ask()).await;
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(text(&result), crate::stop::REFUSED);
+    assert_eq!(r.app.dispatch.open_asks_in(&id), 0);
+}
+
+#[tokio::test]
+async fn the_ai_asking_rings_the_phone_once() {
+    let r = rig();
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let at = std::time::Instant::now();
+    let inbox = &r.app.phone.inbox;
+    inbox.page(None, 0, at);
+    let rung = || {
+        json!(inbox.page(Some("another boot"), 0, at))
+            .to_string()
+            .matches("The AI asks")
+            .count()
+    };
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    dispatch_tool(&r, Some(&id), "ask_person", docker_ask()).await;
+    assert_eq!(rung(), 1);
+    let (status, body) = save_phone(&r, &c, json!({ "ai_asks": false })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let again = dispatch_tool(&r, Some(&id), "ask_person", docker_ask()).await;
+    assert_eq!(again["isError"], false, "{again}");
+    assert_eq!(rung(), 1);
+    assert_eq!(r.app.dispatch.open_asks_in(&id), 2);
+}
+
+#[tokio::test]
+async fn an_ai_step_card_says_the_ai_proposes() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let checks = serde_json::to_value(&r.app.config().unwrap().health_checks).unwrap();
+    dispatch_tool(
+        &r,
+        Some(&id),
+        "change_settings",
+        json!({ "area": "health_checks", "value": checks }),
+    )
+    .await;
+    let plain = r.app.dispatch.open_conversation("plain");
+    set_rules(&r, "ask", json!([]));
+    dispatch_tool(&r, Some(&plain), "send_to_session", send()).await;
+    let listed = now(&r, &c).await;
+    let steps: Vec<(&str, &str)> = listed["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["kind"] == "step")
+        .map(|c| {
+            (
+                c["conversation"].as_str().unwrap(),
+                c["title"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(steps.len(), 2, "{listed}");
+    for (conversation, title) in steps {
+        let by = if conversation == id {
+            "The AI proposes"
+        } else {
+            "Dispatch proposes"
+        };
+        assert!(title.starts_with(by), "{title}");
+    }
+}

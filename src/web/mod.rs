@@ -886,6 +886,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(todos_api::routes())
         .merge(agent_mode_api::routes())
         .merge(ai_pause_api::routes())
+        .merge(ai_api::routes())
         .merge(files_api::routes())
         .merge(activity_api::routes())
         .merge(term_api::routes())
@@ -3193,6 +3194,7 @@ async fn remove_machine(
 
 pub(crate) mod activity_api;
 mod agent_mode_api;
+pub(crate) mod ai_api;
 mod ai_pause_api;
 pub mod auto_merge;
 mod changes_api;

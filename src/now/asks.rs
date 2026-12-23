@@ -1,0 +1,80 @@
+use super::{card, text, Card, Choice, Kind};
+use crate::dispatch;
+use serde_json::{json, Value};
+
+pub fn of_ask(conversation: &str, ask: &Value) -> Card {
+    let id = text(ask, "id");
+    let choices = ask["choices"].as_array().into_iter().flatten();
+    let choices = choices.map(|c| Choice {
+        key: text(c, "key").into(),
+        label: text(c, "label").into(),
+    });
+    let about = format!("{conversation}:{id}");
+    let (question, advice) = (text(ask, "question"), text(ask, "advice"));
+    Card {
+        since: text(ask, "at").into(),
+        conversation: conversation.into(),
+        about: id.into(),
+        choices: choices.collect(),
+        ..card(Kind::Ask, &about, id.into(), question.into(), advice.into())
+    }
+}
+
+pub fn detail(ask: &Value) -> Value {
+    json!({
+        "about": text(ask, "about"),
+        "found": text(ask, "found"),
+        "advice": text(ask, "advice"),
+        "why": text(ask, "why"),
+    })
+}
+
+pub fn by_the_ai(card: &mut Card, step: &Value) {
+    if card.kind == Kind::Step && step["by"] == "ai" {
+        card.title = format!("The AI proposes {}", dispatch::step_subject(step));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask() -> Value {
+        json!({ "role": "ask", "id": "a1", "about": "docker stack", "question": "Add a migration?",
+                "found": "The ticket asks.", "advice": "Yes", "why": "It is additive.",
+                "choices": [{ "key": "yes", "label": "Yes" }, { "key": "no", "label": "No" }],
+                "status": "open", "at": "2026-12-23T09:00:00+00:00" })
+    }
+
+    #[test]
+    fn an_ask_is_a_card_that_cannot_be_hidden() {
+        let card = of_ask("c1", &ask());
+        assert_eq!(card.id, "ask:c1:a1");
+        assert_eq!((card.kind, card.kind.group()), (Kind::Ask, 1));
+        assert!(!card.can_hide);
+        assert_eq!(
+            (
+                card.state.as_str(),
+                card.about.as_str(),
+                card.conversation.as_str()
+            ),
+            ("a1", "a1", "c1")
+        );
+        assert_eq!(
+            (card.title.as_str(), card.text.as_str()),
+            ("Add a migration?", "Yes")
+        );
+        assert_eq!(card.since, "2026-12-23T09:00:00+00:00");
+        assert_eq!(
+            card.choices[1],
+            Choice {
+                key: "no".into(),
+                label: "No".into()
+            }
+        );
+        assert_eq!(
+            detail(&ask()),
+            json!({ "about": "docker stack", "found": "The ticket asks.", "advice": "Yes", "why": "It is additive." })
+        );
+    }
+}

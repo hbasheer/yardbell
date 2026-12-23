@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 const RESULT_PREVIEW: usize = 4000;
-pub(super) const TOOLS: [&str; 50] = [
+pub(super) const TOOLS: [&str; 51] = [
     "save_connector",
     "list_machines",
     "list_sessions",
@@ -58,6 +58,7 @@ pub(super) const TOOLS: [&str; 50] = [
     "list_integration_tools",
     "read_integration",
     "call_tool",
+    "ask_person",
 ];
 
 pub(super) struct TurnSpec<'a> {

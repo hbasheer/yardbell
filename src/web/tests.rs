@@ -1656,6 +1656,7 @@ async fn phone_settings_are_saved_and_validated() {
             "pull_closed": true,
             "limit_reset": true,
             "session_stuck": true,
+            "ai_asks": true,
         })
     );
     let (status, body) = save_phone(
@@ -1696,6 +1697,7 @@ async fn phone_settings_are_saved_and_validated() {
             "pull_closed": false,
             "limit_reset": false,
             "session_stuck": false,
+            "ai_asks": true,
         })
     );
 
@@ -1710,6 +1712,19 @@ async fn phone_settings_are_saved_and_validated() {
         after["phone"], saved["phone"],
         "a refused save changes nothing"
     );
+}
+
+#[tokio::test]
+async fn an_old_phone_keeps_ai_asks_off() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let (status, body) = save_phone(&r, &c, json!({ "ai_asks": false })).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, OK_BODY));
+    assert_eq!(get_settings(&r, &c).await.0["phone"]["ai_asks"], false);
+    let (status, body) = save_phone(&r, &c, json!({})).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, OK_BODY));
+    assert_eq!(get_settings(&r, &c).await.0["phone"]["ai_asks"], false);
+    assert!(!r.app.config().unwrap().phone_notifications.ai_asks);
 }
 
 #[tokio::test]

@@ -1,3 +1,4 @@
+pub mod asks;
 pub mod ended;
 pub mod kept;
 
@@ -16,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
+    Ask,
     Question,
     Run,
     Step,
@@ -35,7 +37,7 @@ impl Kind {
     // Where it stands on the page: the lower, the more urgent.
     pub fn group(self) -> u8 {
         match self {
-            Kind::Question | Kind::Run => 1,
+            Kind::Ask | Kind::Question | Kind::Run => 1,
             Kind::Step | Kind::Approval => 2,
             Kind::Stopped | Kind::Stuck | Kind::Pull | Kind::Review => 3,
             Kind::Merge | Kind::Ready => 4,
@@ -47,12 +49,13 @@ impl Kind {
 
     // The others have a refusal of their own.
     fn can_hide(self) -> bool {
-        matches!(self.group(), 1 | 3 | 4 | 7) && self != Kind::Run
+        matches!(self.group(), 1 | 3 | 4 | 7) && !matches!(self, Kind::Run | Kind::Ask)
     }
 
     // A run keeps its card when it goes from a question to its approval.
     fn id(self, about: &str) -> String {
         let word = match self {
+            Kind::Ask => "ask",
             Kind::Question => "question",
             Kind::Run | Kind::Approval => "run",
             Kind::Step => "step",

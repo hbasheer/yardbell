@@ -64,7 +64,7 @@ pub use tasks::{History as TaskHistory, SavedTask, Version as TaskVersion, MAX_V
 pub use turn::{Message, Opening};
 pub use usage::ClaudeAccount;
 
-use crate::ai::AiWork;
+use crate::ai::{AiWork, Answer, Ask};
 use crate::config::RunsOn;
 use crate::followups::FollowUps;
 use crate::journal::{steps, Journal, Who};
@@ -749,6 +749,67 @@ impl Dispatch {
         })
     }
 
+    pub fn ask_person(&self, id: &str, ask: &Ask) -> Result<Value, Refusal> {
+        let event = json!({
+            "role": "ask",
+            "id": actions::new_id(),
+            "about": ask.about.trim(),
+            "question": ask.question.trim(),
+            "found": ask.found.trim(),
+            "advice": ask.advice.trim(),
+            "why": ask.why.trim(),
+            "choices": ask.choices,
+            "status": "open",
+            "at": now(),
+        });
+        self.shared.edit(id, |s| {
+            s.events.push(event.clone());
+            Ok(())
+        })?;
+        self.shared.send_live(id, &event);
+        Ok(event)
+    }
+
+    pub fn open_asks(&self) -> Vec<(String, Value)> {
+        let chats = self.shared.lock();
+        let mut open: Vec<(String, Value)> = chats
+            .values()
+            .flat_map(|c| {
+                let asks = c.stored.events.iter().filter(|e| is_open_ask(e));
+                asks.map(|e| (c.stored.id.clone(), e.clone()))
+            })
+            .collect();
+        open.sort_by(|a, b| a.1["at"].as_str().cmp(&b.1["at"].as_str()));
+        open
+    }
+
+    pub fn open_asks_in(&self, id: &str) -> usize {
+        let chats = self.shared.lock();
+        chats.get(id).map_or(0, |c| {
+            c.stored.events.iter().filter(|e| is_open_ask(e)).count()
+        })
+    }
+
+    pub fn ask_event(&self, id: &str, ask: &str) -> Option<Value> {
+        let chats = self.shared.lock();
+        let mut events = chats.get(id)?.stored.events.iter();
+        events
+            .find(|e| e["role"] == "ask" && e["id"] == ask)
+            .cloned()
+    }
+
+    pub fn answer_ask(&self, id: &str, ask: &str, answer: &Answer) -> Result<Value, Refusal> {
+        let at = now();
+        self.shared.edit(id, |s| {
+            let event = s
+                .events
+                .iter_mut()
+                .find(|e| e["role"] == "ask" && e["id"] == ask)
+                .ok_or_else(|| missing("question"))?;
+            answer_in(event, answer, &at)
+        })
+    }
+
     pub fn review_outcome(&self, id: &str, index: usize, outcome: Value) -> Result<Value, Refusal> {
         let at = now();
         let review = self.shared.edit(id, |s| {
@@ -1147,6 +1208,32 @@ fn track(stored: &mut Stored, action: &Value) {
         Some(earlier) => *earlier = t,
         None => stored.sessions.push(t),
     }
+}
+
+fn is_open_ask(event: &Value) -> bool {
+    event["role"] == "ask" && event["status"] == "open"
+}
+
+fn answer_in(event: &mut Value, answer: &Answer, at: &str) -> Result<Value, Refusal> {
+    if !is_open_ask(event) {
+        return Err(Refusal::Taken("it was already answered".into()));
+    }
+    let mut given = json!({ "at": at });
+    if let Some(key) = &answer.key {
+        let choices = event["choices"].as_array().cloned().unwrap_or_default();
+        let choice = choices
+            .iter()
+            .find(|c| c["key"] == key.as_str())
+            .ok_or_else(|| missing("choice"))?;
+        given["key"] = json!(key);
+        given["label"] = choice["label"].clone();
+    }
+    if let Some(text) = &answer.text {
+        given["text"] = json!(text.trim());
+    }
+    event["status"] = json!("answered");
+    event["answer"] = given;
+    Ok(event.clone())
 }
 
 #[cfg(test)]
@@ -2139,5 +2226,90 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
         dispatch.hold(&id, false);
         assert!(!dispatch.is_busy(&id));
         assert!(!dispatch.is_busy("nope"));
+    }
+
+    fn migration() -> crate::ai::Ask {
+        serde_json::from_value(json!({
+            "about": "docker stack",
+            "question": "Add a migration for refunds?",
+            "choices": [{ "key": "yes", "label": "Yes" }, { "key": "no", "label": "No" }],
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_ai_asks_and_one_answer_closes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        let asked = dispatch.ask_person(&id, &migration()).unwrap();
+        let ask = asked["id"].as_str().unwrap();
+        assert_eq!(
+            (&asked["role"], &asked["status"], &asked["about"]),
+            (&json!("ask"), &json!("open"), &json!("docker stack"))
+        );
+        assert_eq!(dispatch.open_asks_in(&id), 1);
+        assert_eq!(dispatch.open_asks()[0].0, id);
+        let yes = crate::ai::Answer {
+            key: Some("yes".into()),
+            text: None,
+        };
+        let answered = dispatch.answer_ask(&id, ask, &yes).unwrap();
+        assert_eq!(answered["status"], "answered");
+        assert_eq!(answered["answer"]["label"], "Yes");
+        assert!(dispatch.open_asks().is_empty());
+        assert_eq!(
+            dispatch.answer_ask(&id, ask, &yes),
+            Err(Refusal::Taken("it was already answered".into()))
+        );
+        assert!(matches!(
+            dispatch.answer_ask(&id, "zzzzzzzz", &yes),
+            Err(Refusal::Missing(_))
+        ));
+        let again = fake_claude(dir.path(), "true");
+        assert_eq!(again.ask_event(&id, ask).unwrap()["status"], "answered");
+    }
+
+    #[tokio::test]
+    async fn writing_in_an_ai_conversation_answers_its_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        let asked = dispatch.ask_person(&id, &migration()).unwrap();
+        let (_, rx) = dispatch
+            .ask(
+                Some(&id),
+                "Use slot 2",
+                4000,
+                &DispatchSettings::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        drain(rx).await;
+        assert!(dispatch.open_asks().is_empty());
+        let ask = dispatch
+            .ask_event(&id, asked["id"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(ask["answer"]["text"], "Use slot 2");
+    }
+
+    #[tokio::test]
+    async fn writing_in_a_plain_conversation_answers_no_ask_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        dispatch.ask_person(&id, &migration()).unwrap();
+        conversation(&dispatch, "hello").await;
+        assert_eq!(dispatch.open_asks_in(&id), 1);
     }
 }

@@ -121,6 +121,7 @@ pub struct PhoneNotifications {
     pub pull_merged: bool,
     pub pull_closed: bool,
     pub limit_reset: bool,
+    pub ai_asks: bool,
 }
 
 impl Default for PhoneNotifications {
@@ -142,6 +143,7 @@ impl Default for PhoneNotifications {
             pull_merged: true,
             pull_closed: true,
             limit_reset: true,
+            ai_asks: true,
         }
     }
 }

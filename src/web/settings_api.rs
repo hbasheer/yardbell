@@ -121,6 +121,7 @@ async fn show(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
             "pull_merged": phone.pull_merged,
             "pull_closed": phone.pull_closed,
             "limit_reset": phone.limit_reset,
+            "ai_asks": phone.ai_asks,
         },
         "health_checks": cfg.health_checks,
         "activity_log": cfg.activity_log,

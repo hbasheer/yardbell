@@ -159,12 +159,16 @@ fn sorted(app: &AppState) -> Result<Sorted, ApiError> {
 pub(super) fn count(app: &AppState, cfg: &Config, view: &StateView) -> (usize, usize) {
     let shown = Waiting::read(app).sort(app, cfg, view).shown;
     let ended = shown.iter().filter(|c| c.kind == Kind::Ended).count();
-    (shown.len() - ended, ended)
+    let asks = app.dispatch.open_asks().len();
+    (shown.len() - ended + asks, ended)
 }
 
 #[derive(Serialize)]
 struct Listed {
     cards: Vec<Card>,
+    // The AI's asks never go through Not now, and an old phone app never meets their kind.
+    asks: Vec<Card>,
+    ask: HashMap<String, Value>,
     // Apart from cards, so a phone app from before them never meets a kind it cannot draw.
     ended: Vec<Card>,
     hidden: Vec<Card>,
@@ -200,7 +204,26 @@ async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
             followups.insert(card.id.clone(), group);
         }
     }
+    for card in shown.iter_mut().filter(|c| c.kind == Kind::Step) {
+        let of =
+            |(c, step): &&(String, Value)| *c == card.conversation && id_of(step) == card.about;
+        if let Some((_, step)) = waiting.steps.iter().find(of) {
+            now::asks::by_the_ai(card, step);
+        }
+    }
+    let open = app.dispatch.open_asks();
+    let asks: Vec<Card> = open
+        .iter()
+        .map(|(c, ask)| now::asks::of_ask(c, ask))
+        .collect();
+    let ask = asks
+        .iter()
+        .zip(&open)
+        .map(|(card, (_, event))| (card.id.clone(), now::asks::detail(event)))
+        .collect();
     let listed = Listed {
+        asks,
+        ask,
         steps: waiting
             .steps
             .into_iter()

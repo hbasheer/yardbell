@@ -441,11 +441,15 @@ pub(crate) fn tools() -> Vec<Value> {
     all.extend(crate::mcp_read::tools());
     all.extend(crate::mcp_integrations::tools());
     all.extend(crate::mcp_activity::tools());
+    all.extend(crate::mcp_ai::tools());
     all
 }
 
 fn only_for_dispatch(tool: &str) -> bool {
-    tool == "remember" || crate::mcp_integrations::owns(tool) || crate::mcp_activity::owns(tool)
+    tool == "remember"
+        || crate::mcp_integrations::owns(tool)
+        || crate::mcp_activity::owns(tool)
+        || crate::mcp_ai::owns(tool)
 }
 
 const WAIT_FOR_PROPOSALS: [&str; 11] = [
@@ -478,6 +482,12 @@ async fn call_tool(app: &AppState, params: &Value, caller: &Caller) -> Value {
         .cloned()
         .unwrap_or_else(|| json!({}));
     let outcome = match caller {
+        Caller::Dispatch(conversation) if crate::mcp_ai::owns(name) => {
+            crate::mcp_ai::call(app, conversation.as_deref(), name, &args).await
+        }
+        Caller::Client(_) if crate::mcp_ai::owns(name) => {
+            crate::mcp_ai::call(app, None, name, &args).await
+        }
         Caller::Client(from) if WAIT_FOR_PROPOSALS.contains(&name) => {
             client_proposal(app, from, name, args).await
         }
