@@ -13104,6 +13104,56 @@ class Suite:
             raise Failure(f"the page sent {b.js('window.__sent')}")
         self.check_errors("the AI asking on the Now page")
 
+    def test_now_takes_a_written_answer_to_the_ai(self):
+        b = self.b
+        ask = {"id": "ask:c1:a1", "kind": "ask", "state": "a1", "title": "Which slot should it use?", "text": "", "machine": "", "name": "",
+               "since": "2026-12-23T09:00:00+00:00", "can_hide": False, "choices": [{"key": "one", "label": "Slot 1"}], "conversation": "c1", "about": "a1"}
+        self.now_page()
+        self.hand_now([], asks=[ask], ask={ask["id"]: {"about": "slots", "found": "", "advice": "", "why": ""}})
+        card = self.now_card(ask["id"])
+        answer = f"{card} textarea[aria-label=\"Your answer\"]"
+        send = f"[...{self.shown(card)}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Send')"
+        b.wait(self.shown(answer), "the AI's question with a place to answer")
+        if not b.js(f"{send}.disabled"):
+            raise Failure("Send can be pressed with nothing written")
+        b.click(answer)
+        b.type("  Use slot 2 ")
+        b.wait(f"!{send}.disabled", "Send once something is written")
+        b.js("window.__refuseOnce = {error: 'it was already answered'}")
+        self.now_press(card, "Send")
+        b.wait("document.body.innerText.includes('it was already answered')", "the refusal")
+        b.wait(self.shown(card), "the card kept after the refusal")
+        if b.js(f"{self.shown(answer)}.value") != "  Use slot 2 ":
+            raise Failure(f"the refused answer is gone: {b.js(f'{self.shown(answer)}.value')!r}")
+        self.now_press(card, "Send")
+        b.wait(f"!{self.shown(card)}", "the answered card gone")
+        if b.js("window.__sent.at(-1)") != ["/api/ai/asks/c1/a1", {"text": "Use slot 2"}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        self.check_errors("a written answer to the AI on the Now page")
+
+    def test_now_says_the_ai_proposed_a_step(self):
+        b = self.b
+        def made(id, **more):
+            return {"role": "action", "id": id, "tool": "send_to_session", "by": "ai", "at": "2026-12-23T09:00:00+00:00",
+                    "input": {"machine": MACHINE, "name": "hp-eng-1301", "text": "Run the specs again"}, **more}
+        pending = made("aistep1", status="pending")
+        edited = made("aistep2", status="edited", decided="2026-12-23T09:05:00+00:00", original={"machine": MACHINE, "name": "hp-eng-1301", "text": "Run the specs"})
+        cards = [{**self.now_made("step", f"c1:{e['id']}", f"Send to hp-eng-1301 {e['id']}", conversation="c1"), "about": e["id"]} for e in (pending, edited)]
+        self.now_page()
+        self.hand_now(cards, steps={f"c1:{e['id']}": e for e in (pending, edited)})
+        first, second = (f"{self.now_card(c['id'])} .step-card-trail" for c in cards)
+        b.wait(self.shown(second), "the AI's steps")
+        trail = b.js(f"{self.shown(first)}.textContent")
+        if not trail.startswith("Proposed by the AI"):
+            raise Failure(f"the waiting step's trail is {trail!r}")
+        trail = b.js(f"{self.shown(second)}.textContent")
+        if not trail.startswith("Proposed by the AI"):
+            raise Failure(f"the edited step's trail is {trail!r}")
+        summary = b.js(f"{self.shown(self.now_card(cards[1]['id']) + ' .step-card-more summary')}?.textContent")
+        if summary != "What the AI proposed":
+            raise Failure(f"the edited step names what was proposed as {summary!r}")
+        self.check_errors("the AI's steps on the Now page")
+
     def test_now_opens_the_conversation_the_ai_asks_from(self):
         b = self.b
         ask = {"id": "ask:aiaskchat:a1", "kind": "ask", "state": "a1", "title": "Add a migration for refunds?", "text": "Yes", "machine": "", "name": "",
