@@ -7,6 +7,8 @@ import { pauseAi, resumeAi } from '@/shell/AiPause'
 import { AddProject } from '@/shell/AddProject'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/class-names'
+import { askChoice } from '@/lib/confirm'
+import type { NextItem } from '@/now/model'
 import { Group, Row, Section, Segmented, SwitchRow, inputClass } from './ui'
 
 type Choice = Mode | 'inherit'
@@ -162,6 +164,36 @@ function TicketsFromLinear({ takes, atOnce, save }: { takes: Takes; atOnce: numb
   )
 }
 
+// Switching AI on starts nothing that already waits, so the person is asked, as a ticket pipeline asks.
+async function offerWaiting() {
+  let next: NextItem[]
+  try {
+    next = (await api<{ next?: NextItem[] }>('POST', '/api/ai/look', {})).next ?? []
+  } catch (e) {
+    toast.error(`Could not see what already waits: ${(e as Error).message}`)
+    return
+  }
+  const waiting = next.filter((n) => n.why === 'waiting')
+  const n = waiting.length
+  if (!n) return
+  const picked = await askChoice({
+    title: n === 1 ? '1 item is already waiting' : `${n} items are already waiting`,
+    body: `The AI takes only new ones by itself. Start ${n === 1 ? 'this one' : 'these'} now too?\n\n${waiting.map((w) => `${w.id} ${w.title}`).join('\n')}`,
+    choices: [
+      { value: 'new', label: 'Only new ones' },
+      { value: 'start', label: n === 1 ? 'Start it' : 'Start them', primary: true }
+    ]
+  })
+  if (picked !== 'start') return
+  try {
+    const r = await api<{ started?: string[]; left?: { why: string }[] }>('POST', '/api/ai/next/start', { keys: waiting.map((w) => w.key) })
+    for (const left of r.left ?? []) toast.error(left.why)
+    if (r.started?.length) toast(`The AI takes ${r.started.length === 1 ? 'it' : `these ${r.started.length}`} now.`)
+  } catch (e) {
+    toast.error((e as Error).message)
+  }
+}
+
 function kept(n: number): string {
   if (n === 0) return ''
   return n === 1 ? ' The session running in it stays yours.' : ` The ${n} sessions running in it stay yours.`
@@ -258,6 +290,9 @@ export function AgentModeSection() {
   }
 
   const mode = (c: Choice): Mode | null => (c === 'inherit' ? null : c)
+  const level = async (key: string, c: Choice, url: string, body: object, said: (n: number) => string) => {
+    if ((await send(key, c, url, body, said)) && c === 'ai') await offerWaiting()
+  }
   const everywhere = (pending.everywhere as Choice) || ai.everywhere || 'human'
   const linearTo = (pending.linear as string | undefined) ?? ai.linear_to ?? ''
   const savedTakes = ai.takes || DEFAULT_TAKES
@@ -302,7 +337,7 @@ export function AgentModeSection() {
             <Segmented<Choice>
               label="Agent mode everywhere"
               value={everywhere}
-              onChange={(c) => send('everywhere', c, '/api/agent-mode', { everywhere: c }, (n) => levelText('Everywhere', mode(c), n))}
+              onChange={(c) => void level('everywhere', c, '/api/agent-mode', { everywhere: c }, (n) => levelText('Everywhere', mode(c), n))}
               options={[
                 ['human', 'Human'],
                 ['ai', 'AI']
@@ -325,7 +360,7 @@ export function AgentModeSection() {
                 <Segmented<Choice>
                   label={`Agent mode for ${m.name}`}
                   value={value}
-                  onChange={(c) => send(`m:${m.name}`, c, '/api/agent-mode', { machines: { [m.name]: mode(c) } }, (n) => levelText(m.name, mode(c), n))}
+                  onChange={(c) => void level(`m:${m.name}`, c, '/api/agent-mode', { machines: { [m.name]: mode(c) } }, (n) => levelText(m.name, mode(c), n))}
                   options={[
                     ['human', 'Human'],
                     ['ai', 'AI'],
@@ -370,7 +405,7 @@ export function AgentModeSection() {
                   <Segmented<Choice>
                     label={`Agent mode for ${p.name}`}
                     value={value}
-                    onChange={(c) => send(`p:${p.id}`, c, '/api/projects/mode', { id: p.id, mode: mode(c) }, (n) => switchedText(p.name, mode(c), n))}
+                    onChange={(c) => void level(`p:${p.id}`, c, '/api/projects/mode', { id: p.id, mode: mode(c) }, (n) => switchedText(p.name, mode(c), n))}
                     options={[
                       ['human', 'Human'],
                       ['ai', 'AI'],
@@ -395,9 +430,11 @@ export function AgentModeSection() {
               onChange={(e) => {
                 const to = e.target.value || null
                 const name = projects.find((p) => p.id === to)?.name
-                send('linear', e.target.value, '/api/agent-mode', { linear_to: to }, () =>
+                void send('linear', e.target.value, '/api/agent-mode', { linear_to: to }, () =>
                   name ? `Linear tickets go to ${name} now.` : 'Linear tickets go to no project now.'
-                )
+                ).then((ok) => {
+                  if (ok && to) void offerWaiting()
+                })
               }}
               className={cn(inputClass, 'w-56')}
             >

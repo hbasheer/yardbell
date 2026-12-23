@@ -7505,6 +7505,48 @@ class Suite:
             self.reset_projects()
         self.check_errors("What the AI takes follows changes")
 
+    def test_switching_on_ai_offers_what_already_waits(self):
+        b = self.b
+        self.reset_projects()
+        self.reset_agent_mode()
+        folder = os.path.join(self.y.root, "ai-waits")
+        os.makedirs(folder, exist_ok=True)
+        pid = f"{MACHINE}:{folder}"
+        self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+        item = self.api("POST", "/api/todos/add", {"project": pid, "title": "Tidy the waiting list"})["item"]
+        label = "Agent mode for ai-waits"
+        radio = lambda word: f"[...document.querySelectorAll('[aria-label=\"{label}\"] [role=radio]')].find((x) => x.textContent === '{word}')"
+        dialog = "document.querySelector('[role=dialog]')"
+        try:
+            b.goto(self.url("/ui/settings#agent-mode"))
+            b.wait(radio("AI"), "the project's modes")
+            b.js("""(() => {
+              window.__sent = [];
+              const real = window.fetch;
+              window.fetch = (url, init) => {
+                if (init?.method === 'POST') window.__sent.push(String(url));
+                return real(url, init);
+              };
+            })()""")
+            b.js(f"{radio('AI')}.click()")
+            b.wait(f"{dialog}?.textContent.includes('1 item is already waiting')", "the question about what waits")
+            said = b.js(f"{dialog}.textContent")
+            for words in ("The AI takes only new ones by itself. Start this one now too?", f"TODO-{item['id']} Tidy the waiting list", "Only new ones", "Start it"):
+                if words not in said:
+                    raise Failure(f"the question does not say {words!r}: {said}")
+            b.js(f"[...{dialog}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Only new ones').click()")
+            b.wait(f"!{dialog}", "the question answered")
+            if "/api/ai/next/start" in b.js("window.__sent"):
+                raise Failure(f"Only new ones gave the AI what waits: {b.js('window.__sent')}")
+            nxt = self.api("GET", "/api/now")["next"]
+            if [n["title"] for n in nxt] != ["Tidy the waiting list"]:
+                raise Failure(f"Next for the AI holds {nxt}")
+        finally:
+            self.api("POST", "/api/projects/mode", {"id": pid, "mode": "human"})
+            self.api("POST", "/api/todos/delete", {"id": item["id"]})
+            self.reset_projects()
+        self.check_errors("the question after switching AI on")
+
     def test_agent_mode_summary_says_what_the_server_does(self):
         b = self.b
         self.reset_projects()
@@ -13172,6 +13214,48 @@ class Suite:
         if b.js("window.__sent.at(-1)") != ["/api/ai/asks/c1/a1", {"key": "yes"}]:
             raise Failure(f"the page sent {b.js('window.__sent')}")
         self.check_errors("the AI asking on the Now page")
+
+    def test_now_lists_next_for_the_ai(self):
+        b = self.b
+        def row(key, source, id, title, place, why):
+            return {"key": key, "source": source, "id": id, "title": title, "place": place, "why": why}
+        rows = [row("ticket:COM-1", "linear", "COM-1", "Fix login", "slots on hp", "waiting"),
+                row("ticket:todo:3", "todo", "TODO-3", "Clean up the logs", "slots on hp", "waiting"),
+                row("ticket:todo:4", "todo", "TODO-4", "Fix the inbox", "", "limit")]
+        lines = ["Linear · slots on hp · Waiting from before AI mode", "To do · slots on hp · Waiting from before AI mode", "To do · No project yet · Waits for room"]
+        box = "[data-next-for-ai]"
+        self.now_page()
+        self.hand_now([], next=rows)
+        b.wait(f"document.querySelectorAll('{box} [data-next]').length === 3", "three rows under Next for the AI")
+        heading = b.js(f"document.querySelector('{box} h2').childNodes[0].textContent.trim()")
+        if heading != "Next for the AI":
+            raise Failure(f"the list is headed {heading!r}")
+        said = b.js(f"[...document.querySelectorAll('{box} [data-next]')].map((r) => r.innerText)")
+        for text, line, want in zip(said, lines, rows):
+            if line not in text or f"{want['id']} {want['title']}" not in text:
+                raise Failure(f"the row says {text!r}, not {line!r}")
+        ticks = b.js(f"[...document.querySelectorAll('{box} [data-next]')].map((r) => !!r.querySelector('input[type=checkbox]'))")
+        if ticks != [True, True, False]:
+            raise Failure(f"the ticks are {ticks}: only waiting rows have one")
+        for one in rows:
+            offered = self.buttons(f'[data-next="{one["key"]}"]')
+            if offered != ["Start now", "Not this one"]:
+                raise Failure(f"{one['id']} offers {offered}")
+        start = f"[...document.querySelectorAll('{box} button')].find((x) => x.textContent.trim() === 'Start with these')"
+        if not b.js(f"{start}.disabled"):
+            raise Failure("Start with these can be pressed with nothing ticked")
+        b.js("document.querySelector('[data-next=\"ticket:COM-1\"] input[type=checkbox]').click()")
+        b.wait(f"!{start}.disabled", "Start with these once a row is ticked")
+        b.js(f"{start}.click()")
+        b.wait("window.__sent.at(-1)?.[0] === '/api/ai/next/start'", "the ticked one given to the AI")
+        if b.js("window.__sent.at(-1)") != ["/api/ai/next/start", {"keys": ["ticket:COM-1"]}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        b.wait(f"![...document.querySelectorAll('{box} button')].some((x) => x.disabled && x.textContent.trim() === 'Not this one')", "the rows free again")
+        self.now_press('[data-next="ticket:todo:3"]', "Not this one")
+        b.wait("window.__sent.at(-1)?.[0] === '/api/ai/next/skip'", "the AI told not to take it")
+        if b.js("window.__sent.at(-1)") != ["/api/ai/next/skip", {"key": "ticket:todo:3"}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        self.check_errors("Next for the AI on the Now page")
 
     def test_now_takes_a_written_answer_to_the_ai(self):
         b = self.b

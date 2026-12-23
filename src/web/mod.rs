@@ -895,6 +895,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(agent_mode_api::routes())
         .merge(ai_pause_api::routes())
         .merge(ai_api::routes())
+        .merge(ai_takes::routes())
         .merge(files_api::routes())
         .merge(activity_api::routes())
         .merge(term_api::routes())

@@ -13,7 +13,8 @@ import { ago } from '@/pipelines/model'
 import { EmptyState } from '@/settings/ui'
 import { pageOfLegacy } from '@/shell/pages'
 import { NowCard, type Acts } from './cards'
-import { arrange, GROUP, itemsOf, pairOf, settled, visible, withAsks, type Acted, type Card, type Item, type Now } from './model'
+import { arrange, GROUP, itemsOf, pairOf, settled, visible, withAsks, type Acted, type Card, type Item, type NextItem, type Now } from './model'
+import { NextForAi } from './NextForAi'
 
 const EVERY = 15_000
 // Long enough for the second half of a double click, and for a hand that was already on its way.
@@ -66,6 +67,7 @@ type Props = { state: YardbellState | null; updated: number; collapsed: boolean;
 export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
   const [items, setItems] = useState<Item[] | null>(null)
   const [hidden, setHidden] = useState<Card[]>([])
+  const [next, setNext] = useState<{ items: NextItem[]; problem?: string | null }>({ items: [] })
   const [acted, setActed] = useState<Acted>(new Map())
   const [busy, setBusy] = useState<string[]>([])
   const [problem, setProblem] = useState('')
@@ -88,6 +90,7 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
           const inUse = cardInUse()
           setItems((before) => arrange(before ?? [], fresh.current, inUse))
           setHidden(now.hidden)
+          setNext({ items: now.next ?? [], problem: now.next_problem })
           setActed((before) => settled(now.cards, before, Date.now()))
           setProblem('')
         }
@@ -131,6 +134,23 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
       return worked
     }
   }
+
+  const giveNext = async (path: string, body: object, said: (r: { started?: string[]; left?: { why: string }[] }) => string) => {
+    try {
+      const r = await api<{ started?: string[]; left?: { why: string }[] }>('POST', path, body)
+      for (const left of r.left ?? []) complain(left.why)
+      const words = said(r)
+      if (words) toast(words)
+    } catch (e) {
+      complain((e as Error).message)
+    }
+    await load()
+  }
+  const startNext = (keys: string[]) =>
+    giveNext('/api/ai/next/start', { keys }, (r) =>
+      r.started?.length ? `The AI takes ${r.started.length === 1 ? 'it' : `these ${r.started.length}`} now.` : ''
+    )
+  const skipNext = (key: string) => giveNext('/api/ai/next/skip', { key }, () => 'The AI leaves it.')
 
   const showAgain = async (card: Card) => {
     try {
@@ -265,6 +285,7 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
               </EmptyState>
             </div>
           )}
+          <NextForAi items={next.items} problem={next.problem} start={startNext} skip={skipNext} />
           {hidden.length > 0 && <Hidden cards={hidden} show={showAgain} />}
         </div>
       </div>

@@ -864,3 +864,166 @@ async fn the_ai_does_not_start_an_item_you_started_after_it_took_it() {
     assert!(r.app.todos.get(id).unwrap().started.is_none());
     assert!(!r.app.taken.marks().contains_key(&key));
 }
+
+async fn waiting(r: &Rig, titles: &[&str]) -> Vec<u64> {
+    ai_project(r, &fake_linear(said_with(json!([]))).await).await;
+    let ids = titles.iter().map(|title| todo(r, title)).collect();
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    ids
+}
+
+pub(super) async fn waiting_item(r: &Rig) -> u64 {
+    waiting(r, &["Fix the inbox"]).await[0]
+}
+
+fn lines_of(r: &Rig, what: &str) -> Vec<crate::journal::Entry> {
+    super::activity::logged(r)
+        .into_iter()
+        .filter(|e| e.what == what)
+        .collect()
+}
+
+#[tokio::test]
+async fn start_with_these_starts_only_the_ticked() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    waiting(&r, &["Fix the inbox", "Clean up the logs"]).await;
+    let (status, body) = step_post(&r, &c, "/api/ai/next/start", json!({ "keys": [] })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = step_post(
+        &r,
+        &c,
+        "/api/ai/next/start",
+        json!({ "keys": ["ticket:todo:2"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["started"], json!(["ticket:todo:2"]));
+    assert!(matches!(
+        &r.app.wakes.queued("ticket:todo:2")[..],
+        [Event::Picked { id, .. }] if id == "TODO-2"
+    ));
+    assert_eq!(next_of(&r), [("ticket:todo:1".to_string(), Why::Waiting)]);
+    let given = lines_of(&r, "ai.next_started");
+    assert_eq!(given.len(), 1, "{given:?}");
+    assert_eq!(given[0].who, Who::You);
+    assert_eq!(given[0].text, "You gave the AI TODO-2");
+    let (status, body) = step_post(
+        &r,
+        &c,
+        "/api/ai/next/start",
+        json!({ "keys": ["ticket:todo:9"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(
+        body.to_string()
+            .contains("ticket:todo:9 is not in Next for the AI"),
+        "{body}"
+    );
+    assert_eq!(next_of(&r).len(), 1, "nothing was taken from the list");
+    r.app.stop.set("test", Local::now()).unwrap();
+    let (status, body) = step_post(
+        &r,
+        &c,
+        "/api/ai/next/start",
+        json!({ "keys": ["ticket:todo:1"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains(crate::stop::REFUSED), "{body}");
+    assert_eq!(next_of(&r).len(), 1);
+}
+
+#[tokio::test]
+async fn start_now_goes_past_the_limit_because_you_asked() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    ai_project(&r, &fake_linear(said_with(json!([]))).await).await;
+    with_levels(&r, |am| am.takes.at_once = 1);
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    let first = todo(&r, "Fix the inbox");
+    let second = todo(&r, "Clean up the logs");
+    assert_eq!(
+        look(&r.app, Local::now(), true).await,
+        [format!("ticket:todo:{first}")]
+    );
+    let key = format!("ticket:todo:{second}");
+    assert_eq!(next_of(&r), [(key.clone(), Why::Limit)]);
+    let (status, body) = step_post(&r, &c, "/api/ai/next/start", json!({ "keys": [key] })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(matches!(
+        r.app.taken.marks().get(&key),
+        Some(Mark::Took { .. })
+    ));
+    assert!(next_of(&r).is_empty());
+}
+
+#[tokio::test]
+async fn not_this_one_hides_it_until_it_leaves_its_list() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let id = waiting_item(&r).await;
+    let key = format!("ticket:todo:{id}");
+    let (status, body) = step_post(
+        &r,
+        &c,
+        "/api/ai/next/skip",
+        json!({ "key": "ticket:todo:9" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = step_post(&r, &c, "/api/ai/next/skip", json!({ "key": key })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(next_of(&r).is_empty());
+    let skipped = lines_of(&r, "ai.next_skipped");
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0].who, Who::You);
+    assert_eq!(skipped[0].text, "You told the AI not to take TODO-1");
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    assert!(next_of(&r).is_empty(), "it stays out");
+    assert!(matches!(
+        r.app.taken.marks().get(&key),
+        Some(Mark::Skipped { .. })
+    ));
+    r.app.todos.done(id, Local::now()).unwrap();
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    assert!(
+        !r.app.taken.marks().contains_key(&key),
+        "its mark went with it"
+    );
+    r.app.todos.reopen(id).unwrap();
+    assert_eq!(
+        look(&r.app, Local::now(), true).await,
+        [key.as_str()],
+        "back, it is new"
+    );
+}
+
+#[tokio::test]
+async fn the_look_answers_what_waits() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    ai_project(&r, &fake_linear(said_with(json!([]))).await).await;
+    todo(&r, "Fix the inbox");
+    let (status, body) = step_post(&r, &c, "/api/ai/look", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["next"][0]["why"], "waiting", "{body}");
+    assert_eq!(body["next"][0]["key"], "ticket:todo:1", "{body}");
+    assert_eq!(body["next"][0]["place"], "slots on hp", "{body}");
+    assert!(
+        r.app.wakes.queued("ticket:todo:1").is_empty(),
+        "a look only lists"
+    );
+}
+
+#[tokio::test]
+async fn next_leaves_out_what_is_no_longer_in_an_ai_place() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    waiting_item(&r).await;
+    set_mode(&r, SLOTS, Mode::Human);
+    let (status, listed) = get_json(&r, "/api/now?asks=true".into(), c.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["next"], json!([]), "{listed}");
+}

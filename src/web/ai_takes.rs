@@ -2,7 +2,7 @@ use super::{todos_api, ApiError, AppState};
 use crate::agent_mode::{mode_at, run_key, works_anywhere, Mode};
 use crate::ai::line::pipeline_merges;
 use crate::ai::place::{of_work, pipeline_at, Place, Seen};
-use crate::ai::takes::{Mark, Read, Source, Work, UNSTARTED_COUNTS_MINUTES};
+use crate::ai::takes::{Mark, Next, Read, Source, Work, UNSTARTED_COUNTS_MINUTES};
 use crate::ai::wake::Event;
 use crate::ai::AiWork;
 use crate::config::Config;
@@ -12,11 +12,17 @@ use crate::pipeline::record::{Subject, TicketRef, STARTED_BY_AI};
 use crate::projects::{id_of, Added};
 use crate::todos::{By, Todo, Todos};
 use crate::triggers::LINEAR_SECRET;
+use axum::extract::State as AxState;
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
 use chrono::{DateTime, Local};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 const NO_LONGER: &str = "it is no longer yours in a status the AI takes";
 
@@ -25,6 +31,7 @@ fn no_longer(id: &str) -> String {
 }
 const NO_PROJECT: &str = "todo:none";
 const NOT_THE_AIS: &str = "This work is not the AI's any more";
+const MOST_GIVEN: usize = 20;
 
 fn works_at(cfg: &Config, home: &Added) -> bool {
     cfg.machine(&home.machine).is_some()
@@ -635,4 +642,91 @@ async fn starting(
             format!("{other} does not start the AI's work"),
         )),
     }
+}
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/ai/look", post(look_now))
+        .route("/api/ai/next/start", post(start_next))
+        .route("/api/ai/next/skip", post(skip_next))
+}
+
+// The list is kept from the last look, so what has left an AI place since is not offered.
+pub(crate) fn offered(app: &AppState, cfg: &Config) -> Vec<Next> {
+    let linear_to = cfg.agent_mode.linear_to.as_deref();
+    app.taken
+        .next()
+        .into_iter()
+        .filter(|n| ai_project(cfg, &n.work.project).is_some())
+        .filter(|n| n.work.source == Source::Todo || linear_to == Some(n.work.project.as_str()))
+        .collect()
+}
+
+fn not_listed(why: String) -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, why)
+}
+
+async fn look_now(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+    look(&app, Local::now(), true).await;
+    let cfg = app.config()?;
+    Ok(
+        Json(json!({ "next": offered(&app, &cfg), "problem": app.taken.problem() }))
+            .into_response(),
+    )
+}
+
+#[derive(Deserialize)]
+struct Given {
+    keys: Vec<String>,
+}
+
+async fn start_next(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<Given>,
+) -> Result<Response, ApiError> {
+    let mut keys = req.keys;
+    let mut once = HashSet::new();
+    keys.retain(|k| once.insert(k.clone()));
+    if keys.is_empty() || keys.len() > MOST_GIVEN {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("Give the AI 1 to {MOST_GIVEN} pieces of work at a time"),
+        ));
+    }
+    if app.stop.is_on() {
+        return Err(conflict(crate::stop::REFUSED.into()));
+    }
+    let cfg = app.config()?;
+    let works = app.taken.take_next(&keys).map_err(not_listed)?;
+    let now = Local::now();
+    let (mut started, mut ids, mut left) = (Vec::new(), Vec::new(), Vec::new());
+    for work in &works {
+        match take(&app, &cfg, work, now).await {
+            Ok(_) => {
+                started.push(work.key.clone());
+                ids.push(work.id.clone());
+            }
+            Err(why) => left.push(json!({ "key": work.key, "id": work.id, "why": why })),
+        }
+    }
+    if !ids.is_empty() {
+        app.journal.record(journal::ai::next_started(&ids));
+    }
+    app.state.touch();
+    Ok(Json(json!({ "started": started, "left": left })).into_response())
+}
+
+#[derive(Deserialize)]
+struct Skipped {
+    key: String,
+}
+
+async fn skip_next(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<Skipped>,
+) -> Result<Response, ApiError> {
+    let work = app.taken.skip(&req.key, Local::now()).map_err(not_listed)?;
+    app.journal.record(journal::ai::next_skipped(&work.id));
+    app.state.touch();
+    Ok(Json(json!({ "ok": true })).into_response())
 }

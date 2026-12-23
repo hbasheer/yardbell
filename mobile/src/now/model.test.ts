@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { PullView } from '../state/types'
 import type { ServerState } from '../state/views'
 import { ServerError } from '../api/client'
-import { mergeBody, mergeConfirm, nowHref, nowRows, nowRowSubtitle, askLines, riskOf, sayWhere, sectionsOf, settled, summaryLines, summaryOf, sureConfirm, visible, withAsks, withEnded, type Card, type NowList } from './model'
+import { mergeBody, mergeConfirm, nextLine, nowHref, nowRows, nowRowSubtitle, askLines, riskOf, sayWhere, sectionsOf, settled, summaryLines, summaryOf, sureConfirm, visible, withAsks, withEnded, type Card, type NowList } from './model'
 
 const server = (id: string, machine: string, now?: number, now_ended?: number): ServerState =>
   ({ server: { id, machine }, state: { now, now_ended }, connection: 'connected' }) as unknown as ServerState
@@ -217,5 +217,14 @@ describe('merging', () => {
     expect(riskOf(new Error('offline'))).toBeNull()
     const asked = { ...card('merge:u', 'merge'), pull }
     expect(mergeBody(asked, true)).toEqual({ head: 'b2', number: 34, sure: true })
+  })
+})
+
+describe('next for the AI', () => {
+  const next = { key: 'ticket:COM-1', source: 'linear', id: 'COM-1', title: 'Fix login', place: 'slots on hp', why: 'waiting' } as const
+
+  it('says where it comes from, where it goes and why it waits', () => {
+    expect(nextLine(next)).toBe('Linear · slots on hp · Waiting from before AI mode')
+    expect(nextLine({ ...next, source: 'todo', place: '', why: 'limit' })).toBe('To do · No project yet · Waits for room')
   })
 })
