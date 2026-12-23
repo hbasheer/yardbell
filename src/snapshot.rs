@@ -1080,22 +1080,20 @@ mod tests {
         }
         use std::os::unix::process::CommandExt;
         let dir = tempfile::tempdir().unwrap();
-        let sleep = std::process::Command::new("sh")
-            .args(["-c", "command -v sleep"])
-            .output()
-            .unwrap();
-        let sleep = String::from_utf8(sleep.stdout).unwrap().trim().to_string();
         let named = dir.path().join("dualagent");
-        std::os::unix::fs::symlink(&sleep, &named).unwrap();
+        std::fs::write(&named, "#!/bin/sh\nread -r _\n").unwrap();
+        std::fs::set_permissions(&named, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         let mut by_name = std::process::Command::new(&named)
-            .arg("30")
             .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let mut by_line = std::process::Command::new(&sleep)
+        let mut by_line = std::process::Command::new("bash")
             .arg0("/opt/dualagent")
-            .arg("30")
+            .args(["-c", "read -r _"])
             .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         let mut spaced = std::process::Command::new("bash")
@@ -1106,8 +1104,10 @@ mod tests {
             .spawn()
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let comm = std::fs::read_to_string(format!("/proc/{}/comm", spaced.id())).unwrap();
-        assert_eq!(comm.trim(), "odd name");
+        let comm = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap();
+        assert_eq!(comm(by_name.id()).trim(), "dualagent");
+        assert_eq!(comm(by_line.id()).trim(), "bash");
+        assert_eq!(comm(spaced.id()).trim(), "odd name");
         let args = ["/tmp", "--", "--", "dual=dualagent", "odd=oddagent"].map(String::from);
         let json = run_script(&args, None);
         for child in [&mut by_name, &mut by_line, &mut spaced] {
