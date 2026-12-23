@@ -15,6 +15,7 @@ pub enum Reason {
     SshRefused,
     SshTimeout,
     CheckTimeout,
+    SlowCheck,
     BadSnapshot,
 }
 
@@ -25,6 +26,7 @@ impl std::fmt::Display for Reason {
             Reason::SshRefused => "ssh refused",
             Reason::SshTimeout => "ssh timeout",
             Reason::CheckTimeout => "machine check timed out",
+            Reason::SlowCheck => "connected, but the check took too long",
             Reason::BadSnapshot => "bad snapshot",
         })
     }
@@ -102,7 +104,7 @@ impl Probe {
             let reason = if m.is_local() {
                 Reason::CheckTimeout
             } else {
-                Reason::SshTimeout
+                Reason::SlowCheck
             };
             return MachineStatus::down(&m.name, reason);
         }
@@ -234,6 +236,31 @@ mod tests {
                 .iter()
                 .any(|c| c.join(" ").ends_with("-O exit hp")),
             "stale master not closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_slow_check_over_a_working_connection_does_not_blame_ssh() {
+        let fake = Arc::new(FakeRunner::default());
+        fake.stub("ping", Output::ok_with(""));
+        fake.stub("bash -s", Output::timeout());
+        fake.stub("ssh", Output::ok_with(""));
+        let cfg = cfg();
+        let st = probe(fake.clone())
+            .check(&cfg, cfg.machine("hp").unwrap())
+            .await;
+        assert!(!st.up);
+        assert_eq!(st.reason, Some(Reason::SlowCheck));
+        assert_eq!(
+            st.reason.unwrap().to_string(),
+            "connected, but the check took too long"
+        );
+        assert!(
+            !fake
+                .calls()
+                .iter()
+                .any(|c| c.join(" ").ends_with("-O exit hp")),
+            "a working connection was closed"
         );
     }
 
