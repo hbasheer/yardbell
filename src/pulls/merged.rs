@@ -229,7 +229,11 @@ impl Pulls {
             self.github.changes_at(m, pr).await?
         };
         let commits = self.commits_of(cfg, hosts, m, pr).await?;
-        Ok(find::found(&changes.facts, &commits))
+        Ok(find::found(
+            &changes.facts,
+            &commits,
+            cfg.deploy_steps.migrations,
+        ))
     }
 
     // The first release that has this commit, by comparing the two, never by their dates alone.

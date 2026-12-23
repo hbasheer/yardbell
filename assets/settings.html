@@ -556,6 +556,7 @@
       <div class="panel set-card">
         <label class="set-row"><span class="set-text"><span class="set-label">Ask agents for deploy steps</span><span class="set-desc">Sessions Yardbell starts and pipeline steps that write code end with their deploy steps, naming an ENV key but never its value.</span></span><input type="checkbox" class="switch" name="ask_agents"></label>
         <label class="set-row"><span class="set-text"><span class="set-label">Suggest steps from commits and changes</span><span class="set-desc">Yardbell suggests steps from each pull request's commits and change: a commit that names the deploy, a new rake task that backfills or fixes data, a new ENV key, a flag added or removed. You keep or drop each one.</span></span><input type="checkbox" class="switch" name="suggest"></label>
+        <label class="set-row"><span class="set-text"><span class="set-label">Suggest running new migrations</span><span class="set-desc">With suggestions on, a pull request that adds a migration gets a step before the deploy: bin/rails db:migrate for Rails, or run the new database migrations for other folders. Turn it off where the deploy runs migrations by itself.</span></span><input type="checkbox" class="switch" name="migrations"></label>
       </div>
     </form>
   </section>

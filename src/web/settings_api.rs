@@ -158,6 +158,7 @@ async fn show(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
         "deploy_steps": {
             "ask_agents": cfg.deploy_steps.ask_agents,
             "suggest": cfg.deploy_steps.suggest,
+            "migrations": cfg.deploy_steps.migrations,
         },
         "can_undo": app.settings.can_undo(),
         "undo_note": app.settings.undo_note(),
@@ -391,6 +392,7 @@ async fn linear_save(
 struct DeployStepsEdit {
     ask_agents: Option<bool>,
     suggest: Option<bool>,
+    migrations: Option<bool>,
 }
 
 async fn deploy_steps_save(
@@ -401,6 +403,7 @@ async fn deploy_steps_save(
         let steps = &mut cfg.deploy_steps;
         steps.ask_agents = edit.ask_agents.unwrap_or(steps.ask_agents);
         steps.suggest = edit.suggest.unwrap_or(steps.suggest);
+        steps.migrations = edit.migrations.unwrap_or(steps.migrations);
         Ok(())
     };
     app.settings.change(save).map_err(bad)?;

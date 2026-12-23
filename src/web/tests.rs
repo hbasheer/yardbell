@@ -1786,7 +1786,7 @@ async fn deploy_steps_settings_are_saved_one_switch_at_a_time() {
     let (shown, _) = get_settings(&r, &c).await;
     assert_eq!(
         shown["deploy_steps"],
-        json!({ "ask_agents": true, "suggest": true })
+        json!({ "ask_agents": true, "suggest": true, "migrations": true })
     );
 
     let (status, _, body) = post_json(&r.app, &c, url, r#"{"suggest":false}"#).await;
@@ -1802,7 +1802,7 @@ async fn deploy_steps_settings_are_saved_one_switch_at_a_time() {
     let (shown, _) = get_settings(&r, &c).await;
     assert_eq!(
         shown["deploy_steps"],
-        json!({ "ask_agents": true, "suggest": false })
+        json!({ "ask_agents": true, "suggest": false, "migrations": true })
     );
 
     let (status, _, body) = post_json(&r.app, &c, url, r#"{"suggestions":false}"#).await;
@@ -1812,6 +1812,19 @@ async fn deploy_steps_settings_are_saved_one_switch_at_a_time() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let text = std::fs::read_to_string(&r.app.cfg_path).unwrap();
     assert!(!text.contains("deploy_steps"), "{text}");
+
+    let (status, _, body) = post_json(&r.app, &c, url, r#"{"migrations":false}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let text = std::fs::read_to_string(&r.app.cfg_path).unwrap();
+    assert!(
+        text.contains("\ndeploy_steps:\n  migrations: false\n"),
+        "{text}"
+    );
+    let (shown, _) = get_settings(&r, &c).await;
+    assert_eq!(
+        shown["deploy_steps"],
+        json!({ "ask_agents": true, "suggest": true, "migrations": false })
+    );
 }
 
 #[tokio::test]

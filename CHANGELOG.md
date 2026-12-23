@@ -5,6 +5,13 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **New migrations are a deploy step.** A pull or merge request that adds a migration file gets a
+  suggestion before the deploy: "Run the new migrations with `bin/rails db:migrate`" for Rails, or
+  "Run the new database migrations" for `db/clickhouse` and other `migrations` folders. An edited old
+  migration does not count. Like other steps before the deploy, merging by itself waits while it is
+  suggested, or kept and not ticked. **Settings, Deploy steps** has **Suggest running new
+  migrations**, on by default; turn it off for a project whose deploy runs migrations by itself. In
+  `yardbell.yml` it is `deploy_steps.migrations`.
 - **The AI follows work in AI places.** Each session or pipeline run where the AI works gets a Dispatch
   conversation of its own, marked **The AI's** on the web and the phone, and **Open the AI's
   conversation** in a session's or a run's menu goes there. Yardbell wakes the AI when the work

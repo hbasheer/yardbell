@@ -43,6 +43,7 @@ default_agent: claude            # preselected in New session; built in: claude,
 # deploy_steps:
 #   ask_agents: true             # sessions Yardbell starts end with their deploy steps
 #   suggest: true                # suggest steps from each pull request's commits and change
+#   migrations: true             # suggest running a pull request's new migrations before the deploy
 
 # Outside tools pipelines can take work from. Settings, Connections adds Trello in one click.
 # pull_requests:

@@ -527,6 +527,11 @@ const DEPLOY_STEPS: [string, string, string][] = [
     'suggest',
     'Suggest steps from commits and changes',
     "Yardbell suggests steps from each pull request's commits and change: a commit that names the deploy, a new rake task that backfills or fixes data, a new ENV key, a flag added or removed. You keep or drop each one."
+  ],
+  [
+    'migrations',
+    'Suggest running new migrations',
+    'With suggestions on, a pull request that adds a migration gets a step before the deploy: bin/rails db:migrate for Rails, or run the new database migrations for other folders. Turn it off where the deploy runs migrations by itself.'
   ]
 ]
 
