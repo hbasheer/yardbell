@@ -44,7 +44,7 @@ impl Kind {
             }
             Kind::Sessions => {
                 starts(&["session.", "message.", "review.", "branch.", "worktree."])
-                    || starts(&["step."]) && !e.session.is_empty()
+                    || starts(&["step.", "ai."]) && !e.session.is_empty()
                     || step(&["start_session", "review_session", "scan_folder"])
             }
             Kind::Decisions => {

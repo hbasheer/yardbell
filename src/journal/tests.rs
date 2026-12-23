@@ -899,6 +899,16 @@ mod of_steps {
             refused.text
         );
         assert_eq!(refused.why, "line");
+        assert!(!refused.is_quiet(), "a refused merge has no other line");
+    }
+
+    #[test]
+    fn the_ais_session_steps_are_sessions_and_decisions() {
+        let send = json!({ "machine": "hp", "name": "hp-eng-1301", "text": "yes" });
+        let send = step("send_to_session", send);
+        let ran = steps::ran(Who::Ai, "c1", &send, &Ok(json!({})));
+        assert!(Kind::Sessions.holds(&ran));
+        assert!(Kind::Decisions.holds(&ran));
     }
 
     #[test]

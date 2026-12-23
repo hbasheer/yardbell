@@ -152,6 +152,7 @@ pub fn refused_by_line(
         &step,
     )
     .why("line")
+    .quiet(false)
 }
 
 pub fn reviewed(conversation: &str, review: &Value) -> Entry {
