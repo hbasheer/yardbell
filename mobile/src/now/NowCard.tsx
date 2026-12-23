@@ -14,7 +14,7 @@ import { StepCard } from '../steps/StepCard'
 import type { AgentChoice } from '../steps/StepEditor'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import type { AskAnswer } from './api'
-import { askLines, type AskDetail, type Card, type Ended, type Kind, type NowList } from './model'
+import { askLines, summaryLines, summaryOf, type AskDetail, type Card, type Ended, type Kind, type NowList, type Summary } from './model'
 
 type IconProps = { size?: number; color?: string; strokeWidth?: number }
 
@@ -47,7 +47,9 @@ export type Acts = {
   problem: (card: Card) => string | null
   answer: (card: Card, key: string) => void
   answerAsk: (card: Card, answer: AskAnswer) => Promise<boolean>
-  openConversation: (card: Card) => void
+  sendBack: (card: Card, summary: Summary) => void
+  takeOver: (card: Card) => void
+  openConversation: (conversation: string) => void
   hide: (card: Card) => void
   send: (card: Card) => void
   merge: (card: Card) => void
@@ -72,7 +74,35 @@ function riskBadge(pull?: PullView): Badge | undefined {
   return risk ? { label: risk, tone: riskTone === 'bad' ? 'error' : riskTone || 'muted' } : undefined
 }
 
-function SessionCard({ card, a }: { card: Card; a: Acts }) {
+function SummaryLines({ summary, a }: { summary?: Summary; a: Acts }) {
+  if (!summary) return null
+  return (
+    <>
+      {summaryLines(summary).map(([label, said]) => (
+        <Text key={label} style={styles.text}>
+          <Text style={styles.strong}>{`${label}: `}</Text>
+          {said}
+        </Text>
+      ))}
+      <Pressable onPress={() => a.openConversation(summary.conversation)} accessibilityRole="link" hitSlop={6} style={({ pressed }) => [styles.link, pressed && styles.pressed]}>
+        <Text style={styles.linkText}>Open the conversation</Text>
+      </Pressable>
+    </>
+  )
+}
+
+function SummaryButtons({ card, summary, a }: { card: Card; summary?: Summary; a: Acts }) {
+  if (!summary) return null
+  const doing = a.busy(card)
+  return (
+    <>
+      <CardButton label="Send back" busy={doing === 'send-back'} disabled={doing !== null} onPress={() => a.sendBack(card, summary)} />
+      {card.name ? <CardButton label="Take over" busy={doing === 'take-over'} disabled={doing !== null} onPress={() => a.takeOver(card)} /> : null}
+    </>
+  )
+}
+
+function SessionCard({ card, summary, a }: { card: Card; summary?: Summary; a: Acts }) {
   useColorScheme()
   const [Icon, tone] = LOOK[card.kind]
   const doing = a.busy(card)
@@ -98,6 +128,7 @@ function SessionCard({ card, a }: { card: Card; a: Acts }) {
         </Pressable>
       ) : null}
       {card.text ? terminal ? <ScreenBox text={readable(card.text)} /> : <Text style={styles.text}>{card.text}</Text> : null}
+      <SummaryLines summary={summary} a={a} />
       {problem ? <NoteLine text={problem} tone="error" /> : null}
       <Buttons>
         {card.choices.map((choice, at) => (
@@ -115,6 +146,7 @@ function SessionCard({ card, a }: { card: Card; a: Acts }) {
         {opens ? (
           <CardButton label="Open session" icon={SquareTerminal} primary={!main && !card.choices.length} onPress={() => a.openSession(card.machine, card.name)} />
         ) : null}
+        <SummaryButtons card={card} summary={summary} a={a} />
         {main ? <CardButton label={main[0]} primary busy={doing === 'main'} disabled={doing !== null} onPress={main[1]} /> : null}
       </Buttons>
     </CardFrame>
@@ -153,7 +185,7 @@ function RunsCard({ card, run, a }: { card: Card; run: Run; a: Acts }) {
   )
 }
 
-function EndedCard({ card, ended, a }: { card: Card; ended: Ended; a: Acts }) {
+function EndedCard({ card, ended, summary, a }: { card: Card; ended: Ended; summary?: Summary; a: Acts }) {
   useColorScheme()
   const [Icon, tone] = ENDED[ended.outcome] || LOOK.ended
   const doing = a.busy(card)
@@ -165,9 +197,11 @@ function EndedCard({ card, ended, a }: { card: Card; ended: Ended; a: Acts }) {
         <CardHead icon={Icon} tint={tone} title={card.title} where={where} whereLines={2} badge={riskBadge(card.pull)} />
       </Pressable>
       {card.text ? <Text style={styles.text}>{card.text}</Text> : null}
+      <SummaryLines summary={summary} a={a} />
       {problem ? <NoteLine text={problem} tone="error" /> : null}
       <Buttons>
         <CardButton label="Got it" busy={doing === 'hide'} disabled={doing !== null} onPress={() => a.hide(card)} />
+        <SummaryButtons card={card} summary={summary} a={a} />
         {ended.pull_url ? <CardButton label="Open pull request" onPress={() => openUrl(ended.pull_url!)} /> : null}
         <CardButton label="Open run" primary onPress={() => a.openEnded(ended)} />
       </Buttons>
@@ -220,7 +254,7 @@ function AskCard({ card, detail, a }: { card: Card; detail?: AskDetail; a: Acts 
         />
         <Buttons>
           <CardButton label="Send" busy={doing === 'send'} disabled={doing !== null || !text.trim()} onPress={() => void send()} />
-          <CardButton label="Open the conversation" onPress={() => a.openConversation(card)} />
+          <CardButton label="Open the conversation" onPress={() => a.openConversation(card.conversation)} />
         </Buttons>
       </View>
     </CardFrame>
@@ -252,8 +286,8 @@ export function NowCard({ card, list, a }: { card: Card; list: NowList; a: Acts 
     const group = list.followups[card.id]
     return group ? <FollowUpCard server={a.server} group={group} reload={a.reload} onDropped={a.dropped} /> : <TitleOnly card={card} />
   }
-  if (card.ended) return <EndedCard card={card} ended={card.ended} a={a} />
-  return <SessionCard card={card} a={a} />
+  if (card.ended) return <EndedCard card={card} ended={card.ended} summary={summaryOf(list, card)} a={a} />
+  return <SessionCard card={card} summary={summaryOf(list, card)} a={a} />
 }
 
 const styles = themedStyleSheet(() => ({

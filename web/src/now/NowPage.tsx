@@ -117,12 +117,12 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
     busy: (card) => busy.includes(card.id),
     reload: load,
     openSession: onOpenSession,
-    decide: async (card, work) => {
+    decide: async (card, work, stays = false) => {
       setBusy((before) => [...before, card.id])
       let worked = false
       try {
         worked = (await work()) !== false
-        if (worked) leave(card)
+        if (worked && !stays) leave(card)
       } catch (e) {
         complain((e as Error).message)
       }

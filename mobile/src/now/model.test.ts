@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { PullView } from '../state/types'
 import type { ServerState } from '../state/views'
 import { ServerError } from '../api/client'
-import { mergeBody, mergeConfirm, nowHref, nowRows, nowRowSubtitle, askLines, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, withAsks, withEnded, type Card, type NowList } from './model'
+import { mergeBody, mergeConfirm, nowHref, nowRows, nowRowSubtitle, askLines, riskOf, sayWhere, sectionsOf, settled, summaryLines, summaryOf, sureConfirm, visible, withAsks, withEnded, type Card, type NowList } from './model'
 
 const server = (id: string, machine: string, now?: number, now_ended?: number): ServerState =>
   ({ server: { id, machine }, state: { now, now_ended }, connection: 'connected' }) as unknown as ServerState
@@ -130,6 +130,28 @@ describe('the AI asks', () => {
     ])
     expect(askLines({ about: '', found: '', advice: 'Yes', why: '' })).toEqual([['Advice', 'Yes']])
     expect(askLines(undefined)).toEqual([])
+  })
+})
+
+describe('the AI hands work back', () => {
+  const summary = { changes: 'The inbox view', tested: 'cargo test', check: 'The inbox on a phone', risk: 'Low', decided: 'Kept the old route', conversation: 'c1', at: '' }
+
+  it('says what changed, what was tested, what to check, the risk and what it decided, in that order', () => {
+    expect(summaryLines(summary)).toEqual([
+      ['What changed', 'The inbox view'],
+      ['Tested', 'cargo test'],
+      ['What to check', 'The inbox on a phone'],
+      ['Risk', 'Low'],
+      ['Decided on the way', 'Kept the old route']
+    ])
+    expect(summaryLines({ ...summary, decided: '' }).map(([label]) => label)).not.toContain('Decided on the way')
+    expect(summaryLines(undefined)).toEqual([])
+  })
+
+  it('finds the summary of a card, and none on an old server', () => {
+    const list: NowList = { cards: [card('ready:u1', 'ready')], hidden: [], steps: {}, runs: {}, proposals: {}, followups: {}, summaries: { 'ready:u1': summary } }
+    expect(summaryOf(list, list.cards[0])).toEqual(summary)
+    expect(summaryOf({ ...list, summaries: undefined }, list.cards[0])).toBeUndefined()
   })
 })
 

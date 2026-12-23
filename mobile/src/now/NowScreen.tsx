@@ -13,6 +13,7 @@ import { dispatchHref } from '@/dispatch/listModel'
 import { undoFollowUps } from '@/followups/api'
 import { sessionHref } from '@/home/presentation'
 import { decideProposal } from '@/inbox/api'
+import { takeOver } from '@/mode/api'
 import { actOnRun, dropRun } from '@/pipelines/api'
 import { ago, type Run } from '@/pipelines/model'
 import { dropConfirm, runHref } from '@/pipelines/screenModel'
@@ -21,14 +22,15 @@ import type { PairedServer } from '@/servers/store'
 import { useServerState } from '@/state/useServerState'
 import { StopBanner } from '@/stop/StopBanner'
 import { ConfirmModal } from '@/ui/ConfirmModal'
+import { PageField } from '@/ui/PageField'
 import { NavBar, NavBarSubtitleText } from '@/ui/NavBar'
 import { NavBarButton } from '@/ui/NavBarButton'
 import { LoadErrorState, StateView } from '@/ui/StateView'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '@/ui/theme'
 import { useAppActive } from '@/ui/useAppActive'
 import { useKeyboardHeight } from '@/ui/useKeyboardHeight'
-import { answerAsk, answerQuestion, hideCard, listNow, mergePull, showCard } from './api'
-import { mergeConfirm, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, type Acted, type Card, type NowList, type Risky } from './model'
+import { answerAsk, answerQuestion, hideCard, listNow, mergePull, sendBack, showCard } from './api'
+import { mergeConfirm, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, type Acted, type Card, type NowList, type Risky, type Summary } from './model'
 import { NowCard, type Acts } from './NowCard'
 
 const REFRESH_MS = 5000
@@ -76,6 +78,25 @@ function Hidden({ cards, onShow }: { cards: Card[]; onShow: (card: Card) => void
   )
 }
 
+function SendBackSheet({ visible, onSend, onClose }: { visible: boolean; onSend: (line: string) => void; onClose: () => void }) {
+  const [line, setLine] = useState('')
+  return (
+    <ConfirmModal
+      visible={visible}
+      title="Send it back to the AI?"
+      message="What should it change? The AI goes on with your line."
+      details={<PageField value={line} onChangeText={setLine} maxLength={500} accessibilityLabel="What the AI should change" multiline />}
+      confirmLabel="Send back"
+      onConfirm={() => {
+        if (!line.trim()) return
+        onSend(line.trim())
+        setLine('')
+      }}
+      onCancel={onClose}
+    />
+  )
+}
+
 function Dropped({ onUndo }: { onUndo: () => void }) {
   useColorScheme()
   return (
@@ -102,6 +123,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
   const [loadError, setLoadError] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [asking, setAsking] = useState<Asking | null>(null)
+  const [sending, setSending] = useState<{ card: Card; summary: Summary } | null>(null)
   const [dropped, setDropped] = useState<string[] | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const latest = useRef(0)
@@ -163,7 +185,8 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
     else setNotice({ kind: 'error', text })
   }
 
-  const decide = async (card: Card, what: string, work: () => Promise<unknown>): Promise<boolean> => {
+  // stays: after Send back or Take over the pull request is still ready to merge, so the card is not put away.
+  const decide = async (card: Card, what: string, work: () => Promise<unknown>, stays = false): Promise<boolean> => {
     setBusy((before) => ({ ...before, [card.id]: what }))
     setProblems((before) => without(before, card.id))
     let worked = false
@@ -171,7 +194,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
     try {
       await work()
       worked = true
-      leave(card)
+      if (!stays) leave(card)
     } catch (error) {
       if (!(error instanceof AskAgain) && !routeIfSignedOut(error, server.id)) failed = messageOf(error)
     }
@@ -192,7 +215,18 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
     problem: (card) => problems[card.id] ?? null,
     answer: (card, key) => void decide(card, `answer:${key}`, () => answerQuestion(server, card, key)),
     answerAsk: (card, answer) => decide(card, 'key' in answer ? `answer:${answer.key}` : 'send', () => answerAsk(server, card.conversation, card.about, answer)),
-    openConversation: (card) => router.push(dispatchHref(server.id, card.conversation) as never),
+    openConversation: (conversation) => router.push(dispatchHref(server.id, conversation) as never),
+    sendBack: (card, summary) => setSending({ card, summary }),
+    takeOver: (card) =>
+      void decide(
+        card,
+        'take-over',
+        async () => {
+          await takeOver(server, card.machine, card.name)
+          setNotice({ kind: 'info', text: `${card.name} is yours now.` })
+        },
+        true
+      ),
     hide: (card) => void decide(card, 'hide', () => hideCard(server, card)),
     send: (card) =>
       void decide(card, 'main', async () => {
@@ -361,6 +395,24 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
         destructive={asked?.destructive}
         onConfirm={confirm}
         onCancel={() => setAsking(null)}
+      />
+      <SendBackSheet
+        visible={sending !== null}
+        onClose={() => setSending(null)}
+        onSend={(line) => {
+          const sent = sending
+          setSending(null)
+          if (!sent) return
+          void decide(
+            sent.card,
+            'send-back',
+            async () => {
+              await sendBack(server, sent.summary.conversation, line)
+              setNotice({ kind: 'info', text: 'Sent back to the AI.' })
+            },
+            true
+          )
+        }}
       />
     </View>
   )

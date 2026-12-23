@@ -798,3 +798,126 @@ async fn the_stop_wakes_nothing() {
     assert!(crate::web::ai_api::due_now(&r.app).is_empty());
     assert_eq!(r.app.wakes.queued(SESSION_KEY), [Event::Finished]);
 }
+
+fn hand_back_of(risk: &str) -> serde_json::Value {
+    json!({ "changes": "The inbox shows unread first", "tested": "cargo test and the inbox page",
+            "check": "The inbox on a phone", "risk": risk, "decided": "Kept the old route" })
+}
+
+fn ready_pull(r: &Rig) {
+    let view = crate::pulls::github::parse_view(&super::ready_pull_json("abc")).unwrap();
+    let key = (
+        "hp".into(),
+        "/r/slots/slot2".into(),
+        "eng-1301-inbox".into(),
+    );
+    let pulls = [(key, crate::pulls::PullView::from(&view))];
+    r.app.state.set_pulls(pulls.into());
+}
+
+#[tokio::test]
+async fn the_ais_summary_rides_on_the_ready_card() {
+    let r = rig();
+    ai_everywhere(&r);
+    ready_pull(&r);
+    let c = cookie(&r.app).await;
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(
+        &r,
+        Some(&id),
+        "hand_back",
+        hand_back_of("Low: one view changed"),
+    )
+    .await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(
+        text(&result),
+        "Handed back. Stop here: the person decides on Now."
+    );
+    let listed = now(&r, &c).await;
+    let cards = listed["cards"].as_array().unwrap();
+    let card = cards
+        .iter()
+        .find(|c| c["name"] == SLOT && (c["kind"] == "ready" || c["kind"] == "merge"))
+        .unwrap_or_else(|| panic!("no ready card: {listed}"));
+    let summary = &listed["summaries"][card["id"].as_str().unwrap()];
+    assert_eq!(summary["risk"], "Low: one view changed", "{listed}");
+    assert_eq!(summary["conversation"], id.as_str());
+    assert_eq!(summary["changes"], "The inbox shows unread first");
+    let ready = last_event(&r, &id);
+    assert_eq!(ready["role"], "ready");
+    let lines = super::activity::logged(&r);
+    let handed = lines.iter().find(|e| e.what == "ai.handed_back").unwrap();
+    assert_eq!(handed.who, Who::Ai);
+}
+
+#[tokio::test]
+async fn only_the_ai_hands_work_back() {
+    let r = rig();
+    let plain = r.app.dispatch.open_conversation("plain");
+    let result = dispatch_tool(&r, Some(&plain), "hand_back", hand_back_of("Low")).await;
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(text(&result), "Only the AI hands work back");
+    let result = dispatch_tool(&r, None, "hand_back", hand_back_of("Low")).await;
+    assert_eq!(text(&result), "Only the AI hands work back");
+    assert!(r.app.dispatch.latest_ready(&plain).is_none());
+}
+
+#[tokio::test]
+async fn a_hand_back_says_all_five_things() {
+    let r = rig();
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let mut missing = hand_back_of("Low");
+    missing.as_object_mut().unwrap().remove("decided");
+    let mut blank = hand_back_of("Low");
+    blank["tested"] = json!("  ");
+    let mut long = hand_back_of("Low");
+    long["check"] = json!("x".repeat(601));
+    for wrong in [missing, blank, long] {
+        let result = dispatch_tool(&r, Some(&id), "hand_back", wrong.clone()).await;
+        assert_eq!(result["isError"], true, "{wrong}: {result}");
+        assert!(text(&result).starts_with("Not handed back:"), "{result}");
+    }
+    assert!(r.app.dispatch.latest_ready(&id).is_none());
+}
+
+#[tokio::test]
+async fn send_back_wakes_the_ai_with_the_line() {
+    let r = rig();
+    ai_everywhere(&r);
+    ready_pull(&r);
+    let c = cookie(&r.app).await;
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    dispatch_tool(&r, Some(&id), "hand_back", hand_back_of("Low")).await;
+    let at = format!("/api/ai/work/{id}/send-back");
+    for wrong in [
+        json!({ "line": "  " }),
+        json!({ "line": "x".repeat(501) }),
+        json!({}),
+    ] {
+        let (status, body) = step_post(&r, &c, &at, wrong.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}: {body}");
+    }
+    assert!(r.app.wakes.queued(SESSION_KEY).is_empty());
+    let (status, body) = step_post(&r, &c, &at, json!({ "line": " Add a test " })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        r.app.wakes.queued(SESSION_KEY),
+        [Event::SentBack {
+            line: "Add a test".into()
+        }]
+    );
+    let lines = super::activity::logged(&r);
+    let sent = lines.iter().find(|e| e.what == "ai.sent_back").unwrap();
+    assert_eq!(sent.who, Who::You);
+    assert!(sent.outside.contains("Add a test"));
+    let listed = now(&r, &c).await;
+    assert!(
+        listed["summaries"].as_object().unwrap().is_empty(),
+        "{listed}"
+    );
+    let plain = r.app.dispatch.open_conversation("plain");
+    let at = format!("/api/ai/work/{plain}/send-back");
+    let (status, _) = step_post(&r, &c, &at, json!({ "line": "Add a test" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

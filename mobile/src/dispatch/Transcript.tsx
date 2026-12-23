@@ -15,6 +15,7 @@ import {
   ErrorCard,
   GroupCard,
   PullCard,
+  ReadyCard,
   ResultsCard,
   ReviewCard,
   SessionCard,
@@ -289,6 +290,9 @@ const BlockView = memo(function BlockView({ block, running, streaming, events, p
       break
     case 'ask':
       body = <AskCard event={event} />
+      break
+    case 'ready':
+      body = <ReadyCard event={event} />
       break
     case 'error':
       body = <ErrorCard text={event.text} />

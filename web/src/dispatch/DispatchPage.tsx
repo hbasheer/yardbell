@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Activity, AlarmClock, AlertCircle, ArrowUp, Bot, ChevronRight, ExternalLink, FileText, MessageSquare, MessagesSquare, PanelRight, Plus, Search, Settings2, SquareTerminal, Trash2, Workflow, X, Zap } from 'lucide-react'
+import { Activity, AlarmClock, AlertCircle, ArrowUp, Bot, ChevronRight, ExternalLink, FileText, GitMerge, MessageSquare, MessagesSquare, PanelRight, Plus, Search, Settings2, SquareTerminal, Trash2, Workflow, X, Zap } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Hint } from '@/components/ui/tooltip'
@@ -14,6 +14,7 @@ import { ProgressBar, ProgressLine, ProgressStrip, STANDINGS } from './Progress'
 import { FollowUps } from '@/followups/FollowUps'
 import { newestCard, type FollowUpGroup } from '@/followups/model'
 import { openInsights } from '@/insights/Insights'
+import { summaryLines } from '@/now/model'
 import { pageOfPath } from '@/shell/pages'
 import {
   ago,
@@ -77,6 +78,27 @@ function AskBlock({ e }: { e: Event }) {
       <p className={cn('ml-[42px] text-xs max-sm:ml-0', e.status === 'answered' && said ? 'text-foreground' : 'text-muted-foreground')}>
         {e.status === 'answered' && said ? `You answered: ${said}` : 'Waiting for your answer on Now'}
       </p>
+    </article>
+  )
+}
+
+function ReadyBlock({ e }: { e: Event }) {
+  const { changes, tested, check, risk, decided } = e
+  return (
+    <article data-ready className="grid gap-2 rounded-xl border border-border bg-card px-4 py-3">
+      <header className="flex items-start gap-3">
+        <span className="grid size-[30px] shrink-0 place-items-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+          <GitMerge className="size-4" />
+        </span>
+        <h3 className="min-w-0 flex-1 pt-1 text-[13.5px] leading-snug font-semibold">Handed back</h3>
+      </header>
+      {summaryLines({ changes, tested, check, risk, decided }).map(([label, text]) => (
+        <p key={label} className="ml-[42px] text-[13px] leading-relaxed wrap-anywhere whitespace-pre-line max-sm:ml-0">
+          <strong className="font-semibold">{label}: </strong>
+          {text}
+        </p>
+      ))}
+      {e.sent_back?.line && <p className="ml-[42px] text-xs text-muted-foreground max-sm:ml-0">You sent it back: {e.sent_back.line}</p>}
     </article>
   )
 }
@@ -960,6 +982,8 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
         )
       case 'ask':
         return <AskBlock e={e} />
+      case 'ready':
+        return <ReadyBlock e={e} />
       case 'error':
         return (
           <p role="alert" className="flex items-start gap-2.5 rounded-xl border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive">

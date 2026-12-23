@@ -5,10 +5,14 @@ use crate::web::{ApiError, AppState};
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
-pub const TOOLS: [&str; 1] = ["ask_person"];
+pub const TOOLS: [&str; 2] = ["ask_person", "hand_back"];
 
 const ASKED: &str = "Asked. Stop here: the person's answer comes as the next message.";
 const NOT_THE_AI: &str = "Only the AI asks with a card";
+const HANDED: &str = "Handed back. Stop here: the person decides on Now.";
+const NOT_THE_AIS_WORK: &str = "Only the AI hands work back";
+const SUMMARY: [&str; 5] = ["changes", "tested", "check", "risk", "decided"];
+const LONGEST_LINE: usize = 600;
 
 pub fn tools() -> Vec<Value> {
     vec![tool(
@@ -34,6 +38,18 @@ pub fn tools() -> Vec<Value> {
             },
         }),
         &["about", "question", "choices"],
+    ),
+    tool(
+        "hand_back",
+        "Only in a conversation where you are Yardbell's AI following a piece of work. Hands finished work back to the person: when the checks are green and the review is clean, say what changed, what you tested, what the person should check, the risk and what you decided on the way. It shows on the work's Ready card on Yardbell's Now page, where the person merges it, sends it back to you with a line, or takes it over. You never merge. After handing back, stop: if the person sends it back, their line comes as the next message.",
+        json!({
+            "changes": { "type": "string", "description": "What changed, at most 600 characters" },
+            "tested": { "type": "string", "description": "What you tested and how, at most 600 characters" },
+            "check": { "type": "string", "description": "What the person should look at before merging, at most 600 characters" },
+            "risk": { "type": "string", "description": "The risk and why, such as \"Low: one view changed\", at most 600 characters" },
+            "decided": { "type": "string", "description": "What you decided on the way without asking, at most 600 characters" },
+        }),
+        &SUMMARY,
     )]
 }
 
@@ -53,6 +69,7 @@ pub async fn call(
 ) -> Result<String, ApiError> {
     match name {
         "ask_person" => ask_person(app, conversation, args),
+        "hand_back" => hand_back(app, conversation, args),
         other => Err(ApiError(
             StatusCode::NOT_FOUND,
             format!("unknown tool {other}"),
@@ -92,4 +109,29 @@ fn ask_person(
     }
     app.state.touch();
     Ok(ASKED.into())
+}
+
+fn hand_back(app: &AppState, conversation: Option<&str>, args: &Value) -> Result<String, ApiError> {
+    let Some(id) = conversation.filter(|id| app.dispatch.is_ai(id)) else {
+        return Err(ApiError(StatusCode::FORBIDDEN, NOT_THE_AIS_WORK.into()));
+    };
+    for field in SUMMARY {
+        let text = args[field].as_str().unwrap_or_default();
+        if text.trim().is_empty() || text.chars().count() > LONGEST_LINE {
+            return Err(bad(format!(
+                "Not handed back: {field} is 1 to {LONGEST_LINE} characters"
+            )));
+        }
+    }
+    app.dispatch
+        .hand_back(id, args)
+        .map_err(|r| ApiError(StatusCode::NOT_FOUND, r.message().to_string()))?;
+    let title = app
+        .dispatch
+        .ai_work(id)
+        .map(|w| w.title)
+        .unwrap_or_default();
+    app.journal.record(journal::ai::handed_back(id, &title));
+    app.state.touch();
+    Ok(HANDED.into())
 }

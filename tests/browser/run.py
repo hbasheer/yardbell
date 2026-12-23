@@ -13185,6 +13185,82 @@ class Suite:
         b.wait("document.querySelector('[data-ask=a0]')?.innerText.includes('You answered: Use slot 2')", "the answered question with its answer")
         self.check_errors("the AI's conversation")
 
+    def test_now_shows_what_the_ai_handed_back_and_sends_it_back(self):
+        b = self.b
+        ready = {"forge": "github", "number": 34, "url": "https://github.com/acme/app/pull/34", "title": "Add the button", "state": "open", "draft": False,
+                 "review": "approved", "ci": "passing", "failed": [], "head": "b2", "base": "main", "mergeable": "clean", "risk": {"level": "low", "reasons": []}}
+        card = self.now_made("ready", ready["url"], "#34 Add the button", text="Approved, checks passed", machine=MACHINE, name="hp-ready", pull=ready)
+        summary = {"changes": "The inbox shows unread first", "tested": "cargo test and the inbox page", "check": "The inbox on a phone",
+                   "risk": "Low: one view changed", "decided": "Kept the old route", "conversation": "aiwork1", "at": "2026-12-23T09:00:00+00:00"}
+        self.now_page()
+        self.hand_now([card], summaries={card["id"]: summary})
+        box = self.now_card(card["id"])
+        b.wait(f"{self.shown(box)}?.querySelector('[data-summary]')", "the AI's summary on the ready card")
+        said = b.js(f"{self.shown(box)}.innerText")
+        order = ["What changed", "The inbox shows unread first", "Tested", "What to check", "Risk", "Low: one view changed", "Decided on the way", "Kept the old route"]
+        for want in order:
+            if want not in said:
+                raise Failure(f"the card does not say {want!r}: {said!r}")
+        at = [said.index(w) for w in ("What changed", "Tested", "What to check", "Risk", "Decided on the way")]
+        if at != sorted(at):
+            raise Failure(f"the summary is out of order: {said!r}")
+        want = ["Not now", "Open session", "Send back", "Take over", "Merge"]
+        if self.buttons(box) != want:
+            raise Failure(f"the card offers {self.buttons(box)}, not {want}")
+        self.now_press(box, "Send back")
+        b.wait("document.querySelector('[role=dialog]')?.innerText.includes('Send it back to the AI?')", "the question for a line")
+        b.js("""(() => { const i = document.querySelector('[role=dialog] input, [role=dialog] textarea');
+          const proto = i.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          Object.getOwnPropertyDescriptor(proto, 'value').set.call(i, ' Add a test ');
+          i.dispatchEvent(new Event('input', { bubbles: true })); })()""")
+        self.press_named("[role=dialog]", "Send back")
+        b.wait("window.__sent.length === 1", "the line sent")
+        if b.js("window.__sent.at(-1)") != ["/api/ai/work/aiwork1/send-back", {"line": "Add a test"}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        b.wait(self.shown(box), "the ready card kept after Send back")
+        self.now_press(box, "Take over")
+        b.wait("window.__sent.length === 2", "the take over sent")
+        if b.js("window.__sent.at(-1)") != [f"/sessions/{MACHINE}/hp-ready/take-over", {}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        b.wait(self.shown(box), "the ready card kept after Take over")
+        handed = {"role": "ready", **{k: v for k, v in summary.items() if k != "conversation"}}
+        sent = {**handed, "changes": "The inbox view", "at": "2026-12-22T09:00:00+00:00", "sent_back": {"line": "Add a test", "at": "2026-12-22T10:00:00+00:00"}}
+        chat = {"id": "aiwork1", "title": "COM-1: Fix the inbox", "created": "2026-12-22T08:00:00+00:00", "updated": "2026-12-23T09:00:00+00:00",
+                "busy": False, "ai": {"key": "run:r1", "title": "COM-1: Fix the inbox"}, "events": [sent, handed]}
+        b.js("""((chat) => {
+          const before = window.fetch;
+          window.fetch = (url, init) => String(url).startsWith('/dispatch/conversations/aiwork1')
+            ? Promise.resolve(new Response(JSON.stringify(chat), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+            : before(url, init);
+        })(%s)""" % json.dumps(chat))
+        b.pump(0.6)
+        b.js(f"[...{self.shown(box)}.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Open the conversation').click()")
+        b.wait("location.pathname === '/ui/dispatch' && new URLSearchParams(location.search).get('c') === 'aiwork1'", "the AI's conversation")
+        b.wait("document.querySelectorAll('[data-ready]').length === 2", "both hand backs in the conversation")
+        said = b.js("[...document.querySelectorAll('[data-ready]')].map((x) => x.innerText)")
+        for want in ("Handed back", "What changed: The inbox shows unread first", "Tested: cargo test and the inbox page", "What to check: The inbox on a phone",
+                     "Risk: Low: one view changed", "Decided on the way: Kept the old route"):
+            if want not in said[1]:
+                raise Failure(f"the hand back in the conversation does not say {want!r}: {said[1]!r}")
+        if "You sent it back: Add a test" not in said[0] or "sent it back" in said[1]:
+            raise Failure(f"the conversation does not say which hand back was sent back: {said!r}")
+        self.check_errors("the AI's summary on the Now page")
+
+    def test_now_a_ready_card_without_the_ais_summary_has_no_send_back(self):
+        b = self.b
+        ready = {"forge": "github", "number": 35, "url": "https://github.com/acme/app/pull/35", "title": "Add the link", "state": "open", "draft": False,
+                 "review": "approved", "ci": "passing", "failed": [], "head": "b3", "base": "main", "mergeable": "clean", "risk": {"level": "low", "reasons": []}}
+        card = self.now_made("ready", ready["url"], "#35 Add the link", text="Approved, checks passed", machine=MACHINE, name="hp-ready", pull=ready)
+        self.now_page()
+        self.hand_now([card])
+        box = self.now_card(card["id"])
+        b.wait(self.shown(box), "the ready card")
+        if b.js(f"{self.shown(box)}.querySelector('[data-summary]') !== null"):
+            raise Failure("a ready card with no summary shows one")
+        if self.buttons(box) != ["Not now", "Open session", "Merge"]:
+            raise Failure(f"a card with no summary offers {self.buttons(box)}")
+        self.check_errors("a ready card without the AI's summary")
+
     def test_now_is_empty(self):
         b = self.b
         self.now_page()

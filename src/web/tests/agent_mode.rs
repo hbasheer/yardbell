@@ -134,6 +134,10 @@ async fn dispatch_reads_the_modes() {
 fn dispatch_has_no_tool_that_hands_over_or_pauses() {
     for tool in crate::mcp::tools() {
         let name = tool["name"].as_str().unwrap();
+        // The AI's summary of finished work for the person; who drives the work does not change.
+        if name == "hand_back" {
+            continue;
+        }
         for word in ["take_over", "hand", "pause", "mode", "resume"] {
             assert!(!name.contains(word), "{name} has {word}");
         }

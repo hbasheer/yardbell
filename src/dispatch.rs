@@ -810,6 +810,57 @@ impl Dispatch {
         })
     }
 
+    pub fn hand_back(&self, id: &str, summary: &Value) -> Result<Value, Refusal> {
+        let text = |field: &str| {
+            summary[field]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        };
+        let event = json!({
+            "role": "ready",
+            "changes": text("changes"),
+            "tested": text("tested"),
+            "check": text("check"),
+            "risk": text("risk"),
+            "decided": text("decided"),
+            "at": now(),
+        });
+        self.shared.edit(id, |s| {
+            if s.ai.is_none() {
+                return Err(Refusal::Missing("not the AI's conversation".into()));
+            }
+            s.events.push(event.clone());
+            Ok(())
+        })?;
+        self.shared.send_live(id, &event);
+        Ok(event)
+    }
+
+    pub fn latest_ready(&self, id: &str) -> Option<Value> {
+        let chats = self.shared.lock();
+        let mut events = chats.get(id)?.stored.events.iter();
+        let ready = events.rfind(|e| e["role"] == "ready")?;
+        ready.get("sent_back").is_none().then(|| ready.clone())
+    }
+
+    // Sent back, the summary is no longer what waits for the person, so Now stops showing it.
+    pub fn send_back(&self, id: &str, line: &str) -> Result<Option<Value>, Refusal> {
+        let at = now();
+        self.shared.edit(id, |s| {
+            let mut events = s.events.iter_mut();
+            let Some(ready) = events.rfind(|e| e["role"] == "ready") else {
+                return Ok(None);
+            };
+            if ready.get("sent_back").is_some() {
+                return Ok(None);
+            }
+            ready["sent_back"] = json!({ "line": line, "at": at });
+            Ok(Some(ready.clone()))
+        })
+    }
+
     pub fn review_outcome(&self, id: &str, index: usize, outcome: Value) -> Result<Value, Refusal> {
         let at = now();
         let review = self.shared.edit(id, |s| {

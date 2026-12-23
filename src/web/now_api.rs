@@ -169,6 +169,8 @@ struct Listed {
     // The AI's asks never go through Not now, and an old phone app never meets their kind.
     asks: Vec<Card>,
     ask: HashMap<String, Value>,
+    // What the AI said of work it handed back, by the card that shows the work.
+    summaries: HashMap<String, Value>,
     // Apart from cards, so a phone app from before them never meets a kind it cannot draw.
     ended: Vec<Card>,
     hidden: Vec<Card>,
@@ -221,9 +223,17 @@ async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
         .zip(&open)
         .map(|(card, (_, event))| (card.id.clone(), now::asks::detail(event)))
         .collect();
+    let all_runs = app.pipelines.runs();
+    let mut summaries = crate::ai::ready::summaries(&app.dispatch, &shown, &all_runs);
+    summaries.extend(crate::ai::ready::summaries(
+        &app.dispatch,
+        &ended,
+        &all_runs,
+    ));
     let listed = Listed {
         asks,
         ask,
+        summaries,
         steps: waiting
             .steps
             .into_iter()

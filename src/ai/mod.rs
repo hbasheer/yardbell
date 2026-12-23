@@ -4,6 +4,7 @@ use std::collections::HashSet;
 pub mod fenced;
 pub mod line;
 pub mod place;
+pub mod ready;
 pub mod wake;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

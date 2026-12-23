@@ -233,6 +233,17 @@ export type AskEvent = {
   at?: string
 }
 
+export type ReadyEvent = {
+  role: 'ready'
+  changes: string
+  tested: string
+  check: string
+  risk: string
+  decided: string
+  at?: string
+  sent_back?: { line: string; at?: string }
+}
+
 export type DispatchEvent =
   | UserEvent
   | AssistantEvent
@@ -245,6 +256,7 @@ export type DispatchEvent =
   | ReviewEvent
   | PullEvent
   | AskEvent
+  | ReadyEvent
   | ErrorEvent
 
 export type StreamLine = DispatchEvent | { role: 'conversation'; id: string } | { role: 'done' }

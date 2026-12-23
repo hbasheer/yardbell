@@ -11,13 +11,16 @@ import type { Legacy } from '@/dispatch/legacy'
 import { optionLabel, readable } from '@/dispatch/model'
 import { FollowUps } from '@/followups/FollowUps'
 import { cn } from '@/lib/class-names'
+import { askText } from '@/lib/confirm'
+import { sessionBase } from '@/lib/mode'
 import { ago, clock, postRun, tokens } from '@/pipelines/model'
 import { HeldBox, WaitBox, type RunAct } from '@/pipelines/Runs'
-import type { AskDetail, Card, Item, Kind } from './model'
+import { summaryLines, type AskDetail, type Card, type Item, type Kind, type Summary } from './model'
 
 export type Acts = {
   busy: (card: Card) => boolean
-  decide: (card: Card, work: () => Promise<unknown>) => Promise<boolean>
+  // stays: after Send back or Take over the pull request is still ready to merge, so the card is not put away.
+  decide: (card: Card, work: () => Promise<unknown>, stays?: boolean) => Promise<boolean>
   reload: () => Promise<unknown>
   openSession: (machine: string, name: string) => void
 }
@@ -95,7 +98,70 @@ async function merge(card: Card) {
   return merged
 }
 
-function SessionCard({ card, a }: { card: Card; a: Acts }) {
+function SummaryBox({ summary }: { summary: Summary }) {
+  return (
+    <div data-summary className="grid gap-1.5 rounded-lg bg-muted/50 px-3 py-2 text-[13px] leading-relaxed">
+      <dl className="grid gap-1.5">
+        {summaryLines(summary).map(([label, said]) => (
+          <div key={label} className="wrap-anywhere whitespace-pre-line">
+            <dt className="inline font-semibold">{label}: </dt>
+            <dd className="inline">{said}</dd>
+          </div>
+        ))}
+      </dl>
+      <a href={`/dispatch?c=${enc(summary.conversation)}`} className={cn('justify-self-start text-xs text-muted-foreground', inText)}>
+        Open the conversation
+      </a>
+    </div>
+  )
+}
+
+async function sendBack(summary: Summary, a: Acts, card: Card) {
+  const line = await askText({
+    title: 'Send it back to the AI?',
+    body: 'What should it change? The AI goes on with your line.',
+    confirm: 'Send back',
+    value: '',
+    max: 500
+  })
+  if (line === null || !line.trim()) return
+  await a.decide(
+    card,
+    async () => {
+      await api('POST', `/api/ai/work/${enc(summary.conversation)}/send-back`, { line: line.trim() })
+      toast('Sent back to the AI.')
+    },
+    true
+  )
+}
+
+function SummaryButtons({ card, summary, a }: { card: Card; summary?: Summary; a: Acts }) {
+  if (!summary) return null
+  const busy = a.busy(card)
+  const takeOver = () =>
+    a.decide(
+      card,
+      async () => {
+        await api('POST', `${sessionBase(card.machine, card.name)}/take-over`, {})
+        toast(`${card.name} is yours now.`)
+      },
+      true
+    )
+  return (
+    <>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void sendBack(summary, a, card)}>
+        Send back
+      </Button>
+      {card.name && (
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => void takeOver()}>
+          Take over
+        </Button>
+      )}
+    </>
+  )
+}
+
+function SessionCard({ card, summary, a }: { card: Card; summary?: Summary; a: Acts }) {
   const { kind, pull } = card
   const busy = a.busy(card)
   const answer = (key: string) => a.decide(card, () => api('POST', '/api/now/answer', { machine: card.machine, name: card.name, state: card.state, key }))
@@ -158,6 +224,7 @@ function SessionCard({ card, a }: { card: Card; a: Acts }) {
                 Open session
               </Button>
             )}
+            <SummaryButtons card={card} summary={summary} a={a} />
             {main && (
               <Button size="sm" disabled={busy} onClick={main[1]}>
                 {main[0]}
@@ -168,6 +235,7 @@ function SessionCard({ card, a }: { card: Card; a: Acts }) {
       }
     >
       <Said card={card} />
+      {summary && <SummaryBox summary={summary} />}
     </Frame>
   )
 }
@@ -286,7 +354,7 @@ function FollowUpsCard({ card, group, a }: { card: Card; group: NonNullable<Item
   )
 }
 
-function EndedCard({ card, ended, a }: { card: Card; ended: NonNullable<Card['ended']>; a: Acts }) {
+function EndedCard({ card, ended, summary, a }: { card: Card; ended: NonNullable<Card['ended']>; summary?: Summary; a: Acts }) {
   const { pull } = card
   const run = `/pipeline?p=${enc(ended.pipeline)}&run=${enc(ended.run)}`
   return (
@@ -308,6 +376,7 @@ function EndedCard({ card, ended, a }: { card: Card; ended: NonNullable<Card['en
           <Button size="sm" variant="ghost" disabled={a.busy(card)} onClick={() => a.decide(card, () => api('POST', '/api/now/hide', { id: card.id, state: card.state }))}>
             Got it
           </Button>
+          <SummaryButtons card={card} summary={summary} a={a} />
           {ended.pull_url && (
             <Button size="sm" variant="outline" asChild>
               <a href={ended.pull_url} target="_blank" rel="noopener">
@@ -322,6 +391,7 @@ function EndedCard({ card, ended, a }: { card: Card; ended: NonNullable<Card['en
       }
     >
       {card.text && <p className="text-[13px] leading-relaxed wrap-anywhere whitespace-pre-line">{card.text}</p>}
+      {summary && <SummaryBox summary={summary} />}
     </Frame>
   )
 }
@@ -337,7 +407,7 @@ export function NowCard({ item, legacy, a }: { item: Item; legacy: Legacy | null
     )
   if (run) return <RunsCard card={card} run={run} a={a} />
   if (group) return <FollowUpsCard card={card} group={group} a={a} />
-  if (card.ended) return <EndedCard card={card} ended={card.ended} a={a} />
+  if (card.ended) return <EndedCard card={card} ended={card.ended} summary={item.summary} a={a} />
   if (card.kind === 'step' || card.kind === 'proposal') return <Frame card={card} />
-  return <SessionCard card={card} a={a} />
+  return <SessionCard card={card} summary={item.summary} a={a} />
 }

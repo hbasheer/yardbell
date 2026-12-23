@@ -27,10 +27,26 @@ export type Ended = { pipeline: string; run: string; outcome: 'done' | 'failed' 
 
 export type AskDetail = { about: string; found: string; advice: string; why: string }
 
+export type Handed = { changes: string; tested: string; check: string; risk: string; decided: string }
+
+export type Summary = Handed & { conversation: string; at?: string }
+
+const SUMMARY: [keyof Handed, string][] = [
+  ['changes', 'What changed'],
+  ['tested', 'Tested'],
+  ['check', 'What to check'],
+  ['risk', 'Risk'],
+  ['decided', 'Decided on the way']
+]
+
+export const summaryLines = (said?: Handed): [string, string][] =>
+  said ? SUMMARY.map(([field, label]): [string, string] => [label, said[field] ?? '']).filter(([, text]) => text) : []
+
 export type Now = {
   cards: Card[]
   asks?: Card[]
   ask?: Record<string, AskDetail>
+  summaries?: Record<string, Summary>
   ended?: Card[]
   hidden: Card[]
   steps: Record<string, Event>
@@ -39,7 +55,7 @@ export type Now = {
   followups: Record<string, FollowUpGroup>
 }
 
-export type Item = { card: Card; step?: Event; run?: Run; group?: FollowUpGroup; ask?: AskDetail }
+export type Item = { card: Card; step?: Event; run?: Run; group?: FollowUpGroup; ask?: AskDetail; summary?: Summary }
 
 export const GROUP: Record<Kind, string> = {
   ask: 'The AI asks',
@@ -64,7 +80,7 @@ function withData(now: Now, card: Card): Item {
   if (card.kind === 'proposal') return { card, step: now.proposals[card.about] }
   if (card.kind === 'run' || card.kind === 'approval') return { card, run: now.runs[card.about] }
   if (card.kind === 'followup') return { card, group: now.followups[card.id] }
-  return { card }
+  return { card, summary: now.summaries?.[card.id] }
 }
 
 export const withAsks = (now: Now): Now => ({ ...now, cards: [...(now.asks ?? []), ...now.cards] })

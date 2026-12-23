@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { answerAsk } from './api'
+import { answerAsk, sendBack } from './api'
 
 const server = { id: 's', address: 'http://hp:4000', token: 't', machine: 'hp', deviceId: '1' }
 const answer = (status: number, body: string) => {
@@ -27,5 +27,16 @@ describe('the AI asks', () => {
 
   it('keeps what the server says when it refuses the answer', async () => {
     await expect(answerAsk(server, 'c1', 'a1', { key: 'yes' }, answer(409, '{"error":"it was already answered"}').fetched)).rejects.toThrow('it was already answered')
+  })
+})
+
+describe('the AI hands work back', () => {
+  it('sends the work back with a line', async () => {
+    const { called, fetched } = answer(200, '{"ok":true}')
+    await sendBack(server, 'c1', 'Add a test', fetched)
+    const [url, init] = called.mock.calls[0]
+    expect(url).toBe('http://hp:4000/api/ai/work/c1/send-back')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ line: 'Add a test' })
   })
 })

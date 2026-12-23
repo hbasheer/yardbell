@@ -16,6 +16,7 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 
 const LONGEST_ANSWER: usize = 2000;
+const LONGEST_LINE: usize = 500;
 const TICK: Duration = Duration::from_secs(10);
 
 pub fn start_loop(app: Arc<AppState>) -> JoinHandle<()> {
@@ -116,7 +117,9 @@ async fn round(app: &Arc<AppState>) {
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/ai/asks/{conversation}/{ask}", post(answer))
+    Router::new()
+        .route("/api/ai/asks/{conversation}/{ask}", post(answer))
+        .route("/api/ai/work/{conversation}/send-back", post(send_back))
 }
 
 fn bad(message: &str) -> ApiError {
@@ -190,4 +193,38 @@ async fn answer(
     }
     app.state.touch();
     Ok(Json(json!({ "ok": true, "ask": answered })).into_response())
+}
+
+#[derive(serde::Deserialize)]
+struct SendBack {
+    #[serde(default)]
+    line: String,
+}
+
+async fn send_back(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(conversation): Path<String>,
+    Json(req): Json<SendBack>,
+) -> Result<Response, ApiError> {
+    let Some(work) = app.dispatch.ai_work(&conversation) else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "There is no such work of the AI".into(),
+        ));
+    };
+    let line = req.line.trim();
+    if line.is_empty() || line.chars().count() > LONGEST_LINE {
+        return Err(bad("Write a line of 1 to 500 characters"));
+    }
+    app.dispatch
+        .send_back(&conversation, line)
+        .map_err(refused)?;
+    app.journal
+        .record(journal::ai::sent_back(&conversation, line));
+    let event = Event::SentBack {
+        line: line.to_string(),
+    };
+    app.wakes.push(&work, event);
+    app.state.touch();
+    Ok(Json(json!({ "ok": true })).into_response())
 }
