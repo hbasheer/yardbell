@@ -84,6 +84,16 @@ and the project uses [Semantic Versioning](https://semver.org).
   to about 9 seconds, near the check's 10 second limit. The check now lists the processes once, and
   takes under half a second there. When ssh connects but the check still runs out of time, the machine says
   "connected, but the check took too long".
+- **Quick changes in Settings stay saved.** Two pull request changes made one right after the other
+  both stay, even while the page is slow to read them back, and so does a change made just before
+  saving the **GitHub** or **GitLab** dialog. Voice settings changed one after another are saved in
+  the order you made them. Switching **Keep computer awake** from **While agents work** to **On**
+  quickly no longer lets the next machine check release it, and the pipeline **Settings** opened
+  right after a save show what was saved.
+- **A click or tap during a refresh still lands.** The live ports and **Keep computer awake** buttons
+  in the sidebar's foot, their popovers, and the session picker on the phone are no longer rebuilt
+  on every refresh. A click pressed while one lands still works, and keyboard focus stays where it
+  was, also after closing a popover with Escape.
 
 ## [0.11.124] - 2026-12-23
 

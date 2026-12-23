@@ -65,8 +65,7 @@ pub struct Status {
 
 struct Inner {
     mode: Mode,
-    // The mode in yardbell.yml at the last check. A check reads the file before Settings may
-    // change it, so only a change in the file itself moves the mode.
+    // The mode in yardbell.yml at the last check, so only a change in the file itself moves the mode.
     seen: Option<Mode>,
     working: bool,
     hold: Option<Box<dyn Hold>>,
@@ -96,15 +95,30 @@ impl Awake {
         Awake::new(Box::new(System::from_path(std::process::id())))
     }
 
-    pub fn observe(&self, configured: Mode, working: bool) -> Status {
+    // Settings saves the file and sets the mode together under this lock (save_mode), so a check
+    // that reads the file under it never brings back a mode from before a save. A file that cannot
+    // be read keeps the mode.
+    pub fn observe(&self, configured: impl FnOnce() -> Option<Mode>, working: bool) -> Status {
         let mut inner = self.inner.lock().expect("awake lock");
-        if inner.seen != Some(configured) {
+        if let Some(configured) = configured().filter(|m| inner.seen != Some(*m)) {
             inner.seen = Some(configured);
             inner.mode = configured;
         }
         inner.working = working;
         self.apply(&mut inner);
         self.status_of(&inner)
+    }
+
+    pub fn save_mode(
+        &self,
+        mode: Mode,
+        save: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Status, String> {
+        let mut inner = self.inner.lock().expect("awake lock");
+        save()?;
+        inner.mode = mode;
+        self.apply(&mut inner);
+        Ok(self.status_of(&inner))
     }
 
     pub fn set_mode(&self, mode: Mode) -> Status {
@@ -425,9 +439,9 @@ mod tests {
     #[test]
     fn on_holds_once_however_often_it_is_told() {
         let (a, c) = awake();
-        assert!(a.observe(Mode::On, false).holding);
-        a.observe(Mode::On, false);
-        a.observe(Mode::On, true);
+        assert!(a.observe(|| Some(Mode::On), false).holding);
+        a.observe(|| Some(Mode::On), false);
+        a.observe(|| Some(Mode::On), true);
         assert_eq!(holds(&c), (1, 0));
         let off = a.set_mode(Mode::Off);
         assert!(!off.holding);
@@ -437,18 +451,18 @@ mod tests {
     #[test]
     fn agent_holds_only_while_a_session_works() {
         let (a, c) = awake();
-        assert!(!a.observe(Mode::Agent, false).holding);
-        assert!(a.observe(Mode::Agent, true).holding);
-        assert!(a.observe(Mode::Agent, true).holding);
-        assert!(!a.observe(Mode::Agent, false).holding);
-        assert!(a.observe(Mode::Agent, true).holding);
+        assert!(!a.observe(|| Some(Mode::Agent), false).holding);
+        assert!(a.observe(|| Some(Mode::Agent), true).holding);
+        assert!(a.observe(|| Some(Mode::Agent), true).holding);
+        assert!(!a.observe(|| Some(Mode::Agent), false).holding);
+        assert!(a.observe(|| Some(Mode::Agent), true).holding);
         assert_eq!(holds(&c), (2, 1));
     }
 
     #[test]
     fn switching_to_agent_keeps_the_last_known_work() {
         let (a, c) = awake();
-        a.observe(Mode::Off, true);
+        a.observe(|| Some(Mode::Off), true);
         assert!(a.set_mode(Mode::Agent).holding);
         assert_eq!(holds(&c), (1, 0));
     }
@@ -456,21 +470,72 @@ mod tests {
     #[test]
     fn a_check_that_read_the_file_before_a_change_does_not_undo_it() {
         let (a, c) = awake();
-        a.observe(Mode::Off, false);
+        a.observe(|| Some(Mode::Off), false);
         assert!(a.set_mode(Mode::On).holding);
-        assert!(a.observe(Mode::Off, false).holding);
-        assert!(a.observe(Mode::On, false).holding);
+        assert!(a.observe(|| Some(Mode::Off), false).holding);
+        assert!(a.observe(|| Some(Mode::On), false).holding);
         assert_eq!(holds(&c), (1, 0));
         assert!(
-            !a.observe(Mode::Off, false).holding,
+            !a.observe(|| Some(Mode::Off), false).holding,
             "an edit to the file still counts"
         );
     }
 
     #[test]
+    fn a_check_reads_the_file_as_it_is_when_it_applies_the_mode() {
+        let (a, c) = awake();
+        let file = std::cell::Cell::new(Mode::Off);
+        let read = || {
+            assert!(
+                a.inner.try_lock().is_err(),
+                "the file is read under the lock"
+            );
+            Some(file.get())
+        };
+        a.observe(read, false);
+        a.save_mode(Mode::Agent, || {
+            file.set(Mode::Agent);
+            Ok(())
+        })
+        .unwrap();
+        a.save_mode(Mode::On, || {
+            file.set(Mode::On);
+            Ok(())
+        })
+        .unwrap();
+        assert!(a.observe(read, false).holding);
+        assert_eq!(holds(&c), (1, 0));
+    }
+
+    #[test]
+    fn a_save_sets_the_mode_under_the_lock_and_only_once_it_is_saved() {
+        let (a, c) = awake();
+        let saved = a.save_mode(Mode::On, || {
+            assert!(
+                a.inner.try_lock().is_err(),
+                "the file is saved under the lock"
+            );
+            Ok(())
+        });
+        assert!(saved.unwrap().holding);
+        let refused = a.save_mode(Mode::Off, || Err("disk full".into()));
+        assert_eq!(refused.unwrap_err(), "disk full");
+        assert!(a.status().holding);
+        assert_eq!(holds(&c), (1, 0));
+    }
+
+    #[test]
+    fn a_check_that_cannot_read_the_file_keeps_the_mode() {
+        let (a, c) = awake();
+        assert!(a.set_mode(Mode::On).holding);
+        assert!(a.observe(|| None, false).holding);
+        assert_eq!(holds(&c), (1, 0));
+    }
+
+    #[test]
     fn a_hold_that_dies_is_reported_and_taken_again() {
         let (a, c) = awake();
-        a.observe(Mode::On, false);
+        a.observe(|| Some(Mode::On), false);
         c.die.store(true, Ordering::SeqCst);
         let seen = a.status();
         assert!(!seen.holding);
@@ -478,7 +543,7 @@ mod tests {
             seen.error.as_deref(),
             Some("the inhibitor exited (signal 9)")
         );
-        let again = a.observe(Mode::On, false);
+        let again = a.observe(|| Some(Mode::On), false);
         assert!(again.holding);
         assert_eq!(again.error, None);
         assert_eq!(holds(&c).0, 2);
@@ -488,7 +553,7 @@ mod tests {
     fn a_missing_tool_is_reported_until_off() {
         let (a, c) = awake();
         c.fail.store(true, Ordering::SeqCst);
-        let on = a.observe(Mode::On, false);
+        let on = a.observe(|| Some(Mode::On), false);
         assert!(!on.holding);
         assert_eq!(
             on.error.as_deref(),
@@ -500,10 +565,10 @@ mod tests {
     #[test]
     fn stop_and_drop_release_the_hold() {
         let (a, c) = awake();
-        a.observe(Mode::On, false);
+        a.observe(|| Some(Mode::On), false);
         a.stop();
         assert_eq!(holds(&c), (1, 1));
-        a.observe(Mode::On, false);
+        a.observe(|| Some(Mode::On), false);
         drop(a);
         assert_eq!(holds(&c), (2, 2));
     }

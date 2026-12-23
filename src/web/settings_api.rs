@@ -639,8 +639,10 @@ async fn keep_awake(
     AxState(app): AxState<Arc<AppState>>,
     Json(req): Json<KeepAwakeReq>,
 ) -> Result<Response, ApiError> {
-    app.settings.set_keep_awake(req.mode).map_err(bad)?;
-    let status = app.awake.set_mode(req.mode);
+    let status = app
+        .awake
+        .save_mode(req.mode, || app.settings.set_keep_awake(req.mode))
+        .map_err(bad)?;
     app.state.touch();
     Ok(Json(status).into_response())
 }
