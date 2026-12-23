@@ -13,7 +13,7 @@ import { ago } from '@/pipelines/model'
 import { EmptyState } from '@/settings/ui'
 import { pageOfLegacy } from '@/shell/pages'
 import { NowCard, type Acts } from './cards'
-import { arrange, GROUP, itemsOf, pairOf, settled, visible, type Acted, type Card, type Item, type Now } from './model'
+import { arrange, GROUP, itemsOf, pairOf, settled, visible, withAsks, type Acted, type Card, type Item, type Now } from './model'
 
 const EVERY = 15_000
 // Long enough for the second half of a double click, and for a hand that was already on its way.
@@ -82,7 +82,7 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
       try {
         while (again.current) {
           again.current = false
-          const listed = await api<Now>('GET', '/api/now?knows=deploy')
+          const listed = withAsks(await api<Now>('GET', '/api/now?asks=true&knows=deploy'))
           const now = { ...listed, cards: [...listed.cards, ...(listed.ended ?? [])] }
           fresh.current = itemsOf(now)
           const inUse = cardInUse()
@@ -117,12 +117,12 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
     busy: (card) => busy.includes(card.id),
     reload: load,
     openSession: onOpenSession,
-    decide: async (card, work) => {
+    decide: async (card, work, stays = false) => {
       setBusy((before) => [...before, card.id])
       let worked = false
       try {
         worked = (await work()) !== false
-        if (worked) leave(card)
+        if (worked && !stays) leave(card)
       } catch (e) {
         complain((e as Error).message)
       }

@@ -48,7 +48,11 @@ fn looks(r: &Rig, screen: &str) {
 }
 
 async fn now(r: &Rig, c: &str) -> Value {
-    let (status, listed) = get_json(r, "/api/now".into(), c.into()).await;
+    read_now(r, c, "/api/now?asks=true").await
+}
+
+async fn read_now(r: &Rig, c: &str, path: &str) -> Value {
+    let (status, listed) = get_json(r, path.into(), c.into()).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
     listed
 }
@@ -279,6 +283,84 @@ async fn a_key_that_is_not_a_choice_is_refused() {
     let body = json!({ "machine": "hp", "name": "hp-gone", "state": state, "key": "1" });
     let (status, _) = step_post(&r, &c, "/api/now/answer", body).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_session_the_ai_asks_about_shows_only_the_ask_until_it_is_answered() {
+    let r = rig();
+    super::ai::ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    asks(&r, ASKS);
+    assert_eq!(kinds(&now(&r, &c).await), ["question"]);
+    let id = super::ai::ai_conversation_for(&r, "session:hp:hp-eng-1301");
+    let ask = json!({ "about": "the base", "question": "Rebase on main first?", "advice": "Yes",
+                      "choices": [{ "key": "yes", "label": "Yes" }, { "key": "no", "label": "No" }] });
+    let asked = |r: &Rig| {
+        let open = r.app.dispatch.open_asks();
+        format!("/api/ai/asks/{id}/{}", open[0].1["id"].as_str().unwrap())
+    };
+
+    let result = dispatch_tool(&r, Some(&id), "ask_person", ask.clone()).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let listed = now(&r, &c).await;
+    assert_eq!(kinds(&listed), Vec::<&str>::new(), "{listed}");
+    assert_eq!(listed["asks"].as_array().unwrap().len(), 1, "{listed}");
+    assert!(listed["hidden"].as_array().unwrap().is_empty(), "{listed}");
+    assert_eq!(count(&r, &c).await, 1);
+    assert_eq!(
+        kinds(&read_now(&r, &c, "/api/now").await),
+        ["question"],
+        "a phone app from before the AI's questions still shows the session's own"
+    );
+    let (status, body) = step_post(&r, &c, &asked(&r), json!({ "key": "yes" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(kinds(&now(&r, &c).await), ["question"]);
+    assert_eq!(count(&r, &c).await, 1);
+
+    dispatch_tool(&r, Some(&id), "ask_person", ask).await;
+    assert_eq!(kinds(&now(&r, &c).await), Vec::<&str>::new());
+    let (status, _) = step_post(&r, &c, "/sessions/hp/hp-eng-1301/take-over", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = now(&r, &c).await;
+    assert!(listed["asks"].as_array().unwrap().is_empty(), "{listed}");
+    assert_eq!(
+        kinds(&listed),
+        ["question"],
+        "a closed ask gives the card back"
+    );
+    assert_eq!(count(&r, &c).await, 1);
+}
+
+#[tokio::test]
+async fn an_ask_hides_nothing_of_work_that_is_no_longer_the_ais() {
+    let r = rig();
+    super::ai::ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    asks(&r, ASKS);
+    let key = "session:hp:hp-eng-1301";
+    let id = super::ai::ai_conversation_for(&r, key);
+    let ask = json!({ "about": "the base", "question": "Rebase on main first?", "advice": "Yes",
+                      "choices": [{ "key": "yes", "label": "Yes" }, { "key": "no", "label": "No" }] });
+    let result = dispatch_tool(&r, Some(&id), "ask_person", ask).await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(kinds(&now(&r, &c).await), Vec::<&str>::new());
+
+    r.app.hands.mine(key, Local::now()).unwrap();
+    assert_eq!(
+        kinds(&now(&r, &c).await),
+        ["question"],
+        "a session that is yours shows its own question"
+    );
+    r.app.hands.hand_to_ai(key, "", Local::now()).unwrap();
+    assert_eq!(kinds(&now(&r, &c).await), Vec::<&str>::new());
+
+    super::agent_mode::with_levels(&r, |am| am.everywhere = crate::agent_mode::Mode::Human);
+    assert_eq!(
+        kinds(&now(&r, &c).await),
+        ["question"],
+        "a place switched to Human shows its own question"
+    );
+    assert_eq!(r.app.dispatch.open_asks().len(), 1);
 }
 
 #[tokio::test]

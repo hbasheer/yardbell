@@ -64,6 +64,7 @@ pub use tasks::{History as TaskHistory, SavedTask, Version as TaskVersion, MAX_V
 pub use turn::{Message, Opening};
 pub use usage::ClaudeAccount;
 
+use crate::ai::{AiWork, Answer, Ask};
 use crate::config::RunsOn;
 use crate::followups::FollowUps;
 use crate::journal::{steps, Journal, Who};
@@ -273,6 +274,7 @@ impl Dispatch {
                 "waiting": actions::pending(&c.stored.events).count(),
                 "trigger": c.stored.trigger.as_ref().map(|t| &t["name"]),
                 "backend": c.stored.backend,
+                "ai": c.stored.ai,
             }))
             .collect::<Vec<_>>())
     }
@@ -293,6 +295,7 @@ impl Dispatch {
             "busy": c.busy,
             "trigger": c.stored.trigger,
             "backend": c.stored.backend,
+            "ai": c.stored.ai,
         }))
     }
 
@@ -408,6 +411,57 @@ impl Dispatch {
         id
     }
 
+    pub fn ai_conversation(&self, work: &AiWork) -> String {
+        let id = {
+            let mut chats = self.shared.lock();
+            if let Some(id) = ai_conversation_in(&chats, &work.key) {
+                return id;
+            }
+            let id = store::new_id();
+            let stamp = now();
+            chats.insert(
+                id.clone(),
+                Conversation::new(Stored {
+                    id: id.clone(),
+                    title: store::title_of(&work.title),
+                    created: stamp.clone(),
+                    updated: stamp,
+                    ai: Some(work.clone()),
+                    ..Stored::default()
+                }),
+            );
+            id
+        };
+        self.shared.save(&id);
+        id
+    }
+
+    pub fn ai_conversation_of(&self, key: &str) -> Option<String> {
+        ai_conversation_in(&self.shared.lock(), key)
+    }
+
+    pub fn ai_work(&self, id: &str) -> Option<AiWork> {
+        self.shared.lock().get(id)?.stored.ai.clone()
+    }
+
+    pub fn is_ai(&self, id: &str) -> bool {
+        self.shared
+            .lock()
+            .get(id)
+            .is_some_and(|c| c.stored.ai.is_some())
+    }
+
+    pub fn is_busy(&self, id: &str) -> bool {
+        self.shared.lock().get(id).is_some_and(|c| c.busy)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold(&self, id: &str, busy: bool) {
+        if let Some(c) = self.shared.lock().get_mut(id) {
+            c.busy = busy;
+        }
+    }
+
     pub fn propose(
         &self,
         id: &str,
@@ -479,6 +533,7 @@ impl Dispatch {
         let who = match by {
             By::You => Who::You,
             By::Dispatch => Who::Dispatch,
+            By::Ai => Who::Ai,
             By::Pipeline => Who::Pipeline,
             By::Yardbell => Who::Yardbell,
         };
@@ -691,6 +746,164 @@ impl Dispatch {
             let card = &c.stored.events[index];
             let open = card["state"] == "blocked" && !card["answer"].is_object();
             (open && is_it(card["screen"].as_str()?)).then(|| (c.stored.id.clone(), index))
+        })
+    }
+
+    pub fn ask_person(&self, id: &str, ask: &Ask) -> Result<Value, Refusal> {
+        let event = json!({
+            "role": "ask",
+            "id": actions::new_id(),
+            "about": ask.about.trim(),
+            "question": ask.question.trim(),
+            "found": ask.found.trim(),
+            "advice": ask.advice.trim(),
+            "why": ask.why.trim(),
+            "choices": ask.choices,
+            "status": "open",
+            "at": now(),
+        });
+        self.shared.edit(id, |s| {
+            s.events.push(event.clone());
+            Ok(())
+        })?;
+        self.shared.send_live(id, &event);
+        Ok(event)
+    }
+
+    pub fn open_asks(&self) -> Vec<(String, Value)> {
+        let chats = self.shared.lock();
+        let mut open: Vec<(String, Value)> = chats
+            .values()
+            .flat_map(|c| {
+                let asks = c.stored.events.iter().filter(|e| is_open_ask(e));
+                asks.map(|e| (c.stored.id.clone(), e.clone()))
+            })
+            .collect();
+        open.sort_by(|a, b| a.1["at"].as_str().cmp(&b.1["at"].as_str()));
+        open
+    }
+
+    // A session the AI started is part of the work it asks about.
+    pub fn asked_by_ai(&self) -> Vec<String> {
+        let chats = self.shared.lock();
+        let asking = chats
+            .values()
+            .filter(|c| c.stored.events.iter().any(is_open_ask));
+        asking
+            .filter_map(|c| Some((c.stored.ai.as_ref()?, &c.stored.sessions)))
+            .flat_map(|(work, sessions)| {
+                let started = sessions
+                    .iter()
+                    .map(|t| crate::agent_mode::session_key(&t.machine, &t.name));
+                std::iter::once(work.key.clone()).chain(started)
+            })
+            .collect()
+    }
+
+    pub fn open_asks_in(&self, id: &str) -> usize {
+        let chats = self.shared.lock();
+        chats.get(id).map_or(0, |c| {
+            c.stored.events.iter().filter(|e| is_open_ask(e)).count()
+        })
+    }
+
+    pub fn ask_event(&self, id: &str, ask: &str) -> Option<Value> {
+        let chats = self.shared.lock();
+        let mut events = chats.get(id)?.stored.events.iter();
+        events
+            .find(|e| e["role"] == "ask" && e["id"] == ask)
+            .cloned()
+    }
+
+    pub fn answer_ask(&self, id: &str, ask: &str, answer: &Answer) -> Result<Value, Refusal> {
+        let at = now();
+        self.shared.edit(id, |s| {
+            let event = s
+                .events
+                .iter_mut()
+                .find(|e| e["role"] == "ask" && e["id"] == ask)
+                .ok_or_else(|| missing("question"))?;
+            answer_in(event, answer, &at)
+        })
+    }
+
+    pub fn hand_back(&self, id: &str, summary: &Value) -> Result<Value, Refusal> {
+        let text = |field: &str| {
+            summary[field]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        };
+        let event = json!({
+            "role": "ready",
+            "changes": text("changes"),
+            "tested": text("tested"),
+            "check": text("check"),
+            "risk": text("risk"),
+            "decided": text("decided"),
+            "at": now(),
+        });
+        self.shared.edit(id, |s| {
+            if s.ai.is_none() {
+                return Err(Refusal::Missing("not the AI's conversation".into()));
+            }
+            s.events.push(event.clone());
+            Ok(())
+        })?;
+        self.shared.send_live(id, &event);
+        Ok(event)
+    }
+
+    pub fn latest_ready(&self, id: &str) -> Option<Value> {
+        let chats = self.shared.lock();
+        let mut events = chats.get(id)?.stored.events.iter();
+        let ready = events.rfind(|e| e["role"] == "ready")?;
+        let waits = ready.get("sent_back").is_none() && ready.get("taken").is_none();
+        waits.then(|| ready.clone())
+    }
+
+    // Work the person takes over is theirs: the AI's questions about it close, and its summary
+    // no longer waits for them, so nothing on Now offers to send it back to the AI.
+    pub fn took_over(&self, id: &str) -> Result<Vec<Value>, Refusal> {
+        if self.open_asks_in(id) == 0 && self.latest_ready(id).is_none() {
+            return Ok(Vec::new());
+        }
+        let at = now();
+        self.shared.edit(id, |s| {
+            let mut changed = Vec::new();
+            for ask in s.events.iter_mut().filter(|e| is_open_ask(e)) {
+                ask["status"] = json!("closed");
+                ask["closed"] = json!({ "why": TAKEN_OVER, "at": at });
+                changed.push(ask.clone());
+            }
+            let ready = s.events.iter_mut().rfind(|e| e["role"] == "ready");
+            if let Some(ready) = ready.filter(|r| r.get("sent_back").is_none()) {
+                if ready.get("taken").is_none() {
+                    ready["taken"] = json!({ "at": at });
+                    changed.push(ready.clone());
+                }
+            }
+            Ok(changed)
+        })
+    }
+
+    // Sent back, the summary is no longer what waits for the person, so Now stops showing it.
+    pub fn send_back(&self, id: &str, line: &str) -> Result<Option<Value>, Refusal> {
+        let at = now();
+        self.shared.edit(id, |s| {
+            let mut events = s.events.iter_mut();
+            let Some(ready) = events.rfind(|e| e["role"] == "ready") else {
+                return Ok(None);
+            };
+            if ready.get("taken").is_some() {
+                return Err(Refusal::Taken(YOURS_NOW.into()));
+            }
+            if ready.get("sent_back").is_some() {
+                return Ok(None);
+            }
+            ready["sent_back"] = json!({ "line": line, "at": at });
+            Ok(Some(ready.clone()))
         })
     }
 
@@ -1043,6 +1256,25 @@ fn earlier_review_in(
     })
 }
 
+// A session the AI started belongs to the conversation that started it, so it never gets a second.
+fn ai_conversation_in(chats: &HashMap<String, Conversation>, key: &str) -> Option<String> {
+    let ai = || chats.values().filter(|c| c.stored.ai.is_some());
+    if let Some(c) = ai().find(|c| c.stored.ai.as_ref().is_some_and(|w| w.key == key)) {
+        return Some(c.stored.id.clone());
+    }
+    if !key.starts_with("session:") {
+        return None;
+    }
+    ai().filter(|c| {
+        c.stored
+            .sessions
+            .iter()
+            .any(|t| crate::agent_mode::session_key(&t.machine, &t.name) == key)
+    })
+    .max_by(|a, b| a.stored.updated.cmp(&b.stored.updated))
+    .map(|c| c.stored.id.clone())
+}
+
 fn undecided<'a>(events: &'a mut [Value], action: &str) -> Result<&'a mut Value, Refusal> {
     let a = actions::find(events, action).ok_or_else(|| missing("step"))?;
     match a["status"].as_str().unwrap_or_default() {
@@ -1075,8 +1307,37 @@ fn track(stored: &mut Stored, action: &Value) {
     }
 }
 
+const TAKEN_OVER: &str = "You took this over";
+pub const YOURS_NOW: &str = "It is yours now. Hand it to the AI first.";
+
+fn is_open_ask(event: &Value) -> bool {
+    event["role"] == "ask" && event["status"] == "open"
+}
+
+fn answer_in(event: &mut Value, answer: &Answer, at: &str) -> Result<Value, Refusal> {
+    if !is_open_ask(event) {
+        return Err(Refusal::Taken("it was already answered".into()));
+    }
+    let mut given = json!({ "at": at });
+    if let Some(key) = &answer.key {
+        let choices = event["choices"].as_array().cloned().unwrap_or_default();
+        let choice = choices
+            .iter()
+            .find(|c| c["key"] == key.as_str())
+            .ok_or_else(|| missing("choice"))?;
+        given["key"] = json!(key);
+        given["label"] = choice["label"].clone();
+    }
+    if let Some(text) = &answer.text {
+        given["text"] = json!(text.trim());
+    }
+    event["status"] = json!("answered");
+    event["answer"] = given;
+    Ok(event.clone())
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::DispatchSettings;
     use crate::testing::FakeRunner;
@@ -1099,12 +1360,12 @@ mod tests {
         vec![shell.into(), fake_script(dir, name, shell, script)]
     }
 
-    pub(super) fn fake_claude(dir: &Path, script: &str) -> Dispatch {
+    pub(crate) fn fake_claude(dir: &Path, script: &str) -> Dispatch {
         Dispatch::new(Arc::new(FakeRunner::default()), dir.join("dispatch"))
             .with_command(fake_argv(dir, "claude", "/bin/sh", script))
     }
 
-    pub(super) async fn drain(mut rx: mpsc::Receiver<Value>) -> Vec<Value> {
+    pub(crate) async fn drain(mut rx: mpsc::Receiver<Value>) -> Vec<Value> {
         let mut all = Vec::new();
         while let Some(event) = rx.recv().await {
             all.push(event);
@@ -1176,7 +1437,7 @@ mod tests {
         id
     }
 
-    pub(super) fn start_input() -> Value {
+    pub(crate) fn start_input() -> Value {
         json!({ "machine": "hp", "folder": "app", "branch": "eng-1", "prompt": "fix it" })
     }
 
@@ -2001,5 +2262,249 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             (&json!("review"), &json!("Reads well.")),
             "its report is there, whatever it left running"
         );
+    }
+
+    #[tokio::test]
+    async fn each_piece_of_work_has_one_ai_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let work = AiWork {
+            key: "run:r1".into(),
+            title: "COM-1: Fix the login".into(),
+        };
+        let id = dispatch.ai_conversation(&work);
+        assert_eq!(dispatch.ai_conversation(&work), id);
+        assert!(dispatch.is_ai(&id));
+        assert_eq!(dispatch.get(&id).unwrap()["ai"]["key"], "run:r1");
+        assert_eq!(dispatch.list()[0]["ai"]["title"], "COM-1: Fix the login");
+        let other = dispatch.ai_conversation(&AiWork {
+            key: "run:r2".into(),
+            title: "COM-2".into(),
+        });
+        assert_ne!(other, id);
+        let again = fake_claude(dir.path(), "true");
+        assert_eq!(
+            again.ai_work(&id).unwrap().key,
+            "run:r1",
+            "the mark is saved"
+        );
+        let plain = again.open_conversation("plain");
+        assert!(!again.is_ai(&plain));
+        assert_eq!(again.get(&plain).unwrap()["ai"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_session_the_ai_started_belongs_to_its_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        let started = json!({ "machine": "hp", "name": "hp-web-2", "path": "/r/web" });
+        dispatch.record_as(
+            &id,
+            "start_session",
+            start_input(),
+            None,
+            None,
+            &Ok(started),
+            By::Ai,
+            None,
+        );
+        assert_eq!(
+            dispatch.ai_conversation_of("session:hp:hp-web-2"),
+            Some(id.clone())
+        );
+        assert_eq!(dispatch.ai_conversation_of("session:hp:hp-other"), None);
+        let session = AiWork {
+            key: "session:hp:hp-web-2".into(),
+            title: "hp-web-2 on hp".into(),
+        };
+        assert_eq!(dispatch.ai_conversation(&session), id);
+    }
+
+    #[tokio::test]
+    async fn a_plain_conversations_sessions_are_not_the_ais() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let plain = dispatch.open_conversation("plain");
+        let started = json!({ "machine": "hp", "name": "hp-web-2", "path": "/r/web" });
+        dispatch.record(
+            &plain,
+            "start_session",
+            start_input(),
+            None,
+            None,
+            &Ok(started),
+        );
+        assert_eq!(dispatch.ai_conversation_of("session:hp:hp-web-2"), None);
+    }
+
+    #[tokio::test]
+    async fn a_held_conversation_is_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        assert!(!dispatch.is_busy(&id));
+        dispatch.hold(&id, true);
+        assert!(dispatch.is_busy(&id));
+        dispatch.hold(&id, false);
+        assert!(!dispatch.is_busy(&id));
+        assert!(!dispatch.is_busy("nope"));
+    }
+
+    #[tokio::test]
+    async fn an_ai_turn_is_marked_as_the_ais() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        let settings = DispatchSettings::default();
+        let woke = "The session finished and is idle.";
+        let (_, rx) = dispatch
+            .ai_turn(&id, woke, 4000, &settings, None)
+            .await
+            .unwrap();
+        drain(rx).await;
+        let events = dispatch.get(&id).unwrap()["events"].clone();
+        let sent = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|e| e["role"] == "user")
+            .unwrap()
+            .clone();
+        assert_eq!((&sent["by"], &sent["text"]), (&json!("ai"), &json!(woke)));
+        let plain = dispatch.open_conversation("plain");
+        let refused = dispatch.ai_turn(&plain, woke, 4000, &settings, None).await;
+        assert_eq!(refused.err().as_deref(), Some("not the AI's conversation"));
+    }
+
+    fn migration() -> crate::ai::Ask {
+        serde_json::from_value(json!({
+            "about": "docker stack",
+            "question": "Add a migration for refunds?",
+            "choices": [{ "key": "yes", "label": "Yes" }, { "key": "no", "label": "No" }],
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_ai_asks_and_one_answer_closes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        let asked = dispatch.ask_person(&id, &migration()).unwrap();
+        let ask = asked["id"].as_str().unwrap();
+        assert_eq!(
+            (&asked["role"], &asked["status"], &asked["about"]),
+            (&json!("ask"), &json!("open"), &json!("docker stack"))
+        );
+        assert_eq!(dispatch.open_asks_in(&id), 1);
+        assert_eq!(dispatch.open_asks()[0].0, id);
+        let yes = crate::ai::Answer {
+            key: Some("yes".into()),
+            text: None,
+        };
+        let answered = dispatch.answer_ask(&id, ask, &yes).unwrap();
+        assert_eq!(answered["status"], "answered");
+        assert_eq!(answered["answer"]["label"], "Yes");
+        assert!(dispatch.open_asks().is_empty());
+        assert_eq!(
+            dispatch.answer_ask(&id, ask, &yes),
+            Err(Refusal::Taken("it was already answered".into()))
+        );
+        assert!(matches!(
+            dispatch.answer_ask(&id, "zzzzzzzz", &yes),
+            Err(Refusal::Missing(_))
+        ));
+        let again = fake_claude(dir.path(), "true");
+        assert_eq!(again.ask_event(&id, ask).unwrap()["status"], "answered");
+    }
+
+    #[tokio::test]
+    async fn the_ai_asks_about_its_work_and_the_sessions_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        let started = json!({ "machine": "hp", "name": "hp-web-2", "path": "/r/web" });
+        dispatch.record_as(
+            &id,
+            "start_session",
+            start_input(),
+            None,
+            None,
+            &Ok(started),
+            By::Ai,
+            None,
+        );
+        let quiet = dispatch.ai_conversation(&AiWork {
+            key: "run:r2".into(),
+            title: "COM-2".into(),
+        });
+        assert!(dispatch.asked_by_ai().is_empty());
+        let asked = dispatch.ask_person(&id, &migration()).unwrap();
+        assert_eq!(dispatch.asked_by_ai(), ["run:r1", "session:hp:hp-web-2"]);
+        assert_eq!(dispatch.open_asks_in(&quiet), 0);
+        let yes = crate::ai::Answer {
+            key: Some("yes".into()),
+            text: None,
+        };
+        dispatch
+            .answer_ask(&id, asked["id"].as_str().unwrap(), &yes)
+            .unwrap();
+        assert!(dispatch.asked_by_ai().is_empty());
+    }
+
+    #[tokio::test]
+    async fn writing_in_an_ai_conversation_answers_its_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        let asked = dispatch.ask_person(&id, &migration()).unwrap();
+        let (_, rx) = dispatch
+            .ask(
+                Some(&id),
+                "Use slot 2",
+                4000,
+                &DispatchSettings::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        drain(rx).await;
+        assert!(dispatch.open_asks().is_empty());
+        let ask = dispatch
+            .ask_event(&id, asked["id"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(ask["answer"]["text"], "Use slot 2");
+    }
+
+    #[tokio::test]
+    async fn writing_in_a_plain_conversation_answers_no_ask_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        dispatch.ask_person(&id, &migration()).unwrap();
+        conversation(&dispatch, "hello").await;
+        assert_eq!(dispatch.open_asks_in(&id), 1);
     }
 }

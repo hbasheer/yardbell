@@ -1,7 +1,7 @@
 import { AiPauseBanner } from '@/mode/AiPauseBanner'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'expo-router'
-import { AlarmClock, ChevronLeft, Ellipsis, MessagesSquare, OctagonX, Plus, Trash2, X } from 'lucide-react-native'
+import { AlarmClock, Bot, ChevronLeft, Ellipsis, MessagesSquare, OctagonX, Plus, Trash2, X } from 'lucide-react-native'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, Text, View, type HostInstance } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -23,7 +23,7 @@ import { useKeyboardHeight } from '../ui/useKeyboardHeight'
 import { attachmentSource, deleteConversation, getRunsOn, listPrompts } from './api'
 import { getTriggers, setTriggerEnabled, type TriggerList } from '../settings/serverApi'
 import { ProgressStrip, triggerStanding } from './cards'
-import { backendNote, dockOf, liveLookup, shownPending, starters } from './chatModel'
+import { backendNote, dockOf, liveLookup, openAskNote, shownPending, starters } from './chatModel'
 import { Intro } from './chatParts'
 import { InsightsSheet, type InsightsTarget } from './insights/InsightsSheet'
 import { parseSuggestion, type Suggestion } from './insights/model'
@@ -118,6 +118,7 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
   const machines = useMemo(() => state?.machines.map((machine) => machine.name), [state])
   const agents = useMemo(() => state?.agents?.map(({ name, label }) => ({ name, label })), [state])
   const lines = useMemo(() => overTheBox(chat.meta.progress, { waiting: shown !== null, typing: keyboardUp }), [chat.meta.progress, shown, keyboardUp])
+  const askNote = chat.meta.ai ? openAskNote(chat.events) : ''
   const lineOpener = useCallback(
     ({ run: runId, pipeline, machine, name }: Progress) => {
       if (runId) return () => router.push(runHref(server.id, runId, pipeline) as never)
@@ -256,7 +257,13 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar
         title={chat.meta.title || (chat.id ? 'Chat' : 'New chat')}
-        titleLeading={chat.meta.trigger ? <AlarmClock size={15} color={colors.textMuted} strokeWidth={2} /> : undefined}
+        titleLeading={
+          chat.meta.ai ? (
+            <Bot size={15} color={colors.textMuted} strokeWidth={2} accessibilityLabel="The AI's conversation" />
+          ) : chat.meta.trigger ? (
+            <AlarmClock size={15} color={colors.textMuted} strokeWidth={2} />
+          ) : undefined
+        }
         subtitle={serverCount > 1 ? <NavBarSubtitleText>{server.machine}</NavBarSubtitleText> : undefined}
         leading={
           <NavBarButton icon={ChevronLeft} accessibilityLabel="Back" onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))} />
@@ -303,6 +310,7 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
         />
       ) : null}
       <ProgressStrip key={chat.id} lines={lines} opener={lineOpener} />
+      {askNote ? <Text style={styles.askNote}>{askNote}</Text> : null}
       <Composer
         server={server}
         conversationId={chat.id}
@@ -330,6 +338,7 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
 
 const styles = themedStyleSheet(() => ({
   screen: { flex: 1, backgroundColor: colors.bgBase },
+  askNote: { paddingHorizontal: spacing.lg, paddingTop: spacing.xs, fontSize: 12, color: colors.agentQuestionText },
   notice: {
     flexDirection: 'row',
     alignItems: 'flex-start',

@@ -344,7 +344,7 @@ export function editNote(step: ActionEvent): { text: string; proposed?: string; 
   return {
     text: `Edited before it ran${what ? `: you changed the ${what}` : ''}.`,
     proposed: differs ? proposed : undefined,
-    proposedLabel: step.by === 'you' ? 'What it started with' : 'What Dispatch proposed'
+    proposedLabel: step.by === 'you' ? 'What it started with' : step.by === 'ai' ? 'What the AI proposed' : 'What Dispatch proposed'
   }
 }
 
@@ -373,7 +373,7 @@ export function trail(step: ActionEvent, state: StepState, inFlight: Decision | 
   else if (step.status === 'auto') parts.push(`Ran without asking ${clock(step.at)}`)
   else if (step.by === 'client') parts.push(`Proposed by ${step.from ?? 'a connected client'} ${clock(step.at)}`)
   else if (step.by === 'yardbell') parts.push(`Proposed by Yardbell when ${review?.pull?.number ? `#${review.pull.number}` : 'the pull request'} got new commits ${clock(step.at)}`)
-  else parts.push(`${mine ? 'You asked for this' : 'Proposed by Dispatch'} ${clock(step.at)}`)
+  else parts.push(`${mine ? 'You asked for this' : step.by === 'ai' ? 'Proposed by the AI' : 'Proposed by Dispatch'} ${clock(step.at)}`)
   if (step.rule !== undefined) parts.push(`Your rule: ${ruleText(step.rule)}`)
   if (step.status === 'approved') parts.push(`${mine ? words.done : 'Approved'} ${clock(step.decided)}`)
   if (step.status === 'edited') parts.push(`Edited and ${mine ? words.edited : 'approved'} ${clock(step.decided)}`)

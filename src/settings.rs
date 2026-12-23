@@ -111,6 +111,9 @@ pub struct PhoneEdit {
     pub pull_closed: bool,
     #[serde(default = "on")]
     pub limit_reset: bool,
+    // An app from before it sends none, which keeps what was saved.
+    #[serde(default)]
+    pub ai_asks: Option<bool>,
 }
 
 fn on() -> bool {
@@ -639,6 +642,9 @@ impl Settings {
         phone.deploy_steps = edit.deploy_steps;
         phone.pull_closed = edit.pull_closed;
         phone.limit_reset = edit.limit_reset;
+        if let Some(on) = edit.ai_asks {
+            phone.ai_asks = on;
+        }
         cfg.validate().map_err(|e| e.to_string())?;
         let backup = self.backup_config()?;
         self.save(&cfg, backup, None)

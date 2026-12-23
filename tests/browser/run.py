@@ -7460,8 +7460,11 @@ class Suite:
             if "agent_mode:" not in config or "everywhere: ai" not in config:
                 raise Failure(f"yardbell.yml does not hold the levels:\n{config}")
             text = "document.body.innerText"
-            for line in ["You follow each session and decide. Yardbell works as it always has.", "The AI does not act on them yet.", "In both, only you merge."]:
+            for line in ["You follow each session and decide. Yardbell works as it always has.", "The AI follows them", "When the AI acts", "Asks you first", "Does at once", "In both, only you merge."]:
                 b.wait(f"{text}.includes({json.dumps(line)})", f"the page says: {line}")
+            for gone in ["The AI does not act on them yet.", "Today it only marks sessions"]:
+                if b.js(f"{text}.includes({json.dumps(gone)})"):
+                    raise Failure(f"the page still says: {gone}")
         finally:
             self.reset_agent_mode()
         self.check_errors("Agent mode levels")
@@ -7552,39 +7555,52 @@ class Suite:
         app = os.path.join(self.y.root, "demo-app")
         self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
         self.api("POST", "/api/projects/mode", {"id": f"{MACHINE}:{app}", "mode": "ai"})
-        name = "hp-demo-app-mode"
-        self.y.tmux("new", "-d", "-s", name, "-c", app, self.y.shell)
-        driver = f"(async () => (await (await fetch('/state')).json()).sessions.find((s) => s.tmux === {json.dumps(name)})?.driver)()"
-        chip = f"[...document.querySelectorAll('[data-driver]')].find((x) => x.closest('[data-id]')?.dataset.id === {json.dumps(MACHINE + ':' + name)})"
-        def pick(label):
-            b.js(f"document.querySelector('[aria-label=\"More for {name}\"]').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }})); 0")
+        name = self.api("POST", "/sessions", {"machine": MACHINE, "path": app, "wait": True})["name"]
+        by_hand = "hp-demo-app-by-hand"
+        self.y.tmux("new", "-d", "-s", by_hand, "-c", app, self.y.shell)
+        driver = lambda of: f"(async () => (await (await fetch('/state')).json()).sessions.find((s) => s.tmux === {json.dumps(of)})?.driver)()"
+        chip = lambda of: f"[...document.querySelectorAll('[data-driver]')].find((x) => x.closest('[data-id]')?.dataset.id === {json.dumps(MACHINE + ':' + of)})"
+        toast = "[...document.querySelectorAll('[data-sonner-toast]')].map((x) => x.textContent).join(' ')"
+        def pick(of, label):
+            b.js(f"document.querySelector('[aria-label=\"More for {of}\"]').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }})); 0")
             b.wait(f"[...document.querySelectorAll('[role=menuitem]')].some((x) => x.textContent.trim() === {json.dumps(label)})", f"{label} in the menu")
             b.js(f"[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.trim() === {json.dumps(label)}).click()")
+        def hand(of, line):
+            pick(of, "Hand to the AI…")
+            b.wait("document.querySelector('[role=dialog]')?.innerText.includes('A line for the AI, if you want.')", "the dialog")
+            b.js(f"""(() => {{ const i = document.querySelector('[role=dialog] input');
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, {json.dumps(line)});
+              i.dispatchEvent(new Event('input', {{ bubbles: true }})); }})()""")
+            self.press_named("[role=dialog]", "Hand to the AI")
         try:
             self.api("POST", "/refresh")
-            b.wait(f"{driver}.then((d) => d === 'ai')", "the new session as the AI's", timeout=15)
+            b.wait(f"{driver(name)}.then((d) => d === 'ai')", "the new session as the AI's", timeout=15)
+            b.wait(f"{driver(by_hand)}.then((d) => d === 'ai')", "the session started by hand as the AI's", timeout=15)
             b.goto(self.url("/ui/dashboard"))
-            b.wait(f"{chip}?.textContent === 'AI'", "the AI mark on the row", timeout=15)
-            pick("Take over")
-            b.wait(f"{chip}?.textContent === 'You'", "the You mark after Take over", timeout=15)
+            b.wait(f"{chip(name)}?.textContent === 'AI'", "the AI mark on the row", timeout=15)
+            pick(name, "Take over")
+            b.wait(f"{chip(name)}?.textContent === 'You'", "the You mark after Take over", timeout=15)
             said = [e["text"] for e in self.api("GET", "/api/activity?kind=decisions")["entries"]]
             if f"Took over {name}" not in said:
                 raise Failure(f"the Activity page does not say it: {said}")
-            pick("Hand to the AI…")
-            b.wait("document.querySelector('[role=dialog]')?.innerText.includes('A line for the AI, if you want.')", "the dialog")
-            b.js("""(() => { const i = document.querySelector('[role=dialog] input');
-              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'keep the tests green');
-              i.dispatchEvent(new Event('input', { bubbles: true })); })()""")
-            self.press_named("[role=dialog]", "Hand to the AI")
-            b.wait(f"{chip}?.textContent === 'AI' && {chip}.title.includes('Your line: keep the tests green')", "the AI mark with the line", timeout=15)
+            hand(name, "keep the tests green")
+            b.wait(f"{chip(name)}?.textContent === 'AI' && {chip(name)}.title.includes('Your line: keep the tests green')", "the AI mark with the line", timeout=15)
+            pick(by_hand, "Take over")
+            b.wait(f"{chip(by_hand)}?.textContent === 'You'", "the You mark on the session started by hand", timeout=15)
+            hand(by_hand, "take this one too")
+            b.wait(f"{toast}.includes('It started without the merge fence. Start it again from Yardbell to hand it to the AI.')", "the refusal of a session started by hand", timeout=15)
+            b.pump(1)
+            if b.js(f"{chip(by_hand)}?.textContent") != "You" or b.js(f"{driver(by_hand)}") != "you":
+                raise Failure("a session started outside Yardbell went to the AI")
             b.goto(self.url(f"/term/{MACHINE}/{name}"))
             b.wait("typeof term === 'object' && term.element && socket?.readyState === 1", "the terminal to open", timeout=15)
             b.click("#term")
             b.type("echo mine")
             b.key("Enter")
-            b.wait(f"{driver}.then((d) => d === 'you')", "typing to take it over", timeout=15)
+            b.wait(f"{driver(name)}.then((d) => d === 'you')", "typing to take it over", timeout=15)
         finally:
-            self.y.tmux("kill-session", "-t", f"={name}")
+            for session in (name, by_hand):
+                self.y.tmux("kill-session", "-t", f"={session}")
             self.reset_projects()
             self.api("POST", "/refresh")
         self.check_errors("taking over and handing to the AI")
@@ -13014,6 +13030,10 @@ class Suite:
                 window.__sent.push([path, JSON.parse(init.body || 'null')]);
                 const once = window.__refuseOnce;
                 window.__refuseOnce = null;
+                if (once && window.__nowAfterRefuse) {
+                  window.__now = window.__nowAfterRefuse;
+                  window.__nowAfterRefuse = null;
+                }
                 if (once) return reply(once, 409);
                 return window.__refuse ? reply({ error: window.__refuse }, 409) : reply({ ok: true });
               }
@@ -13025,7 +13045,7 @@ class Suite:
         })(%s)""" % json.dumps({"cards": cards, "hidden": [], "steps": {}, "runs": {}, "proposals": {}, "followups": {}, "deploy_steps": {}, **more}))
 
     def now_run(self, id):
-        got = self.api("GET", "/api/now?knows=deploy")
+        got = self.api("GET", "/api/now?asks=true&knows=deploy")
         return {"cards": [c for c in got["cards"] if c["id"] == f"run:{id}"], "runs": {id: got["runs"][id]}}
 
     def keep_run_a_asking(self):
@@ -13051,8 +13071,8 @@ class Suite:
     def test_now_lists_what_waits(self):
         b = self.b
         self.now_page()
-        b.wait("(async () => (await (await fetch('/api/now?knows=deploy')).json()).cards.length === document.querySelectorAll('[data-now]').length)()", "a card for each thing that waits")
-        cards = self.api("GET", "/api/now?knows=deploy")["cards"]
+        b.wait("(async () => (await (await fetch('/api/now?asks=true&knows=deploy')).json()).cards.length === document.querySelectorAll('[data-now]').length)()", "a card for each thing that waits")
+        cards = self.api("GET", "/api/now?asks=true&knows=deploy")["cards"]
         if self.now_ids() != [c["id"] for c in cards]:
             raise Failure(f"the page shows {self.now_ids()}, not {[c['id'] for c in cards]}")
         heads = b.js("[...document.querySelectorAll('[data-now-page] h2')].map((x) => x.childNodes[0].textContent.trim())")
@@ -13157,7 +13177,7 @@ class Suite:
         b = self.b
         self.now_page()
         self.keep_run_a_asking()
-        b.js("(async () => { window.__real = await (await fetch('/api/now?knows=deploy')).json(); return true })()")
+        b.js("(async () => { window.__real = await (await fetch('/api/now?asks=true&knows=deploy')).json(); return true })()")
         question = self.now_made("question", "hp:hp-now-typing", "typing asks a question", text="Do you want to proceed?", machine=MACHINE,
                                  name="hp-now-typing", choices=[{"key": "1", "label": "Yes"}, {"key": "2", "label": "No"}])
         hand = """((cards) => {
@@ -13257,6 +13277,221 @@ class Suite:
         self.now_press(card, "Got it")
         b.wait("window.__sent.some(([path, body]) => path === '/api/now/hide' && body.id === 'ended:run-x' && body.state.startsWith('failed:'))", "Got it hides the card")
         self.check_errors("an ended run on the Now page")
+
+    def test_now_shows_the_ai_asking_and_takes_an_answer(self):
+        b = self.b
+        ask = {"id": "ask:c1:a1", "kind": "ask", "state": "a1", "title": "Add a migration for refunds?", "text": "Yes", "machine": "", "name": "",
+               "since": "2026-12-23T09:00:00+00:00", "can_hide": False, "choices": [{"key": "yes", "label": "Yes"}, {"key": "no", "label": "No"}],
+               "conversation": "c1", "about": "a1"}
+        stopped = self.now_made("stopped", "hp:hp-down", "hp-down stopped on an error", machine=MACHINE, name="hp-down")
+        self.now_page()
+        self.hand_now([stopped], asks=[ask], ask={"ask:c1:a1": {"about": "docker stack", "found": "The ticket asks for it.", "advice": "Yes", "why": "It is additive."}})
+        card = self.now_card("ask:c1:a1")
+        b.wait(self.shown(card), "the AI's question")
+        heads = b.js("[...document.querySelectorAll('[data-now-page] h2')].map((x) => x.childNodes[0].textContent.trim())")
+        if heads != ["The AI asks", "Something went wrong"]:
+            raise Failure(f"the groups are {heads}")
+        said = b.js(f"{self.shown(card)}.innerText")
+        for want in ("docker stack", "Add a migration for refunds?", "The ticket asks for it.", "Advice", "Why", "It is additive.", "Open the conversation"):
+            if want not in said:
+                raise Failure(f"the card does not say {want!r}: {said!r}")
+        if said.index("docker stack") > said.index("Add a migration for refunds?"):
+            raise Failure(f"the subject is not above the question: {said!r}")
+        for name in ("Yes", "No", "Send"):
+            if name not in self.buttons(card):
+                raise Failure(f"the card offers {self.buttons(card)}, not {name}")
+        if b.js(f"{self.shown(card)}.querySelector('a[href*=\"c=c1\"]')?.getAttribute('href')") != "/dispatch?c=c1":
+            raise Failure("the card does not link its conversation")
+        if "Not now" in self.buttons(card):
+            raise Failure("the AI's question can be hidden")
+        b.js("window.__refuseOnce = {error: 'That is not one of its choices'}")
+        self.now_press(card, "Yes")
+        b.wait("document.body.innerText.includes('That is not one of its choices')", "the refusal")
+        b.wait(self.shown(card), "the card kept after the refusal")
+        self.now_press(card, "Yes")
+        b.wait(f"!{self.shown(card)}", "the answered card gone")
+        if b.js("window.__sent.at(-1)") != ["/api/ai/asks/c1/a1", {"key": "yes"}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        self.check_errors("the AI asking on the Now page")
+
+    def test_now_takes_a_written_answer_to_the_ai(self):
+        b = self.b
+        ask = {"id": "ask:c1:a1", "kind": "ask", "state": "a1", "title": "Which slot should it use?", "text": "", "machine": "", "name": "",
+               "since": "2026-12-23T09:00:00+00:00", "can_hide": False, "choices": [{"key": "one", "label": "Slot 1"}], "conversation": "c1", "about": "a1"}
+        self.now_page()
+        self.hand_now([], asks=[ask], ask={ask["id"]: {"about": "slots", "found": "", "advice": "", "why": ""}})
+        card = self.now_card(ask["id"])
+        answer = f"{card} textarea[aria-label=\"Your answer\"]"
+        send = f"[...{self.shown(card)}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Send')"
+        b.wait(self.shown(answer), "the AI's question with a place to answer")
+        if not b.js(f"{send}.disabled"):
+            raise Failure("Send can be pressed with nothing written")
+        b.click(answer)
+        b.type("  Use slot 2 ")
+        b.wait(f"!{send}.disabled", "Send once something is written")
+        b.js("window.__refuseOnce = {error: 'Write an answer of 1 to 2000 characters'}")
+        self.now_press(card, "Send")
+        b.wait("document.body.innerText.includes('Write an answer of 1 to 2000 characters')", "the refusal")
+        b.wait(self.shown(card), "the card kept after the refusal")
+        if b.js(f"{self.shown(answer)}.value") != "  Use slot 2 ":
+            raise Failure(f"the refused answer is gone: {b.js(f'{self.shown(answer)}.value')!r}")
+        self.now_press(card, "Send")
+        b.wait(f"!{self.shown(card)}", "the answered card gone")
+        if b.js("window.__sent.at(-1)") != ["/api/ai/asks/c1/a1", {"text": "Use slot 2"}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        self.check_errors("a written answer to the AI on the Now page")
+
+    def test_now_drops_an_ai_question_answered_elsewhere(self):
+        b = self.b
+        ask = {"id": "ask:c1:a1", "kind": "ask", "state": "a1", "title": "Add a migration for refunds?", "text": "", "machine": "", "name": "",
+               "since": "2026-12-23T09:00:00+00:00", "can_hide": False, "choices": [{"key": "yes", "label": "Yes"}], "conversation": "c1", "about": "a1"}
+        self.now_page()
+        self.hand_now([], asks=[ask], ask={ask["id"]: {"about": "refunds", "found": "", "advice": "", "why": ""}})
+        card = self.now_card(ask["id"])
+        b.wait(self.shown(card), "the AI's question")
+        b.js("window.__refuseOnce = {error: 'it was already answered'}")
+        b.js("window.__nowAfterRefuse = {...window.__now, asks: [], ask: {}}")
+        self.now_press(card, "Yes")
+        b.wait("document.body.innerText.includes('it was already answered')", "the refusal")
+        b.wait(f"!{self.shown(card)}", "the question answered on the phone gone from Now")
+        self.check_errors("an AI question answered elsewhere on the Now page")
+
+    def test_now_says_the_ai_proposed_a_step(self):
+        b = self.b
+        def made(id, **more):
+            return {"role": "action", "id": id, "tool": "send_to_session", "by": "ai", "at": "2026-12-23T09:00:00+00:00",
+                    "input": {"machine": MACHINE, "name": "hp-eng-1301", "text": "Run the specs again"}, **more}
+        pending = made("aistep1", status="pending")
+        edited = made("aistep2", status="edited", decided="2026-12-23T09:05:00+00:00", original={"machine": MACHINE, "name": "hp-eng-1301", "text": "Run the specs"})
+        cards = [{**self.now_made("step", f"c1:{e['id']}", f"Send to hp-eng-1301 {e['id']}", conversation="c1"), "about": e["id"]} for e in (pending, edited)]
+        self.now_page()
+        self.hand_now(cards, steps={f"c1:{e['id']}": e for e in (pending, edited)})
+        first, second = (f"{self.now_card(c['id'])} .step-card-trail" for c in cards)
+        b.wait(self.shown(second), "the AI's steps")
+        trail = b.js(f"{self.shown(first)}.textContent")
+        if not trail.startswith("Proposed by the AI"):
+            raise Failure(f"the waiting step's trail is {trail!r}")
+        trail = b.js(f"{self.shown(second)}.textContent")
+        if not trail.startswith("Proposed by the AI"):
+            raise Failure(f"the edited step's trail is {trail!r}")
+        summary = b.js(f"{self.shown(self.now_card(cards[1]['id']) + ' .step-card-more summary')}?.textContent")
+        if summary != "What the AI proposed":
+            raise Failure(f"the edited step names what was proposed as {summary!r}")
+        self.check_errors("the AI's steps on the Now page")
+
+    def test_now_opens_the_conversation_the_ai_asks_from(self):
+        b = self.b
+        ask = {"id": "ask:aiaskchat:a1", "kind": "ask", "state": "a1", "title": "Add a migration for refunds?", "text": "Yes", "machine": "", "name": "",
+               "since": "2026-12-23T09:00:00+00:00", "can_hide": False, "choices": [{"key": "yes", "label": "Yes"}], "conversation": "aiaskchat", "about": "a1"}
+        asked = {"role": "ask", "id": "a1", "about": "docker stack", "question": "Add a migration for refunds?", "found": "The ticket asks for it.",
+                 "advice": "Yes", "why": "It is additive.", "choices": [{"key": "yes", "label": "Yes"}], "status": "open", "at": "2026-12-23T09:00:00+00:00"}
+        answered = {**asked, "id": "a0", "about": "slot", "question": "Which slot?", "found": "", "advice": "", "why": "", "status": "answered",
+                    "answer": {"text": "Use slot 2", "at": "2026-12-23T08:00:00+00:00"}}
+        closed = {**asked, "id": "c0", "about": "tests", "question": "Add a test?", "found": "", "advice": "", "why": "", "status": "closed",
+                  "closed": {"why": "You took this over", "at": "2026-12-23T07:00:00+00:00"}}
+        chat = {"id": "aiaskchat", "title": "COM-1: Fix the login", "created": "2026-12-23T08:00:00+00:00", "updated": "2026-12-23T09:00:00+00:00",
+                "busy": False, "ai": {"key": "run:r1", "title": "COM-1: Fix the login"}, "events": [closed, answered, asked]}
+        self.now_page()
+        self.hand_now([], asks=[ask], ask={ask["id"]: {"about": "docker stack", "found": "", "advice": "Yes", "why": ""}})
+        b.js("""((chat) => {
+          const before = window.fetch;
+          window.fetch = (url, init) => String(url).startsWith('/dispatch/conversations/aiaskchat')
+            ? Promise.resolve(new Response(JSON.stringify(chat), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+            : before(url, init);
+        })(%s)""" % json.dumps(chat))
+        card = self.now_card(ask["id"])
+        b.wait(self.shown(card), "the AI's question")
+        b.pump(0.6)
+        b.js(f"[...{self.shown(card)}.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Open the conversation').click()")
+        b.wait("location.pathname === '/ui/dispatch' && new URLSearchParams(location.search).get('c') === 'aiaskchat'", "the AI's conversation")
+        b.wait("document.querySelector('[data-ask=a1]')?.innerText.includes('Waiting for your answer on Now')", "the open question in the conversation")
+        said = b.js("document.querySelector('[data-ask=a1]').innerText")
+        for want in ("docker stack", "Add a migration for refunds?", "The ticket asks for it.", "Advice: Yes", "Why: It is additive."):
+            if want not in said:
+                raise Failure(f"the question in the conversation does not say {want!r}: {said!r}")
+        b.wait("document.querySelector('[data-ask=a0]')?.innerText.includes('You answered: Use slot 2')", "the answered question with its answer")
+        b.wait("document.querySelector('[data-ask=c0]')?.innerText.includes('You took this over')", "a question closed by taking the work over")
+        b.wait("document.querySelector('header [data-ai-mark]')", "the AI's mark on the conversation")
+        note = b.js("document.querySelector('[data-ask-note]')?.textContent")
+        if note != "What you write here answers the AI's open question.":
+            raise Failure(f"the composer's note on the open question is {note!r}")
+        self.check_errors("the AI's conversation")
+
+    def test_now_shows_what_the_ai_handed_back_and_sends_it_back(self):
+        b = self.b
+        ready = {"forge": "github", "number": 34, "url": "https://github.com/acme/app/pull/34", "title": "Add the button", "state": "open", "draft": False,
+                 "review": "approved", "ci": "passing", "failed": [], "head": "b2", "base": "main", "mergeable": "clean", "risk": {"level": "low", "reasons": []}}
+        card = self.now_made("ready", ready["url"], "#34 Add the button", text="Approved, checks passed", machine=MACHINE, name="hp-ready", pull=ready)
+        summary = {"changes": "The inbox shows unread first", "tested": "cargo test and the inbox page", "check": "The inbox on a phone",
+                   "risk": "Low: one view changed", "decided": "Kept the old route", "conversation": "aiwork1", "at": "2026-12-23T09:00:00+00:00"}
+        self.now_page()
+        self.hand_now([card], summaries={card["id"]: summary})
+        box = self.now_card(card["id"])
+        b.wait(f"{self.shown(box)}?.querySelector('[data-summary]')", "the AI's summary on the ready card")
+        said = b.js(f"{self.shown(box)}.innerText")
+        order = ["What changed", "The inbox shows unread first", "Tested", "What to check", "Risk", "Low: one view changed", "Decided on the way", "Kept the old route"]
+        for want in order:
+            if want not in said:
+                raise Failure(f"the card does not say {want!r}: {said!r}")
+        at = [said.index(w) for w in ("What changed", "Tested", "What to check", "Risk", "Decided on the way")]
+        if at != sorted(at):
+            raise Failure(f"the summary is out of order: {said!r}")
+        want = ["Not now", "Open session", "Send back", "Take over", "Merge"]
+        if self.buttons(box) != want:
+            raise Failure(f"the card offers {self.buttons(box)}, not {want}")
+        self.now_press(box, "Send back")
+        b.wait("document.querySelector('[role=dialog]')?.innerText.includes('Send it back to the AI?')", "the question for a line")
+        b.js("""(() => { const i = document.querySelector('[role=dialog] input, [role=dialog] textarea');
+          const proto = i.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          Object.getOwnPropertyDescriptor(proto, 'value').set.call(i, ' Add a test ');
+          i.dispatchEvent(new Event('input', { bubbles: true })); })()""")
+        self.press_named("[role=dialog]", "Send back")
+        b.wait("window.__sent.length === 1", "the line sent")
+        if b.js("window.__sent.at(-1)") != ["/api/ai/work/aiwork1/send-back", {"line": "Add a test"}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        b.wait(self.shown(box), "the ready card kept after Send back")
+        self.now_press(box, "Take over")
+        b.wait("window.__sent.length === 2", "the take over sent")
+        if b.js("window.__sent.at(-1)") != [f"/sessions/{MACHINE}/hp-ready/take-over", {}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        b.wait(self.shown(box), "the ready card kept after Take over")
+        handed = {"role": "ready", **{k: v for k, v in summary.items() if k != "conversation"}}
+        sent = {**handed, "changes": "The inbox view", "at": "2026-12-22T09:00:00+00:00", "sent_back": {"line": "Add a test", "at": "2026-12-22T10:00:00+00:00"}}
+        chat = {"id": "aiwork1", "title": "COM-1: Fix the inbox", "created": "2026-12-22T08:00:00+00:00", "updated": "2026-12-23T09:00:00+00:00",
+                "busy": False, "ai": {"key": "run:r1", "title": "COM-1: Fix the inbox"}, "events": [sent, handed]}
+        b.js("""((chat) => {
+          const before = window.fetch;
+          window.fetch = (url, init) => String(url).startsWith('/dispatch/conversations/aiwork1')
+            ? Promise.resolve(new Response(JSON.stringify(chat), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+            : before(url, init);
+        })(%s)""" % json.dumps(chat))
+        b.pump(0.6)
+        b.js(f"[...{self.shown(box)}.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Open the conversation').click()")
+        b.wait("location.pathname === '/ui/dispatch' && new URLSearchParams(location.search).get('c') === 'aiwork1'", "the AI's conversation")
+        b.wait("document.querySelectorAll('[data-ready]').length === 2", "both hand backs in the conversation")
+        said = b.js("[...document.querySelectorAll('[data-ready]')].map((x) => x.innerText)")
+        for want in ("Handed back", "What changed: The inbox shows unread first", "Tested: cargo test and the inbox page", "What to check: The inbox on a phone",
+                     "Risk: Low: one view changed", "Decided on the way: Kept the old route"):
+            if want not in said[1]:
+                raise Failure(f"the hand back in the conversation does not say {want!r}: {said[1]!r}")
+        if "You sent it back: Add a test" not in said[0] or "sent it back" in said[1]:
+            raise Failure(f"the conversation does not say which hand back was sent back: {said!r}")
+        self.check_errors("the AI's summary on the Now page")
+
+    def test_now_a_ready_card_without_the_ais_summary_has_no_send_back(self):
+        b = self.b
+        ready = {"forge": "github", "number": 35, "url": "https://github.com/acme/app/pull/35", "title": "Add the link", "state": "open", "draft": False,
+                 "review": "approved", "ci": "passing", "failed": [], "head": "b3", "base": "main", "mergeable": "clean", "risk": {"level": "low", "reasons": []}}
+        card = self.now_made("ready", ready["url"], "#35 Add the link", text="Approved, checks passed", machine=MACHINE, name="hp-ready", pull=ready)
+        self.now_page()
+        self.hand_now([card])
+        box = self.now_card(card["id"])
+        b.wait(self.shown(box), "the ready card")
+        if b.js(f"{self.shown(box)}.querySelector('[data-summary]') !== null"):
+            raise Failure("a ready card with no summary shows one")
+        if self.buttons(box) != ["Not now", "Open session", "Merge"]:
+            raise Failure(f"a card with no summary offers {self.buttons(box)}")
+        self.check_errors("a ready card without the AI's summary")
 
     def test_now_is_empty(self):
         b = self.b

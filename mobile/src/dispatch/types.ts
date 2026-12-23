@@ -41,7 +41,7 @@ export type ActionEvent = {
   tool: string
   input: Record<string, unknown>
   status: StepStatus
-  by?: 'dispatch' | 'you' | 'pipeline' | 'yardbell' | 'client'
+  by?: 'dispatch' | 'ai' | 'you' | 'pipeline' | 'yardbell' | 'client'
   from?: string
   why?: string
   at?: string
@@ -220,6 +220,32 @@ export type PullEvent = {
 
 export type ErrorEvent = { role: 'error'; text: string }
 
+export type AskEvent = {
+  role: 'ask'
+  id: string
+  about: string
+  question: string
+  found?: string
+  advice?: string
+  why?: string
+  choices: { key: string; label: string }[]
+  status: 'open' | 'answered' | 'closed'
+  answer?: { key?: string; label?: string; text?: string; at?: string }
+  closed?: { why: string; at?: string }
+  at?: string
+}
+
+export type ReadyEvent = {
+  role: 'ready'
+  changes: string
+  tested: string
+  check: string
+  risk: string
+  decided: string
+  at?: string
+  sent_back?: { line: string; at?: string }
+}
+
 export type DispatchEvent =
   | UserEvent
   | AssistantEvent
@@ -231,6 +257,8 @@ export type DispatchEvent =
   | SessionEvent
   | ReviewEvent
   | PullEvent
+  | AskEvent
+  | ReadyEvent
   | ErrorEvent
 
 export type StreamLine = DispatchEvent | { role: 'conversation'; id: string } | { role: 'done' }
@@ -257,7 +285,10 @@ export type ConversationSummary = {
   waiting: number
   trigger: string | null
   backend?: Backend
+  ai?: AiWork | null
 }
+
+export type AiWork = { key: string; title: string }
 
 export type Conversation = {
   id: string
@@ -271,6 +302,7 @@ export type Conversation = {
   backend?: Backend
   followups?: FollowUpGroup[]
   deploy_steps?: SessionCounts[]
+  ai?: AiWork | null
 }
 
 export type SavedPrompt = {

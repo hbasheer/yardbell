@@ -4,6 +4,7 @@ import { CLAUDE_MODELS } from './composer/models'
 import type {
   ActionEvent,
   AskAttachment,
+  AskEvent,
   Backend,
   Conversation,
   DispatchEvent,
@@ -110,9 +111,22 @@ export function sentEvent(text: string, attachments: readonly AskAttachment[], t
 
 export function userCaption(event: UserEvent): string {
   if (event.by === 'yardbell') return 'Sent by Yardbell once the results were in'
+  if (event.by === 'ai') return 'Sent by Yardbell to wake the AI'
   if (event.improve) return `Suggest a better prompt for ${event.improve.name} on ${event.improve.machine}`
   if (event.task) return `Saved prompt ${event.task.name} · version ${event.task.version}`
   return ''
+}
+
+export function askAnswer(event: AskEvent): string {
+  const said = event.answer?.label || event.answer?.text
+  if (event.status === 'closed') return event.closed?.why || 'Closed'
+  return event.status === 'answered' && said ? `You answered: ${said}` : 'Waiting for your answer on Now'
+}
+
+export function openAskNote(events: readonly { role: string; status?: string }[]): string {
+  const open = events.filter((e) => e.role === 'ask' && e.status === 'open').length
+  if (!open) return ''
+  return open === 1 ? "What you write here answers the AI's open question." : `What you write here answers the AI's ${open} open questions.`
 }
 
 export function proposedPrompt(text: string): string {

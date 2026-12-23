@@ -442,6 +442,17 @@ pub fn moves_merge_rules(cfg: &Config, change: &Value) -> bool {
     )
 }
 
+pub fn moves_dispatch_rules(cfg: &Config, change: &Value) -> bool {
+    if change["area"] != "dispatch" {
+        return false;
+    }
+    let now = &cfg.dispatch;
+    serde_json::from_value::<crate::config::DispatchSettings>(change["value"].clone())
+        .map_or(true, |next| {
+            next.approval != now.approval || next.rules != now.rules
+        })
+}
+
 // The config as it would be after the change, checked as Settings checks it. No problem it
 // reports quotes a credential.
 pub fn check(
@@ -856,5 +867,30 @@ mod tests {
         let parts = diff(&json!({ "wait_minutes": 2 }), &json!({ "wait_minutes": 7 }));
         let text = serde_json::to_string(&parts).unwrap();
         assert!(text.contains('2') && text.contains('7'), "{text}");
+    }
+
+    #[test]
+    fn only_the_approval_and_rules_move_dispatch_rules() {
+        let mut cfg = crate::agent_mode::tests::two_machines();
+        cfg.dispatch.rules = vec![serde_json::from_value(
+            json!({ "action": "send_to_session", "approval": "deny" }),
+        )
+        .unwrap()];
+        let dispatch = |value: Value| json!({ "area": "dispatch", "value": value });
+        let mut model = serde_json::to_value(&cfg.dispatch).unwrap();
+        model["model"] = json!("x");
+        assert!(!moves_dispatch_rules(&cfg, &dispatch(model.clone())));
+        let mut approval = model.clone();
+        approval["approval"] = json!("allow");
+        assert!(moves_dispatch_rules(&cfg, &dispatch(approval)));
+        assert!(moves_dispatch_rules(
+            &cfg,
+            &dispatch(json!({ "rules": [] }))
+        ));
+        assert!(moves_dispatch_rules(&cfg, &dispatch(json!("not settings"))));
+        assert!(!moves_dispatch_rules(
+            &cfg,
+            &json!({ "area": "phone", "value": {} })
+        ));
     }
 }

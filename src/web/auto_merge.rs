@@ -37,7 +37,13 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
             .is_some_and(|m| m.state == "ready" && m.findings == 0 && m.read == p.head);
         let owned = app.pipelines.owns_pull(&p.url, &t.machine, &t.path);
         let unread = pulls.steps_unread(&cfg, &p.url, &p.head);
-        if !clean || !alone(p) || owned || held_by_steps(app, p) || unread {
+        if !clean
+            || !alone(p)
+            || owned
+            || held_by_steps(app, p)
+            || unread
+            || the_ais(app, &cfg, &state, &t)
+        {
             continue;
         }
         if !tried.insert((p.url.clone(), p.head.clone())) {
@@ -80,6 +86,29 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
             .record(entry.session(&t.machine, session).branch(&t.branch));
         post(app, &t, p, merged);
     }
+}
+
+// The AI never merges, and a clean review it asked for itself is no tap of the person's: in an
+// AI place only work the person took over merges by itself.
+fn the_ais(
+    app: &AppState,
+    cfg: &crate::config::Config,
+    state: &crate::state::StateView,
+    t: &Target,
+) -> bool {
+    use crate::agent_mode::{mode_at, session_driver, Driver, Mode};
+    if mode_at(cfg, &t.machine, Some(&t.path)) != Mode::Ai {
+        return false;
+    }
+    let runs = app.pipelines.runs();
+    let yours = state
+        .sessions
+        .iter()
+        .filter(|s| {
+            s.machine == t.machine && s.tmux.as_ref().is_some_and(|n| t.sessions.contains(n))
+        })
+        .any(|s| session_driver(cfg, &app.hands, s, &runs) == Some(Driver::You));
+    !yours
 }
 
 pub fn held_by_steps(app: &AppState, p: &PullView) -> bool {

@@ -2,7 +2,7 @@ use super::{asset, find_machine, label_of, mcp_config, ApiError, AppState};
 use crate::config::{Config, Machine};
 use crate::journal::{self, Entry, How};
 use crate::pulls::MergeAt;
-use crate::sessions::{Fence, Launch, Start};
+use crate::sessions::{Launch, Start};
 use crate::worktrees::cleanup::RemoveError;
 use crate::worktrees::integrate::Integration;
 use crate::worktrees::setup::SetupRun;
@@ -547,6 +547,7 @@ pub async fn move_session(app: &AppState, r: &MoveSession) -> Result<Value, ApiE
     let mcp = mcp_config(&cfg, &to, &agent, &app.secrets()?)?;
     let ticket = crate::snapshot::ticket(&src.branch, cfg.ticket_regex().as_ref());
     let ticket = crate::sessions::tagged(&ticket, &label_of(&landed.path), &r.name_tag);
+    let fence = app.fence_for(&cfg, &to.name, &landed.path);
     let name = app
         .sessions
         .create(
@@ -559,7 +560,7 @@ pub async fn move_session(app: &AppState, r: &MoveSession) -> Result<Value, ApiE
                 start: Start::Task(&prompt),
                 mcp_config: mcp.as_deref(),
                 read_only: r.read_only,
-                fence: Fence::for_folder(&cfg.pull_requests, &label_of(&landed.path), &landed.path),
+                fence,
             },
         )
         .await
@@ -569,6 +570,7 @@ pub async fn move_session(app: &AppState, r: &MoveSession) -> Result<Value, ApiE
                 to.name, landed.path, from.name
             ))
         })?;
+    app.mark_fenced(&to.name, &name, fence);
     app.remember_task(&to.name, &name, &task);
     let text = format!("Moved {} from {} to {}", r.name, from.name, to.name);
     app.journal.record(

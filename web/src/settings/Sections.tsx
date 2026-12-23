@@ -74,7 +74,8 @@ const PHONE_MAIN: [string, string][] = [
   ['pipeline_waiting', 'Pipeline needs you'],
   ['pipeline_finished', 'Pipeline finished'],
   ['proposals', 'Proposals from MCP clients'],
-  ['dispatch', 'Dispatch steps waiting for you, and automatic reviews that need you']
+  ['dispatch', 'Dispatch steps waiting for you, and automatic reviews that need you'],
+  ['ai_asks', 'The AI asks']
 ]
 const PHONE_PULLS: [string, string][] = [
   ['pull_ci_failed', 'CI failed'],

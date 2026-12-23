@@ -14,6 +14,7 @@ use tower::ServiceExt;
 
 mod activity;
 mod agent_mode;
+mod ai;
 mod auto_merge;
 mod changes;
 mod connectors;
@@ -250,6 +251,12 @@ fn rig() -> Rig {
         ai_pause: Arc::new(crate::stop::Stop::load_as(
             dir.path().join("ai_pause.json"),
             "the AI pause",
+        )),
+        fenced: Arc::new(crate::ai::fenced::Fenced::load(
+            dir.path().join("ai_fenced.json"),
+        )),
+        wakes: Arc::new(crate::ai::wake::Wakes::load(
+            dir.path().join("ai_wake.json"),
         )),
         journal: journal.clone(),
         automatic: Arc::new(crate::automatic::Automatic::load(
@@ -1665,6 +1672,7 @@ async fn phone_settings_are_saved_and_validated() {
             "deploy_steps": true,
             "limit_reset": true,
             "session_stuck": true,
+            "ai_asks": true,
         })
     );
     let (status, body) = save_phone(
@@ -1707,6 +1715,7 @@ async fn phone_settings_are_saved_and_validated() {
             "deploy_steps": false,
             "limit_reset": false,
             "session_stuck": false,
+            "ai_asks": true,
         })
     );
 
@@ -1721,6 +1730,19 @@ async fn phone_settings_are_saved_and_validated() {
         after["phone"], saved["phone"],
         "a refused save changes nothing"
     );
+}
+
+#[tokio::test]
+async fn an_old_phone_keeps_ai_asks_off() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let (status, body) = save_phone(&r, &c, json!({ "ai_asks": false })).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, OK_BODY));
+    assert_eq!(get_settings(&r, &c).await.0["phone"]["ai_asks"], false);
+    let (status, body) = save_phone(&r, &c, json!({})).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, OK_BODY));
+    assert_eq!(get_settings(&r, &c).await.0["phone"]["ai_asks"], false);
+    assert!(!r.app.config().unwrap().phone_notifications.ai_asks);
 }
 
 #[tokio::test]

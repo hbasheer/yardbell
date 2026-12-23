@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod ai;
 pub mod count;
 mod delete;
 pub mod deploy_steps;
@@ -56,6 +57,8 @@ pub enum Who {
     You,
     #[serde(rename = "dispatch")]
     Dispatch,
+    #[serde(rename = "ai")]
+    Ai,
     #[serde(rename = "pipeline")]
     Pipeline,
     #[serde(rename = "trigger")]

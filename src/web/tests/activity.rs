@@ -1424,6 +1424,17 @@ fn named(pairs: &[(&str, u64)]) -> Vec<(String, u64)> {
 }
 
 #[tokio::test]
+async fn count_activity_names_the_ai() {
+    let r = rig();
+    r.app.journal.record(Entry::by(Who::Ai, "ai.acted", "did"));
+    let found = count_activity(&r, json!({ "all": true })).await;
+    assert!(
+        groups(&found, "by_who").contains(&("ai".into(), 1)),
+        "{found}"
+    );
+}
+
+#[tokio::test]
 async fn dispatch_counts_the_log_by_kind_who_place_and_day() {
     let r = rig();
     let (first, second) = (day_start(2), day_start(1));

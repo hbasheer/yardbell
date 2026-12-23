@@ -122,6 +122,7 @@ pub struct PhoneNotifications {
     pub deploy_steps: bool,
     pub pull_closed: bool,
     pub limit_reset: bool,
+    pub ai_asks: bool,
 }
 
 impl Default for PhoneNotifications {
@@ -144,6 +145,7 @@ impl Default for PhoneNotifications {
             deploy_steps: true,
             pull_closed: true,
             limit_reset: true,
+            ai_asks: true,
         }
     }
 }

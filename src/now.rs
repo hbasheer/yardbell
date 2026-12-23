@@ -1,3 +1,4 @@
+pub mod asks;
 pub mod ended;
 pub mod kept;
 
@@ -21,6 +22,7 @@ const MORNING_HOUR: i64 = 6;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
+    Ask,
     Question,
     Run,
     Step,
@@ -41,7 +43,7 @@ impl Kind {
     // Where it stands on the page: the lower, the more urgent.
     pub fn group(self) -> u8 {
         match self {
-            Kind::Question | Kind::Run => 1,
+            Kind::Ask | Kind::Question | Kind::Run => 1,
             Kind::Step | Kind::Approval => 2,
             Kind::Deploy => 3,
             Kind::Stopped | Kind::Stuck | Kind::Pull | Kind::Review => 4,
@@ -54,12 +56,13 @@ impl Kind {
 
     // The others have a refusal of their own.
     fn can_hide(self) -> bool {
-        matches!(self.group(), 1 | 3 | 4 | 5 | 8) && self != Kind::Run
+        matches!(self.group(), 1 | 3 | 4 | 5 | 8) && !matches!(self, Kind::Run | Kind::Ask)
     }
 
     // A run keeps its card when it goes from a question to its approval.
     fn id(self, about: &str) -> String {
         let word = match self {
+            Kind::Ask => "ask",
             Kind::Question => "question",
             Kind::Run | Kind::Approval => "run",
             Kind::Step => "step",
@@ -149,6 +152,8 @@ pub struct Facts<'a> {
     // The pull requests a step before the deploy keeps from merging by themselves, by url.
     pub held: &'a [String],
     pub ended: &'a ended::Ended,
+    // The work keys, as `session:<machine>:<name>` and `run:<id>`, that the AI has an open ask about.
+    pub asked_by_ai: &'a [String],
     // The lists that are due and still wait for the person.
     pub deploy_steps: &'a [List],
     pub day: &'a str,
@@ -167,7 +172,9 @@ pub fn state_of(question: &str) -> String {
 }
 
 pub fn cards(facts: &Facts) -> Vec<Card> {
+    let asked = taken_by_asks(facts);
     let mut all: Vec<Card> = Vec::new();
+    let of_run = |run: &Run| of_run(run).filter(|card| !asked.contains(&card.id));
     all.extend(facts.runs.iter().filter_map(of_run));
     let of_ended = |run: &Run| ended::of_ended(run, facts.ended);
     all.extend(facts.runs.iter().filter_map(of_ended));
@@ -176,7 +183,7 @@ pub fn cards(facts: &Facts) -> Vec<Card> {
     all.extend(facts.proposals.iter().filter(pending).map(of_proposal));
     all.extend(of_follow_ups(facts.follow_ups));
     all.extend(facts.deploy_steps.iter().map(|l| of_deploy(l, facts.day)));
-    all.extend(of_sessions(facts));
+    all.extend(of_sessions(facts, asked));
     all.sort_by_key(|c| c.kind.group());
     all
 }
@@ -456,7 +463,24 @@ impl<'a> Owners<'a> {
 
 type Find = fn(&Owners, &SessionView) -> Option<Card>;
 
-fn of_sessions(facts: &Facts) -> Vec<Card> {
+// The AI's ask stands for what the session or run waits on, so the person is asked once. The
+// hidden wait still holds its session and pull request, so no other card of that work shows
+// beside the ask. A session with no wait keeps its pull request cards, as only the person merges.
+fn taken_by_asks(facts: &Facts) -> HashSet<String> {
+    let asked = |key: String| facts.asked_by_ai.contains(&key);
+    let sessions = facts.view.sessions.iter();
+    let sessions =
+        sessions.filter(|s| asked(crate::agent_mode::session_key(&s.machine, name_of(s))));
+    let waits =
+        sessions.flat_map(|s| [Kind::Question, Kind::Stopped, Kind::Stuck].map(|k| k.id(&s.id)));
+    let runs = facts
+        .runs
+        .iter()
+        .filter(|r| asked(crate::agent_mode::run_key(&r.id)));
+    waits.chain(runs.map(|r| Kind::Run.id(&r.id))).collect()
+}
+
+fn of_sessions(facts: &Facts, asked: HashSet<String>) -> Vec<Card> {
     let owners = Owners::of(facts);
     let alone = facts.view.sessions.iter();
     let alone: Vec<&SessionView> = alone
@@ -499,10 +523,14 @@ fn of_sessions(facts: &Facts) -> Vec<Card> {
             let Some(card) = find(&owners, s) else {
                 continue;
             };
-            if !shown.insert(card.id.clone()) {
+            if shown.contains(&card.id) {
                 continue;
             }
             taken.extend([Some(s.id.as_str()), url].into_iter().flatten());
+            if asked.contains(&card.id) {
+                continue;
+            }
+            shown.insert(card.id.clone());
             all.push(card);
         }
     }
@@ -742,6 +770,7 @@ mod tests {
         reviewers: Vec<String>,
         owned: Vec<String>,
         merges_alone: bool,
+        asked: Vec<String>,
         held: Vec<String>,
         deploy_steps: Vec<List>,
         day: String,
@@ -763,6 +792,7 @@ mod tests {
                 owned: &self.owned,
                 merges_alone: self.merges_alone,
                 held: &self.held,
+                asked_by_ai: &self.asked,
                 ended: &ended::Ended::default(),
                 deploy_steps: &self.deploy_steps,
                 day: &self.day,
@@ -813,6 +843,7 @@ mod tests {
             reviewers: vec![],
             owned: vec![],
             merges_alone: false,
+            asked: vec![],
             held: vec![],
             deploy_steps: vec![],
             day: "2026-12-21".into(),
@@ -1666,6 +1697,75 @@ mod tests {
             ..with_pull("hp-app", Activity::Blocked, pull(Ci::Failing, ""))
         };
         assert_eq!(world(vec![away]).asks("hp-app", PROCEED).kinds(), []);
+    }
+
+    #[test]
+    fn work_the_ai_asks_about_shows_only_the_ask() {
+        let stopped = SessionView {
+            stopped: Some("API Error: 500".into()),
+            ..session("hp-api", Activity::Idle)
+        };
+        let mut w = world(vec![
+            session("hp-eng", Activity::Blocked),
+            session("hp-web", Activity::Blocked),
+            stopped,
+            session("hp-busy", Activity::Active),
+        ])
+        .asks("hp-eng", PROCEED)
+        .asks("hp-web", PROCEED);
+        w.runs = vec![run(WaitKind::Asking, "Which base?")];
+        w.stuck = vec![Stuck {
+            session: "hp:hp-busy".into(),
+            card: "k1".into(),
+            text: "Nothing has moved for 30 minutes".into(),
+        }];
+        let ids = |w: &World| -> Vec<String> { w.cards().into_iter().map(|c| c.id).collect() };
+        assert_eq!(
+            ids(&w),
+            [
+                "run:r1",
+                "question:hp:hp-eng",
+                "question:hp:hp-web",
+                "stopped:hp:hp-api",
+                "stuck:hp:hp-busy"
+            ]
+        );
+        w.asked = [
+            "run:r1",
+            "session:hp:hp-eng",
+            "session:hp:hp-api",
+            "session:hp:hp-busy",
+        ]
+        .map(String::from)
+        .into();
+        assert_eq!(ids(&w), ["question:hp:hp-web"]);
+        w.runs[0].waiting.as_mut().unwrap().kind = WaitKind::WaitStep;
+        assert_eq!(ids(&w), ["question:hp:hp-web"], "its approval too");
+    }
+
+    #[test]
+    fn an_ask_leaves_the_pull_request_to_the_person() {
+        let mut w = world(vec![with_pull(
+            "hp-eng",
+            Activity::Idle,
+            pull(Ci::Passing, "approved"),
+        )]);
+        w.asked = vec!["session:hp:hp-eng".into()];
+        assert_eq!(w.kinds(), [Kind::Ready]);
+    }
+
+    #[test]
+    fn an_ask_keeps_the_pull_request_of_the_wait_it_stands_for() {
+        for p in [pull(Ci::Failing, ""), pull(Ci::Passing, "approved")] {
+            let stopped = SessionView {
+                stopped: Some("API Error: 500".into()),
+                ..with_pull("hp-api", Activity::Idle, p)
+            };
+            let mut w = world(vec![stopped]);
+            assert_eq!(w.kinds(), [Kind::Stopped]);
+            w.asked = vec!["session:hp:hp-api".into()];
+            assert_eq!(w.kinds(), [], "the ask is the only card for its wait");
+        }
     }
 
     #[test]

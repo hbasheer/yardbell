@@ -31,7 +31,8 @@ export function CardHead({
   where,
   badge,
   tint,
-  whereLines = 1
+  whereLines = 1,
+  titleLines = 2
 }: {
   icon: ComponentType<IconProps>
   title: string
@@ -39,6 +40,7 @@ export function CardHead({
   badge?: BadgeValue
   tint?: Tone
   whereLines?: number
+  titleLines?: number
 }) {
   useColorScheme()
   return (
@@ -47,7 +49,7 @@ export function CardHead({
         <Icon size={16} color={tint ? toneColor(tint) : colors.textSecondary} strokeWidth={2} />
       </View>
       <View style={styles.titles}>
-        <Text style={styles.title} numberOfLines={2}>
+        <Text style={styles.title} numberOfLines={titleLines}>
           {title}
         </Text>
         {where ? (

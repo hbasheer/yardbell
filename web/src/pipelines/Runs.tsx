@@ -3,7 +3,7 @@ import { AlertCircle, Check, ChevronLeft, ChevronRight, Bot, Clock, ExternalLink
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { later } from '@/components/ui/menu-items'
 import { AiMark } from '@/shell/AiMark'
-import { handToAi, runBase, takeOver } from '@/lib/mode'
+import { handToAi, openAiConversation, runBase, takeOver } from '@/lib/mode'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/class-names'
 import { Markdown } from '@/lib/markdown'
@@ -469,9 +469,14 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
                 ) : (
                   <>
                     {run.driver === 'ai' && (
-                      <DropdownMenuItem disabled={a.busy} onSelect={() => later(() => takeOver(runBase(run.id)).then(a.reload))}>
-                        <Hand /> Take over
-                      </DropdownMenuItem>
+                      <>
+                        <DropdownMenuItem disabled={a.busy} onSelect={() => later(() => takeOver(runBase(run.id)).then(a.reload))}>
+                          <Hand /> Take over
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onSelect={() => later(() => openAiConversation(runBase(run.id)))}>
+                          <MessageSquare /> Open the AI's conversation
+                        </DropdownMenuItem>
+                      </>
                     )}
                     {run.driver === 'you' && (
                       <DropdownMenuItem disabled={a.busy} onSelect={() => later(() => handToAi(runBase(run.id), runLabel(run)).then(a.reload))}>

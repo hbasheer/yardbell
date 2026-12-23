@@ -94,6 +94,8 @@ pub struct AppState {
     pub stop: Arc<crate::stop::Stop>,
     pub hands: Arc<crate::agent_mode::Hands>,
     pub ai_pause: Arc<crate::stop::Stop>,
+    pub fenced: Arc<crate::ai::fenced::Fenced>,
+    pub wakes: Arc<crate::ai::wake::Wakes>,
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
@@ -136,6 +138,8 @@ pub struct Services {
     pub stop: Arc<crate::stop::Stop>,
     pub hands: Arc<crate::agent_mode::Hands>,
     pub ai_pause: Arc<crate::stop::Stop>,
+    pub fenced: Arc<crate::ai::fenced::Fenced>,
+    pub wakes: Arc<crate::ai::wake::Wakes>,
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
@@ -204,6 +208,8 @@ impl AppState {
             stop,
             hands,
             ai_pause,
+            fenced,
+            wakes,
             journal,
             automatic,
             now,
@@ -252,6 +258,8 @@ impl AppState {
             stop,
             hands,
             ai_pause,
+            fenced,
+            wakes,
             journal,
             automatic,
             now,
@@ -267,6 +275,23 @@ impl AppState {
             started: clock(),
             started_at: now_secs(),
             clock,
+        }
+    }
+
+    pub(crate) fn fence_for(&self, cfg: &Config, machine: &str, path: &str) -> Option<Fence> {
+        let ai =
+            crate::agent_mode::mode_at(cfg, machine, Some(path)) == crate::agent_mode::Mode::Ai;
+        Fence::for_folder(&cfg.pull_requests, &label_of(path), path, ai)
+    }
+
+    // A mark that cannot be saved keeps the session out of the AI's hands while agents may merge,
+    // which is the safe side, so the launch still counts.
+    pub(crate) fn mark_fenced(&self, machine: &str, name: &str, fence: Option<Fence>) {
+        if fence.is_none() {
+            return;
+        }
+        if let Err(e) = self.fenced.mark(machine, name, chrono::Local::now()) {
+            tracing::warn!(error = %e, session = %name, "could not mark the session as started behind the merge fence");
         }
     }
 
@@ -869,6 +894,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(todos_api::routes())
         .merge(agent_mode_api::routes())
         .merge(ai_pause_api::routes())
+        .merge(ai_api::routes())
         .merge(files_api::routes())
         .merge(activity_api::routes())
         .merge(deploy_steps_api::routes())
@@ -1864,7 +1890,35 @@ pub(super) async fn detached<T: Send + 'static>(
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
+// The AI stops at a card and waits for the person, so their decision is what wakes it.
+fn tell_the_ai(app: &AppState, id: &str, step: &Value, decision: &str) {
+    let Some(work) = app.dispatch.ai_work(id) else {
+        return;
+    };
+    let event = crate::ai::wake::Event::Decided {
+        step: crate::dispatch::step_subject(step),
+        decision: decision.into(),
+    };
+    app.wakes.push(&work, event);
+}
+
 async fn decide(
+    app: &Arc<AppState>,
+    id: &str,
+    action: &str,
+    req: &Decision,
+) -> Result<Value, ApiError> {
+    let decided = decide_step(app, id, action, req).await?;
+    let decision = match decided["status"].as_str() {
+        Some("rejected") => "rejected",
+        Some("approved" | "edited") if !decided["result"].is_null() => "approved",
+        _ => return Ok(decided),
+    };
+    tell_the_ai(app, id, &decided, decision);
+    Ok(decided)
+}
+
+async fn decide_step(
     app: &Arc<AppState>,
     id: &str,
     action: &str,
@@ -2494,6 +2548,7 @@ pub async fn start_session(app: &AppState, req: NewSession) -> Result<Value, Api
     };
     let read_only =
         req.read_only || resuming && app.dispatch.last_was_read_only(&m.name, &path, &agent.name);
+    let fence = app.fence_for(&cfg, &m.name, &path);
     let name = app
         .sessions
         .create(
@@ -2506,11 +2561,12 @@ pub async fn start_session(app: &AppState, req: NewSession) -> Result<Value, Api
                 start,
                 mcp_config: mcp_config.as_deref(),
                 read_only,
-                fence: Fence::for_folder(&cfg.pull_requests, &label_of(&path), &path),
+                fence,
             },
         )
         .await
         .map_err(ApiError::gateway)?;
+    app.mark_fenced(&m.name, &name, fence);
     let known = snap.folder_paths.iter().find(|(_, p)| **p == path);
     let folder = known.map_or_else(|| label_of(&path), |(label, _)| label.clone());
     let logged = journal::sessions::Started {
@@ -2809,6 +2865,7 @@ async fn move_to_tmux(
         .stop_pid(&m, pid)
         .await
         .map_err(ApiError::gateway)?;
+    let fence = app.fence_for(&cfg, &m.name, &s.cwd);
     let created = app
         .sessions
         .create(
@@ -2821,7 +2878,7 @@ async fn move_to_tmux(
                 start: Start::Resume,
                 mcp_config: mcp_config.as_deref(),
                 read_only: false,
-                fence: Fence::for_folder(&cfg.pull_requests, &label_of(&s.cwd), &s.cwd),
+                fence,
             },
         )
         .await;
@@ -2832,6 +2889,7 @@ async fn move_to_tmux(
             agent.display()
         ))
     })?;
+    app.mark_fenced(&m.name, &name, fence);
     let text = format!("Moved {} in {} into tmux", agent.display(), s.folder);
     app.journal.record(
         journal::Entry::acted("session.moved", text)
@@ -3187,6 +3245,7 @@ async fn remove_machine(
 
 pub(crate) mod activity_api;
 mod agent_mode_api;
+pub(crate) mod ai_api;
 mod ai_pause_api;
 pub mod auto_merge;
 mod changes_api;

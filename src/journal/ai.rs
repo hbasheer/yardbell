@@ -1,0 +1,25 @@
+use super::{Entry, Who};
+
+pub fn asked(conversation: &str, question: &str) -> Entry {
+    Entry::by(Who::Ai, "ai.asked", "Asked you on Now")
+        .outside(question)
+        .conversation(conversation)
+}
+
+pub fn answered(conversation: &str, question: &str, answer: &str) -> Entry {
+    Entry::by(Who::You, "ai.answered", "Answered the AI's question")
+        .outside(format!("{question}\n{answer}"))
+        .conversation(conversation)
+}
+
+pub fn handed_back(conversation: &str, title: &str) -> Entry {
+    Entry::by(Who::Ai, "ai.handed_back", "Handed work back to you")
+        .outside(title)
+        .conversation(conversation)
+}
+
+pub fn sent_back(conversation: &str, line: &str) -> Entry {
+    Entry::by(Who::You, "ai.sent_back", "Sent the AI's work back")
+        .outside(line)
+        .conversation(conversation)
+}

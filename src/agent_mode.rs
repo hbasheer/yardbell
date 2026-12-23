@@ -459,13 +459,13 @@ pub fn may_decide(driver: Option<Driver>, paused: bool, stopped: bool) -> Result
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::Config;
     use crate::pipeline::record::{Run, RunState, StepState};
     use crate::state::SessionView;
 
-    fn cfg(projects: &[(&str, Mode)]) -> Config {
+    pub(crate) fn cfg(projects: &[(&str, Mode)]) -> Config {
         let mut cfg: Config =
             serde_yaml::from_str("machines:\n  - name: hp\n    local: true\n    root: /r\n")
                 .unwrap();
@@ -478,7 +478,7 @@ mod tests {
         cfg
     }
 
-    fn session(name: &str, cwd: &str) -> SessionView {
+    pub(crate) fn session(name: &str, cwd: &str) -> SessionView {
         serde_json::from_value(serde_json::json!({
             "id": format!("hp:{name}"),
             "machine": "hp",
@@ -497,7 +497,7 @@ mod tests {
         .unwrap()
     }
 
-    fn run(id: &str, state: RunState, session: &str, path: &str) -> Run {
+    pub(crate) fn run(id: &str, state: RunState, session: &str, path: &str) -> Run {
         let mut run = Run {
             id: id.into(),
             state,
@@ -516,20 +516,20 @@ mod tests {
         run
     }
 
-    fn hands() -> (tempfile::TempDir, Hands) {
+    pub(crate) fn hands() -> (tempfile::TempDir, Hands) {
         let dir = tempfile::tempdir().unwrap();
         let hands = Hands::load(dir.path().join("agent_mode.json"));
         (dir, hands)
     }
 
-    fn two_machines() -> Config {
+    pub(crate) fn two_machines() -> Config {
         serde_yaml::from_str(
             "machines:\n  - name: hp\n    local: true\n    root: /r\n  - name: mini\n    host: mini\n    root: /r\n",
         )
         .unwrap()
     }
 
-    fn with_project(cfg: &mut Config, machine: &str, path: &str, mode: Option<Mode>) {
+    pub(crate) fn with_project(cfg: &mut Config, machine: &str, path: &str, mode: Option<Mode>) {
         cfg.projects.add(machine, path);
         cfg.projects
             .set_mode(&crate::projects::id_of(machine, path), mode)

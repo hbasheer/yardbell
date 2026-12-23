@@ -3,6 +3,7 @@ use super::backend::{self, codex, Launch, TurnSpec};
 use super::prompt::{memory_section, system_prompt};
 use super::store::{new_id, now, title_of, Conversation, Shared, Stored};
 use super::{actions, Dispatch};
+use crate::ai::Answer;
 use crate::config::{DispatchSettings, RunsOn};
 use crate::shell::{login_shell, Duration};
 use serde_json::{json, Value};
@@ -41,12 +42,14 @@ impl<'a> From<&'a str> for Message<'a> {
 
 // Who sends a turn's message: the person, with what the page knows about where the message came
 // from (such as the saved task it ran), a trigger that opens a conversation, or Yardbell in a
-// conversation that exists, with a note for Claude that nobody typed it.
+// conversation that exists, with a note for Claude that nobody typed it. The AI is woken the way
+// Yardbell writes, with its own mark so the page says why.
 #[derive(Clone, Copy)]
 enum Author<'a> {
     Person(Option<&'a Value>),
     Trigger(&'a Opening<'a>),
     Yardbell(&'a str),
+    Ai(&'a str),
 }
 
 impl Author<'_> {
@@ -54,7 +57,7 @@ impl Author<'_> {
         match self {
             Author::Person(_) => None,
             Author::Trigger(o) => Some(o.note),
-            Author::Yardbell(note) => Some(note),
+            Author::Yardbell(note) | Author::Ai(note) => Some(note),
         }
     }
 
@@ -205,6 +208,9 @@ impl Dispatch {
         c.live = Some(live);
         c.reached = false;
         actions::withdraw(&mut c.stored.events, &stamp);
+        if matches!(sender, Author::Person(_)) && c.stored.ai.is_some() && !text.is_empty() {
+            self.answer_open_asks(&id, &mut c.stored.events, text, &stamp);
+        }
         let news = actions::untold(&mut c.stored.events);
         let files = attachments::prepare(
             &self.shared.dir,
@@ -216,8 +222,10 @@ impl Dispatch {
         if !files.is_empty() {
             message["attachments"] = files.iter().map(File::event).collect();
         }
-        if matches!(sender, Author::Yardbell(_)) {
-            message["by"] = json!("yardbell");
+        match sender {
+            Author::Yardbell(_) => message["by"] = json!("yardbell"),
+            Author::Ai(_) => message["by"] = json!("ai"),
+            _ => {}
         }
         if let Author::Person(Some(Value::Object(about))) = sender {
             for (key, value) in about {
@@ -236,6 +244,21 @@ impl Dispatch {
             },
             files,
         ))
+    }
+
+    // Writing in an AI conversation is answering the AI.
+    fn answer_open_asks(&self, id: &str, events: &mut [Value], text: &str, at: &str) {
+        let answer = Answer {
+            key: None,
+            text: Some(text.to_string()),
+        };
+        for event in events.iter_mut().filter(|e| super::is_open_ask(e)) {
+            if super::answer_in(event, &answer, at).is_ok() {
+                let question = event["question"].as_str().unwrap_or_default();
+                self.journal
+                    .record(crate::journal::ai::answered(id, question, text));
+            }
+        }
     }
 
     pub async fn ask(
@@ -293,6 +316,27 @@ impl Dispatch {
         self.turn(
             Some(id),
             Author::Yardbell(note),
+            text.into(),
+            port,
+            settings,
+            integrations,
+        )
+        .await
+    }
+
+    pub async fn ai_turn(
+        &self,
+        id: &str,
+        text: &str,
+        port: u16,
+        settings: &DispatchSettings,
+        integrations: Option<&str>,
+    ) -> Result<(String, mpsc::Receiver<Value>), String> {
+        let work = self.ai_work(id).ok_or("not the AI's conversation")?;
+        let note = crate::ai::note(&work);
+        self.turn(
+            Some(id),
+            Author::Ai(&note),
             text.into(),
             port,
             settings,
@@ -523,12 +567,12 @@ async fn run_turn(
             }
         }
         for event in backend.events_of(&message, &mut tools) {
-            // A step that changes something is recorded by the MCP server as a step of its own,
-            // with its decision and result.
+            // A step that changes something, and an ask of the AI, is recorded by the MCP server
+            // as an event of its own.
             if matches!(event["role"].as_str(), Some("tool" | "tool_result"))
                 && event["name"]
                     .as_str()
-                    .is_some_and(actions::changes_something)
+                    .is_some_and(|n| actions::changes_something(n) || crate::mcp_ai::owns(n))
             {
                 continue;
             }
@@ -749,6 +793,29 @@ echo '{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":10
             .unwrap();
         drain(rx).await;
         assert_eq!(quiet.tokens_of(&other), None, "no figure is not zero");
+    }
+
+    #[tokio::test]
+    async fn the_ais_ask_is_not_a_tool_line_in_the_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__yardbell__ask_person","input":{}}]}}'
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Asked."}]}}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"I asked."}]}}'
+echo '{"type":"result","is_error":false,"result":"I asked."}'"#;
+        let dispatch = fake_claude(dir.path(), script);
+        let (id, rx) = dispatch
+            .ask(None, "go", 4000, &DispatchSettings::default(), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            drain(rx).await,
+            [
+                json!({ "role": "assistant", "text": "I asked." }),
+                json!({ "role": "done" })
+            ]
+        );
+        let events = dispatch.get(&id).unwrap()["events"].clone();
+        assert!(!events.to_string().contains("ask_person"), "{events}");
     }
 
     #[tokio::test]

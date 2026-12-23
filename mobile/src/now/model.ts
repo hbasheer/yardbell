@@ -6,7 +6,7 @@ import type { Run } from '../pipelines/model'
 import type { PullView } from '../state/types'
 import type { ServerState } from '../state/views'
 
-export type Kind = 'question' | 'run' | 'step' | 'approval' | 'deploy' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup' | 'ended'
+export type Kind = 'ask' | 'question' | 'run' | 'step' | 'approval' | 'deploy' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup' | 'ended'
 
 export type Card = {
   id: string
@@ -28,8 +28,17 @@ export type Card = {
 
 export type Ended = { pipeline: string; run: string; outcome: 'done' | 'failed' | 'dropped'; step?: string; tokens: number; pull_url?: string }
 
+export type AskDetail = { about: string; found: string; advice: string; why: string }
+
+export type Handed = { changes: string; tested: string; check: string; risk: string; decided: string }
+
+export type Summary = Handed & { conversation: string; at?: string }
+
 export type NowList = {
   cards: Card[]
+  asks?: Card[]
+  ask?: Record<string, AskDetail>
+  summaries?: Record<string, Summary>
   ended?: Card[]
   hidden: Card[]
   steps: Record<string, ActionEvent>
@@ -40,6 +49,7 @@ export type NowList = {
 }
 
 const GROUP: Record<Kind, string> = {
+  ask: 'The AI asks',
   question: 'An agent stands still',
   run: 'An agent stands still',
   step: 'To approve',
@@ -68,6 +78,24 @@ export function sectionsOf(cards: Card[]): Section[] {
   }
   return sections
 }
+
+export const withAsks = (list: NowList): NowList => ({ ...list, cards: [...(list.asks ?? []), ...list.cards] })
+
+export const askLines = (detail: AskDetail | undefined): [string, string][] =>
+  detail ? ([['', detail.found], ['Advice', detail.advice], ['Why', detail.why]] as [string, string][]).filter(([, text]) => text) : []
+
+const SUMMARY: [keyof Handed, string][] = [
+  ['changes', 'What changed'],
+  ['tested', 'Tested'],
+  ['check', 'What to check'],
+  ['risk', 'Risk'],
+  ['decided', 'Decided on the way']
+]
+
+export const summaryLines = (said: Handed | undefined): [string, string][] =>
+  said ? SUMMARY.map(([field, label]): [string, string] => [label, said[field] ?? '']).filter(([, text]) => text) : []
+
+export const summaryOf = (list: NowList, card: Card): Summary | undefined => list.summaries?.[card.id]
 
 export const withEnded = (list: NowList): NowList => ({ ...list, cards: [...list.cards, ...(list.ended ?? [])] })
 

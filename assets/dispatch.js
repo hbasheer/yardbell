@@ -377,6 +377,7 @@ function block(b) {
       return groups.resultsCard(b.event, b.key);
     case "user":
       if (b.event.by === "yardbell") return html`<div class="msg user by-yardbell"><span class="msg-by">Sent by Yardbell once the results were in</span>${b.event.text}</div>`;
+      if (b.event.by === "ai") return html`<div class="msg user by-yardbell"><span class="msg-by">Sent by Yardbell to wake the AI</span>${b.event.text}</div>`;
       if (b.event.improve) return html`<div class="msg user marked"><span class="msg-by">Suggest a better prompt for ${b.event.improve.name} on ${b.event.improve.machine}</span><details class="msg-more"><summary>What Dispatch was asked</summary>${b.event.text}</details></div>`;
       if (b.event.task) return html`<div class="msg user marked"><span class="msg-by">Task ${b.event.task.name} · version ${b.event.task.version}</span>${b.event.text}</div>`;
       if (b.event.attachments?.length) return html`<div class="msg user has-files">${b.event.text ? html`<p class="msg-text">${b.event.text}</p>` : nothing}${sentFiles(b.event.attachments)}</div>`;

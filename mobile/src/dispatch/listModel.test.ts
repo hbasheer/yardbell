@@ -59,6 +59,7 @@ describe('footer', () => {
   it('joins trigger and backend', () => {
     expect(footerOf(row({ trigger: 'Nightly', backend: 'codex' }))).toBe('Trigger Nightly · Codex')
     expect(footerOf(row({}))).toBe('')
+    expect(footerOf(row({ ai: { key: 'session:hp:hp-eng-1301', title: 'hp-eng-1301 on hp' }, backend: 'claude' }))).toBe("The AI's · Claude")
   })
 })
 

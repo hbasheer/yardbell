@@ -299,6 +299,16 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_may_call_the_ai_tools() {
+        for name in crate::mcp_ai::TOOLS {
+            assert!(
+                super::super::backend::TOOLS.contains(&name),
+                "{name} is not allowed"
+            );
+        }
+    }
+
+    #[test]
     fn dispatch_may_call_the_activity_tools() {
         for name in crate::mcp_activity::TOOLS {
             assert!(
