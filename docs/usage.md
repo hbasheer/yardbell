@@ -17,8 +17,9 @@ The cards come in this order, and inside a group the one that has waited longest
    [What the AI does](#what-the-ai-does). Its subject is above the question, then what it found, its
    **Advice** and **Why**. Its choices are buttons, the one it advises first, and the box under them
    takes an answer in your own words with **Send**. **Open the conversation** opens its Dispatch
-   conversation. These cards have no **Not now**. An answer that is refused, such as one already given
-   on the phone, shows why and keeps the card.
+   conversation. These cards have no **Not now**. An answer that cannot be sent, such as when the server
+   cannot be reached, shows why and keeps the card. A question already answered elsewhere, such as on
+   the phone, says it was already answered and leaves Now.
 2. **An agent stands still.** A session asks a question: its choices are buttons, next to **Open
    session** and **Not now**. A pipeline run that asks something, or a step that needs you, has the
    same box as on the Pipelines page.

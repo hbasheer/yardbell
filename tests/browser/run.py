@@ -12827,6 +12827,10 @@ class Suite:
                 window.__sent.push([path, JSON.parse(init.body || 'null')]);
                 const once = window.__refuseOnce;
                 window.__refuseOnce = null;
+                if (once && window.__nowAfterRefuse) {
+                  window.__now = window.__nowAfterRefuse;
+                  window.__nowAfterRefuse = null;
+                }
                 if (once) return reply(once, 409);
                 return window.__refuse ? reply({ error: window.__refuse }, 409) : reply({ ok: true });
               }
@@ -13097,9 +13101,9 @@ class Suite:
             raise Failure("the card does not link its conversation")
         if "Not now" in self.buttons(card):
             raise Failure("the AI's question can be hidden")
-        b.js("window.__refuseOnce = {error: 'it was already answered'}")
+        b.js("window.__refuseOnce = {error: 'That is not one of its choices'}")
         self.now_press(card, "Yes")
-        b.wait("document.body.innerText.includes('it was already answered')", "the refusal")
+        b.wait("document.body.innerText.includes('That is not one of its choices')", "the refusal")
         b.wait(self.shown(card), "the card kept after the refusal")
         self.now_press(card, "Yes")
         b.wait(f"!{self.shown(card)}", "the answered card gone")
@@ -13122,9 +13126,9 @@ class Suite:
         b.click(answer)
         b.type("  Use slot 2 ")
         b.wait(f"!{send}.disabled", "Send once something is written")
-        b.js("window.__refuseOnce = {error: 'it was already answered'}")
+        b.js("window.__refuseOnce = {error: 'Write an answer of 1 to 2000 characters'}")
         self.now_press(card, "Send")
-        b.wait("document.body.innerText.includes('it was already answered')", "the refusal")
+        b.wait("document.body.innerText.includes('Write an answer of 1 to 2000 characters')", "the refusal")
         b.wait(self.shown(card), "the card kept after the refusal")
         if b.js(f"{self.shown(answer)}.value") != "  Use slot 2 ":
             raise Failure(f"the refused answer is gone: {b.js(f'{self.shown(answer)}.value')!r}")
@@ -13133,6 +13137,21 @@ class Suite:
         if b.js("window.__sent.at(-1)") != ["/api/ai/asks/c1/a1", {"text": "Use slot 2"}]:
             raise Failure(f"the page sent {b.js('window.__sent')}")
         self.check_errors("a written answer to the AI on the Now page")
+
+    def test_now_drops_an_ai_question_answered_elsewhere(self):
+        b = self.b
+        ask = {"id": "ask:c1:a1", "kind": "ask", "state": "a1", "title": "Add a migration for refunds?", "text": "", "machine": "", "name": "",
+               "since": "2026-12-23T09:00:00+00:00", "can_hide": False, "choices": [{"key": "yes", "label": "Yes"}], "conversation": "c1", "about": "a1"}
+        self.now_page()
+        self.hand_now([], asks=[ask], ask={ask["id"]: {"about": "refunds", "found": "", "advice": "", "why": ""}})
+        card = self.now_card(ask["id"])
+        b.wait(self.shown(card), "the AI's question")
+        b.js("window.__refuseOnce = {error: 'it was already answered'}")
+        b.js("window.__nowAfterRefuse = {...window.__now, asks: [], ask: {}}")
+        self.now_press(card, "Yes")
+        b.wait("document.body.innerText.includes('it was already answered')", "the refusal")
+        b.wait(f"!{self.shown(card)}", "the question answered on the phone gone from Now")
+        self.check_errors("an AI question answered elsewhere on the Now page")
 
     def test_now_says_the_ai_proposed_a_step(self):
         b = self.b
