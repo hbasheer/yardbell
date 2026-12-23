@@ -17,6 +17,7 @@ pub enum By {
     #[default]
     You,
     Dispatch,
+    Ai,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +59,8 @@ pub struct Todo {
     pub state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<Started>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_by: Option<By>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,6 +430,16 @@ impl Todos {
         self.list().into_iter().find(|t| t.id == id)
     }
 
+    pub fn for_ai(&self) -> Vec<Todo> {
+        let mut open: Vec<Todo> = self
+            .list()
+            .into_iter()
+            .filter(|t| t.state == State::Open && matches!(t.last_by, None | Some(By::Ai)))
+            .collect();
+        open.sort_by(|a, b| (&a.project, a.order).cmp(&(&b.project, b.order)));
+        open
+    }
+
     pub fn add(
         &self,
         project: Option<&str>,
@@ -450,6 +463,7 @@ impl Todos {
                 order: 0,
                 state: State::Open,
                 started: None,
+                last_by: None,
                 note: String::new(),
                 note_run: None,
                 done_at: None,
@@ -588,6 +602,7 @@ impl Todos {
             let todo = find(items, id)?;
             startable(todo, ended)?;
             todo.state = State::Started;
+            todo.last_by = Some(started.by);
             todo.started = Some(started);
             todo.note.clear();
             todo.note_run = None;
@@ -1188,5 +1203,62 @@ mod tests {
         assert_eq!(seen.title, "Not yet");
         assert_eq!(todos.list(), before, "a look ahead saves nothing");
         assert!(change(serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_failed_run_keeps_who_started_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let todos = store(&dir);
+        let a = add(&todos, Some(P), "A");
+        let b = add(&todos, Some(P), "B");
+        let c = add(&todos, Some(P), "C");
+        let d = add(&todos, Some(P), "D");
+        todos.start_run(b, By::You, "r1", false, at(1)).unwrap();
+        todos.start_run(c, By::Ai, "r2", false, at(1)).unwrap();
+        todos.start_run(d, By::Ai, "r3", false, at(1)).unwrap();
+        todos
+            .run_ended("r1", RunEnd::FailedAt("Review".into()), at(2))
+            .unwrap();
+        todos.run_ended("r2", RunEnd::Dropped, at(3)).unwrap();
+        assert_eq!(todos.get(b).unwrap().last_by, Some(By::You));
+        assert_eq!(
+            store(&dir).get(c).unwrap().last_by,
+            Some(By::Ai),
+            "it is saved"
+        );
+        let ids: Vec<u64> = todos.for_ai().iter().map(|t| t.id).collect();
+        assert_eq!(ids, [c, a], "never the person's B, never D while it runs");
+        assert_eq!(serde_json::to_value(By::Ai).unwrap(), "ai");
+    }
+
+    #[test]
+    fn who_last_started_it_outlasts_edits_moves_and_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let todos = store(&dir);
+        let a = add(&todos, Some(Q), "A");
+        let b = add(&todos, Some(P), "B");
+        let c = add(&todos, Some(P), "C");
+        let loose = add(&todos, None, "Loose");
+        assert_eq!(todos.get(a).unwrap().last_by, None);
+        todos
+            .start_session(b, By::Dispatch, "hp", "app-2", false, at(1))
+            .unwrap();
+        todos.edit(b, "B again", "", Some(P)).unwrap();
+        todos.move_to(b, 1).unwrap();
+        todos.done(b, at(2)).unwrap();
+        todos.reopen(b).unwrap();
+        let back = todos.get(b).unwrap();
+        assert_eq!(
+            (back.state, back.last_by),
+            (State::Open, Some(By::Dispatch))
+        );
+        let saved = serde_json::to_value(todos.get(a).unwrap()).unwrap();
+        assert!(saved.get("last_by").is_none(), "{saved}");
+        let ids: Vec<u64> = todos.for_ai().iter().map(|t| t.id).collect();
+        assert_eq!(
+            ids,
+            [loose, c, a],
+            "by project, then place, Dispatch's B left out"
+        );
     }
 }

@@ -3,7 +3,8 @@ import { ago } from '../pipelines/model'
 
 export type By = 'you' | 'dispatch'
 export type Mode = 'human' | 'ai'
-export type Started = { by: By; session?: string; machine?: string; run?: string; at: string }
+export type Starter = By | 'ai'
+export type Started = { by: Starter; session?: string; machine?: string; run?: string; at: string }
 export type Todo = {
   id: number
   label: string
@@ -98,6 +99,8 @@ export function placeOf(project?: string): { machine: string; path: string } | n
   return project && at > 0 ? { machine: project.slice(0, at), path: project.slice(at + 1) } : null
 }
 
+const STARTED_BY: Record<Starter, string> = { you: 'Started by you', dispatch: 'Started by Dispatch', ai: 'Started by the AI' }
+
 export function lineOf(t: Todo, now = Date.now()): string {
   if (t.state === 'done') {
     const when = ago(t.done_at, now)
@@ -106,7 +109,7 @@ export function lineOf(t: Todo, now = Date.now()): string {
   if (t.session_ended) return 'The session ended'
   const s = t.started
   if (t.state === 'started' && s) {
-    const parts = [s.by === 'dispatch' ? 'Started by Dispatch' : 'Started by you']
+    const parts = [STARTED_BY[s.by] ?? STARTED_BY.you]
     if (s.session && s.machine) parts.push(`session ${s.machine}/${s.session}`)
     if (s.run) parts.push(`run ${s.run}`)
     parts.push(ago(s.at, now))
