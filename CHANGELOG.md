@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.124] - 2026-12-23
+
 - **Edit a To do item on the phone.** Tap the title of an open or started item to change its words
   and its project, then **Save**. An item under **No longer a project** has **Move to…**, and
   **Put back** in the **Done** fold opens a done item again.
