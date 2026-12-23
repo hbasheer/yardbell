@@ -106,6 +106,8 @@ pub struct PhoneEdit {
     #[serde(default = "on")]
     pub pull_merged: bool,
     #[serde(default = "on")]
+    pub deploy_steps: bool,
+    #[serde(default = "on")]
     pub pull_closed: bool,
     #[serde(default = "on")]
     pub limit_reset: bool,
@@ -637,6 +639,7 @@ impl Settings {
         phone.pull_conflicts = edit.pull_conflicts;
         phone.pull_ready = edit.pull_ready;
         phone.pull_merged = edit.pull_merged;
+        phone.deploy_steps = edit.deploy_steps;
         phone.pull_closed = edit.pull_closed;
         phone.limit_reset = edit.limit_reset;
         if let Some(on) = edit.ai_asks {

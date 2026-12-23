@@ -29,6 +29,8 @@ export const RULE_STEPS: [string, string][] = [
   ['add_todo', 'Add to the To do list'],
   ['update_todo', 'Change a To do item'],
   ['delete_todo', 'Delete a To do item'],
+  ['add_deploy_step', 'Add a deploy step'],
+  ['tick_deploy_step', 'Tick a deploy step'],
   ['remember', "Change Dispatch's memory"]
 ]
 
@@ -46,7 +48,9 @@ const UNPLACED = new Set([
   'answer_run',
   'add_todo',
   'update_todo',
-  'delete_todo'
+  'delete_todo',
+  'add_deploy_step',
+  'tick_deploy_step'
 ])
 
 export const RULE_THEN: { id: string; label: string }[] = [
@@ -56,7 +60,7 @@ export const RULE_THEN: { id: string; label: string }[] = [
 ]
 
 export const APPROVAL_CHOICES = [
-  { id: 'prompt', label: 'Ask first', detail: 'Each step waits as a card you approve, edit or reject.' },
+  { id: 'prompt', label: 'Ask first', detail: 'Each step waits as a card you approve, edit or reject. A deploy step Dispatch adds goes on the list at once.' },
   { id: 'allow', label: 'Go ahead', detail: 'Steps run at once. Memory changes still ask.' },
   { id: 'deny', label: 'Refuse', detail: 'Every step is refused unless a rule allows it.' }
 ]

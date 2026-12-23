@@ -1,3 +1,4 @@
+import type { DeployList } from '../deploy-steps/model'
 import { pullNoun, pullRef } from '../dispatch/cards/model'
 import type { ActionEvent } from '../dispatch/types'
 import type { FollowUpGroup } from '../followups/model'
@@ -5,7 +6,7 @@ import type { Run } from '../pipelines/model'
 import type { PullView } from '../state/types'
 import type { ServerState } from '../state/views'
 
-export type Kind = 'ask' | 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup' | 'ended'
+export type Kind = 'ask' | 'question' | 'run' | 'step' | 'approval' | 'deploy' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup' | 'ended'
 
 export type Card = {
   id: string
@@ -44,6 +45,7 @@ export type NowList = {
   runs: Record<string, Run>
   proposals: Record<string, ActionEvent>
   followups: Record<string, FollowUpGroup>
+  deploy_steps?: Record<string, DeployList>
 }
 
 const GROUP: Record<Kind, string> = {
@@ -52,6 +54,7 @@ const GROUP: Record<Kind, string> = {
   run: 'An agent stands still',
   step: 'To approve',
   approval: 'To approve',
+  deploy: 'Deploy steps to do',
   stopped: 'Something went wrong',
   stuck: 'Something went wrong',
   pull: 'Something went wrong',
@@ -143,11 +146,18 @@ function tapText(p: PullView) {
   return ` Nobody approved it on ${forgeOf(p)}. It is ${level} risk${why}, so your tap approves it.`
 }
 
+function deployText(p: PullView) {
+  const before = (p.deploy_before ?? []).map((step) => step.replace(/\.$/, ''))
+  const said = before.length ? ` Before the deploy: ${before.join('; ')}.` : ''
+  if (!p.deploy_after) return said
+  return `${said} After the deploy: ${p.deploy_after === 1 ? '1 step' : `${p.deploy_after} steps`}.`
+}
+
 export function mergeConfirm(p: PullView): { title: string; message: string } {
   const tap = tapText(p)
   return {
     title: `Merge ${pullRef(p)}?`,
-    message: `${p.title ? `${p.title}. ` : ''}It merges into ${p.base || 'its base branch'} on ${forgeOf(p)}, the way Settings says, and only if nothing was pushed to the ${pullNoun(p).toLowerCase()} since this page showed it. The branch is kept.${tap}`
+    message: `${p.title ? `${p.title}. ` : ''}It merges into ${p.base || 'its base branch'} on ${forgeOf(p)}, the way Settings says, and only if nothing was pushed to the ${pullNoun(p).toLowerCase()} since this page showed it. The branch is kept.${tap}${deployText(p)}`
   }
 }
 

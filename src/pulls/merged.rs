@@ -1,6 +1,8 @@
 use super::gitlab::{GitLab, GitLabAccess, Problem};
 use super::Pulls;
 use crate::config::{Config, Machine};
+use crate::deploy_steps::find::{self, Commit};
+use crate::deploy_steps::Found;
 use crate::pipeline::record::PrRef;
 use chrono::{DateTime, Duration, FixedOffset};
 use serde_json::{json, Value};
@@ -9,6 +11,7 @@ use serde_json::{json, Value};
 const COMPARED: usize = 5;
 
 pub(crate) const MERGE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { state title headRefOid mergedAt mergeCommit { oid } } } }";
+pub(crate) const COMMITS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { commits(last: 100) { nodes { commit { oid message } } } } } }";
 pub(crate) const RELEASES_QUERY: &str = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { releases(first: 100, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { tagName isDraft isPrerelease publishedAt tagCommit { oid } } } refs(refPrefix: \"refs/tags/\", first: 100, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) { nodes { name target { oid ... on Commit { committedDate } ... on Tag { target { oid ... on Commit { committedDate } } } } } } } }";
 
 // How a pull request ended, as its forge tells it.
@@ -129,7 +132,7 @@ fn candidates(releases: Vec<Release>, merged: &str, looked: &str) -> Vec<Release
         .collect()
 }
 
-fn owner_and_name(pr: &PrRef) -> Result<(String, String), String> {
+pub(super) fn owner_and_name(pr: &PrRef) -> Result<(String, String), String> {
     let plain = |part: &str| {
         !part.is_empty()
             && part
@@ -141,6 +144,21 @@ fn owner_and_name(pr: &PrRef) -> Result<(String, String), String> {
         .filter(|(owner, name)| plain(owner) && plain(name))
         .map(|(owner, name)| (owner.to_string(), name.to_string()))
         .ok_or_else(|| format!("{} is not an owner and a repository", pr.project))
+}
+
+pub(super) fn commits_in(answer: &Value, pr: &PrRef) -> Result<Vec<Commit>, String> {
+    let pull = &answer["data"]["repository"]["pullRequest"];
+    if !pull.is_object() {
+        return Err(format!("GitHub has no {}", pr.url));
+    }
+    let nodes = pull["commits"]["nodes"].as_array().into_iter().flatten();
+    Ok(nodes
+        .map(|node| Commit {
+            sha: text(&node["commit"]["oid"]),
+            message: text(&node["commit"]["message"]),
+        })
+        .filter(|c| !c.sha.is_empty())
+        .collect())
 }
 
 // Where GitHub compares two commits, the older one first.
@@ -178,6 +196,40 @@ impl Pulls {
         let with = json!({ "owner": owner, "name": name, "number": pr.number });
         let answer = self.github.query(m, &pr.host, MERGE_QUERY, with).await?;
         github_merge(&answer).ok_or_else(|| format!("GitHub has no {}", pr.url))
+    }
+
+    pub async fn commits_of(
+        &self,
+        cfg: &Config,
+        hosts: &[GitLabAccess],
+        m: &Machine,
+        pr: &PrRef,
+    ) -> Result<Vec<Commit>, String> {
+        if pr.forge == "gitlab" {
+            let access = access_to(hosts, &pr.host)?.on(m);
+            return self.gitlab.commits(&access, &pr.project, pr.number).await;
+        }
+        github_on(cfg)?;
+        self.github.commits_at(m, pr).await
+    }
+
+    // Read by its address, so also after its folder and its session are gone.
+    pub async fn found_at(
+        &self,
+        cfg: &Config,
+        hosts: &[GitLabAccess],
+        m: &Machine,
+        pr: &PrRef,
+    ) -> Result<Vec<Found>, String> {
+        let changes = if pr.forge == "gitlab" {
+            let access = access_to(hosts, &pr.host)?.on(m);
+            self.gitlab.changes(&access, &pr.project, pr.number).await?
+        } else {
+            github_on(cfg)?;
+            self.github.changes_at(m, pr).await?
+        };
+        let commits = self.commits_of(cfg, hosts, m, pr).await?;
+        Ok(find::found(&changes.facts, &commits))
     }
 
     // The first release that has this commit, by comparing the two, never by their dates alone.
@@ -262,6 +314,26 @@ impl GitLab {
         self.read(access, &at, &[])
             .await
             .map(|mr| gitlab_merge(&mr))
+    }
+
+    // Oldest first, as GitHub lists them; GitLab lists the newest first.
+    async fn commits(
+        &self,
+        access: &GitLabAccess,
+        project: &str,
+        number: u64,
+    ) -> Result<Vec<Commit>, String> {
+        let number = number.to_string();
+        let at = ["projects", project, "merge_requests", &number, "commits"];
+        let listed = self.read(access, &at, &[("per_page", "100")]).await?;
+        let listed = listed.as_array().into_iter().flatten().rev();
+        Ok(listed
+            .map(|c| Commit {
+                sha: text(&c["id"]),
+                message: text(&c["message"]),
+            })
+            .filter(|c| !c.sha.is_empty())
+            .collect())
     }
 
     // The oldest of the tags that have this commit in their history.

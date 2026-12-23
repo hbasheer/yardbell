@@ -1,4 +1,6 @@
-use super::{detached, find_machine, followups_api, pipeline_api, ApiError, AppState};
+use super::{
+    deploy_steps_api, detached, find_machine, followups_api, pipeline_api, ApiError, AppState,
+};
 use crate::ai::place::{of_work, Place, Seen};
 use crate::config::{Config, Machine};
 use crate::detect;
@@ -107,12 +109,19 @@ impl Waiting {
                 .collect::<Vec<_>>(),
             owned: &sessions().filter_map(owned).collect::<Vec<_>>(),
             merges_alone: works && pulls.auto_merge_low,
+            held: &sessions()
+                .filter_map(|s| s.pull.as_ref())
+                .filter(|p| crate::web::auto_merge::held_by_steps(app, p))
+                .map(|p| p.url.clone())
+                .collect::<Vec<_>>(),
             ended: &ended(app, cfg, now),
             asked_by_ai: &if draws_asks {
                 self.still_the_ais(app, cfg, view)
             } else {
                 Vec::new()
             },
+            deploy_steps: &app.deploy_steps.due(),
+            day: &now::day_of(now),
         };
         app.now.sort(now::cards(&facts), &now::over(view), now)
     }
@@ -176,7 +185,8 @@ fn unmoved(app: &AppState, key: &str, now: DateTime<Local>) -> String {
 
 fn sorted(app: &AppState) -> Result<Sorted, ApiError> {
     let cfg = app.config()?;
-    let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
+    let mut view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
+    deploy_steps_api::with_steps(app, &mut view);
     Ok(Waiting::read(app).sort(app, &cfg, &view, true))
 }
 
@@ -190,8 +200,34 @@ pub(crate) fn shows_summary_of(app: &AppState, conversation: &str) -> Result<boo
         .any(|card| crate::ai::ready::keys_of(card, &runs).iter().any(its)))
 }
 
-pub(super) fn count(app: &AppState, cfg: &Config, view: &StateView) -> (usize, usize) {
-    let shown = Waiting::read(app).sort(app, cfg, view, true).shown;
+// An app from before deploy steps cannot draw their card, so it is told of it only when it says it
+// knows it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct Knows {
+    knows: String,
+}
+
+impl Knows {
+    pub(super) fn deploy(&self) -> bool {
+        self.knows.split(',').any(|k| k.trim() == "deploy")
+    }
+
+    fn keep(&self, cards: &mut Vec<Card>) {
+        if !self.deploy() {
+            cards.retain(|c| c.kind != Kind::Deploy);
+        }
+    }
+}
+
+pub(super) fn count(
+    app: &AppState,
+    cfg: &Config,
+    view: &StateView,
+    knows: &Knows,
+) -> (usize, usize) {
+    let mut shown = Waiting::read(app).sort(app, cfg, view, true).shown;
+    knows.keep(&mut shown);
     let ended = shown.iter().filter(|c| c.kind == Kind::Ended).count();
     let asks = app.dispatch.open_asks().len();
     (shown.len() - ended + asks, ended)
@@ -212,6 +248,7 @@ struct Listed {
     runs: HashMap<String, Value>,
     proposals: HashMap<String, Value>,
     followups: HashMap<String, followups_api::Group>,
+    deploy_steps: HashMap<String, deploy_steps_api::ListView>,
 }
 
 // A phone app from before the AI's asks never draws them, so it keeps the cards they stand for.
@@ -224,11 +261,19 @@ struct ListQuery {
 async fn list(
     AxState(app): AxState<Arc<AppState>>,
     Query(query): Query<ListQuery>,
+    Query(knows): Query<Knows>,
 ) -> Result<Response, ApiError> {
     let cfg = app.config()?;
-    let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
+    let mut view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
+    deploy_steps_api::with_steps(&app, &mut view);
     let waiting = Waiting::read(&app);
-    let Sorted { shown, hidden } = waiting.sort(&app, &cfg, &view, query.asks);
+    let Sorted {
+        mut shown,
+        mut hidden,
+    } = waiting.sort(&app, &cfg, &view, query.asks);
+    knows.keep(&mut shown);
+    knows.keep(&mut hidden);
+    let deploy_steps = deploy_steps_api::on_cards(&app, shown.iter_mut().chain(hidden.iter_mut()));
     let (ended, mut shown): (Vec<Card>, Vec<Card>) =
         shown.into_iter().partition(|c| c.kind == Kind::Ended);
     let about = |kinds: &[Kind]| -> HashSet<String> {
@@ -294,6 +339,7 @@ async fn list(
             .filter(|(id, _)| proposed.contains(id))
             .collect(),
         followups,
+        deploy_steps,
         ended,
         cards: shown,
         hidden,

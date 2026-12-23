@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { routeIfSignedOut } from '@/api/signedOut'
 import { NoticeBanner } from '@/changes/NoticeBanner'
 import type { Notice } from '@/changes/useChangesActions'
+import { undoDrop } from '@/deploy-steps/api'
 import { decideStep, sendToSession } from '@/dispatch/api'
 import { pullRef } from '@/dispatch/cards/model'
 import { dispatchHref } from '@/dispatch/listModel'
@@ -37,6 +38,8 @@ const REFRESH_MS = 5000
 const UNDO_MS = 8000
 
 class AskAgain extends Error {}
+
+type Dropped = { followups: string[] } | { step: string }
 
 type Asking = { kind: 'merge'; card: Card } | { kind: 'sure'; card: Card; risk: Risky } | { kind: 'drop'; card: Card; run: Run }
 
@@ -124,7 +127,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
   const [notice, setNotice] = useState<Notice | null>(null)
   const [asking, setAsking] = useState<Asking | null>(null)
   const [sending, setSending] = useState<{ card: Card; summary: Summary } | null>(null)
-  const [dropped, setDropped] = useState<string[] | null>(null)
+  const [dropped, setDropped] = useState<Dropped | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const latest = useRef(0)
   const held = useRef<NowList | null>(null)
@@ -257,7 +260,8 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
     actOnRun: (card, run) => (action, value) => decide(card, action, () => actOnRun(server, run.id, action, value, run.card?.pull?.head)),
     dropRun: (card, run) => setAsking({ kind: 'drop', card, run }),
     reload: load,
-    dropped: setDropped,
+    dropped: (ids) => setDropped({ followups: ids }),
+    droppedStep: (id) => setDropped({ step: id }),
     machines,
     agents
   }
@@ -298,11 +302,12 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
   }
 
   const undo = async () => {
-    const ids = dropped
+    const was = dropped
     setDropped(null)
-    if (!ids) return
+    if (!was) return
     try {
-      await undoFollowUps(server, ids)
+      if ('step' in was) await undoDrop(server, was.step)
+      else await undoFollowUps(server, was.followups)
     } catch (error) {
       if (!routeIfSignedOut(error, server.id)) setNotice({ kind: 'error', text: messageOf(error) })
     }

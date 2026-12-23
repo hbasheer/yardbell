@@ -54,8 +54,8 @@ pub(crate) use review::{
     GIT,
 };
 pub use rules::{
-    decide as decide_step, decide_always_wait, decide_memory, folder_matches, valid_folder_pattern,
-    validate as validate_rules, Rule, Step, Verdict,
+    decide as decide_step, decide_always_wait, decide_at_once, decide_memory, folder_matches,
+    valid_folder_pattern, validate as validate_rules, Rule, Step, Verdict,
 };
 pub(crate) use store::new_id as new_conversation_id;
 pub use store::valid_id;
@@ -2103,24 +2103,34 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
         let dir = tempfile::tempdir().unwrap();
         let dispatch = fake_claude(dir.path(), "true");
         let id = conversation(&dispatch, "fix it").await;
-        let run = |tool: &str, input: Value, review: Option<ReviewOf>| {
+        let run = |tool: &str, input: Value, review: Option<ReviewOf>, asks: bool| {
             let step = dispatch
                 .propose(&id, tool, input.clone(), By::Dispatch, review, None)
                 .unwrap();
-            dispatch.run_input(&id, step["id"].as_str().unwrap(), input)
+            dispatch.run_input(&id, step["id"].as_str().unwrap(), input, asks)
         };
-        let prompt = run("start_session", start_input(), None)["prompt"].clone();
+        let prompt = run("start_session", start_input(), None, false)["prompt"].clone();
         let prompt = prompt.as_str().unwrap();
         assert!(
             prompt.starts_with("fix it\n\n") && prompt.contains("\"Follow-ups:\""),
             "{prompt}"
         );
+        assert!(!prompt.contains("\"Deploy steps:\""), "{prompt}");
+        let asked = run("start_session", start_input(), None, true)["prompt"].clone();
+        let asked = asked.as_str().unwrap();
+        assert_eq!(
+            asked,
+            format!("{prompt}\n\n{}", crate::deploy_steps::parse::ASK)
+        );
         let of: ReviewOf =
             serde_json::from_value(json!({ "machine": "hp", "name": "hp-x", "path": "/r/app" }))
                 .unwrap();
-        assert_eq!(run("start_session", start_input(), Some(of)), start_input());
+        assert_eq!(
+            run("start_session", start_input(), Some(of), true),
+            start_input()
+        );
         let typed = json!({ "machine": "hp", "name": "hp-x", "text": "go on" });
-        assert_eq!(run("send_to_session", typed.clone(), None), typed);
+        assert_eq!(run("send_to_session", typed.clone(), None, true), typed);
     }
 
     #[tokio::test]
@@ -2160,6 +2170,25 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             1,
             "a short answer is no list"
         );
+    }
+
+    #[tokio::test]
+    async fn a_sessions_deploy_steps_leave_its_card() {
+        use crate::snapshot::Activity;
+        let steps = "Deploy steps:\n- before: add PAYMENTS_WEBHOOK_SECRET to production";
+        for (said_text, kept) in [
+            (format!("{NOTICED}\n\n{steps}"), 1),
+            (format!("Done.\n\n{steps}"), 0),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (dispatch, id) = following(dir.path(), None).await;
+            let idle = view(Some(Activity::Idle), "hp-app");
+            let change = dispatch.observe(&idle).pop().unwrap();
+            dispatch.report(&change, said(&said_text, &[], "❯"));
+            let card = events(&dispatch, &id).pop().unwrap();
+            assert_eq!(card["said"], "Done.", "{said_text}");
+            assert_eq!(dispatch.follow_ups().all().len(), kept, "{said_text}");
+        }
     }
 
     #[tokio::test]

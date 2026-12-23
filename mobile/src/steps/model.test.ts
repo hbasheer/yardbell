@@ -295,6 +295,23 @@ describe('a call to an integration', () => {
   })
 })
 
+describe('a deploy step', () => {
+  const tick = (done: boolean) => step('tick_deploy_step', { id: 'abcd1234', done, text: 'Run rake users:backfill', on: 'ENG-12' })
+
+  it('is titled by what it does and placed by where it goes', () => {
+    expect(stepTitle(step('add_deploy_step', { text: 'Set MAIL_API_KEY in production', on: 'ENG-12' }))).toBe('Add a deploy step')
+    expect(stepTitle(tick(true))).toBe('Tick a deploy step')
+    expect(stepTitle(tick(false))).toBe('Untick a deploy step')
+    expect(whereLine(tick(true))).toBe('ENG-12 · Run rake users:backfill')
+  })
+
+  it('names its rules without a machine', () => {
+    expect(trail(step('add_deploy_step', {}, { rule: { action: 'add_deploy_step' } }), 'pending')).toBe('Proposed by Dispatch · Your rule: add deploy steps')
+    expect(trail(tick(true), 'pending', null)).toBe('Proposed by Dispatch')
+    expect(trail(step('tick_deploy_step', {}, { rule: { action: 'tick_deploy_step' } }), 'pending')).toBe('Proposed by Dispatch · Your rule: tick deploy steps')
+  })
+})
+
 describe('where, trail and outcome', () => {
   it('describes where a session starts', () => {
     expect(whereLine(step('start_session', { machine: 'hp', folder: 'yardbell', branch: 'fix', new_branch: true, base: 'main', agent: 'claude' }))).toBe(

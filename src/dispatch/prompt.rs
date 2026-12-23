@@ -53,6 +53,10 @@ remove_worktree cleans up a worktree whose session has \
 ended. When a machine is short of memory or the user asks to move work, move_session moves a \
 session's branch, uncommitted changes and task to another machine.
 
+A change can need steps in production that its code cannot do. Add one the user names with \
+add_deploy_step, naming a key but never its value, and tick one they say they did with \
+tick_deploy_step.
+
 When asked what is going on, summarise every machine and session briefly: what is working, what \
 is waiting for an answer, what has finished, and machines that are down or low on memory.
 

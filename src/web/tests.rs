@@ -18,6 +18,8 @@ mod ai;
 mod auto_merge;
 mod changes;
 mod connectors;
+mod deploy_asks;
+mod deploy_steps;
 mod diagrams;
 mod ended;
 mod files;
@@ -27,6 +29,7 @@ mod insights;
 mod integrations;
 mod mcp_auth;
 mod mcp_change;
+mod mcp_deploy_steps;
 mod mcp_pipeline;
 mod mcp_read;
 mod mcp_todos;
@@ -177,6 +180,10 @@ fn rig() -> Rig {
         crate::dispatch::Dispatch::new(fake.clone(), dir.path().join("dispatch"))
             .with_journal(journal.clone()),
     );
+    let deploy_steps = Arc::new(
+        crate::deploy_steps::DeploySteps::load(dir.path().join("deploy-steps.json"))
+            .with_journal(journal.clone()),
+    );
     let todos = Arc::new(crate::todos::Todos::load(dir.path().join("todos.json")));
     let services = Services {
         state,
@@ -218,20 +225,24 @@ fn rig() -> Rig {
                 .with_stop(stop.clone())
                 .with_journal(journal.clone())
                 .with_follow_ups(dispatch.follow_ups().clone())
+                .with_deploy_steps(deploy_steps.clone())
                 .with_todos(todos.clone()),
         ),
         proposals: Arc::new(crate::proposals::Proposals::load(
             dir.path().join("proposals.json"),
         )),
-        pulls: Arc::new(crate::pulls::Pulls::new(
-            Arc::new(crate::pulls::GitHub::new(
-                fake.clone(),
-                Ssh::new(dir.path().join("state4")),
-            )),
-            Arc::new(crate::pulls::GitLab::new()),
-            crate::pulls::Remotes::new(fake.clone(), Ssh::new(dir.path().join("state5"))),
-            dir.path().join("pulls.json"),
-        )),
+        pulls: Arc::new(
+            crate::pulls::Pulls::new(
+                Arc::new(crate::pulls::GitHub::new(
+                    fake.clone(),
+                    Ssh::new(dir.path().join("state4")),
+                )),
+                Arc::new(crate::pulls::GitLab::new()),
+                crate::pulls::Remotes::new(fake.clone(), Ssh::new(dir.path().join("state5"))),
+                dir.path().join("pulls.json"),
+            )
+            .with_deploy_steps(deploy_steps.clone()),
+        ),
         awake: Arc::new(crate::awake::Awake::new(Box::new(crate::awake::Pretend))),
         stop,
         hands: Arc::new(crate::agent_mode::Hands::load(
@@ -247,7 +258,7 @@ fn rig() -> Rig {
         wakes: Arc::new(crate::ai::wake::Wakes::load(
             dir.path().join("ai_wake.json"),
         )),
-        journal,
+        journal: journal.clone(),
         automatic: Arc::new(crate::automatic::Automatic::load(
             dir.path().join("automatic.json"),
         )),
@@ -255,6 +266,7 @@ fn rig() -> Rig {
         reviews: Arc::new(crate::reviews::Reviews::load(
             dir.path().join("reviews.json"),
         )),
+        deploy_steps,
         todos,
         refresh: {
             let refreshes = refreshes.clone();
@@ -1657,6 +1669,7 @@ async fn phone_settings_are_saved_and_validated() {
             "pull_ready": true,
             "pull_merged": true,
             "pull_closed": true,
+            "deploy_steps": true,
             "limit_reset": true,
             "session_stuck": true,
             "ai_asks": true,
@@ -1673,6 +1686,7 @@ async fn phone_settings_are_saved_and_validated() {
             "memory": false,
             "pull_ready": false,
             "pull_closed": false,
+            "deploy_steps": false,
             "limit_reset": false,
             "session_stuck": false,
         }),
@@ -1698,6 +1712,7 @@ async fn phone_settings_are_saved_and_validated() {
             "pull_ready": false,
             "pull_merged": true,
             "pull_closed": false,
+            "deploy_steps": false,
             "limit_reset": false,
             "session_stuck": false,
             "ai_asks": true,
@@ -1757,6 +1772,71 @@ async fn phone_settings_need_a_login_and_the_page_origin() {
         .body(Body::from("{}"))
         .unwrap();
     assert_eq!(send(&r.app, foreign).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn deploy_steps_settings_are_saved_one_switch_at_a_time() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let url = "/api/settings/deploy-steps";
+    let (shown, _) = get_settings(&r, &c).await;
+    assert_eq!(
+        shown["deploy_steps"],
+        json!({ "ask_agents": true, "suggest": true })
+    );
+
+    let (status, _, body) = post_json(&r.app, &c, url, r#"{"suggest":false}"#).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::OK, r#"{"saved":true}"#)
+    );
+    let text = std::fs::read_to_string(&r.app.cfg_path).unwrap();
+    assert!(
+        text.contains("\ndeploy_steps:\n  suggest: false\n"),
+        "{text}"
+    );
+    let (shown, _) = get_settings(&r, &c).await;
+    assert_eq!(
+        shown["deploy_steps"],
+        json!({ "ask_agents": true, "suggest": false })
+    );
+
+    let (status, _, body) = post_json(&r.app, &c, url, r#"{"suggestions":false}"#).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let (status, _, body) = post_json(&r.app, &c, url, r#"{"suggest":true}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let text = std::fs::read_to_string(&r.app.cfg_path).unwrap();
+    assert!(!text.contains("deploy_steps"), "{text}");
+}
+
+#[tokio::test]
+async fn the_app_keeps_deploy_steps() {
+    use crate::deploy_steps::{Key, Origin, Work};
+    let r = rig();
+    let ticket = Key::Ticket {
+        id: "ENG-12".into(),
+    };
+    let step = r
+        .app
+        .deploy_steps
+        .add(
+            &ticket,
+            &Work::default(),
+            "run `bin/rails orders:backfill` once",
+            None,
+            &Origin::You,
+            chrono::Local::now(),
+        )
+        .unwrap();
+    let saved = std::fs::read_to_string(r._dir.path().join("deploy-steps.json")).unwrap();
+    assert!(saved.contains(&step.id), "{saved}");
+    let line = activity::one(&r, "deploy_step.added");
+    assert_eq!(
+        (line.text.as_str(), line.ticket.as_str()),
+        ("Added a deploy step", "ENG-12")
+    );
+    assert_eq!(r.app.deploy_steps.trouble(), None);
 }
 
 #[tokio::test]
@@ -2010,7 +2090,10 @@ async fn mcp_initialize_lists_tools_and_accepts_notifications() {
             "read_activity",
             "list_pulls",
             "list_todos",
-            "read_usage"
+            "read_usage",
+            "deploy_steps",
+            "add_deploy_step",
+            "tick_deploy_step"
         ]
     );
     let (_, body) = mcp(&r.app, Some("yb_secret"), None, rpc("nope", json!({}))).await;
@@ -4193,6 +4276,18 @@ async fn an_old_reset_or_a_working_agent_gets_no_card() {
     .is_none());
 }
 
+fn changed_file(path: &str, lines: u32) -> String {
+    let file = json!({ "filename": path, "additions": lines, "deletions": 0 });
+    format!("{file}\n")
+}
+
+// Saved without Settings, so no Activity line is added for a test to count.
+fn suggest_steps(r: &Rig, on: bool) {
+    let mut cfg = r.app.config().unwrap();
+    cfg.deploy_steps.suggest = on;
+    cfg.save(&r.app.cfg_path).unwrap();
+}
+
 fn ready_pull_json(sha: &str) -> String {
     let mut v: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -4254,8 +4349,10 @@ async fn a_tap_merges_a_low_risk_pull_request_and_dispatch_still_needs_an_approv
         "gh pr view 'eng-1301-inbox'",
         Output::ok_with(&unapproved.to_string()),
     );
-    r.fake
-        .stub("pulls/12/files", Output::ok_with("app/inbox.rb\t12\n"));
+    r.fake.stub(
+        "pulls/12/files",
+        Output::ok_with(&changed_file("app/inbox.rb", 12)),
+    );
     r.fake.stub("gh pr merge", Output::ok_with(""));
 
     let asked = json!({ "machine": "hp", "name": "hp-eng-1301", "tap": true });
@@ -4282,8 +4379,10 @@ async fn a_tap_merges_a_high_risk_pull_request_only_when_settings_allow_it() {
         "gh pr view 'eng-1301-inbox'",
         Output::ok_with(&unapproved.to_string()),
     );
-    r.fake
-        .stub("pulls/12/files", Output::ok_with("db/migrate/1_x.rb\t4\n"));
+    r.fake.stub(
+        "pulls/12/files",
+        Output::ok_with(&changed_file("db/migrate/1_x.rb", 4)),
+    );
     r.fake.stub("gh pr merge", Output::ok_with(""));
     let url = "/sessions/hp/hp-eng-1301/merge";
 
@@ -5455,6 +5554,7 @@ fn merge_request(head: &str) -> crate::pulls::PullView {
         risk: None,
         risk_why: None,
         tap_approves: false,
+        ..Default::default()
     }
 }
 
@@ -5830,7 +5930,7 @@ async fn ready_to_merge_waits_for_a_review_that_starts_by_itself() {
         let at = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
         let on = &cfg.phone_notifications;
         let ended = std::collections::HashSet::new();
-        r.app.phone.observe(on, &view, None, at, &ended).len()
+        r.app.phone.observe(on, &view, None, at, &ended, &[]).len()
     };
     w.round(&r).await;
     assert_eq!(rings(&r, false, 0), 0);

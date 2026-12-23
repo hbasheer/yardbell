@@ -1,5 +1,6 @@
 use super::*;
 use crate::connectors::tests::stub;
+use crate::deploy_steps::{Found, Origin, When};
 use crate::pulls::github_api::{GitHubApi, GitHubEither};
 use crate::pulls::gitlab_stub::{serve, Answers};
 use crate::pulls::{Forge, GitHub, Remotes};
@@ -370,4 +371,103 @@ async fn gitlab_names_the_oldest_tag_with_the_commit() {
     );
     s.answers.lock().unwrap().refs = "[]".into();
     assert_eq!(live().await, Ok(Live::NotYet(String::new())));
+}
+
+const MAILER: &str = "@@ -0,0 +1 @@\n+key = ENV.fetch(\"MAILER_API_KEY\")";
+const REGIONS: &str = "Store regions\n\nAfter deploy, run `rake accounts:backfill_regions` once.";
+
+fn regions_then_mailer() -> Vec<(&'static str, When)> {
+    vec![
+        (
+            "After deploy, run `rake accounts:backfill_regions` once.",
+            When::After,
+        ),
+        ("Set MAILER_API_KEY in production", When::Before),
+    ]
+}
+
+fn said(found: &[Found]) -> Vec<(&str, When)> {
+    found.iter().map(|f| (f.text.as_str(), f.when)).collect()
+}
+
+#[tokio::test]
+async fn gh_reads_the_change_and_the_commits_by_address() {
+    let r = rig();
+    let file = json!({ "filename": "config/initializers/mailer.rb", "previous_filename": null,
+        "additions": 1, "deletions": 0, "patch": MAILER });
+    r.fake
+        .stub("pulls/77/files", Output::ok_with(&format!("{file}\n")));
+    let commits = json!({ "data": { "repository": { "pullRequest": { "commits": { "nodes": [
+        { "commit": { "oid": "4f1c2d9e7a", "message": REGIONS } },
+    ] } } } } });
+    r.fake
+        .stub("commits(last: 100)", Output::ok_with(&commits.to_string()));
+    let got = r
+        .pulls
+        .found_at(&r.cfg, &[], &r.m, &github())
+        .await
+        .unwrap();
+    assert_eq!(said(&got), regions_then_mailer());
+    assert_eq!(
+        got[0].from,
+        Origin::Commit {
+            sha: "4f1c2d9".into()
+        }
+    );
+    assert_eq!(
+        got[1].from,
+        Origin::Change {
+            file: "config/initializers/mailer.rb".into(),
+            line: 1
+        }
+    );
+    let calls: Vec<String> = r.fake.calls().iter().map(|c| c.join(" ")).collect();
+    assert!(calls.iter().all(|c| c.contains("cd '/'")), "{calls:?}");
+    assert!(
+        calls
+            .iter()
+            .any(|c| c
+                .contains("gh api --paginate 'repos/acme/demo-app/pulls/77/files?per_page=100'")),
+        "{calls:?}"
+    );
+    r.fake
+        .restub("pulls/77/files", Output::failed(1, "HTTP 404: Not Found"));
+    let why = r.pulls.found_at(&r.cfg, &[], &r.m, &github()).await;
+    assert_eq!(
+        why,
+        Err("gh could not list the changed files: HTTP 404: Not Found".into())
+    );
+}
+
+#[tokio::test]
+async fn gitlab_reads_the_change_and_the_commits_by_address() {
+    let diffs = json!([{ "new_path": "config/initializers/mailer.rb",
+        "old_path": "config/initializers/mailer.rb", "diff": format!("{MAILER}\n") }]);
+    let newest_first = json!([
+        { "id": "9b0e11aa52", "message": "Tell support\n\nBefore deploying, tell support." },
+        { "id": "4f1c2d9e7a", "message": REGIONS },
+    ]);
+    let s = serve(Answers {
+        diffs: vec![diffs.to_string()],
+        commits: newest_first.to_string(),
+        ..Answers::default()
+    })
+    .await;
+    let r = rig();
+    let access = s.access("glpat-good");
+    let at = format!("https://{}/acme/app/-/merge_requests/12", access.host);
+    let pr = PrRef::parse(&at).unwrap();
+    let got = r
+        .pulls
+        .found_at(&r.cfg, &[access], &r.m, &pr)
+        .await
+        .unwrap();
+    let mut wanted = regions_then_mailer();
+    wanted.insert(1, ("Before deploying, tell support.", When::Before));
+    assert_eq!(said(&got), wanted);
+    assert_eq!(s.asked("/merge_requests/12/commits?per_page=100"), 1);
+    assert_eq!(s.asked("/merge_requests/12/diffs"), 1);
+    assert!(r.fake.calls().is_empty(), "{:?}", r.fake.calls());
+    let none = r.pulls.found_at(&r.cfg, &[], &r.m, &pr).await;
+    assert!(none.unwrap_err().ends_with("is not connected in Settings"));
 }

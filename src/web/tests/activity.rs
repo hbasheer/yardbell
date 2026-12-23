@@ -177,8 +177,10 @@ fn stub_merge(r: &Rig, review: &str) {
         "gh pr view 'eng-1301-inbox'",
         Output::ok_with(&pull.to_string()),
     );
-    r.fake
-        .stub("pulls/12/files", Output::ok_with("app/inbox.rb\t12\n"));
+    r.fake.stub(
+        "pulls/12/files",
+        Output::ok_with(&changed_file("app/inbox.rb", 12)),
+    );
     r.fake.stub("gh pr merge", Output::ok_with(""));
 }
 

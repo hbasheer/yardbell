@@ -376,13 +376,18 @@ pub(super) fn with_terminals(app: &AppState, runs: Vec<Run>) -> Result<Vec<Value
             let noticed = noticed
                 .iter()
                 .find(|g| matches!(&g.from, Source::Run { run: id, .. } if *id == run.id));
-            if noticed.is_some() && run.state == RunState::Done {
+            let steps = super::deploy_steps_api::of_run(app, &run);
+            let says = noticed.is_some() || steps.is_some();
+            if says && run.state == RunState::Done {
                 card.get_or_insert_default();
             }
             if let Some(card) = card {
                 out["card"] = json!(card);
                 if let Some(noticed) = noticed {
                     out["card"]["followups"] = json!(noticed);
+                }
+                if let Some(steps) = steps {
+                    out["card"]["deploy_steps"] = json!(steps);
                 }
             }
             out

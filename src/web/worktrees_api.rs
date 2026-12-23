@@ -770,6 +770,9 @@ async fn merge_asking(app: &AppState, r: &MergePull) -> Result<Value, (ApiError,
         false => How::Forge,
     };
     app.journal.record(at(journal::pulls::merged(&pull, how)));
+    if let Err(e) = app.deploy_steps.merged(&pull.url, "", chrono::Local::now()) {
+        tracing::warn!("{}", e.message());
+    }
     let was_asked = asked.is_some_and(|(_, p)| p.url == pull.url);
     if was_asked && s.activity == crate::snapshot::Activity::Idle {
         let noun = crate::pulls::noun_of(&pull.forge, pull.number);

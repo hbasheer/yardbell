@@ -3,6 +3,8 @@ import * as Clipboard from 'expo-clipboard'
 import { useEffect, useState } from 'react'
 import { Linking, Pressable, Text, View } from 'react-native'
 import { routeIfSignedOut } from '../api/signedOut'
+import { StepsLine } from '../deploy-steps/DeploySteps'
+import { shippedSteps } from '../deploy-steps/model'
 import { HomeSectionHeading } from '../home/HomeSectionHeading'
 import type { PairedServer } from '../servers/store'
 import { ListGroup } from '../ui/ListGroup'
@@ -98,7 +100,7 @@ export function ShippedTab({ server, poll, bottom }: { server: PairedServer; pol
                 <Text style={styles.repo}>{repo}</Text>
                 <ListGroup surface="page">
                   {ofRepo.map((pull) => (
-                    <PullRow key={pull.url} pull={pull} onOpen={() => void open(pull.url)} />
+                    <PullRow key={pull.url} server={server} pull={pull} onOpen={() => void open(pull.url)} onChange={() => void newest.refetch()} />
                   ))}
                 </ListGroup>
               </View>
@@ -112,7 +114,7 @@ export function ShippedTab({ server, poll, bottom }: { server: PairedServer; pol
   )
 }
 
-function PullRow({ pull, onOpen }: { pull: Merged; onOpen: () => void }) {
+function PullRow({ server, pull, onOpen, onChange }: { server: PairedServer; pull: Merged; onOpen: () => void; onChange: () => void }) {
   useColorScheme()
   return (
     <Pressable onPress={onOpen} accessibilityRole="link" style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
@@ -124,6 +126,7 @@ function PullRow({ pull, onOpen }: { pull: Merged; onOpen: () => void }) {
         </Text>
         {pull.says ? <Text style={styles.says}>{pull.says}</Text> : null}
         {pull.release ? <Text style={styles.live}>{`Live in ${pull.release}`}</Text> : null}
+        {pull.deploy_steps ? <StepsLine server={server} list={pull.deploy_steps.list} text={shippedSteps(pull.deploy_steps)} onChange={onChange} /> : null}
       </View>
     </Pressable>
   )

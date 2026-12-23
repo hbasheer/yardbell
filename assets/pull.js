@@ -114,12 +114,19 @@
     return !p.draft && (p.review === "approved" || tapApproves(p)) && (p.ci === "passing" || p.ci === "none") && p.mergeable !== "conflicting";
   }
 
+  function deployText(p) {
+    const before = (p.deploy_before || []).map((step) => step.replace(/\.$/, ""));
+    const said = before.length ? ` Before the deploy: ${before.join("; ")}.` : "";
+    const after = p.deploy_after || 0;
+    return after ? `${said} After the deploy: ${after} ${after === 1 ? "step" : "steps"}.` : said;
+  }
+
   function mergeText(p) {
     const forge = p.forge === "gitlab" ? "GitLab" : "GitHub";
     const tap = tapText(p, forge);
     return {
       title: `Merge ${ref(p)}?`,
-      body: `${p.title ? `${p.title}. ` : ""}It merges into ${p.base || "its base branch"} on ${forge}, the way Settings says, and only if nothing was pushed to the ${noun(p).toLowerCase()} since this page showed it. The branch is kept.${tap}`,
+      body: `${p.title ? `${p.title}. ` : ""}It merges into ${p.base || "its base branch"} on ${forge}, the way Settings says, and only if nothing was pushed to the ${noun(p).toLowerCase()} since this page showed it. The branch is kept.${tap}${deployText(p)}`,
     };
   }
 

@@ -82,7 +82,7 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
       try {
         while (again.current) {
           again.current = false
-          const listed = withAsks(await api<Now>('GET', '/api/now?asks=true'))
+          const listed = withAsks(await api<Now>('GET', '/api/now?asks=true&knows=deploy'))
           const now = { ...listed, cards: [...listed.cards, ...(listed.ended ?? [])] }
           fresh.current = itemsOf(now)
           const inUse = cardInUse()

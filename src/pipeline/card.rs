@@ -148,6 +148,7 @@ mod tests {
                 tested: "48 specs passed".into(),
                 left: vec!["The phone app".into()],
                 followups: vec![],
+                ..Sections::default()
             },
         );
         let card = card(&run, None).unwrap();

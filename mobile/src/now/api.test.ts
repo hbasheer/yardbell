@@ -1,11 +1,14 @@
-import { describe, expect, it, vi } from 'vitest'
-import { answerAsk, sendBack } from './api'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { answerAsk, listNow, sendBack } from './api'
 
 const server = { id: 's', address: 'http://hp:4000', token: 't', machine: 'hp', deviceId: '1' }
+const m1 = { id: 'http://m1:4000', address: 'http://m1:4000', token: 'ybd_t', machine: 'm1', deviceId: '1' }
 const answer = (status: number, body: string) => {
   const called = vi.fn(async (_url: string, _init: RequestInit) => new Response(body, { status }))
   return { called, fetched: called as unknown as typeof fetch }
 }
+
+afterEach(() => vi.unstubAllGlobals())
 
 describe('the AI asks', () => {
   it('answers an ask with a choice', async () => {
@@ -38,5 +41,15 @@ describe('the AI hands work back', () => {
     expect(url).toBe('http://hp:4000/api/ai/work/c1/send-back')
     expect(init.method).toBe('POST')
     expect(JSON.parse(String(init.body))).toEqual({ line: 'Add a test' })
+  })
+})
+
+describe('reading what waits', () => {
+  it('says it knows deploy step cards and draws the AI asks', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ cards: [], hidden: [], steps: {}, runs: {}, proposals: {}, followups: {} })))
+    vi.stubGlobal('fetch', fetchMock)
+    await listNow(m1)
+    const [url] = fetchMock.mock.calls[0] as unknown as [string]
+    expect(url).toBe('http://m1:4000/api/now?asks=true&knows=deploy')
   })
 })

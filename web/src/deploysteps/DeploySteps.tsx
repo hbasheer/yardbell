@@ -1,0 +1,221 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Copy } from 'lucide-react'
+import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { api, enc } from '@/dashboard/model'
+import { pill, TONE } from '@/dashboard/PullMarks'
+import { copy } from '@/lib/actions'
+import { cn } from '@/lib/class-names'
+import { Inline } from '@/lib/markdown'
+import { inputClass } from '@/settings/ui'
+import { fromWords, listTitle, ordered, type DeployList, type Step, type Target, type When } from './model'
+
+type Reload = (list?: DeployList) => unknown
+type Act = 'tick' | 'keep' | 'drop' | 'undo'
+
+const UNDO_FOR = 8000
+
+function Row({ step, busy, act }: { step: Step; busy: boolean; act: (what: Act, step: Step, done?: boolean) => void }) {
+  const { status } = step
+  const tickable = status === 'open' || status === 'done'
+  const settled = status === 'done' || status === 'dropped'
+  return (
+    <li data-step={step.id} className="flex items-start gap-2">
+      {tickable ? (
+        <input
+          type="checkbox"
+          aria-label={status === 'done' ? 'Done' : 'Mark as done'}
+          checked={status === 'done'}
+          disabled={busy}
+          onChange={(e) => act('tick', step, e.target.checked)}
+          className="mt-[3px] size-3.5 shrink-0 accent-foreground"
+        />
+      ) : (
+        <span aria-hidden className="size-3.5 shrink-0" />
+      )}
+      <div className="grid min-w-0 flex-1 gap-0.5">
+        <p className={cn('[overflow-wrap:anywhere]', settled && 'text-muted-foreground', status === 'dropped' && 'line-through')}>
+          {step.when === 'before' && <span className={cn(pill, TONE.warn, 'mr-1.5 align-[1px]')}>Before the deploy</span>}
+          {status === 'suggested' && <span className={cn(pill, TONE[''], 'mr-1.5 align-[1px]')}>Suggested</span>}
+          <Inline text={step.text} />
+          {step.masked && ' (a value was taken out)'}
+          {step.unlisted && ' (no longer listed)'}
+        </p>
+        <small className="text-xs text-muted-foreground">
+          {fromWords(step.from)}
+          {status === 'dropped' && ' · dropped'}
+        </small>
+      </div>
+      <span className="flex shrink-0 flex-wrap justify-end gap-1">
+        {step.command && (
+          <Button type="button" size="xs" variant="ghost" title={`Copy ${step.command}`} onClick={() => copy(step.command, 'the command')} className="text-muted-foreground">
+            <Copy className="size-3" /> Copy
+          </Button>
+        )}
+        {status === 'suggested' && (
+          <Button type="button" size="xs" variant="outline" disabled={busy} title="Keeps it on the list as a step to do" onClick={() => act('keep', step)}>
+            Keep
+          </Button>
+        )}
+        {(status === 'open' || status === 'suggested') && (
+          <Button type="button" size="xs" variant="ghost" disabled={busy} title="Takes it off the list. You can undo that" onClick={() => act('drop', step)}>
+            Drop
+          </Button>
+        )}
+        {status === 'dropped' && (
+          <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => act('undo', step)}>
+            Undo
+          </Button>
+        )}
+      </span>
+    </li>
+  )
+}
+
+export function DeploySteps({ list, reload, shown }: { list: DeployList; reload: Reload; shown?: number }) {
+  const { todo, done } = ordered(list.steps)
+  const [all, setAll] = useState(false)
+  const [doneOpen, setDoneOpen] = useState<boolean | null>(null)
+  const [busy, setBusy] = useState(false)
+  const opened = doneOpen ?? !todo.length
+  const cut = shown && !all ? todo.slice(0, shown) : todo
+
+  const act = async (what: Act, step: Step, ticked?: boolean) => {
+    setBusy(true)
+    try {
+      const got = await api<{ list?: DeployList }>('POST', `/api/deploy-steps/${what}`, what === 'tick' ? { id: step.id, done: ticked } : { id: step.id })
+      if (what === 'drop') toast('Dropped', { duration: UNDO_FOR, action: { label: 'Undo', onClick: () => void act('undo', step) } })
+      await reload(got.list)
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+    setBusy(false)
+  }
+  const row = (step: Step) => <Row key={step.id} step={step} busy={busy} act={act} />
+
+  return (
+    <div data-deploy-steps className="grid gap-2 text-[13px] leading-relaxed">
+      {cut.length > 0 && <ul className="grid gap-2">{cut.map(row)}</ul>}
+      {cut.length < todo.length && (
+        <button type="button" data-more onClick={() => setAll(true)} className="justify-self-start text-xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+          and {todo.length - cut.length} more
+        </button>
+      )}
+      {done.length > 0 && (
+        <>
+          <button
+            type="button"
+            data-done-steps
+            aria-expanded={opened}
+            onClick={() => setDoneOpen(!opened)}
+            className="justify-self-start text-xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+          >
+            Done {done.length}
+          </button>
+          {opened && <ul className="grid gap-2">{done.map(row)}</ul>}
+        </>
+      )}
+    </div>
+  )
+}
+
+export function AddStep({ target, onAdded }: { target: Target; onAdded: (list: DeployList) => unknown }) {
+  const [text, setText] = useState('')
+  const [when, setWhen] = useState<When | ''>('')
+  const [busy, setBusy] = useState(false)
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      const got = await api<{ list: DeployList }>('POST', '/api/deploy-steps/add', { ...target, text, ...(when ? { when } : {}) })
+      setText('')
+      await onAdded(got.list)
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+    setBusy(false)
+  }
+  return (
+    <form onSubmit={add} className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <input aria-label="Step" placeholder="Run a task, add an ENV key, turn on a flag" value={text} onChange={(e) => setText(e.target.value)} className={cn(inputClass, 'min-w-40 flex-1')} />
+      <select aria-label="When" value={when} onChange={(e) => setWhen(e.target.value as When | '')} className={cn(inputClass, 'shrink-0')}>
+        <option value="">Yardbell picks</option>
+        <option value="before">Before the deploy</option>
+        <option value="after">After the deploy</option>
+      </select>
+      <Button type="submit" size="sm" variant="outline" disabled={busy || !text.trim()}>
+        Add a step
+      </Button>
+    </form>
+  )
+}
+
+export type Opened = { list?: string; machine?: string; name?: string }
+
+export function DeployStepsDialog({ of, onClose }: { of: Opened | null; onClose: () => void }) {
+  const [list, setList] = useState<DeployList | null>(null)
+  const [error, setError] = useState('')
+  const read = useCallback(async (id: string) => {
+    try {
+      setList(await api<DeployList>('GET', `/api/deploy-steps/${enc(id)}`))
+      setError('')
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }, [])
+  const [id, machine, name] = [of?.list, of?.machine, of?.name]
+  useEffect(() => {
+    setList(null)
+    setError('')
+    if (id) void read(id)
+  }, [id, machine, name, read])
+
+  const target: Target | null = list ? { list: list.id } : machine && name ? { machine, name } : null
+  return (
+    <Dialog open={of !== null} onOpenChange={(o) => !o && onClose()}>
+      {of && (
+        <DialogContent aria-describedby={undefined} className="max-h-[85dvh] overflow-y-auto sm:max-w-xl">
+          <div className="grid gap-0.5">
+            <DialogTitle>Deploy steps</DialogTitle>
+            {list && (
+              <p className="text-xs text-muted-foreground">
+                {listTitle(list)} · {list.stage_label}
+              </p>
+            )}
+          </div>
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          {list ? (
+            <DeploySteps list={list} reload={(fresh) => (fresh ? setList(fresh) : read(list.id))} />
+          ) : (
+            !of.list && <p className="text-sm text-muted-foreground">No deploy steps yet.</p>
+          )}
+          {of.list && !list && !error && <p className="text-sm text-muted-foreground">Reading the steps…</p>}
+          {target && <AddStep target={target} onAdded={(added) => added && setList(added)} />}
+        </DialogContent>
+      )}
+    </Dialog>
+  )
+}
+
+export function DeployLine({ list, text }: { list: string; text: string | null }) {
+  const [open, setOpen] = useState(false)
+  if (!text) return null
+  return (
+    <>
+      <button
+        type="button"
+        data-deploy-line
+        onClick={() => setOpen(true)}
+        className="justify-self-start text-left text-xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+      >
+        {text}
+      </button>
+      <DeployStepsDialog of={open ? { list } : null} onClose={() => setOpen(false)} />
+    </>
+  )
+}

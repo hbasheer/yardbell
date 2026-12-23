@@ -119,6 +119,7 @@ pub struct PhoneNotifications {
     pub pull_conflicts: bool,
     pub pull_ready: bool,
     pub pull_merged: bool,
+    pub deploy_steps: bool,
     pub pull_closed: bool,
     pub limit_reset: bool,
     pub ai_asks: bool,
@@ -141,6 +142,7 @@ impl Default for PhoneNotifications {
             pull_conflicts: true,
             pull_ready: true,
             pull_merged: true,
+            deploy_steps: true,
             pull_closed: true,
             limit_reset: true,
             ai_asks: true,
@@ -569,6 +571,30 @@ impl LinearTickets {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeploySteps {
+    #[serde(skip_serializing_if = "is_on")]
+    pub ask_agents: bool,
+    #[serde(skip_serializing_if = "is_on")]
+    pub suggest: bool,
+}
+
+impl Default for DeploySteps {
+    fn default() -> Self {
+        DeploySteps {
+            ask_agents: true,
+            suggest: true,
+        }
+    }
+}
+
+impl DeploySteps {
+    pub fn is_default(&self) -> bool {
+        *self == DeploySteps::default()
+    }
+}
+
 fn plain_url(url: &str) -> bool {
     let Some(rest) = url
         .strip_prefix("https://")
@@ -959,6 +985,8 @@ pub struct Config {
     pub pipelines: Pipelines,
     #[serde(default, skip_serializing_if = "LinearTickets::is_default")]
     pub linear: LinearTickets,
+    #[serde(default, skip_serializing_if = "DeploySteps::is_default")]
+    pub deploy_steps: DeploySteps,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<crate::triggers::Trigger>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2086,6 +2114,37 @@ mod tests {
         });
         let saved = serde_yaml::to_string(&cfg).unwrap();
         assert_eq!(load_str(&saved).unwrap().linear, cfg.linear, "{saved}");
+    }
+
+    #[test]
+    fn deploy_steps_settings_are_on_and_not_written_by_default() {
+        let cfg = load_str(BASE).unwrap();
+        assert_eq!(
+            cfg.deploy_steps,
+            DeploySteps {
+                ask_agents: true,
+                suggest: true
+            }
+        );
+        assert!(cfg.deploy_steps.is_default());
+        assert!(cfg.phone_notifications.deploy_steps);
+        let saved = serde_yaml::to_string(&cfg).unwrap();
+        assert!(!saved.contains("deploy_steps"), "{saved}");
+
+        let some = load_str(&format!("{BASE}deploy_steps:\n  suggest: false\n")).unwrap();
+        assert_eq!(
+            some.deploy_steps,
+            DeploySteps {
+                ask_agents: true,
+                suggest: false
+            }
+        );
+        let saved = serde_yaml::to_string(&some).unwrap();
+        assert!(
+            saved.contains("deploy_steps:\n  suggest: false\n"),
+            "{saved}"
+        );
+        assert!(!saved.contains("ask_agents"), "{saved}");
     }
 
     #[test]

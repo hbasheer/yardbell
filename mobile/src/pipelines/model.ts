@@ -1,3 +1,4 @@
+import type { StepCounts } from '../deploy-steps/model'
 import type { FollowUpGroup } from '../followups/model'
 import type { PullView } from '../state/types'
 
@@ -51,6 +52,7 @@ export type Card = {
   followups?: FollowUpGroup
   noticed?: CardItem[]
   pull?: PullView
+  deploy_steps?: StepCounts
 }
 
 export type Pause = { refs?: string[]; done?: string[]; until?: string; then?: string; steps?: string[]; problem?: string }

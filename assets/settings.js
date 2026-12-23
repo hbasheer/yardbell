@@ -79,8 +79,8 @@ function clock(stamp) {
 }
 
 const PHONE_SWITCHES = [
-  "agent_waiting", "session_ended", "session_stuck", "machines", "memory", "pipeline_waiting", "pipeline_finished", "proposals",
-  "pull_ci_failed", "pull_conflicts", "pull_ready", "pull_merged", "pull_closed", "limit_reset", "ai_asks",
+  "agent_waiting", "session_ended", "session_stuck", "machines", "memory", "pipeline_waiting", "pipeline_finished", "proposals", "dispatch",
+  "pull_ci_failed", "pull_conflicts", "pull_ready", "pull_merged", "deploy_steps", "pull_closed", "limit_reset", "ai_asks",
 ];
 
 function renderPhone(p) {
@@ -92,6 +92,11 @@ function renderPhone(p) {
     ? "The Yardbell app is connected and gets these."
     : "No phone has the Yardbell app connected right now. Pair one under Connect a phone.";
   status.classList.toggle("ok", p.app_connected);
+}
+
+function renderDeploySteps(steps) {
+  const f = $("deploy-steps-form");
+  for (const name of ["ask_agents", "suggest"]) f.elements[name].checked = steps[name];
 }
 
 const HEALTH_CHECKS = ["nudge", "run_queued", "run_waiting", "step_quiet", "ci_pending", "trigger_failing", "memory_short"];
@@ -219,8 +224,8 @@ function renderDispatch() {
   loadDiagramMachines();
 }
 
-const RULE_STEPS = { any: "Any step", call_connector: "Call a connected tool", call_tool: "Call an MCP tool", run_command: "Run a command", save_connector: "Save a connection", start_session: "Start a session", stop_session: "Stop a session", send_to_session: "Type into a session", review_session: "Start a review", scan_folder: "Start a scan", remove_worktree: "Remove a worktree", integrate_branches: "Integrate branches", push_branch: "Push a branch", merge_pull: "Merge a pull request", move_session: "Move a session", change_settings: "Change settings", save_task: "Save a task", run_trigger: "Run a trigger", save_pipeline: "Save a pipeline", set_pipeline_enabled: "Turn a pipeline on or off", run_pipeline: "Run a pipeline", answer_run: "Answer a run", add_todo: "Add to the To do list", update_todo: "Change a To do item", delete_todo: "Delete a To do item", remember: "Change Dispatch's memory" };
-const UNPLACED = new Set(["save_connector", "call_connector", "call_tool", "remember", "change_settings", "save_task", "run_trigger", "save_pipeline", "set_pipeline_enabled", "run_pipeline", "answer_run", "add_todo", "update_todo", "delete_todo"]);
+const RULE_STEPS = { any: "Any step", call_connector: "Call a connected tool", call_tool: "Call an MCP tool", run_command: "Run a command", save_connector: "Save a connection", start_session: "Start a session", stop_session: "Stop a session", send_to_session: "Type into a session", review_session: "Start a review", scan_folder: "Start a scan", remove_worktree: "Remove a worktree", integrate_branches: "Integrate branches", push_branch: "Push a branch", merge_pull: "Merge a pull request", move_session: "Move a session", change_settings: "Change settings", save_task: "Save a task", run_trigger: "Run a trigger", save_pipeline: "Save a pipeline", set_pipeline_enabled: "Turn a pipeline on or off", run_pipeline: "Run a pipeline", answer_run: "Answer a run", add_todo: "Add to the To do list", update_todo: "Change a To do item", delete_todo: "Delete a To do item", add_deploy_step: "Add a deploy step", tick_deploy_step: "Tick a deploy step", remember: "Change Dispatch's memory" };
+const UNPLACED = new Set(["save_connector", "call_connector", "call_tool", "remember", "change_settings", "save_task", "run_trigger", "save_pipeline", "set_pipeline_enabled", "run_pipeline", "answer_run", "add_todo", "update_todo", "delete_todo", "add_deploy_step", "tick_deploy_step"]);
 const RULE_APPROVALS = { allow: "Allow", prompt: "Ask me", deny: "Deny" };
 let rules = [];
 const CROSS = `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>`;
@@ -847,6 +852,7 @@ async function load() {
   $("machine-forms").innerHTML = data.machines.map(machineForm).join("");
   renderPhone(data.phone);
   renderHealthChecks(data.health_checks);
+  renderDeploySteps(data.deploy_steps);
   renderMcp(data.mcp);
   renderServers();
   renderSecrets();
@@ -1373,6 +1379,20 @@ $("phone-form").addEventListener("submit", async (e) => {
     toast(err.message);
   } finally {
     phoneBusy(false);
+  }
+});
+
+$("deploy-steps-form").addEventListener("change", async ({ target }) => {
+  target.disabled = true;
+  try {
+    await api("POST", "/api/settings/deploy-steps", { [target.name]: target.checked });
+    saved("Deploy steps updated.");
+    await load();
+  } catch (err) {
+    toast(err.message);
+    target.checked = !target.checked;
+  } finally {
+    target.disabled = false;
   }
 });
 
