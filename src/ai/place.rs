@@ -1,0 +1,552 @@
+use super::fenced::Fenced;
+use crate::agent_mode::{mode_at, run_driver, session_driver, session_key, Driver, Hands, Mode};
+use crate::config::Config;
+use crate::dispatch::Step;
+use crate::pipeline::definition::{Definition, MachineChoice, StepKind};
+use crate::pipeline::record::Run;
+use crate::state::SessionView;
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Ai,
+    Yours,
+    Human,
+    Nowhere,
+}
+
+pub struct Seen<'a> {
+    pub cfg: &'a Config,
+    pub hands: &'a Hands,
+    pub fenced: &'a Fenced,
+    pub sessions: &'a [SessionView],
+    pub runs: &'a [Run],
+}
+
+fn of_mode(mode: Mode) -> Place {
+    match mode {
+        Mode::Ai => Place::Ai,
+        Mode::Human => Place::Human,
+    }
+}
+
+fn of_driver(driver: Option<Driver>, unfenced: impl FnOnce() -> bool) -> Place {
+    match driver {
+        None => Place::Human,
+        Some(Driver::You) => Place::Yours,
+        Some(Driver::Ai) if unfenced() => Place::Yours,
+        Some(Driver::Ai) => Place::Ai,
+    }
+}
+
+fn listed<'a>(seen: &'a Seen, machine: &str, name: &str) -> Option<&'a SessionView> {
+    seen.sessions
+        .iter()
+        .find(|s| s.machine == machine && s.tmux.as_deref() == Some(name))
+}
+
+pub fn of_session(seen: &Seen, machine: &str, name: &str) -> Place {
+    let Some(s) = listed(seen, machine, name) else {
+        return Place::Human;
+    };
+    of_driver(session_driver(seen.cfg, seen.hands, s, seen.runs), || {
+        unfenced(seen, &session_key(machine, name))
+    })
+}
+
+// While agents may merge, only a session launched behind the fence is safe to leave to the AI.
+pub fn unfenced(seen: &Seen, key: &str) -> bool {
+    if !seen.cfg.pull_requests.agents_merge {
+        return false;
+    }
+    if let Some((machine, name)) = key
+        .strip_prefix("session:")
+        .and_then(|rest| rest.split_once(':'))
+    {
+        return !seen.fenced.has(machine, name);
+    }
+    let Some(id) = key.strip_prefix("run:") else {
+        return false;
+    };
+    seen.runs
+        .iter()
+        .filter(|r| r.id == id)
+        .flat_map(|r| r.steps.values())
+        .filter(|st| listed(seen, &st.machine, &st.session).is_some())
+        .any(|st| !seen.fenced.has(&st.machine, &st.session))
+}
+
+// A machine is the AI's only when nothing on it is Human, since work there may land in any folder.
+fn ai_machine(cfg: &Config, machine: &str) -> bool {
+    cfg.machine(machine).is_some()
+        && mode_at(cfg, machine, None) == Mode::Ai
+        && !cfg
+            .projects
+            .added
+            .iter()
+            .any(|a| a.machine == machine && a.mode == Some(Mode::Human))
+}
+
+fn every_machine(cfg: &Config) -> Vec<String> {
+    cfg.machines.iter().map(|m| m.name.clone()).collect()
+}
+
+fn machines_of(cfg: &Config, def: &Definition, id: &str, depth: usize) -> Option<Vec<String>> {
+    let step = def.step(id)?;
+    let all_if_empty = |list: &Vec<String>| {
+        if list.is_empty() {
+            every_machine(cfg)
+        } else {
+            list.clone()
+        }
+    };
+    match &step.kind {
+        StepKind::Agent { machine, .. } => match machine {
+            MachineChoice::Name(m) => Some(vec![m.clone()]),
+            MachineChoice::Pick(list) => Some(all_if_empty(list)),
+            MachineChoice::SameAs(other) if depth < def.steps.len() => {
+                machines_of(cfg, def, other, depth + 1)
+            }
+            MachineChoice::SameAs(_) => None,
+        },
+        StepKind::Plan { machines } => Some(all_if_empty(machines)),
+        _ => Some(Vec::new()),
+    }
+}
+
+fn of_pipeline(cfg: &Config, defs: &[Definition], input: &Value) -> Place {
+    let Some(def) = defs
+        .iter()
+        .find(|d| Some(d.id.as_str()) == input["id"].as_str())
+    else {
+        return Place::Human;
+    };
+    let mut machines = Vec::new();
+    for step in &def.steps {
+        if !matches!(step.kind, StepKind::Agent { .. } | StepKind::Plan { .. }) {
+            continue;
+        }
+        let Some(found) = machines_of(cfg, def, &step.id, 0) else {
+            return Place::Human;
+        };
+        machines.extend(found);
+    }
+    if let Some(m) = input["diagram"]["machine"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+    {
+        machines.push(m.to_string());
+    }
+    if !machines.is_empty() && machines.iter().all(|m| ai_machine(cfg, m)) {
+        Place::Ai
+    } else {
+        Place::Human
+    }
+}
+
+fn of_run(seen: &Seen, id: &str) -> Place {
+    let Some(run) = seen.runs.iter().find(|r| r.id == id) else {
+        return Place::Human;
+    };
+    of_driver(run_driver(seen.cfg, seen.hands, run), || {
+        unfenced(seen, &crate::agent_mode::run_key(id))
+    })
+}
+
+fn project(p: Option<&str>) -> Option<&str> {
+    p.map(str::trim).filter(|p| !p.is_empty())
+}
+
+// An item moved into a Human project, or out of one, touches the person's list there.
+fn of_todo(cfg: &Config, item: Option<&str>, tool: &str, input: &Value) -> Place {
+    let target = input["project"].as_str();
+    let projects: Vec<&str> = match tool {
+        "add_todo" => vec![target],
+        "update_todo" => vec![item, target],
+        _ => vec![item],
+    }
+    .into_iter()
+    .filter_map(project)
+    .collect();
+    let places: Vec<Place> = projects
+        .into_iter()
+        .map(|p| {
+            if crate::mcp_todos::ai_at(cfg, Some(p)) {
+                Place::Ai
+            } else {
+                Place::Human
+            }
+        })
+        .collect();
+    if places.contains(&Place::Human) {
+        Place::Human
+    } else if places.contains(&Place::Ai) {
+        Place::Ai
+    } else {
+        Place::Nowhere
+    }
+}
+
+pub fn of_call(
+    seen: &Seen,
+    defs: &[Definition],
+    item: Option<&str>,
+    tool: &str,
+    input: &Value,
+    step: &Step,
+) -> Place {
+    let text = |key: &str| input[key].as_str().unwrap_or_default();
+    match tool {
+        "send_to_session" | "stop_session" | "review_session" | "merge_pull" => {
+            of_session(seen, text("machine"), text("name"))
+        }
+        "move_session" => match of_session(seen, text("machine"), text("name")) {
+            Place::Ai => {
+                let onto = match text("to").trim() {
+                    "" => every_machine(seen.cfg),
+                    to => vec![to.to_string()],
+                };
+                if !onto.is_empty() && onto.iter().all(|m| ai_machine(seen.cfg, m)) {
+                    Place::Ai
+                } else {
+                    Place::Human
+                }
+            }
+            other => other,
+        },
+        "start_session" | "scan_folder" | "draw_diagram" | "remove_worktree"
+        | "integrate_branches" | "push_branch" => {
+            let folder = step
+                .folders
+                .iter()
+                .flatten()
+                .rev()
+                .find(|f| f.starts_with('/'));
+            of_mode(mode_at(seen.cfg, &step.machine, folder.map(String::as_str)))
+        }
+        "answer_run" => of_run(seen, text("id")),
+        "run_pipeline" => of_pipeline(seen.cfg, defs, input),
+        "add_todo" | "update_todo" | "delete_todo" => of_todo(seen.cfg, item, tool, input),
+        _ => Place::Nowhere,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_mode::tests::{run, session, two_machines, with_project};
+    use crate::pipeline::record::RunState;
+    use chrono::Local;
+    use serde_json::json;
+
+    struct World {
+        cfg: Config,
+        hands: Hands,
+        fenced: Fenced,
+        sessions: Vec<SessionView>,
+        runs: Vec<Run>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl World {
+        fn seen(&self) -> Seen<'_> {
+            Seen {
+                cfg: &self.cfg,
+                hands: &self.hands,
+                fenced: &self.fenced,
+                sessions: &self.sessions,
+                runs: &self.runs,
+            }
+        }
+
+        fn call(&self, defs: &[Definition], item: Option<&str>, tool: &str, input: Value) -> Place {
+            let step = Step {
+                action: tool.into(),
+                machine: input["machine"].as_str().unwrap_or_default().into(),
+                folders: Some(Vec::new()),
+            };
+            of_call(&self.seen(), defs, item, tool, &input, &step)
+        }
+    }
+
+    fn world() -> World {
+        let mut cfg = two_machines();
+        cfg.agent_mode.machines.insert("hp".into(), Mode::Ai);
+        cfg.agent_mode.machines.insert("mini".into(), Mode::Human);
+        let dir = tempfile::tempdir().unwrap();
+        let mut on_mini = session("mini-web-1", "/r/web");
+        on_mini.machine = "mini".into();
+        World {
+            cfg,
+            hands: Hands::load(dir.path().join("agent_mode.json")),
+            fenced: Fenced::load(dir.path().join("ai_fenced.json")),
+            sessions: vec![session("hp-eng-1301", "/r/slots/slot2"), on_mini],
+            runs: Vec::new(),
+            _dir: dir,
+        }
+    }
+
+    fn pipeline(steps: Value) -> Definition {
+        let start = steps[0]["id"].clone();
+        serde_json::from_value(json!({
+            "id": "p1", "name": "P", "enabled": true, "version": 1,
+            "trigger": { "kind": "manual" }, "start": start, "steps": steps,
+        }))
+        .unwrap()
+    }
+
+    fn agent(id: &str, machine: Value) -> Value {
+        json!({
+            "id": id, "name": id, "kind": "agent", "instructions": "Work",
+            "machine": machine, "workspace": { "kind": "new_worktree" }, "session": "new",
+        })
+    }
+
+    fn started(w: &World, def: &Definition) -> Place {
+        w.call(
+            std::slice::from_ref(def),
+            None,
+            "run_pipeline",
+            json!({ "id": "p1" }),
+        )
+    }
+
+    #[test]
+    fn a_pipeline_that_may_pick_a_human_machine_is_not_the_ais() {
+        let mut w = world();
+        let def = pipeline(json!([agent("a", json!({ "pick": ["hp", "mini"] }))]));
+        assert_eq!(started(&w, &def), Place::Human);
+        w.cfg.agent_mode.machines.insert("mini".into(), Mode::Ai);
+        assert_eq!(started(&w, &def), Place::Ai);
+    }
+
+    #[test]
+    fn an_empty_pick_means_every_machine() {
+        let mut w = world();
+        let def = pipeline(json!([agent("a", json!({ "pick": [] }))]));
+        assert_eq!(started(&w, &def), Place::Human);
+        w.cfg.agent_mode.machines.insert("mini".into(), Mode::Ai);
+        assert_eq!(started(&w, &def), Place::Ai);
+        let plan =
+            pipeline(json!([{ "id": "plan", "name": "Plan", "kind": "plan", "machines": [] }]));
+        w.cfg.agent_mode.machines.insert("mini".into(), Mode::Human);
+        assert_eq!(started(&w, &plan), Place::Human);
+    }
+
+    #[test]
+    fn a_human_project_on_an_ai_machine_keeps_a_pipeline_out() {
+        let mut w = world();
+        let def = pipeline(json!([agent("a", json!({ "name": "hp" }))]));
+        assert_eq!(started(&w, &def), Place::Ai);
+        with_project(&mut w.cfg, "hp", "/r/web", Some(Mode::Human));
+        assert_eq!(started(&w, &def), Place::Human);
+    }
+
+    #[test]
+    fn a_step_on_the_same_machine_as_another_follows_it() {
+        let w = world();
+        let on_hp = pipeline(json!([
+            agent("a", json!({ "name": "hp" })),
+            agent("b", json!({ "same_as": "a" })),
+        ]));
+        assert_eq!(started(&w, &on_hp), Place::Ai);
+        let on_mini = pipeline(json!([
+            agent("a", json!({ "name": "hp" })),
+            { "id": "plan", "name": "Plan", "kind": "plan", "machines": ["mini"] },
+            agent("b", json!({ "same_as": "plan" })),
+        ]));
+        assert_eq!(started(&w, &on_mini), Place::Human);
+        let lost = pipeline(json!([agent("a", json!({ "same_as": "nowhere" }))]));
+        assert_eq!(started(&w, &lost), Place::Human);
+    }
+
+    #[test]
+    fn a_pipeline_with_no_machine_is_human() {
+        let w = world();
+        let report = pipeline(json!([{ "id": "r", "name": "Report", "kind": "report" }]));
+        assert_eq!(started(&w, &report), Place::Human);
+        assert_eq!(
+            w.call(&[], None, "run_pipeline", json!({ "id": "p1" })),
+            Place::Human
+        );
+    }
+
+    #[test]
+    fn a_diagram_adds_its_machine() {
+        let w = world();
+        let def = pipeline(json!([agent("a", json!({ "name": "hp" }))]));
+        let with = |machine: &str| {
+            w.call(
+                std::slice::from_ref(&def),
+                None,
+                "run_pipeline",
+                json!({ "id": "p1", "diagram": { "machine": machine, "folder": "web", "dir": "" } }),
+            )
+        };
+        assert_eq!(with("hp"), Place::Ai);
+        assert_eq!(with("mini"), Place::Human);
+    }
+
+    #[test]
+    fn a_taken_over_session_is_yours() {
+        let w = world();
+        assert_eq!(of_session(&w.seen(), "hp", "hp-eng-1301"), Place::Ai);
+        w.hands
+            .take_over("session:hp:hp-eng-1301", Local::now())
+            .unwrap();
+        assert_eq!(of_session(&w.seen(), "hp", "hp-eng-1301"), Place::Yours);
+    }
+
+    #[test]
+    fn a_session_not_listed_or_on_a_human_machine_is_human() {
+        let w = world();
+        assert_eq!(of_session(&w.seen(), "hp", "hp-gone"), Place::Human);
+        assert_eq!(of_session(&w.seen(), "mini", "mini-web-1"), Place::Human);
+        let send = json!({ "machine": "mini", "name": "mini-web-1", "text": "yes" });
+        assert_eq!(w.call(&[], None, "send_to_session", send), Place::Human);
+    }
+
+    #[test]
+    fn an_unfenced_session_is_yours_while_agents_may_merge() {
+        let mut w = world();
+        w.cfg.pull_requests.agents_merge = true;
+        assert!(unfenced(&w.seen(), "session:hp:hp-eng-1301"));
+        assert_eq!(of_session(&w.seen(), "hp", "hp-eng-1301"), Place::Yours);
+        w.fenced.mark("hp", "hp-eng-1301", Local::now()).unwrap();
+        assert!(!unfenced(&w.seen(), "session:hp:hp-eng-1301"));
+        assert_eq!(of_session(&w.seen(), "hp", "hp-eng-1301"), Place::Ai);
+        w.cfg.pull_requests.agents_merge = false;
+        let fresh = Fenced::load(w._dir.path().join("other.json"));
+        let seen = Seen {
+            fenced: &fresh,
+            ..w.seen()
+        };
+        assert!(!unfenced(&seen, "session:hp:hp-eng-1301"));
+    }
+
+    #[test]
+    fn a_run_is_placed_by_its_driver_and_its_sessions_marks() {
+        let mut w = world();
+        w.runs.push(run(
+            "r1",
+            RunState::Waiting,
+            "hp-eng-1301",
+            "/r/slots/slot2",
+        ));
+        let answer = json!({ "id": "r1", "action": "answer", "text": "slot 2" });
+        assert_eq!(w.call(&[], None, "answer_run", answer.clone()), Place::Ai);
+        assert_eq!(
+            w.call(
+                &[],
+                None,
+                "answer_run",
+                json!({ "id": "r9", "action": "drop" })
+            ),
+            Place::Human
+        );
+        w.cfg.pull_requests.agents_merge = true;
+        assert!(unfenced(&w.seen(), "run:r1"));
+        assert_eq!(
+            w.call(&[], None, "answer_run", answer.clone()),
+            Place::Yours
+        );
+        w.fenced.mark("hp", "hp-eng-1301", Local::now()).unwrap();
+        assert_eq!(w.call(&[], None, "answer_run", answer.clone()), Place::Ai);
+        w.hands.take_over("run:r1", Local::now()).unwrap();
+        assert_eq!(w.call(&[], None, "answer_run", answer), Place::Yours);
+    }
+
+    #[test]
+    fn a_start_lands_where_its_folder_is() {
+        let mut w = world();
+        with_project(&mut w.cfg, "hp", "/r/web", Some(Mode::Human));
+        let at = |folders: Option<Vec<String>>, machine: &str| {
+            let step = Step {
+                action: "start_session".into(),
+                machine: machine.into(),
+                folders,
+            };
+            let input = json!({ "machine": machine });
+            of_call(&w.seen(), &[], None, "start_session", &input, &step)
+        };
+        let web = Some(vec!["web".to_string(), "/r/web/src".to_string()]);
+        assert_eq!(at(web, "hp"), Place::Human);
+        assert_eq!(at(Some(vec!["/r/slots/slot2".into()]), "hp"), Place::Ai);
+        assert_eq!(at(None, "hp"), Place::Ai);
+        assert_eq!(at(None, "mini"), Place::Human);
+    }
+
+    #[test]
+    fn a_move_is_the_ais_only_onto_an_ai_machine() {
+        let mut w = world();
+        let to = |w: &World, to: &str| {
+            w.call(
+                &[],
+                None,
+                "move_session",
+                json!({ "machine": "hp", "name": "hp-eng-1301", "to": to }),
+            )
+        };
+        assert_eq!(to(&w, "mini"), Place::Human);
+        assert_eq!(to(&w, ""), Place::Human, "an empty to may pick any machine");
+        w.cfg.agent_mode.machines.insert("mini".into(), Mode::Ai);
+        assert_eq!(to(&w, "mini"), Place::Ai);
+        assert_eq!(to(&w, ""), Place::Ai);
+        assert_eq!(
+            to(&w, "devbox"),
+            Place::Human,
+            "a machine Yardbell does not know"
+        );
+    }
+
+    #[test]
+    fn settings_have_no_place() {
+        let w = world();
+        let change = json!({ "area": "health_checks", "value": {} });
+        assert_eq!(w.call(&[], None, "change_settings", change), Place::Nowhere);
+        assert_eq!(w.call(&[], None, "remember", json!({})), Place::Nowhere);
+    }
+
+    #[test]
+    fn a_to_do_item_in_a_human_project_is_human() {
+        let mut w = world();
+        with_project(&mut w.cfg, "hp", "/r/web", Some(Mode::Human));
+        with_project(&mut w.cfg, "hp", "/r/slots", None);
+        let add = |w: &World, project: Value| {
+            w.call(
+                &[],
+                None,
+                "add_todo",
+                json!({ "title": "Clean up", "project": project }),
+            )
+        };
+        assert_eq!(add(&w, json!("hp:/r/web")), Place::Human);
+        assert_eq!(add(&w, json!("hp:/r/slots")), Place::Ai);
+        assert_eq!(add(&w, json!(" ")), Place::Nowhere);
+        assert_eq!(add(&w, Value::Null), Place::Nowhere);
+        let moved = json!({ "id": 1, "project": "hp:/r/slots" });
+        assert_eq!(
+            w.call(&[], Some("hp:/r/web"), "update_todo", moved),
+            Place::Human
+        );
+        let renamed = json!({ "id": 1, "title": "Tidy" });
+        assert_eq!(
+            w.call(&[], Some("hp:/r/slots"), "update_todo", renamed.clone()),
+            Place::Ai
+        );
+        assert_eq!(w.call(&[], None, "update_todo", renamed), Place::Nowhere);
+        let out = json!({ "id": 1, "project": "hp:/r/web" });
+        assert_eq!(
+            w.call(&[], Some("hp:/r/slots"), "update_todo", out),
+            Place::Human
+        );
+        assert_eq!(
+            w.call(&[], Some("hp:/r/web"), "delete_todo", json!({ "id": 1 })),
+            Place::Human
+        );
+        assert_eq!(
+            w.call(&[], Some("hp:/r/slots"), "delete_todo", json!({ "id": 1 })),
+            Place::Ai
+        );
+    }
+}
