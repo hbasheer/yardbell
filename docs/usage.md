@@ -21,8 +21,10 @@ The cards come in this order, and inside a group the one that has waited longest
    cannot be reached, shows why and keeps the card. A question already answered elsewhere, such as on
    the phone, says it was already answered and leaves Now. While the AI asks about a session or a
    run, that session's question, stop or stuck card and that run's card stay off Now and out of the
-   count, so Now asks you once. They come back when you answer the AI or take the work over. The
-   work's pull request keeps its cards.
+   count, so Now asks you once, and that session's pull request shows no card beside the question.
+   They come back when you answer the AI, take the work over or switch its place to Human. A session
+   with nothing of its own waiting keeps its pull request cards. A phone app from before the AI's
+   questions still shows the session's and the run's own cards.
 2. **An agent stands still.** A session asks a question: its choices are buttons, next to **Open
    session** and **Not now**. A pipeline run that asks something, or a step that needs you, has the
    same box as on the Pipelines page.
@@ -1620,7 +1622,7 @@ either. Their **Ask** and **Allow** do not apply to it: the line decides.
 **Why**, and its choices, see [Now](#now). Answer with a choice, in your own words, or by writing in
 its conversation, which answers every question it has open there. The AI goes on with your answer at
 its next turn. While a question is open, the session's or run's own card waits off **Now**, and comes
-back once you answered or took the work over. The phone gets a notification for each question, with
+back once you answered, took the work over or switched its place to Human. The phone gets a notification for each question, with
 its own switch, **The AI asks**, under **Phone notifications**.
 
 **Ready for you.** When the checks are green and the review is clean, the AI hands the work back

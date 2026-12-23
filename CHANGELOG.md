@@ -31,7 +31,10 @@ and the project uses [Semantic Versioning](https://semver.org).
   rings for each question, with its own **The AI asks** switch under **Phone notifications**
   (`phone_notifications.ai_asks`). While the AI asks about a session or a run, that session's
   question, stop or stuck card and that run's card stay off **Now** and out of its count, so Now asks
-  you once. They come back when you answer or take the work over. Its pull request keeps its cards.
+  you once, and the pull request of such a session shows no card beside the question either. They
+  come back when you answer, take the work over or switch its place to Human. A session with nothing
+  of its own waiting keeps its pull request cards. A phone app from before these questions still
+  shows the session's and the run's own cards.
 - **Finished work comes back as Ready for you.** The AI's Ready card on **Now** says what changed,
   what was tested, what to check, the risk and what it decided on the way, with **Send back**, which
   wakes the AI with your line, and **Take over**. Work with no Ready card yet comes as a question
