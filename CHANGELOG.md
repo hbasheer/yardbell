@@ -14,6 +14,12 @@ and the project uses [Semantic Versioning](https://semver.org).
   trash stays hidden.
 - **The AI mark on a To do project says what the AI does today.** Its tooltip said the AI takes the
   top open item. It does not take items from the list yet, so the tooltip now says to start them yourself.
+- **The Now page stops showing the same card again and again.** A review card keeps one name for its
+  branch, so **Not now** still holds when a merge request read fails or a machine reconnects. A
+  merge request stays known through a failed read for up to 30 minutes, and while a machine is down.
+  Sessions on one branch share one review card, the reader a review starts from the Reviews page gets
+  no cards of its own, and **Open the review** puts the card away until a new review finishes. Review
+  cards hidden before this update show once more.
 - **Deploy steps.** Each pull or merge request keeps the steps production needs before or after its
   deploy, such as a task to run once or an ENV key to add, and Yardbell asks about them from the
   merge until each one is ticked or dropped. Agents that Yardbell starts end with their steps,

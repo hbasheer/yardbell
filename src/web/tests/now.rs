@@ -399,6 +399,47 @@ async fn a_review_from_the_reviews_page_is_yours_until_you_decided_about_it() {
 }
 
 #[tokio::test]
+async fn a_reader_from_the_reviews_page_has_no_review_card() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    const READER: &str = "hp-eng-1301-review";
+    session(&r, |snap| {
+        let mut reader = snap.sessions[0].clone();
+        reader.tmux = Some(READER.into());
+        reader.pid += 100;
+        snap.sessions.insert(0, reader);
+    });
+    let asked = crate::reviews::Review {
+        machine: "hp".into(),
+        name: READER.into(),
+        path: "/r/slots/slot2".into(),
+        branch: "eng-1301-inbox".into(),
+        fresh: true,
+        ..Default::default()
+    };
+    let id = r.app.reviews.ask(asked, Local::now()).unwrap().id;
+    let finding =
+        json!({ "severity": "high", "place": "src/inbox.rs:40", "text": "The count is wrong." });
+    let report = json!({ "verdict": "changes", "summary": "One.", "findings": [finding] });
+    let pin = crate::dispatch::ReviewPin {
+        head: PIN_A.into(),
+        top: "/r/slots/slot2".into(),
+        ..Default::default()
+    };
+    let done = |review: &mut crate::reviews::Review| {
+        review.stage = crate::reviews::Stage::Done;
+        review.done = Local::now().to_rfc3339();
+        review.pin = Some(pin);
+        review.report = Some(report);
+    };
+    r.app.reviews.edit(&id, done).unwrap();
+    with_merge_request(&r, PIN_A);
+    let listed = now(&r, &c).await;
+    assert_eq!(kinds(&listed), ["review"], "{listed}");
+    assert_eq!(listed["cards"][0]["name"], "hp-eng-1301", "{listed}");
+}
+
+#[tokio::test]
 async fn a_stuck_session_says_for_how_long_nothing_moved() {
     let r = rig();
     let c = cookie(&r.app).await;

@@ -464,6 +464,7 @@ fn of_sessions(facts: &Facts) -> Vec<Card> {
         .collect();
     let mut all = Vec::new();
     let mut taken: HashSet<&str> = HashSet::new();
+    let mut shown: HashSet<String> = HashSet::new();
     let finds: [(bool, Find); 6] = [
         (false, question),
         (false, stopped),
@@ -498,6 +499,9 @@ fn of_sessions(facts: &Facts) -> Vec<Card> {
             let Some(card) = find(&owners, s) else {
                 continue;
             };
+            if !shown.insert(card.id.clone()) {
+                continue;
+            }
             taken.extend([Some(s.id.as_str()), url].into_iter().flatten());
             all.push(card);
         }
@@ -673,7 +677,7 @@ fn review(owners: &Owners, s: &SessionView) -> Option<Card> {
         counted => format!("{counted} to fix"),
     };
     Some(Card {
-        id: Kind::Review.id(pull.map_or(&s.id, |p| &p.url)),
+        id: Kind::Review.id(&format!("{}:{}:{}", s.machine, s.path, s.branch)),
         since: mark.at.clone(),
         pull: pull.cloned(),
         conversation: mark.conversation.clone(),
@@ -1356,7 +1360,7 @@ mod tests {
         let card = with(Ci::Passing, "a1").only();
         assert_eq!(
             (card.id.clone(), card.kind, card.conversation.as_str()),
-            (format!("review:{URL}"), Kind::Review, "c9")
+            ("review:hp:/r/app:eng-1".to_string(), Kind::Review, "c9")
         );
         assert_eq!(
             (card.title.as_str(), card.text.as_str()),
@@ -1376,9 +1380,38 @@ mod tests {
     fn a_review_of_a_branch_without_a_pull_request_shows_too() {
         let mut w = world(vec![session("hp-app", Activity::Idle)]);
         w.marks = vec![mark("a1")];
-        assert_eq!(w.only().id, "review:hp:hp-app");
+        assert_eq!(w.only().id, "review:hp:/r/app:eng-1");
         w.view.sessions[0].activity = Activity::Active;
         assert_eq!(w.kinds(), [], "its agent works");
+    }
+
+    #[test]
+    fn a_review_keeps_its_id_when_the_pull_request_is_not_known() {
+        let id = |s: SessionView| {
+            let mut w = world(vec![s]);
+            w.marks = vec![mark("a1")];
+            let card = w.only();
+            assert_eq!(card.kind, Kind::Review);
+            card.id
+        };
+        let known = id(with_pull(
+            "hp-app",
+            Activity::Idle,
+            pull(Ci::Passing, "review_required"),
+        ));
+        let unknown = id(session("hp-app", Activity::Idle));
+        assert_eq!(known, unknown);
+        assert_eq!(known, Kind::Review.id("hp:/r/app:eng-1"));
+    }
+
+    #[test]
+    fn idle_sessions_on_one_branch_have_one_review() {
+        let mut w = world(vec![
+            session("hp-app", Activity::Idle),
+            session("hp-app-2", Activity::Idle),
+        ]);
+        w.marks = vec![mark("a1")];
+        assert_eq!(w.kinds(), [Kind::Review]);
     }
 
     #[test]

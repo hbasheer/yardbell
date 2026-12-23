@@ -13263,6 +13263,7 @@ class Suite:
             raise Failure(f"the page sent {sent}, not {want}")
         self.now_press(review, "Open the review")
         b.wait(f"location.pathname === '/ui/dispatch' && new URLSearchParams(location.search).get('c') === '{REVIEW_CHAT}'", "the review's conversation")
+        b.wait("window.__sent.some(([path, body]) => path === '/api/now/hide' && body.id === 'review:hp:hp-app' && body.state === 's1')", "opening the review puts it away")
         self.check_errors("pull requests on the Now page")
 
     def test_now_a_risky_ready_card_names_the_risk_before_merging(self):

@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_secs(5);
 // A machine without gh, or with gh logged out, is asked again only this often.
 const AWAY: Duration = Duration::from_secs(600);
+const KEEP_UNREAD: Duration = Duration::from_secs(30 * 60);
 const LOG_LINES: usize = 30;
 const LOG_BYTES: usize = 3000;
 const LOGS_PER_CARD: usize = 2;
@@ -1133,6 +1134,7 @@ pub(crate) async fn with_comments_on_lines(
 struct Entry {
     next: Instant,
     pull: Option<Pull>,
+    unread_since: Option<Instant>,
     host: Option<String>,
     why: Option<String>,
 }
@@ -1477,8 +1479,11 @@ impl Pulls {
         self.lock().health.clone()
     }
 
+    // Only what was just read: a pull request kept through a failed read is shown, never acted on.
     pub fn pull(&self, key: &Key) -> Option<Pull> {
-        self.lock().entries.get(key)?.pull.clone()
+        let inner = self.lock();
+        let entry = inner.entries.get(key)?;
+        entry.unread_since.is_none().then(|| entry.pull.clone())?
     }
 
     // The next regular check reads this branch again, although its turn has not come.
@@ -1540,7 +1545,7 @@ impl Pulls {
             .filter_map(|t| {
                 let key = t.key();
                 let entry = inner.entries.get(&key);
-                if entry.is_some_and(|e| e.pull.is_some()) {
+                if entry.is_some_and(|e| e.pull.is_some() && e.unread_since.is_none()) {
                     return None;
                 }
                 let why = entry.and_then(|e| e.why.clone()).or_else(|| {
@@ -1614,14 +1619,18 @@ impl Pulls {
         cfg: &Config,
         hosts: &[GitLabAccess],
         targets: &[Target],
+        down: &HashSet<String>,
         now: Instant,
     ) -> Vec<Notice> {
         let every = Duration::from_secs(cfg.pull_requests.poll_seconds);
         let due: Vec<&Target> = {
             let mut inner = self.lock();
             let live: HashSet<Key> = targets.iter().map(Target::key).collect();
-            inner.entries.retain(|k, _| live.contains(k));
-            inner.remotes.retain(|k, _| live.contains(k));
+            // A machine that is down keeps what it had, so its sessions show their pull requests
+            // again as soon as it is back.
+            let kept = |k: &Key| live.contains(k) || down.contains(&k.0);
+            inner.entries.retain(|k, _| kept(k));
+            inner.remotes.retain(|k, _| kept(k));
             inner.away.retain(|_, until| *until > now);
             let inner = &*inner;
             targets
@@ -1704,6 +1713,7 @@ impl Pulls {
                     (_, None) => {}
                 }
                 let mut why = None;
+                let mut known = None;
                 let (next, pull) = match got {
                     Got::Fetched(Fetched::Found(pull)) | Got::Partial(pull) => {
                         (now + every, Some(*pull))
@@ -1728,6 +1738,11 @@ impl Pulls {
                         });
                         let why = failed;
                         tracing::debug!(machine = %t.machine, branch = %t.branch, "no pull request status: {why}");
+                        known = inner.entries.get(&t.key()).and_then(|e| {
+                            let since = e.unread_since.unwrap_or(now);
+                            let pull = e.pull.clone()?;
+                            (now.duration_since(since) < KEEP_UNREAD).then_some((pull, since))
+                        });
                         (now + AWAY, None)
                     }
                     Got::Refused(refused, told) => {
@@ -1789,11 +1804,13 @@ impl Pulls {
                         }));
                     }
                 }
+                let (kept, unread_since) = known.unzip();
                 inner.entries.insert(
                     t.key(),
                     Entry {
                         next,
-                        pull,
+                        pull: pull.or(kept),
+                        unread_since,
                         host,
                         why,
                     },
@@ -2124,7 +2141,13 @@ impl Pulls {
             asked.insert(a.session, found.map(|b| (a.machine, a.path, b)));
         }
         state.set_asked(asked);
-        let notices = self.poll(cfg, &hosts, &targets, now).await;
+        let down: HashSet<String> = cfg
+            .machines
+            .iter()
+            .filter(|m| !state.status(&m.name).is_some_and(|s| s.up))
+            .map(|m| m.name.clone())
+            .collect();
+        let notices = self.poll(cfg, &hosts, &targets, &down, now).await;
         self.read_risks(cfg, &hosts, &targets, now).await;
         self.read_deploy_steps(cfg, &hosts, &targets, now).await;
         {

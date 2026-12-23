@@ -77,7 +77,10 @@ impl Waiting {
         let screen = |s: &SessionView| Some((s.id.clone(), app.state.screen(&s.machine, &s.id)?));
         let reads = |s: &&SessionView| {
             let name = s.tmux.as_deref();
-            name.is_some_and(|name| app.dispatch.is_reviewer(&s.machine, name))
+            name.is_some_and(|name| {
+                app.dispatch.is_reviewer(&s.machine, name)
+                    || app.reviews.is_reviewer(&s.machine, name)
+            })
         };
         let owned = |s: &SessionView| {
             let url = &s.pull.as_ref()?.url;

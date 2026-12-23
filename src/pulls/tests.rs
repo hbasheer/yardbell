@@ -3186,3 +3186,181 @@ fn the_tap_goes_up_to_the_setting_and_the_sure_tap_past_it() {
     assert!(conflict.why.contains("merge conflicts"), "{}", conflict.why);
     assert_eq!(conflict.risk, None, "a conflict is not asked about");
 }
+
+#[tokio::test]
+async fn a_failed_read_keeps_the_pull_request() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&view_with("failing", "a", &[])));
+    rig.fake.stub("gh run view --job 222", Output::ok_with(LOG));
+    let (pulls, dispatch) = (rig.pulls(), rig.dispatch());
+    let start = Instant::now();
+    pulls
+        .round(&rig.cfg, &rig.secrets(), &rig.state, &dispatch, start)
+        .await;
+    let before = rig.badge(0).unwrap();
+    rig.fake.restub(BRANCH, Output::timeout());
+    pulls
+        .round(
+            &rig.cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            later(start, 120),
+        )
+        .await;
+    assert_eq!(rig.gh_calls(), 2, "the second read was asked and failed");
+    let after = rig.badge(0).expect("a failed read keeps the pull request");
+    assert_eq!((after.url, after.head), (before.url, before.head));
+    assert!(rig.why(0).is_some(), "it says the read failed");
+    let key = ("hp".to_string(), "/r/app".to_string(), "eng-1".to_string());
+    assert!(
+        pulls.pull(&key).is_none(),
+        "nothing acts on what was not read"
+    );
+    for secs in [720, 1320] {
+        pulls
+            .round(
+                &rig.cfg,
+                &rig.secrets(),
+                &rig.state,
+                &dispatch,
+                later(start, secs),
+            )
+            .await;
+        assert!(rig.badge(0).is_some(), "still kept after {secs}s");
+    }
+    pulls
+        .round(
+            &rig.cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            later(start, 1920),
+        )
+        .await;
+    assert_eq!(rig.gh_calls(), 5);
+    assert!(
+        rig.badge(0).is_none(),
+        "gone after half an hour of failed reads"
+    );
+}
+
+#[tokio::test]
+async fn a_read_after_a_failed_one_says_what_is_there_now() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&view_with("pending", "a", &[])));
+    let (pulls, dispatch) = (rig.pulls(), rig.dispatch());
+    let start = Instant::now();
+    pulls
+        .round(&rig.cfg, &rig.secrets(), &rig.state, &dispatch, start)
+        .await;
+    rig.fake.restub(BRANCH, Output::timeout());
+    pulls
+        .round(
+            &rig.cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            later(start, 120),
+        )
+        .await;
+    rig.fake.restub(
+        BRANCH,
+        Output::failed(1, "no pull requests found for branch \"eng-1\""),
+    );
+    pulls
+        .round(
+            &rig.cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            later(start, 720),
+        )
+        .await;
+    assert_eq!(rig.gh_calls(), 3);
+    assert!(rig.badge(0).is_none());
+    assert!(rig.why(0).is_none());
+}
+
+#[tokio::test]
+async fn a_machine_with_no_sessions_left_lets_its_pull_requests_go() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&view_with("pending", "a", &[])));
+    let (pulls, dispatch) = (rig.pulls(), rig.dispatch());
+    let start = Instant::now();
+    pulls
+        .round(&rig.cfg, &rig.secrets(), &rig.state, &dispatch, start)
+        .await;
+    assert!(!pulls.views(&rig.cfg.pull_requests).is_empty());
+    rig.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(Snapshot::default()),
+        checked_at: chrono::Local::now(),
+    });
+    pulls
+        .round(
+            &rig.cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            later(start, 30),
+        )
+        .await;
+    assert!(pulls.views(&rig.cfg.pull_requests).is_empty());
+}
+
+#[tokio::test]
+async fn a_machine_that_was_down_keeps_its_pull_requests() {
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&view_with("pending", "a", &[])));
+    let (pulls, dispatch) = (rig.pulls(), rig.dispatch());
+    let start = Instant::now();
+    pulls
+        .round(&rig.cfg, &rig.secrets(), &rig.state, &dispatch, start)
+        .await;
+    let key = || ("hp".to_string(), "/r/app".to_string(), "eng-1".to_string());
+    assert!(pulls.views(&rig.cfg.pull_requests).contains_key(&key()));
+    let snap = rig.state.snapshot("hp");
+    let status = |up: bool, snapshot| MachineStatus {
+        name: "hp".into(),
+        up,
+        reason: None,
+        snapshot,
+        checked_at: chrono::Local::now(),
+    };
+    rig.state.update(status(false, None));
+    pulls
+        .round(
+            &rig.cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            later(start, 30),
+        )
+        .await;
+    assert!(
+        pulls.views(&rig.cfg.pull_requests).contains_key(&key()),
+        "kept while the machine is away"
+    );
+    rig.state.update(status(true, snap));
+    pulls
+        .round(
+            &rig.cfg,
+            &rig.secrets(),
+            &rig.state,
+            &dispatch,
+            later(start, 60),
+        )
+        .await;
+    assert_eq!(rig.gh_calls(), 1, "not due again yet");
+    assert!(
+        pulls.views(&rig.cfg.pull_requests).contains_key(&key()),
+        "there at once when the machine is back"
+    );
+}
