@@ -74,7 +74,8 @@ pub fn of_session(seen: &Seen, machine: &str, name: &str) -> Place {
 }
 
 // Only a session launched behind the fence is safe to leave to the AI. The fence is set at launch,
-// so a session started by hand, or while agents might merge, stays without it.
+// so a session started by hand, while agents might merge, or with main open to pushes stays
+// without it.
 pub fn unfenced(seen: &Seen, key: &str) -> bool {
     if let Some((machine, name)) = key
         .strip_prefix("session:")
