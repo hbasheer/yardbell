@@ -5630,7 +5630,8 @@ impl Watch {
         self.now += std::time::Duration::from_secs(600);
         let cfg = r.app.config().unwrap();
         let targets = crate::pulls::targets(&cfg, &r.app.state);
-        self.pulls.poll(&cfg, &[], &targets, self.now).await;
+        let down = std::collections::HashSet::new();
+        self.pulls.poll(&cfg, &[], &targets, &down, self.now).await;
         r.app.state.set_pulls(self.pulls.views(&cfg.pull_requests));
     }
 

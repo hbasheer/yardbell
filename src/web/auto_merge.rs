@@ -27,7 +27,10 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
     let mut marks = app.dispatch.review_marks(&alive);
     marks.extend(app.reviews.marks());
     for t in crate::pulls::targets(&cfg, &app.state) {
-        let Some(p) = views.get(&t.key()) else {
+        let Some(p) = views
+            .get(&t.key())
+            .filter(|_| pulls.pull(&t.key()).is_some())
+        else {
             continue;
         };
         let clean = crate::dispatch::review_mark_for(&marks, &t.machine, &t.path, &t.branch)
