@@ -252,11 +252,13 @@ function Row({ e, live, onOpenSession, dated }: { e: Entry; live: Set<string>; o
           </p>
         )}
         <Details e={e} live={live} onOpenSession={onOpenSession} />
-        {e.what === 'ai.remembered' && e.answer && <AnswerActs id={e.answer} />}
+        {UNDOABLE.has(e.what) && e.answer && <AnswerActs id={e.answer} />}
       </div>
     </li>
   )
 }
+
+const UNDOABLE = new Set(['ai.remembered', 'ai.dismissed'])
 
 function AnswerActs({ id }: { id: string }) {
   const [undone, setUndone] = useState(false)

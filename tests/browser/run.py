@@ -13545,7 +13545,7 @@ class Suite:
         b = self.b
         line = {"id": "e1", "at": "2026-12-22T10:00:00+03:00", "who": "ai", "what": "ai.remembered", "text": "The AI will remember your answer on docker stack for slots on hp",
                 "outside": "Slot 2 stack", "conversation": "c1", "answer": "a1", "count": 1, "since": "2026-12-22T10:00:00+03:00"}
-        row = "li[data-what='ai.remembered']"
+        row = 'li[data-what="ai.remembered"]'
         b.goto(self.url("/ui/now"))
         b.wait("document.querySelector('[data-now]')", "the Now page")
         self.hand_answers({"answers": [], "scopes": [], "problem": None})
@@ -13568,6 +13568,27 @@ class Suite:
             raise Failure(f"the page sent {b.js('window.__sent')}")
         b.wait(f"document.querySelector({json.dumps(row)}).innerText.includes('Undone')", "Undone")
         self.check_errors("undoing a remembered answer in the Activity log")
+
+    def test_activity_undoes_a_stop_asking(self):
+        b = self.b
+        line = {"id": "e1", "at": "2026-12-22T10:00:00+03:00", "who": "you", "what": "ai.dismissed", "text": "You asked the AI not to ask about docker stack for slots on hp",
+                "conversation": "c1", "answer": "a7", "count": 1, "since": "2026-12-22T10:00:00+03:00"}
+        row = 'li[data-what="ai.dismissed"]'
+        b.goto(self.url("/ui/now"))
+        b.wait("document.querySelector('[data-now]')", "the Now page")
+        self.hand_answers({"answers": [], "scopes": [], "problem": None})
+        self.hand_log([line])
+        self.go_inside("/ui/activity?tab=log&by=day")
+        b.wait(f"document.querySelector({json.dumps(row)})", "the stop asking line")
+        edit = b.js(f"document.querySelector({json.dumps(row + ' a[data-edit-answer]')})?.getAttribute('href')")
+        if not (edit or "").endswith("/settings?answer=a7#ai-answers"):
+            raise Failure(f"Edit goes to {edit!r}")
+        self.press_named(row, "Undo")
+        b.wait("window.__sent.length === 1", "the undo sent")
+        if b.js("window.__sent.at(-1)") != ["POST", "/api/ai/answers/a7/undo", {}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        b.wait(f"document.querySelector({json.dumps(row)}).innerText.includes('Undone')", "Undone")
+        self.check_errors("undoing a stop asking in the Activity log")
 
     def test_now_lists_next_for_the_ai(self):
         b = self.b
