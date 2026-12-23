@@ -46,6 +46,10 @@ pub struct Ask {
     #[serde(default)]
     pub why: String,
     pub choices: Vec<Choice>,
+    #[serde(default)]
+    pub scope: answers::Level,
+    #[serde(default)]
+    pub again: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -74,6 +78,7 @@ impl Ask {
         sized("found", &self.found, 0, 600)?;
         sized("advice", &self.advice, 0, 600)?;
         sized("why", &self.why, 0, 600)?;
+        sized("again", &self.again, 0, 300)?;
         if !(1..=4).contains(&self.choices.len()) {
             return Err("Not asked: give 1 to 4 choices".into());
         }
@@ -89,5 +94,24 @@ impl Ask {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn again_is_short() {
+        let mut ask: Ask = serde_json::from_value(serde_json::json!({
+            "about": "docker stack", "question": "Which docker stack?",
+            "choices": [{ "key": "slot2", "label": "Slot 2 stack" }],
+        }))
+        .unwrap();
+        assert_eq!(ask.scope, answers::Level::Project);
+        ask.again = "x".repeat(300);
+        assert!(ask.check().is_ok());
+        ask.again = "x".repeat(301);
+        assert!(ask.check().unwrap_err().starts_with("Not asked: again"));
     }
 }

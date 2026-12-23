@@ -201,6 +201,11 @@ impl Dispatch {
                 id
             }
         };
+        let answers = matches!(sender, Author::Person(_)) && !text.is_empty();
+        let handed = match answers && chats.get(&id).is_some_and(|c| c.stored.ai.is_some()) {
+            true => super::hand_on_all(&mut chats, &id),
+            false => Vec::new(),
+        };
         let c = chats.get_mut(&id).expect("conversation exists");
         let stamp = now();
         c.busy = true;
@@ -208,7 +213,7 @@ impl Dispatch {
         c.live = Some(live);
         c.reached = false;
         actions::withdraw(&mut c.stored.events, &stamp);
-        if matches!(sender, Author::Person(_)) && c.stored.ai.is_some() && !text.is_empty() {
+        if answers && c.stored.ai.is_some() {
             self.answer_open_asks(&id, &mut c.stored.events, text, &stamp);
         }
         let news = actions::untold(&mut c.stored.events);
@@ -235,9 +240,14 @@ impl Dispatch {
         c.stored.events.push(message);
         c.stored.updated = stamp;
         let prompt = actions::with_news(&news, if text.is_empty() { ONLY_FILES } else { text });
+        let session = c.stored.session.clone();
+        drop(chats);
+        for c in &handed {
+            self.shared.save(c);
+        }
         Ok((
             id,
-            c.stored.session.clone(),
+            session,
             match sender.note() {
                 Some(note) => format!("{note}\n\n{prompt}"),
                 None => prompt,
@@ -252,7 +262,7 @@ impl Dispatch {
             key: None,
             text: Some(text.to_string()),
         };
-        for event in events.iter_mut().filter(|e| super::is_open_ask(e)) {
+        for event in events.iter_mut().filter(|e| super::is_waiting_ask(e)) {
             if super::answer_in(event, &answer, at).is_ok() {
                 let question = event["question"].as_str().unwrap_or_default();
                 self.journal

@@ -736,8 +736,10 @@ mod tests {
             "choices": [{ "key": "yes", "label": "Yes" }],
         }))
         .unwrap();
-        let event = dispatch.ask_person(id, &ask).unwrap();
-        event["id"].as_str().unwrap().to_string()
+        match dispatch.ask_person(id, &ask, None, None).unwrap() {
+            crate::dispatch::Asked::Open(event) => event["id"].as_str().unwrap().to_string(),
+            joined => panic!("not opened: {joined:?}"),
+        }
     }
 
     #[test]

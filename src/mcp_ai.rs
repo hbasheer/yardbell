@@ -1,4 +1,5 @@
 use crate::ai::Ask;
+use crate::dispatch::Asked;
 use crate::journal;
 use crate::mcp::tool;
 use crate::web::{ApiError, AppState};
@@ -8,6 +9,8 @@ use serde_json::{json, Value};
 pub const TOOLS: [&str; 2] = ["ask_person", "hand_back"];
 
 const ASKED: &str = "Asked. Stop here: the person's answer comes as the next message.";
+const NOT_ASKED_AGAIN: &str =
+    "Not asked again: the person is already asked about this. Stop here: their answer comes as the next message.";
 const NOT_THE_AI: &str = "Only the AI asks with a card";
 const HANDED: &str = "Handed back. Stop here: the person decides on Now.";
 const NOT_THE_AIS_WORK: &str = "Only the AI hands work back";
@@ -97,10 +100,11 @@ fn ask_person(
         serde_json::from_value(args.clone()).map_err(|e| bad(format!("Not asked: {e}")))?;
     ask.check().map_err(bad)?;
     let cfg = app.config()?;
-    let asked = app
-        .dispatch
-        .ask_person(id, &ask)
-        .map_err(|r| ApiError(StatusCode::NOT_FOUND, r.message().to_string()))?;
+    let asked = match app.dispatch.ask_person(id, &ask, None, None) {
+        Ok(Asked::Open(asked)) => asked,
+        Ok(Asked::Joined { .. }) => return Ok(NOT_ASKED_AGAIN.into()),
+        Err(r) => return Err(ApiError(StatusCode::NOT_FOUND, r.message().to_string())),
+    };
     let question = asked["question"].as_str().unwrap_or_default();
     app.journal.record(journal::ai::asked(id, question));
     if cfg.phone_notifications.ai_asks {
