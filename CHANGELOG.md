@@ -19,7 +19,8 @@ and the project uses [Semantic Versioning](https://semver.org).
   and says why, or asks you. It starts only that work, only there, and never a pipeline with a step
   that merges. The run says the AI started it, its Plan step keeps to its project, and the To do item
   says **Started by the AI**. A ticket that moved out of its status or went to someone else before
-  the start is left, with a line on the Activity page.
+  the start is left, with a line on the Activity page. Work whose turn ends without a start goes back
+  under **Next for the AI**, and an item the AI started is not taken again after you put it back.
 - **Tickets from Linear in Settings.** Settings, **Agent mode** has **Tickets from Linear** under
   **Linear tickets go to**: **Statuses** (**Todo** at first), **Team**, **Project** and **Label**,
   and **Tickets at once**, 1 to 6 pieces of work at a time, Linear tickets and To do items together,
@@ -31,7 +32,8 @@ and the project uses [Semantic Versioning](https://semver.org).
   Work over **Tickets at once** waits there for room, and a Linear read error shows above the rows.
 - **A place for To do items with no project yet.** When the AI works anywhere, on any machine or
   project, it proposes a project for one such item at a time with a card on **Now**. **Approve**
-  moves it there and the AI takes it. **Reject** lets the AI ask about the next one.
+  moves it there and the AI takes it. **Reject** lets the AI ask about the next one, and so does a
+  turn that proposes no project.
 - **One ticket, one run.** A pipeline's trigger no longer starts a ticket that a run of another
   pipeline already has, and a trigger's list of waiting tickets leaves such tickets out.
 - **An older phone app says Started by you for an item the AI started.** It draws the item, and the

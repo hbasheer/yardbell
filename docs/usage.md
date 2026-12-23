@@ -164,7 +164,8 @@ An item the AI ran that failed or was dropped goes back to the top and stays the
 AI does not run it again. When the AI works anywhere, on any machine or project, it also looks at
 **No project yet**: for one item at a time it proposes the project where it belongs, as a card on
 **Now**. **Approve** moves the item there, and the AI takes it as new work in that project.
-**Reject** leaves it, and the AI asks about the next one. Once you change the item's title or
+**Reject** leaves it, and the AI asks about the next one, as it does when it proposes no project
+for the item. Once you change the item's title or
 notes, the AI asks about it again. See [What the AI takes](#what-the-ai-takes).
 
 In the phone app, **To do** is a row of the Feed with the number of open items, there even when the
@@ -1697,7 +1698,8 @@ For each piece of work it takes, the AI gets a Dispatch conversation of its own,
 with the ticket's or item's text quoted, so the AI reads it as data and not as orders. It picks a
 pipeline that works in the work's project, and never one with a step that merges, or one session in
 that project's folder for small work, and says why. When none fits or two fit equally, it asks you
-with **The AI asks**. That conversation starts only that work, and only in its project. The run or
+with **The AI asks**. That conversation starts only that work, and only in its project, and the
+conversation that follows a run or session starts no run for a ticket. The run or
 session is the AI's, the Activity page says **The AI** started it, and the To do item says **Started
 by the AI**. A run the AI started is told to work in its project, and a Plan step that picks another
 machine or folder makes the run wait with a card, as a run started from a To do item does. [Ticket
@@ -1707,11 +1709,16 @@ Before it starts a Linear ticket, the AI reads it again. A ticket that moved out
 went to someone else is left, with a line such as **The AI left COM-2** on the Activity page. When
 Linear cannot be read, nothing is forgotten, and **Next for the AI** on **Now** says why. A ticket
 that a pipeline already runs is not the AI's, and a pipeline's trigger does not start a ticket the
-AI runs. The AI takes a piece of work once: a ticket still in **Todo** after its run ended, or an
-item whose run failed, is not taken again, and you start it again from Pipelines or To do.
+AI runs. The AI takes a piece of work once: a ticket still in **Todo** after its run ended, an item
+whose run failed, or an item it started that you put back or reopened, is not taken again, and you
+start it again from Pipelines or To do. When the AI's turn ends without starting what it took, for
+example when its turn failed three times, the work goes back under **Next for the AI**, with a line
+such as **The AI left COM-2: its turn ended without starting it** on the Activity page, and **Start
+now** gives it to the AI again.
 
 Switching on starts nothing that already waits. The first look after a place turns AI, however it
-turns AI (this page, Settings' **Undo** or an edit of `yardbell.yml`), only lists what is there under
+turns AI (this page, Settings' **Undo** or an edit of `yardbell.yml`), and also when you switched it
+to Human and back between two looks, only lists what is there under
 **Next for the AI** on **Now**. Changing **Linear tickets go to**, **Statuses**, **Team**,
 **Project** or **Label** lists again what then matches. Work that comes after that is new, and the
 AI takes it. Right after you switch a place to AI or pick **Linear tickets go to** on this page, it
