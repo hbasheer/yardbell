@@ -20,6 +20,7 @@ export type Entry = {
   run?: string
   pipeline?: string
   conversation?: string
+  answer?: string
   pull?: PullNote
   commit?: string
   risk?: Risk

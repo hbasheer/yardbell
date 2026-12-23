@@ -1,6 +1,8 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import {
   ArrowUpDown,
+  BellOff,
+  BookMarked,
   Bot,
   Check,
   ChevronDown,
@@ -34,7 +36,7 @@ import { follow } from '@/dashboard/DashboardPage'
 import { copy } from '@/lib/actions'
 import { cn } from '@/lib/class-names'
 import { api } from '@/pipelines/model'
-import { aboutOf, actor, byDay, dayName, dayOf, howWords, KINDS, linkOf, refreshed, refOf, standsOf, timeOf, titleOf, whenOf, WHO, type Entry, type Group, type Page, type Places, type Tickets } from './model'
+import { aboutOf, actor, answerHref, byDay, dayName, dayOf, howWords, KINDS, linkOf, refreshed, refOf, standsOf, timeOf, titleOf, whenOf, WHO, type Entry, type Group, type Page, type Places, type Tickets } from './model'
 
 const REFRESH = 15000
 
@@ -67,7 +69,11 @@ const ICONS: [string, LucideIcon][] = [
   ['todo.reopened', Undo2],
   ['todo.deleted', Trash2],
   ['log.deleted', Trash2],
-  ['log.expired', Trash2]
+  ['log.expired', Trash2],
+  ['ai.remembered', BookMarked],
+  ['ai.used_answer', BookMarked],
+  ['ai.dismissed', BellOff],
+  ['ai.forgot', Trash2]
 ]
 const iconOf = (what: string) => ICONS.find(([start]) => what.startsWith(start))?.[1] || TriangleAlert
 const failed = (what: string) => /\.(failed|merge_failed|gave_up|gap|stuck|red)$/.test(what)
@@ -246,8 +252,48 @@ function Row({ e, live, onOpenSession, dated }: { e: Entry; live: Set<string>; o
           </p>
         )}
         <Details e={e} live={live} onOpenSession={onOpenSession} />
+        {e.what === 'ai.remembered' && e.answer && <AnswerActs id={e.answer} />}
       </div>
     </li>
+  )
+}
+
+function AnswerActs({ id }: { id: string }) {
+  const [undone, setUndone] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const edit = answerHref(id)
+  if (undone) return <p className="text-xs text-muted-foreground">Undone</p>
+  const undo = async () => {
+    setBusy(true)
+    try {
+      await api('POST', `/api/ai/answers/${encodeURIComponent(id)}/undo`, {})
+      setUndone(true)
+      setError('')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="grid gap-1 pt-1">
+      <div className="flex items-center gap-1.5">
+        <Button size="xs" variant="outline" disabled={busy} onClick={undo}>
+          Undo
+        </Button>
+        <Button size="xs" variant="outline" asChild>
+          <a data-edit-answer href={edit} onClick={(ev) => followed(ev, edit)}>
+            Edit
+          </a>
+        </Button>
+      </div>
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
   )
 }
 
