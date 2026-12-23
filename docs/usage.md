@@ -1688,11 +1688,14 @@ hands the work back again. Its conversation shows each hand back as **Handed bac
 
 **The AI never merges**, also with **Let agents merge** on. Sessions Yardbell starts in AI places keep
 the [merge fence](#agents-ask-you-merge) then, and the fence there refuses a push to main or master
-too. A session that started without the fence, such as one you started by hand in tmux, or one
-started from an earlier version, stays yours whatever **Let agents merge** says: **Hand to the AI…**
+too. A session that started without the fence, such as one you started by hand in tmux, one
+started from an earlier version, or one started in a Human place whose fence let pushes to main
+through, stays yours whatever **Let agents merge** says: **Hand to the AI…**
 refuses it with "It started without the merge fence. Start it again from Yardbell to hand it to the
 AI." A pipeline with a step that merges, by a tool, a call or a command such as `gh pr merge`, is not
-the AI's to start, and the Dispatch turns of a run the AI drives cannot merge either. **Merge
+the AI's to start, and the Dispatch turns of a run the AI drives cannot merge either. Any other
+Dispatch conversation that asks to merge a session the AI drives gets a card for your tap, even with
+**Let agents merge** on. **Merge
 low-risk pull requests by themselves** leaves the AI's work alone. **Merge** on its card is your tap.
 
 The AI also takes new work by itself, see [What the AI takes](#what-the-ai-takes). Its steps,
@@ -1735,10 +1738,15 @@ Linear cannot be read, nothing is forgotten, and **Next for the AI** on **Now** 
 that a pipeline already runs is not the AI's, and a pipeline's trigger does not start a ticket the
 AI runs. The AI takes a piece of work once: a ticket still in **Todo** after its run ended, an item
 whose run failed, or an item it started that you put back or reopened, is not taken again, and you
-start it again from Pipelines or To do. When the AI's turn ends without starting what it took, for
-example when its turn failed three times, the work goes back under **Next for the AI**, with a line
+start it again from Pipelines or To do. When the AI's turn ends without starting what it took, the
+work goes back under **Next for the AI**, with a line
 such as **The AI left COM-2: its turn ended without starting it** on the Activity page, and **Start
 now** gives it to the AI again.
+
+When the AI's turn fails three times in a row, for example at a usage limit, nothing it was told is
+dropped, your answers included. It tries again after 5 minutes, then waits twice as long each time,
+at most an hour, and the Activity page says **The AI could not go on after 3 tries**. Take the work
+over to go on yourself.
 
 Switching on starts nothing that already waits. The first look after a place turns AI, however it
 turns AI (this page, Settings' **Undo** or an edit of `yardbell.yml`), and also when you switched it

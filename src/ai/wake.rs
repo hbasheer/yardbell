@@ -7,6 +7,7 @@ use crate::dispatch::Dispatch;
 use crate::pipeline::record::Run;
 use crate::snapshot::Activity;
 use crate::state::SessionView;
+use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -152,6 +153,8 @@ struct Queued {
     order: u64,
     #[serde(default)]
     tries: u32,
+    #[serde(default)]
+    not_before: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -194,26 +197,28 @@ impl Stored {
                 events: Vec::new(),
                 order,
                 tries: 0,
+                not_before: None,
             })
             .events
             .push(event);
     }
 
     // A turn that never started puts its events back as they were; one that started and failed
-    // counts a try, so a turn that keeps failing does not keep spending.
-    fn put_back(&mut self, key: &str, counted: bool) -> bool {
+    // counts a try. A turn that keeps failing, as at a usage limit, waits longer each time instead
+    // of spending, and keeps its news: an answer of the person's is never thrown away.
+    fn put_back(&mut self, key: &str, counted: bool, at: DateTime<Local>) -> bool {
         let Some(mut q) = self.told.remove(key) else {
             return false;
         };
         if counted {
             q.tries += 1;
         }
-        if q.tries > MAX_TRIES {
-            tracing::warn!(work = %key, "the AI's turn failed {MAX_TRIES} times; its news is dropped");
-            return true;
+        if counted && q.tries > MAX_TRIES {
+            tracing::warn!(work = %key, tries = q.tries, "the AI's turn keeps failing; it tries again later");
+            q.not_before = Some((at + wait_after(q.tries)).to_rfc3339());
         }
         let order = self.next_order();
-        let now = self
+        let queued = self
             .queued
             .entry(key.to_string())
             .or_insert_with(|| Queued {
@@ -221,14 +226,29 @@ impl Stored {
                 order,
                 ..q.clone()
             });
-        let newer = std::mem::replace(&mut now.events, q.events);
-        now.events.extend(newer);
-        now.tries = now.tries.max(q.tries);
+        let newer = std::mem::replace(&mut queued.events, q.events);
+        queued.events.extend(newer);
+        queued.tries = queued.tries.max(q.tries);
+        queued.not_before = q.not_before;
         true
     }
 }
 
 const MAX_TRIES: u32 = 2;
+const FIRST_WAIT: chrono::Duration = chrono::Duration::minutes(5);
+const LONGEST_WAIT: chrono::Duration = chrono::Duration::hours(1);
+
+fn wait_after(tries: u32) -> chrono::Duration {
+    let doublings = tries.saturating_sub(MAX_TRIES + 1).min(4);
+    (FIRST_WAIT * 2i32.pow(doublings)).min(LONGEST_WAIT)
+}
+
+fn waits_until_later(q: &Queued, at: DateTime<Local>) -> bool {
+    q.not_before
+        .as_deref()
+        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+        .is_some_and(|t| t > at)
+}
 
 pub struct Wakes {
     file: PathBuf,
@@ -383,7 +403,7 @@ impl Wakes {
             .unwrap_or_default();
         let keys: Vec<String> = stored.told.keys().cloned().collect();
         for key in keys {
-            stored.put_back(&key, true);
+            stored.put_back(&key, true, Local::now());
         }
         Wakes {
             file,
@@ -439,8 +459,15 @@ impl Wakes {
         stored.queued.contains_key(key) || stored.told.contains_key(key)
     }
 
-    pub fn put_back(&self, key: &str, failed: bool) {
-        self.change(|s| s.put_back(key, failed));
+    // True only for the failure that first passes the tries, so the person is told once.
+    pub fn put_back(&self, key: &str, failed: bool) -> bool {
+        let mut stuck = false;
+        self.change(|s| {
+            let had = s.put_back(key, failed, Local::now());
+            stuck = failed && had && s.queued.get(key).is_some_and(|q| q.tries == MAX_TRIES + 1);
+            had
+        });
+        stuck
     }
 
     pub fn told(&self, key: &str) {
@@ -573,6 +600,8 @@ impl Wakes {
                 .map(|(k, q)| (k.clone(), q.clone()))
                 .collect()
         };
+        let at = Local::now();
+        waiting.retain(|(_, q)| !waits_until_later(q, at));
         waiting.sort_by_key(|(_, q)| q.order);
         let free = |id: &str| {
             !dispatch.is_busy(id)
@@ -623,6 +652,7 @@ impl Wakes {
                     events: Vec::new(),
                     order,
                     tries,
+                    not_before: None,
                 });
                 held.events.extend(events.iter().cloned());
                 due.push((work, events));
@@ -1213,22 +1243,48 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_that_keeps_failing_gives_up() {
+    fn a_turn_that_keeps_failing_keeps_the_persons_answer_and_waits() {
         let (dir, wakes) = wakes();
         let dispatch = fake_claude(dir.path(), "true");
         let work = AiWork {
             key: SESSION.into(),
             title: "hp-eng-1301 on hp".into(),
         };
-        wakes.push(&work, Event::Finished);
+        let answer = Event::Answered {
+            question: "Ship it?".into(),
+            answer: "yes".into(),
+        };
+        wakes.push(&work, answer.clone());
         for _ in 0..MAX_TRIES {
             assert_eq!(wakes.due(&dispatch, |_| true).len(), 1);
-            wakes.put_back(SESSION, true);
-            assert_eq!(wakes.queued(SESSION), vec![Event::Finished]);
+            assert!(!wakes.put_back(SESSION, true));
         }
-        wakes.due(&dispatch, |_| true);
-        wakes.put_back(SESSION, true);
-        assert!(wakes.queued(SESSION).is_empty());
+        assert_eq!(wakes.due(&dispatch, |_| true).len(), 1);
+        assert!(wakes.put_back(SESSION, true), "the person is told once");
+        assert_eq!(wakes.queued(SESSION), vec![answer]);
+        assert!(
+            wakes.due(&dispatch, |_| true).is_empty(),
+            "it waits before trying again"
+        );
+    }
+
+    #[test]
+    fn the_wait_between_failed_turns_doubles_up_to_an_hour() {
+        let minutes = |tries| wait_after(tries).num_minutes();
+        assert_eq!(
+            [1, 2, 3, 4, 5, 9].map(|n| minutes(MAX_TRIES + n)),
+            [5, 10, 20, 40, 60, 60]
+        );
+    }
+
+    #[test]
+    fn a_turn_that_never_started_comes_back_at_once() {
+        let (dir, wakes) = wakes();
+        let dispatch = fake_claude(dir.path(), "true");
+        let work = AiWork {
+            key: SESSION.into(),
+            title: "hp-eng-1301 on hp".into(),
+        };
         wakes.push(&work, Event::Finished);
         wakes.due(&dispatch, |_| true);
         for _ in 0..5 {
