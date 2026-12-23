@@ -198,7 +198,7 @@ async function loadDiagramMachines() {
 async function loadInstalled() {
   const names = (data.machines || []).map((m) => m.name);
   const answers = await Promise.all(names.map((name) =>
-    api("GET", `/machines/${encodeURIComponent(name)}/agents`).then((r) => [name, r.installed]).catch(() => null)));
+    api("GET", `/machines/${encodeURIComponent(name)}/agents`).then((r) => (Array.isArray(r.installed) ? [name, r.installed] : null)).catch(() => null)));
   const found = answers.filter(Boolean);
   if (!found.length) return;
   installedOn = Object.fromEntries(found);
@@ -1066,7 +1066,7 @@ async function saveLinearTickets(change, words) {
   } catch (err) {
     toast(err.message);
   }
-  await load();
+  await load().catch((err) => toast(err.message));
 }
 
 function renderHosts() {
@@ -1643,12 +1643,15 @@ function renderVoiceModels() {
 
 async function loadVoiceModels() {
   clearTimeout(voicePoll);
+  let answer;
   try {
-    voiceModels = await api("GET", "/api/settings/voice/models");
+    answer = await api("GET", "/api/settings/voice/models");
   } catch (err) {
     toast(err.message);
     return;
   }
+  if (!Array.isArray(answer.models)) return;
+  voiceModels = answer;
   const busy = voiceModels.models.some((m) => m.download?.running);
   if (setupWanted && !busy) {
     const done = voiceModels.input === "local" && voiceModels.active === setupWanted;
@@ -1657,7 +1660,7 @@ async function loadVoiceModels() {
       const label = voiceModels.models.find((m) => m.name === setupWanted)?.label || setupWanted;
       setupWanted = null;
       saved(`Dictation is set up with ${label}. The microphone button in Dispatch's message box is ready.`);
-      await load();
+      await load().catch((err) => toast(err.message));
       return;
     }
     if (failed || ++setupWaits > 10) setupWanted = null;
@@ -1687,7 +1690,7 @@ $("voice-models").addEventListener("click", async (e) => {
   if (act === "use") {
     if (await voiceAction(button, `${base}/use`, {})) {
       saved("Dictation uses the new model from the next recording.");
-      await load();
+      await load().catch((err) => toast(err.message));
     }
     return;
   }
@@ -1780,12 +1783,20 @@ const VOICE_CHOICES = {
   vocabulary: "Vocabulary saved.",
   remove_fillers: "Remove filler words saved.",
 };
+// Every save sends the whole form as it was when asked, so they go one after another and the last
+// one asked for is the one kept.
+let voiceSaves = Promise.resolve();
+function saveVoice() {
+  const body = voiceValues();
+  voiceSaves = voiceSaves.catch(() => {}).then(() => api("POST", "/api/settings/voice", body));
+  return voiceSaves.then(() => body);
+}
 $("voice-form").addEventListener("change", async (e) => {
   const said = VOICE_CHOICES[e.target.name];
   if (!said) return;
   try {
-    await api("POST", "/api/settings/voice", voiceValues());
-    data.voice = { ...data.voice, ...voiceValues() };
+    const body = await saveVoice();
+    data.voice = { ...data.voice, ...body };
     saved(said);
   } catch (err) {
     toast(err.message);
@@ -1797,8 +1808,8 @@ $("voice-form").addEventListener("submit", async (e) => {
   const button = e.target.querySelector("button[type=submit]");
   button.disabled = true;
   try {
-    await api("POST", "/api/settings/voice", voiceValues());
-    saved(voiceValues().input === "off"
+    const body = await saveVoice();
+    saved(body.input === "off"
       ? "Voice input is off, so Dispatch's microphone button offers to set it up."
       : "Voice settings saved. The microphone button shows in Dispatch's message box.");
     await load();

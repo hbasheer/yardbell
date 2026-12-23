@@ -23,6 +23,8 @@ let raises = new Map();
 let pauseNotes = new Map();
 let subjects = "";
 let busy = false;
+// A reload that started before a save can answer after it; only the newest one is drawn.
+let loads = 0;
 // A pipeline Dispatch proposed, opened from its card: saving approves the step.
 let proposal = null;
 
@@ -1980,13 +1982,14 @@ let full = remembered("yb-pipeline-full", true);
 
 // A key is "<conversation>.<step>" for a Dispatch step, or "inbox.<id>" for a proposal from an
 // MCP client; both are drawn and approved the same way, at their own address.
-async function loadProposal(key) {
+async function loadProposal(key, mine) {
   const at = key.lastIndexOf(".");
   const conversation = key.slice(0, at), step = key.slice(at + 1);
   const inbox = conversation === "inbox";
   const e = inbox
     ? await api("GET", `/api/proposals/${encodeURIComponent(step)}`).then((p) => (p.tool === "save_pipeline" ? p : null), () => null)
     : (await api("GET", `/dispatch/conversations/${encodeURIComponent(conversation)}`)).events.find((x) => x.role === "action" && x.id === step && x.tool === "save_pipeline");
+  if (mine !== loads) return;
   if (!e) {
     toast("There is no such proposal");
     history.replaceState(null, "", location.pathname);
@@ -2192,12 +2195,15 @@ function inView(el) {
 async function load() {
   const id = params().get("p");
   const asked = params().get("proposal");
+  const mine = ++loads;
   const [list, runs] = await Promise.all([api("GET", "/api/pipelines"), api("GET", "/api/runs")]);
+  if (mine !== loads) return;
   data = list;
   setConnectors(list.connectors);
   allRuns = runs.runs;
   if (asked) {
-    if (proposal?.key !== asked) await loadProposal(asked);
+    if (proposal?.key !== asked) await loadProposal(asked, mine);
+    if (mine !== loads) return;
     draw();
     return;
   }
@@ -2219,7 +2225,11 @@ async function load() {
       def = found;
       if (!editing) draft = structuredClone(found);
       draft.enabled = found.enabled;
-      if (params().get("tab") === "history") takeHistory(await api("GET", `/api/pipelines/${encodeURIComponent(id)}/history`));
+      if (params().get("tab") === "history") {
+        const history = await api("GET", `/api/pipelines/${encodeURIComponent(id)}/history`);
+        if (mine !== loads) return;
+        takeHistory(history);
+      }
     }
   } else {
     def = null;
@@ -2247,7 +2257,7 @@ window.addEventListener("popstate", async () => {
   }
   load().catch((err) => toast(err.message));
 });
-window.YardbellLive.follow(() => { if (!busy) load().catch(() => {}); }, 5000);
+window.YardbellLive.follow(() => (busy ? undefined : load().catch(() => {})), 5000);
 noticed.setup({ api, toast, draw, reload: () => load().catch((err) => toast(err.message)) });
 load().catch((err) => toast(err.message));
 const loadState = () => Shell.loadState().catch(() => {});

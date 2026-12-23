@@ -216,7 +216,10 @@ pub async fn serve_in(
             s.activity == crate::snapshot::Activity::Active
                 && cfg.machine(&s.machine).is_some_and(|m| m.is_local())
         });
-        after_awake.observe(cfg.keep_awake, working);
+        after_awake.observe(
+            || Config::load(&after_path).ok().map(|c| c.keep_awake),
+            working,
+        );
         if let Some(pipelines) = after_runs.get() {
             let up: Vec<&str> = view
                 .machines

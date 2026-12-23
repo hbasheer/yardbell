@@ -268,6 +268,9 @@ class Browser:
         self.pump(0.2)
 
     def goto(self, url):
+        # A URL that differs only after "#" keeps the page, and with it whatever the last test left there.
+        if "#" in url and str(self.js("location.href")).split("#")[0] == url.split("#")[0]:
+            self.call("browsingContext.navigate", context=self.context, url="about:blank", wait="complete")
         self.call("browsingContext.navigate", context=self.context, url=url, wait="complete")
         self.pump(0.2)
 
