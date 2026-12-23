@@ -1,4 +1,4 @@
-export type Choice = 'now' | 'ticket' | 'later' | 'drop'
+export type Choice = 'now' | 'ticket' | 'later' | 'drop' | 'todo'
 export type FollowUp = {
   id: string
   text: string

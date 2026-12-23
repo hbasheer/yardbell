@@ -85,6 +85,9 @@ const RULE_STEPS: Record<string, string> = {
   set_pipeline_enabled: 'turn pipelines on or off',
   run_pipeline: 'run pipelines',
   answer_run: 'answer runs',
+  add_todo: 'add to the To do list',
+  update_todo: 'change To do items',
+  delete_todo: 'delete To do items',
   add_deploy_step: 'add deploy steps',
   tick_deploy_step: 'tick deploy steps'
 }
@@ -156,6 +159,12 @@ export function stepTitle(step: ActionEvent): string {
       const how = i.action === 'continue_pass' ? ' as passed' : i.action === 'continue_fail' ? ' as failed' : ''
       return `${RUN_ACTIONS[i.action] ?? 'Answer'} ${text(i.subject)}${how}`.trim()
     }
+    case 'add_todo':
+      return `Add to To do: ${text(i.title)}`.trim()
+    case 'update_todo':
+      return `${i.done === true ? 'Finish' : i.done === false ? 'Put back' : 'Change'} ${text(i.label)}`.trim()
+    case 'delete_todo':
+      return `Delete ${text(i.label)}`.trim()
     case 'tick_deploy_step':
       return i.done === false ? 'Untick a deploy step' : 'Tick a deploy step'
   }
@@ -196,6 +205,11 @@ export function whereLine(step: ActionEvent): string {
       return `Pipelines, ${i.id ?? ''}`
     case 'answer_run':
       return `A run of ${i.pipeline ?? ''}`
+    case 'add_todo':
+      return `To do, ${text(i.place)}`
+    case 'update_todo':
+    case 'delete_todo':
+      return `To do, ${text(i.label)} in ${text(i.place)}`
     case 'save_connector':
       return `${i.connector?.name ?? ''} · can reach ${i.host ?? ''}`
     case 'call_connector':
@@ -344,7 +358,7 @@ export function clock(stamp: string | undefined, now: Date = new Date()): string
 
 export function ruleText(r: NonNullable<ActionEvent['rule']>): string {
   const action = RULE_STEPS[r.action ?? ''] ?? 'any step'
-  if (['save_connector', 'call_connector', 'call_tool', 'remember', 'change_settings', 'save_task', 'run_trigger', 'save_pipeline', 'set_pipeline_enabled', 'run_pipeline', 'answer_run', 'add_deploy_step', 'tick_deploy_step'].includes(r.action ?? '')) return action
+  if (['save_connector', 'call_connector', 'call_tool', 'remember', 'change_settings', 'save_task', 'run_trigger', 'save_pipeline', 'set_pipeline_enabled', 'run_pipeline', 'answer_run', 'add_todo', 'update_todo', 'delete_todo', 'add_deploy_step', 'tick_deploy_step'].includes(r.action ?? '')) return action
   const machine = !r.machine || r.machine === 'any' ? 'any machine' : r.machine
   return `${action} on ${machine}${r.folder ? ` in ${r.folder}` : ''}`
 }
@@ -437,6 +451,13 @@ export function outcomeOf(step: ActionEvent, state: StepState): Outcome | null {
       return { tone: 'ok', text: v?.text || (v?.conversation ? 'Started' : 'Done') }
     case 'remember':
       return { tone: 'ok', text: i.change === 'forget' ? 'Forgotten' : 'Saved to memory' }
+    case 'add_todo':
+    case 'update_todo':
+      if (v?.item) return { tone: 'ok', text: `${step.tool === 'add_todo' ? 'Added' : 'Changed'} ${text(v.item.label)}` }
+      break
+    case 'delete_todo':
+      if (v) return { tone: 'ok', text: `Deleted ${text(v.label)}` }
+      break
   }
   return { tone: 'ok', text: ({ review_session: 'Asked for', send_to_session: 'Sent', stop_session: 'Stopped' } as Record<string, string>)[step.tool] ?? 'Done' }
 }
@@ -581,6 +602,33 @@ function changeBlocks(step: ActionEvent): Block[] {
   return blocks
 }
 
+const TODO_FIELDS: [string, string][] = [
+  ['title', 'Title'],
+  ['notes', 'Notes']
+]
+
+function todoBlocks(step: ActionEvent): Block[] {
+  const i = input(step)
+  const ai: Block[] = i.ai ? [{ kind: 'text', muted: true, text: 'The AI works there, so a change to its To do list always waits for you.' }] : []
+  if (step.tool === 'add_todo') return [{ kind: 'label', text: text(i.title) }, ...(i.notes ? [{ kind: 'long' as const, text: text(i.notes) }] : []), ...ai]
+  if (step.tool === 'delete_todo') return [{ kind: 'text', text: `Deletes "${text(i.title)}" from the To do list.` }, ...ai]
+  const before = i.before ?? {}
+  const blocks: Block[] = [{ kind: 'text', text: `"${text(i.item)}"` }]
+  for (const [key, label] of TODO_FIELDS) {
+    if (i[key] === undefined) continue
+    const parts: DiffPart[] = [
+      { op: 'del', text: text(before[key]) },
+      { op: 'add', text: text(i[key]) }
+    ]
+    blocks.push({ kind: 'label', text: label }, { kind: 'diff', rows: diffRows(parts.filter((p) => p.text)) })
+  }
+  if (i.project !== undefined) blocks.push({ kind: 'text', text: `Moves to ${text(i.to)}.` })
+  if (typeof i.order === 'number') blocks.push({ kind: 'text', text: `Goes to place ${i.order + 1} in its project.` })
+  if (i.done === true) blocks.push({ kind: 'text', text: 'Marks it done.' })
+  if (i.done === false) blocks.push({ kind: 'text', text: 'Puts it back on the list.' })
+  return [...blocks, ...ai]
+}
+
 function alreadyReviewed(step: ActionEvent): Block[] {
   if (!step.already || step.status !== 'pending') return []
   return [{ kind: 'text', warn: true, text: `${step.already.text ?? 'This was reviewed before.'} Nothing has changed since, so a new review would read the same code.` }]
@@ -654,6 +702,10 @@ export function bodyBlocks(step: ActionEvent): Block[] {
     }
     case 'call_tool':
       return toolBlocks(step)
+    case 'add_todo':
+    case 'update_todo':
+    case 'delete_todo':
+      return todoBlocks(step)
     case 'move_session': {
       const blocks: Block[] = [{ kind: 'text', muted: true, text: `The branch and its uncommitted changes go over ssh; nothing is committed or pushed. The same agent starts there with the task${i.stop_original ? ', and the original stops' : ''}.` }]
       if (i.task) blocks.push({ kind: 'label', text: 'Task' }, { kind: 'long', text: text(i.task) })

@@ -450,3 +450,16 @@ export function splitRunItems(triggerKind: string, text: string): { tickets: str
   if (triggerKind === 'connector') return { tickets: items, prs: [] }
   return { tickets: items.filter((x) => !x.startsWith('https://')), prs: items.filter((x) => x.startsWith('https://')) }
 }
+
+export type WaitingTicket = { id: string; title: string }
+
+// A switched-on trigger only notes what is already there, so what waits starts only if asked.
+export function waitingQuestion(name: string, triggerKind: string, waiting: WaitingTicket[]): { title: string; body: string; start: string } | null {
+  const n = waiting.length
+  if (!n || (triggerKind !== 'linear' && triggerKind !== 'connector')) return null
+  return {
+    title: n === 1 ? '1 ticket is already waiting' : `${n} tickets are already waiting`,
+    body: `${name} starts only new tickets by itself. Start ${n === 1 ? 'this one' : 'these'} now too?\n\n${waiting.map((t) => `${t.id} ${t.title}`).join('\n')}`,
+    start: n === 1 ? 'Start it' : 'Start them',
+  }
+}

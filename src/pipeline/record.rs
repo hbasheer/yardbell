@@ -464,6 +464,22 @@ impl Run {
             .expect("a run carries its definition")
     }
 
+    pub fn home(&self) -> Option<&Place> {
+        let todo = self
+            .subject
+            .ticket
+            .as_ref()
+            .is_some_and(|t| t.source == crate::todos::SOURCE);
+        (todo && !self.place.machine.is_empty() && !self.place.folder.is_empty())
+            .then_some(&self.place)
+    }
+
+    pub fn ended_on_a_fail(&self) -> Option<&str> {
+        let last = self.history.last()?;
+        let failed = self.state == RunState::Done && last.outcome == Some(Outcome::Fail);
+        failed.then_some(last.step.as_str())
+    }
+
     pub fn waits_for_person(&self) -> bool {
         self.state == RunState::Waiting && !self.goes_on_alone()
     }
@@ -714,6 +730,32 @@ mod tests {
             }),
             pr: None,
         }
+    }
+
+    #[test]
+    fn a_run_ended_on_a_fail_only_when_it_is_done_after_a_failed_step() {
+        let entry = |step: &str, outcome| Entry {
+            step: step.into(),
+            outcome: Some(outcome),
+            at: String::new(),
+            note: String::new(),
+            paused: false,
+        };
+        let mut run = Run {
+            state: RunState::Done,
+            history: vec![entry("plan", Outcome::Fail), entry("review", Outcome::Pass)],
+            ..Run::default()
+        };
+        assert_eq!(run.ended_on_a_fail(), None);
+        run.history.push(entry("qa", Outcome::Fail));
+        assert_eq!(run.ended_on_a_fail(), Some("qa"));
+        for state in [RunState::Running, RunState::Waiting, RunState::Dropped] {
+            run.state = state;
+            assert_eq!(run.ended_on_a_fail(), None, "{state:?}");
+        }
+        run.state = RunState::Done;
+        run.history.last_mut().unwrap().outcome = None;
+        assert_eq!(run.ended_on_a_fail(), None);
     }
 
     #[test]

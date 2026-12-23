@@ -255,7 +255,9 @@ async fn a_runs_own_turn_cannot_add_or_tick_a_deploy_step() {
         let result = dispatch_tool(&r, Some(&id), tool, args).await;
         assert_eq!(result["isError"], true, "{tool}: {result}");
         assert!(
-            text(&result).contains("pipelines, runs, deploy steps or anything in an integration"),
+            text(&result).contains(
+                "pipelines, runs, deploy steps, the To do list or anything in an integration"
+            ),
             "{result}"
         );
     }

@@ -5,6 +5,38 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Edit a To do item on the phone.** Tap the title of an open or started item to change its words
+  and its project, then **Save**. An item under **No longer a project** has **Move to…**, and
+  **Put back** in the **Done** fold opens a done item again.
+- **A queued review can be deleted.** The trash icon of a branch on the Reviews page, on the computer
+  and the phone, now shows while its review only waits for the session to be idle. Deleting cancels
+  that review, so it is never typed later, and the confirm says so. While a review is being read, the
+  trash stays hidden.
+- **The AI mark on a To do project says what the AI does today.** Its tooltip said the AI takes the
+  top open item. It does not take items from the list yet, so the tooltip now says to start them yourself.
+- **Deploy steps.** Each pull or merge request keeps the steps production needs before or after its
+  deploy, such as a task to run once or an ENV key to add, and Yardbell asks about them from the
+  merge until each one is ticked or dropped. Agents that Yardbell starts end with their steps,
+  Yardbell suggests more from the commits and the change, and you or Dispatch add your own. A merged
+  pull request with steps to do gets a card on **Now** and a phone notification, the merge question
+  names the steps before the deploy, and merging by itself waits for them. The **Deploy steps** tab
+  on the Activity page shows every list by ticket. Values are taken out of a step before it is
+  saved. Sessions started by hand outside Yardbell are not read. **Settings, Deploy steps** has
+  **Ask agents for deploy steps** and **Suggest steps from commits and changes**, and **Settings,
+  Notifications** has **Deploy steps to do**, all on; in `yardbell.yml` they are `deploy_steps` and
+  `phone_notifications.deploy_steps`.
+
+## [0.11.123] - 2026-12-23
+
+- **A To do list for work you have not started yet.** **To do**, under **Now** in the sidebar and in
+  each project's menu, groups items by project with an **AI** or **Human** mark, to add, edit, move,
+  finish and delete. **Start** opens **New session** in its project with the item as its **Task**, or
+  runs a pipeline on it on a `todo-` branch, and nothing about that run reaches Linear. Either way the
+  work is yours even where the AI works. Dispatch can keep the list, waiting for your tap where the AI
+  works. A follow-up kept for later can move into it, and the phone has a **To do** screen.
+
+## [0.11.122] - 2026-12-23
+
 - **Export the Activity log.** **Export** on the Activity page downloads the **Last 7 days**, the
   **Last 30 days**, **This year** or **Everything** as `yardbell-activity-YYYY-MM-DD.jsonl`, one
   entry per line, oldest first. It uses the Log's filters, always holds the quiet entries and the
@@ -28,20 +60,13 @@ and the project uses [Semantic Versioning](https://semver.org).
   another Yardbell holds now stops before it touches the state folder, so it no longer writes the
   Activity log or runs its checks beside the Yardbell that serves it.
 
+- **Switching on a ticket pipeline offers the tickets already waiting.** A pipeline starts only new
+  tickets by itself, so one already in **Todo** when you switched it on was never fetched. Switching
+  it on now lists them, with **Start them** and **Only new ones**, on the web, the classic page and the
+  phone.
 - **A machine Yardbell could not reach when it started keeps its running work yours.** If the AI is
   switched on for it before Yardbell reaches it, the sessions already running there stay yours once
   they show, as on a machine Yardbell was watching the whole time.
-- **Deploy steps.** Each pull or merge request keeps the steps production needs before or after its
-  deploy, such as a task to run once or an ENV key to add, and Yardbell asks about them from the
-  merge until each one is ticked or dropped. Agents that Yardbell starts end with their steps,
-  Yardbell suggests more from the commits and the change, and you or Dispatch add your own. A merged
-  pull request with steps to do gets a card on **Now** and a phone notification, the merge question
-  names the steps before the deploy, and merging by itself waits for them. The **Deploy steps** tab
-  on the Activity page shows every list by ticket. Values are taken out of a step before it is
-  saved. Sessions started by hand outside Yardbell are not read. **Settings, Deploy steps** has
-  **Ask agents for deploy steps** and **Suggest steps from commits and changes**, and **Settings,
-  Notifications** has **Deploy steps to do**, all on; in `yardbell.yml` they are `deploy_steps` and
-  `phone_notifications.deploy_steps`.
 
 ## [0.11.121] - 2026-12-22
 

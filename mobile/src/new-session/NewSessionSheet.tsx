@@ -18,6 +18,7 @@ import { triggerError, triggerSuccess } from '../ui/haptics'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { AgentTiles } from './AgentTiles'
 import {
+  awayMachine,
   buildNewSessionBody,
   folderLabel,
   isValidBranchName,
@@ -28,6 +29,8 @@ import {
   parentPath,
   projectFolders,
   startBlocker,
+  todoFor,
+  todoMachines,
   type Branches,
   type BranchChoice,
   type NewSessionOpen,
@@ -62,10 +65,13 @@ export function NewSessionSheet({ visible, request, servers, onClose, onAfterClo
 
   const options = useMemo(
     () =>
-      servers.flatMap((server, index) =>
-        machinesOf(states[index]?.data).map((machine) => ({ serverId: server.id, machine }))
+      todoMachines(
+        servers.flatMap((server, index) =>
+          machinesOf(states[index]?.data).map((machine) => ({ serverId: server.id, machine }))
+        ),
+        request
       ),
-    [servers, states]
+    [servers, states, request]
   )
 
   const preset = useMemo<Target | null>(() => {
@@ -76,8 +82,12 @@ export function NewSessionSheet({ visible, request, servers, onClose, onAfterClo
     return match ?? null
   }, [options, request.machine, request.serverId])
 
+  const asked = request.serverId ? stateOf(request.serverId) : undefined
+  const away = asked ? awayMachine(request, machinesOf(asked)) : null
+  // A To do item waits for its own machine's state rather than starting on whichever loads first.
+  const holding = request.todo !== undefined && Boolean(request.machine) && (!asked || away !== null)
   const [picked, setPicked] = useState<Target | null>(null)
-  const target = picked ?? preset ?? options[0] ?? null
+  const target = picked ?? (holding ? null : (preset ?? options[0] ?? null))
   const server = target ? servers.find((s) => s.id === target.serverId) : undefined
   const state = target ? stateOf(target.serverId) : undefined
 
@@ -85,6 +95,7 @@ export function NewSessionSheet({ visible, request, servers, onClose, onAfterClo
   const [folder, setFolder] = useState<string | null>(request.folder ?? null)
   const [branch, setBranch] = useState<BranchChoice>({ kind: 'stay' })
   const [agent, setAgent] = useState<string | null>(null)
+  const [task, setTask] = useState(request.task ?? '')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [warned, setWarned] = useState<{ server: PairedServer; started: Started; warning: string } | null>(null)
@@ -136,7 +147,7 @@ export function NewSessionSheet({ visible, request, servers, onClose, onAfterClo
   }, [path, machine])
 
   const effectiveBranch: BranchChoice = isGit ? branch : { kind: 'stay' }
-  const choice = { machine, path, agent: chosenAgent, branch: effectiveBranch }
+  const choice = { machine, path, agent: chosenAgent, branch: effectiveBranch, task, todo: todoFor(request, target) }
   const blocker = startBlocker(choice)
 
   const pickMachine = (next: Target) => {
@@ -185,7 +196,7 @@ export function NewSessionSheet({ visible, request, servers, onClose, onAfterClo
         <MainPage
           machine={machine}
           serverName={target && servers.length > 1 && serverLabel(target.serverId) !== machine ? serverLabel(target.serverId) : undefined}
-          canPickMachine={options.length > 1}
+          canPickMachine={options.length > 1 || (!target && options.length > 0)}
           path={path}
           pathLoading={!path && (root.isLoading || root.isFetching)}
           isGit={isGit}
@@ -195,6 +206,9 @@ export function NewSessionSheet({ visible, request, servers, onClose, onAfterClo
           agentsLoading={!state || installed.isPending}
           chosenAgent={chosenAgent}
           noMachines={options.length === 0}
+          away={target ? null : away}
+          task={task}
+          onTask={setTask}
           sending={sending}
           note={sending ? startingNote(effectiveBranch) : null}
           warning={warned?.warning ?? null}
@@ -288,6 +302,9 @@ function MainPage(props: {
   agentsLoading: boolean
   chosenAgent: string
   noMachines: boolean
+  away: string | null
+  task: string
+  onTask: (task: string) => void
   sending: boolean
   note: string | null
   warning: string | null
@@ -350,6 +367,23 @@ function MainPage(props: {
           ) : (
             <AgentTiles agents={props.agents} selected={props.chosenAgent} onPick={props.onAgent} />
           )}
+          <SectionHeader title="Task" />
+          <TextInput
+            value={props.task}
+            onChangeText={props.onTask}
+            multiline
+            placeholder="What the agent should do first. Optional."
+            placeholderTextColor={colors.textMuted}
+            selectionColor={colors.accentBlue}
+            editable={!props.sending}
+            accessibilityLabel="Task"
+            style={styles.task}
+          />
+          {props.away ? (
+            <Text style={styles.error} accessibilityRole="alert">
+              {`${props.away} is not reached, so the session cannot start there.`}
+            </Text>
+          ) : null}
           {props.note ? <Text style={styles.note}>{props.note}</Text> : null}
           {props.warning ? <Text style={styles.error}>{props.warning}</Text> : null}
           {props.error ? (
@@ -685,5 +719,18 @@ const styles = themedStyleSheet(() => ({
     borderWidth: 1,
     borderColor: 'transparent'
   },
-  inputInvalid: { borderColor: colors.statusRed }
+  inputInvalid: { borderColor: colors.statusRed },
+  task: {
+    minHeight: 48,
+    maxHeight: 160,
+    borderRadius: radii.control,
+    backgroundColor: colors.sheetGroup,
+    color: colors.textPrimary,
+    fontSize: 16,
+    lineHeight: 21,
+    paddingHorizontal: spacing.lg,
+    paddingTop: 13,
+    paddingBottom: 13,
+    textAlignVertical: 'top'
+  }
 }))

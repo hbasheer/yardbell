@@ -486,20 +486,28 @@ async fn open(app: &AppState) -> Result<Vec<Ticket>, ApiError> {
 #[derive(Deserialize)]
 struct PreviewReq {
     trigger: Trigger,
+    #[serde(default)]
+    pipeline: Option<String>,
 }
 
 const PREVIEW_SHOWN: usize = 5;
 const LINEAR_READS: usize = 100;
 
-fn preview_reply(found: Vec<Value>, read: usize, how: String, note: Option<String>) -> Response {
-    Json(json!({
+fn preview_reply(
+    found: Vec<Value>,
+    waiting: Vec<Value>,
+    read: usize,
+    how: String,
+    note: Option<String>,
+) -> Value {
+    json!({
         "count": found.len(),
         "read": read,
         "items": found.into_iter().take(PREVIEW_SHOWN).collect::<Vec<_>>(),
+        "waiting": waiting,
         "how": how,
         "note": note,
-    }))
-    .into_response()
+    })
 }
 
 async fn linear_preview(
@@ -507,7 +515,7 @@ async fn linear_preview(
     assigned: bool,
     states: &[String],
     filter: &crate::triggers::LinearFilter,
-) -> Result<Response, ApiError> {
+) -> Result<Value, ApiError> {
     let secrets = app.secrets()?;
     let key = secrets.get(LINEAR_SECRET).ok_or_else(|| {
         bad(format!(
@@ -521,10 +529,23 @@ async fn linear_preview(
         .await
         .map_err(ApiError::gateway)?;
     let read = tickets.len();
-    let found = tickets
-        .into_iter()
-        .filter(|t| assigned || crate::pipeline::triggers::in_a_state(states, &t.state))
-        .map(|t| json!({ "id": t.id, "title": t.title, "url": t.url, "state": t.state }))
+    let in_states = |state: &str| crate::pipeline::triggers::in_a_state(states, state);
+    let shown = |t: &crate::pipeline::linear::Ticket| json!({ "id": t.id, "title": t.title, "url": t.url, "state": t.state });
+    let found: Vec<Value> = tickets
+        .iter()
+        .filter(|t| assigned || in_states(&t.state))
+        .map(shown)
+        .collect();
+    let waiting = tickets
+        .iter()
+        .filter(|t| {
+            if states.is_empty() {
+                assigned
+            } else {
+                in_states(&t.state)
+            }
+        })
+        .map(shown)
         .collect();
     let how = if filter.is_empty() {
         "No filter is set, so this is every open ticket assigned to you."
@@ -534,7 +555,7 @@ async fn linear_preview(
     let note = (read >= LINEAR_READS).then(|| {
         format!("Linear gives Yardbell the {LINEAR_READS} most recently updated tickets.")
     });
-    Ok(preview_reply(found, read, how.to_string(), note))
+    Ok(preview_reply(found, waiting, read, how.to_string(), note))
 }
 
 async fn connector_preview(
@@ -542,7 +563,7 @@ async fn connector_preview(
     connector: &str,
     params: &BTreeMap<String, String>,
     states: &[String],
-) -> Result<Response, ApiError> {
+) -> Result<Value, ApiError> {
     use crate::connectors::FilterBy;
     let cfg = app.config()?;
     let c = cfg
@@ -570,7 +591,7 @@ async fn connector_preview(
         .await
         .map_err(ApiError::gateway)?;
     let read = listed.items.len();
-    let found = listed
+    let found: Vec<Value> = listed
         .items
         .iter()
         .filter(|i| crate::pipeline::triggers::item_matches(i, params))
@@ -591,7 +612,13 @@ async fn connector_preview(
     } else {
         format!("{name} cannot do all of this filtering, so Yardbell read {read} items and kept the matches.")
     };
-    Ok(preview_reply(found, read, how, listed.cut_off))
+    Ok(preview_reply(
+        found.clone(),
+        found,
+        read,
+        how,
+        listed.cut_off,
+    ))
 }
 
 // Only reads, and never touches what a trigger has noted.
@@ -599,19 +626,40 @@ async fn trigger_preview(
     AxState(app): AxState<Arc<AppState>>,
     Json(req): Json<PreviewReq>,
 ) -> Result<Response, ApiError> {
-    match &req.trigger {
+    let reply = match &req.trigger {
         Trigger::Linear {
             assigned,
             states,
             filter,
-        } => linear_preview(&app, *assigned, states, filter).await,
+        } => linear_preview(&app, *assigned, states, filter).await?,
         Trigger::Connector {
             connector,
             params,
             states,
-        } => connector_preview(&app, connector, params, states).await,
-        _ => Err(bad("Only a ticket trigger has tickets to preview".into())),
+        } => connector_preview(&app, connector, params, states).await?,
+        _ => return Err(bad("Only a ticket trigger has tickets to preview".into())),
+    };
+    let reply = match req.pipeline.as_deref() {
+        Some(pipeline) => without_running(&app, pipeline, reply),
+        None => reply,
+    };
+    Ok(Json(reply).into_response())
+}
+
+fn without_running(app: &AppState, pipeline: &str, mut reply: Value) -> Value {
+    let running: Vec<String> = app
+        .pipelines
+        .runs()
+        .into_iter()
+        .filter(|r| r.pipeline == pipeline && r.state.active())
+        .filter_map(|r| r.subject.ticket)
+        .flat_map(|t| [t.id, t.item_id])
+        .filter(|id| !id.is_empty())
+        .collect();
+    if let Some(waiting) = reply["waiting"].as_array_mut() {
+        waiting.retain(|t| !running.iter().any(|id| t["id"] == id.as_str()));
     }
+    reply
 }
 
 async fn tickets(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {

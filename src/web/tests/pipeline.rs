@@ -1469,6 +1469,61 @@ async fn a_linear_preview_says_linear_filtered() {
     assert!(out["how"].as_str().unwrap().contains("No filter"), "{out}");
 }
 
+#[tokio::test]
+async fn a_preview_lists_every_ticket_already_waiting() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    with_linear(&r).await;
+    let at = "/api/pipelines/trigger-preview";
+    let trigger = |states: serde_json::Value| json!({ "trigger": { "kind": "linear", "assigned": true, "states": states } });
+    let ids = |out: &serde_json::Value| -> Vec<String> {
+        out["waiting"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no waiting list: {out}"))
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (status, out) = call(&r, &c, "POST", at, Some(trigger(json!(["todo"])))).await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(
+        ids(&out),
+        ["COM-1"],
+        "only the tickets in its states wait: {out}"
+    );
+    assert_eq!(out["waiting"][0]["title"], "Fix login");
+    let (_, out) = call(&r, &c, "POST", at, Some(trigger(json!([])))).await;
+    assert_eq!(
+        ids(&out),
+        ["COM-1", "COM-2"],
+        "with no states every match waits: {out}"
+    );
+
+    let def = r
+        .app
+        .pipelines
+        .library()
+        .copy_template(IMPLEMENT, &r.app.config().unwrap())
+        .unwrap();
+    let (status, _) = call(
+        &r,
+        &c,
+        "POST",
+        &format!("/api/pipelines/{}/runs", def.id),
+        Some(json!({ "tickets": ["COM-2"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mut asked = trigger(json!([]));
+    asked["pipeline"] = json!(def.id);
+    let (_, out) = call(&r, &c, "POST", at, Some(asked)).await;
+    assert_eq!(
+        ids(&out),
+        ["COM-1"],
+        "a ticket this pipeline already runs does not wait: {out}"
+    );
+}
+
 fn held(told: bool) -> Held {
     Held {
         since: "2026-11-01T10:00:00+00:00".into(),

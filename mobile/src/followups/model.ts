@@ -1,6 +1,6 @@
 import type { DispatchEvent } from '../dispatch/types'
 
-export type Choice = 'now' | 'ticket' | 'later' | 'drop'
+export type Choice = 'now' | 'ticket' | 'later' | 'drop' | 'todo'
 
 export type Made = { id: string; url: string }
 
@@ -26,6 +26,13 @@ export type FollowUpGroup = {
 
 // One kept for later is decided on its card, and still waits in the list.
 export const waits = (item: FollowUp, inList: boolean) => !item.busy && (item.choice === null || (inList && item.choice === 'later'))
+
+export const offersTodo = (group: FollowUpGroup, inList: boolean) => inList && group.items.some((item) => waits(item, true) && item.choice === 'later')
+
+export function keptOnly(group: FollowUpGroup, ids: string[]): boolean {
+  const kept = (id: string) => group.items.some((item) => item.id === id && item.choice === 'later')
+  return ids.length > 0 && ids.every(kept)
+}
 
 export function chosenOf(group: FollowUpGroup, ticked: string[], inList: boolean): string[] {
   const left = group.items.filter((item) => waits(item, inList)).map((item) => item.id)
@@ -54,15 +61,17 @@ export function groupOnCard(events: DispatchEvent[], groups: FollowUpGroup[], in
 }
 
 export function outcomeOf(item: FollowUp): string {
-  if (item.busy) return item.choice === 'ticket' ? 'Making the ticket' : 'Sending'
+  if (item.busy) return item.choice === 'ticket' ? 'Making the ticket' : item.choice === 'todo' ? 'Adding to To do' : 'Sending'
   if (item.choice === 'now') return 'In this change'
   if (item.choice === 'later') return 'Kept for later'
+  if (item.choice === 'todo') return 'Moved to To do'
   if (item.choice === 'ticket') return item.made?.id ?? 'Linear ticket'
   return 'Dropped'
 }
 
-export function saidAfter(group: FollowUpGroup, choice: Choice, made: Made[]): string {
+export function saidAfter(group: FollowUpGroup, choice: Choice, made: Made[], added: string[] = []): string {
   if (choice === 'ticket') return `Made ${made.map((m) => m.id).join(', ')}.`
+  if (choice === 'todo') return `Added ${added.join(', ')} to To do.`
   if (choice !== 'now') return ''
   return group.from.kind === 'run' ? 'The run goes back to its agent. You approve the new result.' : `Sent to ${group.from.name}.`
 }

@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
-import { Bell, Eye, History, House, Inbox, MessageSquare, Network, PanelsTopLeft, Settings, Workflow, type LucideIcon } from 'lucide-react'
+import { Bell, Eye, History, House, Inbox, ListTodo, MessageSquare, Network, PanelsTopLeft, Settings, Workflow, type LucideIcon } from 'lucide-react'
 
-export type PageId = 'now' | 'dashboard' | 'workspace' | 'pipeline' | 'diagrams' | 'dispatch' | 'reviews' | 'activity' | 'proposals' | 'settings'
+export type PageId = 'now' | 'todo' | 'dashboard' | 'workspace' | 'pipeline' | 'diagrams' | 'dispatch' | 'reviews' | 'activity' | 'proposals' | 'settings'
 
 export type Page = { id: PageId; name: string; legacy: string; icon: LucideIcon; nav: boolean }
 
 export const PAGES: Page[] = [
   { id: 'now', name: 'Now', legacy: '/ui/now', icon: Bell, nav: true },
+  { id: 'todo', name: 'To do', legacy: '/ui/todo', icon: ListTodo, nav: true },
   { id: 'dashboard', name: 'Dashboard', legacy: '/', icon: House, nav: true },
   { id: 'workspace', name: 'Workspace', legacy: '/workspace', icon: PanelsTopLeft, nav: true },
   { id: 'pipeline', name: 'Pipelines', legacy: '/pipeline', icon: Workflow, nav: true },

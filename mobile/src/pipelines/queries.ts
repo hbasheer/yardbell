@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import { Alert } from 'react-native'
 import { routeIfSignedOut } from '../api/signedOut'
 import type { Notice } from '../changes/useChangesActions'
 import type { PairedServer } from '../servers/store'
 import { ServerError } from '../api/client'
-import { briefRuns, getRun, listPipelines, pipelineRuns, setPipelineEnabled, type PipelineList } from './api'
-import type { Definition } from './model'
+import { briefRuns, getRun, listPipelines, pipelineRuns, setPipelineEnabled, startRuns, waitingTickets, type PipelineList } from './api'
+import { waitingQuestion, type Definition } from './model'
 import { LIST_POLL_MS, runPollMs, withDefinition } from './screenModel'
 import { createTaskRunner, errorText, type TaskRunner } from './taskRunner'
 
@@ -139,6 +140,7 @@ export function useEnabledSwitch(serverId: string, run: TaskRunner) {
     void run(`enabled:${d.id}`, async () => {
       const saved = await setPipelineEnabled(server, d.id, on)
       queryClient.setQueryData<PipelineList>(listKey(serverId), (list) => withDefinition(list, saved))
+      if (saved.enabled) await offerWaiting(server, saved)
     }).finally(() =>
       setPending((now) => {
         const { [d.id]: _, ...rest } = now
@@ -147,4 +149,18 @@ export function useEnabledSwitch(serverId: string, run: TaskRunner) {
     )
   }
   return { valueOf, toggle }
+}
+
+async function offerWaiting(server: PairedServer, d: Definition) {
+  if (d.trigger.kind !== 'linear' && d.trigger.kind !== 'connector') return
+  const { waiting = [] } = await waitingTickets(server, d)
+  const asked = waitingQuestion(d.name, d.trigger.kind, waiting)
+  if (!asked) return
+  const start = await new Promise<boolean>((resolve) =>
+    Alert.alert(asked.title, asked.body, [
+      { text: 'Only new ones', style: 'cancel', onPress: () => resolve(false) },
+      { text: asked.start, onPress: () => resolve(true) },
+    ], { cancelable: true, onDismiss: () => resolve(false) })
+  )
+  if (start) await startRuns(server, d.id, { tickets: waiting.map((t) => t.id), prs: [] })
 }

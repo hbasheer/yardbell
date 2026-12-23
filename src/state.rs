@@ -292,6 +292,11 @@ impl State {
         self.touch();
     }
 
+    pub fn seen_at(&self, machine: &str) -> Option<DateTime<Local>> {
+        let inner = self.inner.read().expect("state lock");
+        inner.last_seen.get(machine).copied()
+    }
+
     pub fn left(&self, machine: &str, name: &str) -> Option<Left> {
         let inner = self.inner.read().expect("state lock");
         inner.left.get(&format!("{machine}:{name}")).cloned()

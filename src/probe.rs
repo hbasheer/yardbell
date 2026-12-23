@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
-const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {

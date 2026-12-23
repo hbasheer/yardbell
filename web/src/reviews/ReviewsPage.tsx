@@ -160,9 +160,13 @@ function Ticket({ row, expanded, stopped, onToggle, act, onOpenSession }: { row:
   const fix = (findings: number[]) => act(() => api('POST', `/api/reviews/${newest.id}/fix`, { findings }))
   const remove = async () => {
     const many = row.reviews.length > 1
+    const gone =
+      newest.stage === 'waiting'
+        ? `The queued review is cancelled${many ? ' and the reports of the others go too' : ''}.`
+        : `${many ? 'Their reports go' : 'Its report goes'} too.`
     const sure = await confirmAction({
       title: `Delete ${many ? `the ${row.reviews.length} reviews` : 'the review'} of ${nameOf(row)}?`,
-      body: `${many ? 'Their reports go' : 'Its report goes'} too. The branch and its code stay.`,
+      body: `${gone} The branch and its code stay.`,
       confirm: 'Delete',
       danger: true
     })
@@ -213,7 +217,7 @@ function Ticket({ row, expanded, stopped, onToggle, act, onOpenSession }: { row:
               <SquareTerminal className="size-3.5" />
             </Button>
           )}
-          {newest && !asked && (
+          {newest && newest.stage !== 'reading' && (
             <Button
               size="icon-xs"
               variant="ghost"

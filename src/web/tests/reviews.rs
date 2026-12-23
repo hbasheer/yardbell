@@ -589,16 +589,57 @@ async fn deleting_a_branch_takes_all_its_reviews_and_says_so() {
 }
 
 #[tokio::test]
+async fn deleting_a_branch_cancels_its_queued_review() {
+    let d = desk().await;
+    finished(&d, BRANCH, PATH);
+    d.is(Activity::Active);
+    let (c, id) = asked_by_dispatch(&d, json!({})).await;
+    d.round_after(0).await;
+    assert_eq!(d.review(&id).stage, Stage::Waiting);
+    let where_ = json!({ "machine": "hp", "path": PATH, "branch": BRANCH });
+    let (status, body) = d.post("/api/reviews/delete", where_).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted"], 2);
+    assert!(d.r.app.reviews.all().is_empty());
+    let line = one(&d.r, "review.deleted");
+    assert_eq!(
+        line.text,
+        "Deleted 2 reviews of eng-1301-inbox and cancelled the queued one"
+    );
+    let why = step_of(&d, &c)["result"]["text"].clone();
+    assert_eq!(why, "no review came: you cancelled it on the Reviews page");
+
+    d.is(Activity::Idle);
+    d.round_after(1).await;
+    assert!(typed(&d.r).is_empty(), "the queued review is never typed");
+    assert!(d.r.app.reviews.all().is_empty());
+}
+
+#[tokio::test]
+async fn deleting_only_a_queued_review_says_it_was_cancelled() {
+    let d = desk().await;
+    d.is(Activity::Active);
+    d.ask_session().await;
+    let where_ = json!({ "machine": "hp", "path": PATH, "branch": BRANCH });
+    let (status, body) = d.post("/api/reviews/delete", where_).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let line = one(&d.r, "review.deleted");
+    assert_eq!(line.text, "Cancelled the queued review of eng-1301-inbox");
+}
+
+#[tokio::test]
 async fn a_branch_with_a_review_going_on_keeps_its_reviews() {
     let d = desk().await;
     finished(&d, BRANCH, PATH);
-    d.ask_session().await;
+    let id = d.ask_session().await;
+    d.round_after(0).await;
+    assert_eq!(d.review(&id).stage, Stage::Reading);
     let where_ = json!({ "machine": "hp", "path": PATH, "branch": BRANCH });
     let (status, body) = d.post("/api/reviews/delete", where_).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(
         body.to_string()
-            .contains("A review of eng-1301-inbox is going on. Cancel it first."),
+            .contains("A review of eng-1301-inbox is being read. Stop waiting for it first."),
         "{body}"
     );
     assert_eq!(d.r.app.reviews.all().len(), 2);

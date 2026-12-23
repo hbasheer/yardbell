@@ -34,6 +34,7 @@ pub mod mcp_deploy_steps;
 pub mod mcp_integrations;
 pub mod mcp_pipeline;
 pub mod mcp_read;
+pub mod mcp_todos;
 pub mod mesh;
 pub mod models;
 pub mod moment;
@@ -60,6 +61,7 @@ pub mod stop;
 pub mod term;
 #[cfg(test)]
 pub mod testing;
+pub mod todos;
 pub mod triggers;
 pub mod tunnels;
 pub mod turns;

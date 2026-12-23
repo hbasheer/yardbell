@@ -9,7 +9,7 @@
       if (!a || a.target || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
       const url = new URL(a.href, location.href);
       if (url.origin !== location.origin || url.pathname === location.pathname) return;
-      if (!["/", "/workspace", "/pipeline", "/diagrams", "/dispatch", "/ui/activity", "/proposals", "/settings"].includes(url.pathname)) return;
+      if (!["/", "/workspace", "/pipeline", "/diagrams", "/dispatch", "/ui/activity", "/ui/todo", "/proposals", "/settings"].includes(url.pathname)) return;
       e.preventDefault();
       parent.postMessage({ yardbell: "go", href: url.pathname + url.search }, location.origin);
     }, true);
@@ -20,7 +20,7 @@
 
   let asked = 0;
 
-  function ask(title, body, { confirm = "OK", danger = false } = {}) {
+  function ask(title, body, { confirm = "OK", cancel = "Cancel", danger = false } = {}) {
     const back = document.activeElement;
     const id = `confirm-${++asked}`;
     const dialog = document.createElement("dialog");
@@ -31,7 +31,7 @@
     dialog.innerHTML = `<h2 id="${id}-title">${esc(title)}</h2>
       <p id="${id}-body">${esc(body)}</p>
       <div class="dialog-actions">
-        <button class="btn quiet" type="button" data-answer="no">Cancel</button>
+        <button class="btn quiet" type="button" data-answer="no">${esc(cancel)}</button>
         <button class="btn ${danger ? "danger-solid" : "primary"}" type="button" data-answer="yes">${esc(confirm)}</button>
       </div>`;
     document.body.append(dialog);

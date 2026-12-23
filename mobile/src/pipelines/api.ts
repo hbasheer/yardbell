@@ -1,6 +1,6 @@
 import { ApiClient } from '../api/client'
 import type { PairedServer } from '../servers/store'
-import type { BriefRun, ConnectorInfo, Definition, Outcome, Run, RunCounts } from './model'
+import type { BriefRun, ConnectorInfo, Definition, Outcome, Run, RunCounts, WaitingTicket } from './model'
 import type { NeedAction } from './NeedBox'
 
 export type ListedPipeline = { definition: Definition; runs: RunCounts; problem?: string }
@@ -60,6 +60,10 @@ export function getPipeline(server: PairedServer, id: string): Promise<Definitio
 
 export function setPipelineEnabled(server: PairedServer, id: string, enabled: boolean): Promise<Definition> {
   return client(server).post(pipelinePath(id, '/enabled'), { enabled })
+}
+
+export function waitingTickets(server: PairedServer, d: Pick<Definition, 'id' | 'trigger'>): Promise<{ waiting?: WaitingTicket[] }> {
+  return client(server).post('/api/pipelines/trigger-preview', { trigger: d.trigger, pipeline: d.id })
 }
 
 export function pipelineHistory(server: PairedServer, id: string): Promise<PipelineHistory> {

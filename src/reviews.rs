@@ -290,10 +290,7 @@ impl Reviews {
     ) -> Result<Result<Vec<Review>, Kept>, String> {
         self.change(|all| {
             let of = |r: &Review| r.is_of(machine, path, branch);
-            if all
-                .iter()
-                .any(|r| of(r) && matches!(r.stage, Stage::Waiting | Stage::Reading))
-            {
+            if all.iter().any(|r| of(r) && r.stage == Stage::Reading) {
                 return Err(Kept::Going);
             }
             // A separate reader is known to be one only by its review, so that review stays while
@@ -379,6 +376,28 @@ mod tests {
     fn report(verdict: &str, levels: &[&str]) -> Option<Value> {
         let findings: Vec<Value> = levels.iter().map(|l| json!({ "severity": l })).collect();
         Some(json!({ "verdict": verdict, "findings": findings }))
+    }
+
+    #[test]
+    fn deleting_a_branch_cancels_its_queued_review_but_not_a_running_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let reviews = Reviews::load(dir.path().join("reviews.json"));
+        let now = Local::now();
+        let none_open = |_: &str| false;
+        let queued = reviews.ask(of("eng-1"), now).unwrap();
+        assert_eq!(queued.stage, Stage::Waiting);
+        let gone = reviews.remove_branch("hp", "/r/app", "eng-1", none_open);
+        assert_eq!(gone, Ok(Ok(vec![queued.clone()])));
+        let claimed = reviews.edit(&queued.id, |r| r.stage = Stage::Reading);
+        assert_eq!(claimed, Ok(None), "nothing is left to send it later");
+
+        let running = reviews.ask(of("eng-1"), now).unwrap();
+        reviews
+            .edit(&running.id, |r| r.stage = Stage::Reading)
+            .unwrap();
+        let kept = reviews.remove_branch("hp", "/r/app", "eng-1", none_open);
+        assert_eq!(kept, Ok(Err(Kept::Going)));
+        assert_eq!(reviews.get(&running.id).unwrap().stage, Stage::Reading);
     }
 
     #[test]

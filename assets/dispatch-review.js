@@ -5,7 +5,7 @@ import { canvas, fitAll, settle as fitCanvases, triggerWords } from "/pipeline-c
 // Dispatch's steps that change something (start, stop or type into a session) and the results of
 // reviews, drawn as cards the person approves, edits, rejects or acts on.
 
-export const CHANGING = new Set(["save_connector", "call_connector", "call_tool", "start_session", "send_to_session", "stop_session", "review_session", "scan_folder", "draw_diagram", "remove_worktree", "integrate_branches", "push_branch", "move_session", "remember", "change_settings", "save_task", "run_trigger", "save_pipeline", "set_pipeline_enabled", "run_pipeline", "answer_run", "add_deploy_step", "tick_deploy_step"]);
+export const CHANGING = new Set(["save_connector", "call_connector", "call_tool", "start_session", "send_to_session", "stop_session", "review_session", "scan_folder", "draw_diagram", "remove_worktree", "integrate_branches", "push_branch", "move_session", "remember", "change_settings", "save_task", "run_trigger", "save_pipeline", "set_pipeline_enabled", "run_pipeline", "answer_run", "add_todo", "update_todo", "delete_todo", "add_deploy_step", "tick_deploy_step"]);
 
 const ICONS = {
   start_session: html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5v9l7-4.5z"/></svg>`,
@@ -27,6 +27,9 @@ const ICONS = {
   call_connector: html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8h8 M8 5l3 3-3 3 M13.5 3v10"/></svg>`,
   call_tool: html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8h8 M8 5l3 3-3 3 M13.5 3v10"/></svg>`,
   answer_run: html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>`,
+  add_todo: html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5l1 1 2-2M7.5 4.5h6M2.5 10.5h5M11.5 8.5v5M9 11h5"/></svg>`,
+  update_todo: html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5l1 1 2-2M7.5 4.5h6M2.5 10.5h3"/><path d="M8 13.5l.4-1.8 4.3-4.3a1 1 0 0 1 1.4 1.4l-4.3 4.3z"/></svg>`,
+  delete_todo: html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>`,
   review: html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4"/><path d="m10 10 3.5 3.5"/></svg>`,
   scan: html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.5v-3h3M10.5 2.5h3v3M13.5 10.5v3h-3M5.5 13.5h-3v-3M2.5 8h11"/></svg>`,
   file: html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg>`,
@@ -214,6 +217,8 @@ function where(e) {
   if (e.tool === "save_pipeline") return i.before ? `Pipelines, version ${i.before.version} to the next` : "Pipelines, a new pipeline, saved switched off";
   if (e.tool === "set_pipeline_enabled" || e.tool === "run_pipeline") return html`Pipelines, <code>${i.id}</code>`;
   if (e.tool === "answer_run") return `A run of ${i.pipeline}`;
+  if (e.tool === "add_todo") return `To do, ${i.place}`;
+  if (e.tool === "update_todo" || e.tool === "delete_todo") return html`To do, <code>${i.label}</code> in ${i.place}`;
   if (e.tool === "save_connector") return html`<strong>${i.connector?.name}</strong> · can reach <code>${i.host}</code>`;
   if (e.tool === "call_connector") return html`<strong>${i.connector}</strong> · <code>${i.call}</code>`;
   if (e.tool === "call_tool") return html`<strong>${i.server}</strong> · <code>${i.tool}</code>`;
@@ -305,6 +310,10 @@ function body(e) {
     case "run_pipeline":
     case "answer_run":
       return runBody(e);
+    case "add_todo":
+    case "update_todo":
+    case "delete_todo":
+      return todoBody(e);
     case "save_connector":
       return html`<div class="step-card-body"><p class="step-card-text muted">${i.before ? "Changes this connection." : "It arrives switched off, for you to check, add its secrets and switch on."}</p>
         <p class="step-card-label">What it would send</p><pre class="session-screen">${JSON.stringify({ base_url: i.connector?.base_url, headers: i.connector?.headers, calls: i.connector?.calls }, null, 2)}</pre></div>`;
@@ -382,6 +391,28 @@ function runBody(e) {
     </div>
     ${i.action === "answer" ? html`<p class="step-card-label">Answer</p><p class="step-card-text">${i.text}</p>` : nothing}
   </div>`;
+}
+
+const TODO_FIELDS = [["title", "Title"], ["notes", "Notes"]];
+
+function todoBody(e) {
+  const i = e.input || {};
+  const ai = i.ai ? html`<p class="step-card-text muted">The AI works there, so a change to its To do list always waits for you.</p>` : nothing;
+  if (e.tool === "add_todo") {
+    return html`<div class="step-card-body"><p class="step-card-label">${i.title}</p>${i.notes ? longText(e.id || i.title, i.notes, true) : nothing}${ai}</div>`;
+  }
+  if (e.tool === "delete_todo") {
+    return html`<div class="step-card-body"><p class="step-card-text">Deletes "${i.title}" from the To do list.</p>${ai}</div>`;
+  }
+  const b = i.before || {};
+  const lines = [
+    ...TODO_FIELDS.filter(([key]) => i[key] !== undefined).map(([key, label]) => html`<p class="step-card-label">${label}</p>${changeDiff([{ op: "del", text: b[key] || "" }, { op: "add", text: i[key] }].filter((p) => p.text))}`),
+    i.project !== undefined ? html`<p class="step-card-text">Moves to ${i.to}.</p>` : nothing,
+    i.order !== undefined ? html`<p class="step-card-text">Goes to place ${i.order + 1} in its project.</p>` : nothing,
+    i.done === true ? html`<p class="step-card-text">Marks it done.</p>` : nothing,
+    i.done === false ? html`<p class="step-card-text">Puts it back on the list.</p>` : nothing,
+  ];
+  return html`<div class="step-card-body"><p class="step-card-text">"${i.item}"</p>${lines}${ai}</div>`;
 }
 
 // Line breaks inside a text are drawn, so it reads here as it will arrive.
@@ -609,6 +640,13 @@ function outcome(e, state) {
   if (e.tool === "answer_run" && v) {
     return html`<p class="step-card-outcome">${ICONS.check}<span>${RUN_DONE[v.state] || "Done"}</span></p>`;
   }
+  if ((e.tool === "add_todo" || e.tool === "update_todo") && v?.item) {
+    const href = `/ui/todo${v.item.project ? `?project=${encodeURIComponent(v.item.project)}` : ""}`;
+    return html`<p class="step-card-outcome">${ICONS.check}<span>${e.tool === "add_todo" ? `Added ${v.item.label}` : `Changed ${v.item.label}`}</span><a class="btn" href=${href}><span class="btn-label">Open To do</span></a></p>`;
+  }
+  if (e.tool === "delete_todo" && v) {
+    return html`<p class="step-card-outcome">${ICONS.check}<span>Deleted ${v.label}</span></p>`;
+  }
   if (e.tool === "run_trigger") {
     return html`<p class="step-card-outcome">${ICONS.check}<span>${v?.text || (v?.conversation ? "Started" : "Done")}</span>${v?.conversation ? html`<a class="btn" href=${`/dispatch?c=${encodeURIComponent(v.conversation)}`}><span class="btn-label">Open conversation</span></a>` : nothing}</p>`;
   }
@@ -640,8 +678,8 @@ function worktreeOutcome(tool, text) {
   }
 }
 
-const RULE_STEPS = { draw_diagram: "draw diagrams", save_connector: "save connections", call_connector: "call connected tools", call_tool: "call MCP tools", start_session: "start sessions", stop_session: "stop sessions", send_to_session: "type into sessions", review_session: "start reviews", scan_folder: "start scans", remove_worktree: "remove worktrees", integrate_branches: "integrate branches", push_branch: "push branches", merge_pull: "merge pull requests", move_session: "move sessions", remember: "change Dispatch's memory", change_settings: "change settings", save_task: "save tasks", run_trigger: "run triggers", save_pipeline: "save pipelines", set_pipeline_enabled: "turn pipelines on or off", run_pipeline: "run pipelines", answer_run: "answer runs", add_deploy_step: "add deploy steps", tick_deploy_step: "tick deploy steps" };
-const UNPLACED = new Set(["save_connector", "call_connector", "call_tool", "remember", "change_settings", "save_task", "run_trigger", "save_pipeline", "set_pipeline_enabled", "run_pipeline", "answer_run", "add_deploy_step", "tick_deploy_step"]);
+const RULE_STEPS = { draw_diagram: "draw diagrams", save_connector: "save connections", call_connector: "call connected tools", call_tool: "call MCP tools", start_session: "start sessions", stop_session: "stop sessions", send_to_session: "type into sessions", review_session: "start reviews", scan_folder: "start scans", remove_worktree: "remove worktrees", integrate_branches: "integrate branches", push_branch: "push branches", merge_pull: "merge pull requests", move_session: "move sessions", remember: "change Dispatch's memory", change_settings: "change settings", save_task: "save tasks", run_trigger: "run triggers", save_pipeline: "save pipelines", set_pipeline_enabled: "turn pipelines on or off", run_pipeline: "run pipelines", answer_run: "answer runs", add_todo: "add to the To do list", update_todo: "change To do items", delete_todo: "delete To do items", add_deploy_step: "add deploy steps", tick_deploy_step: "tick deploy steps" };
+const UNPLACED = new Set(["save_connector", "call_connector", "call_tool", "remember", "change_settings", "save_task", "run_trigger", "save_pipeline", "set_pipeline_enabled", "run_pipeline", "answer_run", "add_todo", "update_todo", "delete_todo", "add_deploy_step", "tick_deploy_step"]);
 
 export function ruleText(r) {
   if (UNPLACED.has(r.action)) return RULE_STEPS[r.action];
@@ -709,6 +747,12 @@ function stepTitle(e) {
   if (e.tool === "save_pipeline") return `${e.input?.before ? "Change the pipeline" : "New pipeline:"} ${e.input?.definition?.name || ""}`.trim();
   if (e.tool === "set_pipeline_enabled") return `${e.input?.on ? "Turn on" : "Turn off"} ${e.input?.name || ""}`.trim();
   if (e.tool === "run_pipeline") return `Run ${e.input?.name || ""}`.trim();
+  if (e.tool === "add_todo") return `Add to To do: ${e.input?.title || ""}`.trim();
+  if (e.tool === "update_todo") {
+    const how = e.input?.done === true ? "Finish" : e.input?.done === false ? "Put back" : "Change";
+    return `${how} ${e.input?.label || ""}`.trim();
+  }
+  if (e.tool === "delete_todo") return `Delete ${e.input?.label || ""}`.trim();
   if (e.tool === "draw_diagram") return `Draw a diagram in ${e.input?.folder || e.input?.new_folder || "a folder"}`;
   if (e.tool === "answer_run") {
     const a = e.input?.action;

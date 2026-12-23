@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 const ID_LEN: usize = 8;
 const TOLD_MAX: usize = 2000;
-const CHANGING: [&str; 23] = [
+const CHANGING: [&str; 26] = [
     "save_connector",
     "start_session",
     "send_to_session",
@@ -25,6 +25,9 @@ const CHANGING: [&str; 23] = [
     "set_pipeline_enabled",
     "run_pipeline",
     "answer_run",
+    "add_todo",
+    "update_todo",
+    "delete_todo",
     "call_tool",
     "add_deploy_step",
     "tick_deploy_step",
@@ -276,6 +279,21 @@ fn what(action: &Value) -> String {
             },
             text(input, "pipeline"),
             text(input, "subject")
+        ),
+        "add_todo" => format!(
+            "adding \"{}\" to the To do list in {}",
+            text(input, "title"),
+            text(input, "place")
+        ),
+        "update_todo" => format!(
+            "changing {} \"{}\" in the To do list",
+            text(input, "label"),
+            text(input, "item")
+        ),
+        "delete_todo" => format!(
+            "deleting {} \"{}\" from the To do list",
+            text(input, "label"),
+            text(input, "title")
         ),
         "call_tool" => format!(
             "calling {} on {}",

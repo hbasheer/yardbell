@@ -48,7 +48,7 @@ impl Kind {
                     || step(&["start_session", "review_session", "scan_folder"])
             }
             Kind::Decisions => {
-                starts(&["step.", "stop.", "followup.", "mode."])
+                starts(&["step.", "stop.", "followup.", "mode.", "todo."])
                     || starts(&["deploy_step.", "deploy_steps."])
                     || is(&[
                         "pull.approved",

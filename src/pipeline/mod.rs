@@ -35,6 +35,7 @@ use crate::followups::{FollowUps, Listed, Source, Work};
 use crate::journal::{self, runs::Shown, Journal};
 use crate::linear_states::LinearStates;
 use crate::pulls::PullView;
+use crate::todos::{RunEnd, Todos};
 use crate::turns::Turn;
 
 const HOOKS_PER_MINUTE: u32 = 30;
@@ -96,6 +97,7 @@ pub struct Pipelines {
     journal: Journal,
     followups: Arc<FollowUps>,
     deploy_steps: Arc<DeploySteps>,
+    todos: Arc<Todos>,
     linear_states: LinearStates,
 }
 
@@ -142,15 +144,29 @@ fn source_of(run: &Run) -> Source {
     }
 }
 
-fn work_of(run: &Run) -> Work {
+pub(crate) fn work_of(run: &Run) -> Work {
     let ticket = run.subject.ticket.clone().unwrap_or_default();
     let in_linear = ticket.is_linear();
+    let (machine, path) = folder_of(run);
     Work {
         label: run.subject.label(),
         ticket: if in_linear { ticket.id } else { String::new() },
         ticket_url: ticket.url,
         branch: run.place.branch.clone(),
         pull: run.pull_url().cloned().unwrap_or_default(),
+        machine,
+        path,
+    }
+}
+
+// Only a run started from To do has its project's folder in its place, so any other run is
+// known by the folder its code was written in.
+fn folder_of(run: &Run) -> (String, String) {
+    let wrote = engine::wrote(run).and_then(|s| run.steps.get(&s.id));
+    match wrote.filter(|_| run.place.path.is_empty()) {
+        Some(st) if !st.repo.is_empty() => (st.machine.clone(), st.repo.clone()),
+        Some(st) => (st.machine.clone(), st.path.clone()),
+        None => (run.place.machine.clone(), run.place.path.clone()),
     }
 }
 
@@ -187,6 +203,7 @@ impl Pipelines {
             journal: Journal::default(),
             followups: Arc::new(FollowUps::load(dir.join("followups.json"))),
             deploy_steps: Arc::new(DeploySteps::load(dir.join("deploy-steps.json"))),
+            todos: Arc::new(Todos::load(dir.join("todos.json"))),
             linear_states: LinearStates::load(dir.join("linear-states.json")),
         }
     }
@@ -198,6 +215,11 @@ impl Pipelines {
 
     pub fn with_deploy_steps(mut self, deploy_steps: Arc<DeploySteps>) -> Pipelines {
         self.deploy_steps = deploy_steps;
+        self
+    }
+
+    pub fn with_todos(mut self, todos: Arc<Todos>) -> Pipelines {
+        self.todos = todos;
         self
     }
 
@@ -386,22 +408,12 @@ impl Pipelines {
         subjects: Vec<Subject>,
         by: &str,
     ) -> Result<Vec<Run>, String> {
-        let def = self
-            .library
-            .get(pipeline)
-            .ok_or_else(|| format!("there is no pipeline {pipeline}"))?;
-        let now = chrono::Local::now();
+        let def = self.definition(pipeline)?;
         let mut started = Vec::new();
         let mut refused = Vec::new();
         for subject in subjects {
-            match self.store.add(&def, subject, by, &now.to_rfc3339()) {
-                Ok(run) => {
-                    let (mut run, effects) = engine::start(run, now);
-                    run.pending = first_step(effects).0;
-                    self.store.put(run.clone());
-                    self.journal.record(journal::runs::started(&run));
-                    started.push(run);
-                }
+            match self.begin(&def, subject, None, by) {
+                Ok(run) => started.push(run),
                 Err(e) => refused.push(e),
             }
         }
@@ -409,6 +421,41 @@ impl Pipelines {
             return Err(refused.join("; "));
         }
         Ok(started)
+    }
+
+    pub fn start_in(
+        &self,
+        pipeline: &str,
+        subject: Subject,
+        place: record::Place,
+        by: &str,
+    ) -> Result<Run, String> {
+        self.begin(&self.definition(pipeline)?, subject, Some(place), by)
+    }
+
+    fn definition(&self, pipeline: &str) -> Result<definition::Definition, String> {
+        self.library
+            .get(pipeline)
+            .ok_or_else(|| format!("there is no pipeline {pipeline}"))
+    }
+
+    fn begin(
+        &self,
+        def: &definition::Definition,
+        subject: Subject,
+        place: Option<record::Place>,
+        by: &str,
+    ) -> Result<Run, String> {
+        let now = chrono::Local::now();
+        let mut run = self.store.add(def, subject, by, &now.to_rfc3339())?;
+        if let Some(place) = place {
+            run.place = place;
+        }
+        let (mut run, effects) = engine::start(run, now);
+        run.pending = first_step(effects).0;
+        self.store.put(run.clone());
+        self.journal.record(journal::runs::started(&run));
+        Ok(run)
     }
 
     fn busy(&self, id: &str) -> bool {
@@ -472,6 +519,7 @@ impl Pipelines {
             for entry in journal::runs::changed(&before, run, &seen) {
                 self.journal.record(entry);
             }
+            self.todo_ended(&before, run, now);
             let (step, notes) = first_step(effects);
             if step.is_some() {
                 run.pending = step;
@@ -503,6 +551,40 @@ impl Pipelines {
         }
     }
 
+    fn todo_ended(&self, before: &Run, run: &Run, now: chrono::DateTime<chrono::Local>) {
+        let todo = run
+            .subject
+            .ticket
+            .as_ref()
+            .is_some_and(|t| t.source == crate::todos::SOURCE);
+        if !todo || !before.state.active() || run.state.active() {
+            return;
+        }
+        self.end_todo(run, now);
+    }
+
+    // The item is linked after the run is stored, and a run can end in between, before
+    // todo_ended has an item to find.
+    pub fn todo_linked(&self, id: &str, now: chrono::DateTime<chrono::Local>) {
+        if let Some(run) = self.run(id).filter(|r| !r.state.active()) {
+            self.end_todo(&run, now);
+        }
+    }
+
+    fn end_todo(&self, run: &Run, now: chrono::DateTime<chrono::Local>) {
+        let end = match (run.state, run.ended_on_a_fail()) {
+            (RunState::Dropped, _) => RunEnd::Dropped,
+            (_, Some(step)) => {
+                let name = run.def().step(step).map_or(step, |s| s.name.as_str());
+                RunEnd::FailedAt(name.to_string())
+            }
+            (_, None) => RunEnd::Well,
+        };
+        if let Err(e) = self.todos.run_ended(&run.id, end, now) {
+            tracing::warn!(run = %run.id, error = e.message(), "the To do item of an ended run was not changed");
+        }
+    }
+
     fn person(
         &self,
         id: &str,
@@ -525,12 +607,13 @@ impl Pipelines {
             .update(id, |run| {
                 allowed(run)?;
                 let before = run.clone();
-                let (next, effects) =
-                    engine::step(run.clone(), seen.clone(), &cfg, chrono::Local::now());
+                let now = chrono::Local::now();
+                let (next, effects) = engine::step(run.clone(), seen.clone(), &cfg, now);
                 *run = next;
                 for entry in journal::runs::changed(&before, run, &seen) {
                     self.journal.record(told(entry, run));
                 }
+                self.todo_ended(&before, run, now);
                 if let Some(step) = first_step(effects).0 {
                     run.pending = Some(step);
                 }

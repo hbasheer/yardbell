@@ -22,9 +22,10 @@ import { DashboardPage } from '@/dashboard/DashboardPage'
 import { ActivityPage } from '@/activity/ActivityPage'
 import { NowPage } from '@/now/NowPage'
 import { ReviewsPage } from '@/reviews/ReviewsPage'
+import { TodoPage } from '@/todo/TodoPage'
 import { applyDisplayPrefs } from '@/settings/General'
 
-const NATIVE: PageId[] = ['now', 'dashboard', 'workspace', 'pipeline', 'diagrams', 'settings', 'dispatch', 'reviews', 'activity']
+const NATIVE: PageId[] = ['now', 'todo', 'dashboard', 'workspace', 'pipeline', 'diagrams', 'settings', 'dispatch', 'reviews', 'activity']
 import { pageOfLegacy, useRoute, type PageId } from './pages'
 import { Sidebar, SIDEBAR_WIDTH } from './Sidebar'
 import { StatusBar } from './StatusBar'
@@ -123,6 +124,11 @@ export function App() {
       go('dashboard')
       history.replaceState(null, '', `/ui/?machine=${encodeURIComponent(machine)}`)
       window.dispatchEvent(new PopStateEvent('popstate'))
+    },
+    onTodo: (project: string) => {
+      go('todo')
+      history.replaceState(null, '', `/ui/todo?project=${encodeURIComponent(project)}`)
+      window.dispatchEvent(new PopStateEvent('popstate'))
     }
   }
 
@@ -213,6 +219,16 @@ export function App() {
               {page === 'now' && (
                 <div className="absolute inset-0 flex flex-col">
                   <NowPage state={state} updated={updated} collapsed={collapsed} onOpenSession={(machine, name) => openKey(`${machine}/${name}`)} />
+                </div>
+              )}
+              {page === 'todo' && (
+                <div className="absolute inset-0 flex flex-col">
+                  <TodoPage
+                    updated={updated}
+                    collapsed={collapsed}
+                    onOpenSession={(machine, name) => openKey(`${machine}/${name}`)}
+                    onStartSession={setNewSession}
+                  />
                 </div>
               )}
               {page === 'dashboard' && (

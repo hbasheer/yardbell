@@ -8,9 +8,10 @@ import { waits, type Choice, type FollowUp, type FollowUpGroup, type Team } from
 type Reply = { teams?: Team[]; made?: { id: string; url: string }[] }
 
 function Outcome({ item, undo, sending }: { item: FollowUp; undo: () => void; sending: boolean }) {
-  if (item.busy) return <>{item.choice === 'ticket' ? 'Making the ticket' : 'Sending'}</>
+  if (item.busy) return <>{item.choice === 'ticket' ? 'Making the ticket' : item.choice === 'todo' ? 'Adding to To do' : 'Sending'}</>
   if (item.choice === 'now') return <>In this change</>
   if (item.choice === 'later') return <>Kept for later</>
+  if (item.choice === 'todo') return <>Moved to To do</>
   if (item.choice === 'ticket')
     return item.made ? (
       <a href={item.made.url} target="_blank" rel="noopener" className="font-medium text-foreground underline underline-offset-2">

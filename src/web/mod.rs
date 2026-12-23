@@ -99,6 +99,7 @@ pub struct AppState {
     pub now: Arc<crate::now::kept::Kept>,
     pub reviews: Arc<crate::reviews::Reviews>,
     pub deploy_steps: Arc<crate::deploy_steps::DeploySteps>,
+    pub todos: Arc<crate::todos::Todos>,
     tasks: std::sync::Mutex<HashMap<(String, String), String>>,
     installed: std::sync::Mutex<HashMap<String, (Instant, Vec<String>)>>,
     models: std::sync::Mutex<HashMap<(String, String), ListedModels>>,
@@ -140,6 +141,7 @@ pub struct Services {
     pub now: Arc<crate::now::kept::Kept>,
     pub reviews: Arc<crate::reviews::Reviews>,
     pub deploy_steps: Arc<crate::deploy_steps::DeploySteps>,
+    pub todos: Arc<crate::todos::Todos>,
     pub refresh: Refresh,
     pub releases: crate::about::Fetch,
 }
@@ -207,6 +209,7 @@ impl AppState {
             now,
             reviews,
             deploy_steps,
+            todos,
             refresh,
             releases,
         } = services;
@@ -254,6 +257,7 @@ impl AppState {
             now,
             reviews,
             deploy_steps,
+            todos,
             tasks: std::sync::Mutex::new(HashMap::new()),
             installed: std::sync::Mutex::new(HashMap::new()),
             models: std::sync::Mutex::new(HashMap::new()),
@@ -862,6 +866,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(now_api::routes())
         .merge(reviews_api::routes())
         .merge(projects_api::routes())
+        .merge(todos_api::routes())
         .merge(agent_mode_api::routes())
         .merge(ai_pause_api::routes())
         .merge(files_api::routes())
@@ -1071,6 +1076,7 @@ struct StateReply {
     now: usize,
     #[serde(skip_serializing_if = "is_zero")]
     now_ended: usize,
+    todos: usize,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -1109,6 +1115,7 @@ async fn state_json(
         follow_ups: noticed.listed,
         now,
         now_ended,
+        todos: app.todos.list().iter().filter(|t| t.open()).count(),
     };
     let mut reply = serde_json::to_value(reply)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -2329,6 +2336,8 @@ pub struct NewSession {
     name_tag: String,
     #[serde(skip)]
     asks_deploy_steps: bool,
+    #[serde(default)]
+    todo: Option<u64>,
 }
 
 impl NewSession {
@@ -2366,8 +2375,17 @@ async fn new_session(
     Json(mut req): Json<NewSession>,
 ) -> Result<Response, ApiError> {
     req.asks_deploy_steps = !req.read_only && app.config()?.deploy_steps.ask_agents;
-    let (machine, wait) = (req.machine.clone(), req.wait);
+    let (machine, wait, todo) = (req.machine.clone(), req.wait, req.todo);
+    let _starting = todo
+        .map(|id| app.todos.hold(id))
+        .transpose()
+        .map_err(todos_api::refused)?;
+    let ended = todo.map(|id| todos_api::may_start(&app, id)).transpose()?;
     let started = start_session(&app, req).await?;
+    if let (Some(id), Some(ended)) = (todo, ended) {
+        let name = started["name"].as_str().unwrap_or_default();
+        todos_api::session_started(&app, id, ended, &machine, name)?;
+    }
     if wait {
         app.check(&machine).await;
     } else {
@@ -3196,6 +3214,7 @@ mod stop_api;
 pub mod stuck;
 mod term_api;
 pub mod ticket_mover;
+pub(crate) mod todos_api;
 mod transcript_api;
 mod triggers_api;
 mod voice_api;

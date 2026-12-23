@@ -109,6 +109,7 @@ that uses one shows its `${secret:NAME}` reference, and any other credential sho
 | `read_activity` | the [action log](usage.md#activity): what happened in a time range, newest first, at most 200 entries and about 30 000 characters a call, filtered by who, kind, place, text and all as on the Activity page, but not by the kinds or small steps Settings, Activity log hides; `cursor` reads on where a call stopped, with its time and filters, and one made before a delete is refused; it names months that cannot be read and says when the log cannot be written; words that came from outside are under `quoted` |
 | `list_pulls` | pull and merge requests for watched branches, with review state, CI and failing jobs |
 | `read_usage` | Claude and Codex usage as the sidebar shows it |
+| `list_todos` | the [To do](usage.md#to-do) list grouped by project, with each project's mode and who added or started each item |
 
 Dispatch also has tools that change things, each a step its approval setting and rules decide:
 
@@ -123,6 +124,7 @@ Dispatch also has tools that change things, each a step its approval setting and
 | `set_pipeline_enabled` | switches a pipeline on or off, after checking that its trigger can run |
 | `run_pipeline` | starts runs of a pipeline on Linear tickets or pull and merge request links |
 | `answer_run` | answers a waiting run, retries its step, continues it as passed or failed, goes on before what it waits for has come, says that a step of yours is done, moves a queued run to the front of its line, or drops it |
+| `add_todo`, `update_todo`, `delete_todo` | add an item to the [To do](usage.md#to-do) list, change its words, project or place, finish it or put it back, or delete it; one in a project where the AI works, or moved into one, always waits for you |
 
 Other clients, such as Claude Code with Yardbell added, can call every one of these except
 `remember`. Each call is checked as it is for Dispatch, and a problem goes back to the client; a

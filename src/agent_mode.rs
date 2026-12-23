@@ -84,6 +84,7 @@ pub struct Hand {
 }
 
 pub const LINE_MAX: usize = 500;
+const NEW_HAND_GRACE: chrono::Duration = chrono::Duration::minutes(2);
 
 pub fn session_key(machine: &str, name: &str) -> String {
     format!("session:{machine}:{name}")
@@ -240,6 +241,16 @@ impl Hands {
         })
     }
 
+    // Work the person starts is theirs from that moment, so `since` is renewed even when an
+    // older hand of the same name was already theirs.
+    pub fn mine(&self, key: &str, at: DateTime<Local>) -> Result<(), String> {
+        self.change(|all| {
+            all.insert(key.to_string(), yours(at));
+            true
+        })
+        .map(|_| ())
+    }
+
     pub fn take_all(&self, keys: &[String], at: DateTime<Local>) -> Result<usize, String> {
         let keys: std::collections::BTreeSet<&String> = keys.iter().collect();
         self.change(|all| {
@@ -272,12 +283,19 @@ impl Hands {
 
     // A session's hand goes with the session, once a machine that answers no longer lists it, so
     // a new session of the same name starts as its project says. A machine that is away keeps them.
+    // A hand set in the last two minutes stays: the look may have read tmux before the session
+    // was made.
     pub fn observe(
         &self,
         sessions: &[SessionView],
         up: &[&str],
         runs: &[Run],
+        at: DateTime<Local>,
     ) -> Result<(), String> {
+        let fresh = |hand: &Hand| {
+            DateTime::parse_from_rfc3339(&hand.since)
+                .is_ok_and(|since| at.signed_duration_since(since) < NEW_HAND_GRACE)
+        };
         let listed = |machine: &str, name: &str| {
             sessions
                 .iter()
@@ -286,7 +304,7 @@ impl Hands {
         let active = |id: &str| runs.iter().any(|r| r.id == id && r.state.active());
         self.change(|all| {
             let before = all.len();
-            all.retain(|key, _| {
+            all.retain(|key, hand| {
                 if let Some(id) = key.strip_prefix("run:") {
                     return active(id);
                 }
@@ -296,7 +314,7 @@ impl Hands {
                 else {
                     return true;
                 };
-                !up.contains(&machine) || listed(machine, name)
+                !up.contains(&machine) || listed(machine, name) || fresh(hand)
             });
             all.len() != before
         })
@@ -772,10 +790,41 @@ mod tests {
         let cfg = cfg(&[("/r/web", Mode::Ai)]);
         let (_dir, hands) = hands();
         hands.take_over("session:hp:hp-web", at(1)).unwrap();
-        hands.observe(&[], &["hp"], &[]).unwrap();
+        hands.observe(&[], &["hp"], &[], at(5)).unwrap();
         assert_eq!(hands.get("session:hp:hp-web"), None);
         let again = session("hp-web", "/r/web");
         assert_eq!(session_driver(&cfg, &hands, &again, &[]), Some(Driver::Ai));
+    }
+
+    #[test]
+    fn mine_makes_it_yours_from_now() {
+        let (_dir, hands) = hands();
+        hands
+            .hand_to_ai("session:hp:hp-web", "go on", at(1))
+            .unwrap();
+        assert_eq!(hands.mine("session:hp:hp-web", at(2)), Ok(()));
+        let hand = hands.get("session:hp:hp-web").unwrap();
+        assert_eq!(hand.driver, Driver::You);
+        assert_eq!(hand.line, "");
+        hands.mine("session:hp:hp-web", at(3)).unwrap();
+        assert_eq!(
+            hands.get("session:hp:hp-web").unwrap().since,
+            at(3).to_rfc3339(),
+            "a new start of the same name is new"
+        );
+    }
+
+    #[test]
+    fn a_new_session_s_hand_outlasts_a_look_from_before_it_was_made() {
+        let (_dir, hands) = hands();
+        hands.mine("session:hp:hp-web", at(10)).unwrap();
+        hands.observe(&[], &["hp"], &[], at(11)).unwrap();
+        assert!(
+            hands.get("session:hp:hp-web").is_some(),
+            "tmux may not have listed it yet"
+        );
+        hands.observe(&[], &["hp"], &[], at(12)).unwrap();
+        assert!(hands.get("session:hp:hp-web").is_none());
     }
 
     #[test]
@@ -785,11 +834,11 @@ mod tests {
         hands.take_over("session:mini:mini-web", at(1)).unwrap();
         let mut last_known = session("hp-web", "/r/web");
         last_known.stale = true;
-        hands.observe(&[last_known], &[], &[]).unwrap();
-        hands.observe(&[], &[], &[]).unwrap();
+        hands.observe(&[last_known], &[], &[], at(5)).unwrap();
+        hands.observe(&[], &[], &[], at(5)).unwrap();
         assert!(hands.get("session:hp:hp-web").is_some());
         assert!(hands.get("session:mini:mini-web").is_some());
-        hands.observe(&[], &["hp"], &[]).unwrap();
+        hands.observe(&[], &["hp"], &[], at(5)).unwrap();
         assert!(hands.get("session:hp:hp-web").is_none());
         assert!(hands.get("session:mini:mini-web").is_some());
     }
@@ -803,15 +852,15 @@ mod tests {
         let running = run("r1", RunState::Running, "hp-web", "/r/web");
         let done = run("r2", RunState::Done, "hp-old", "/r/web");
         hands
-            .observe(&[], &["hp"], &[running.clone(), done])
+            .observe(&[], &["hp"], &[running.clone(), done], at(5))
             .unwrap();
         assert!(hands.get("run:r1").is_some());
         assert!(hands.get("run:r2").is_none());
         let first = modified(&file);
         std::thread::sleep(std::time::Duration::from_millis(20));
-        hands.observe(&[], &["hp"], &[running]).unwrap();
+        hands.observe(&[], &["hp"], &[running], at(5)).unwrap();
         assert_eq!(modified(&file), first, "nothing to drop writes nothing");
-        hands.observe(&[], &["hp"], &[]).unwrap();
+        hands.observe(&[], &["hp"], &[], at(5)).unwrap();
         assert!(hands.get("run:r1").is_none());
     }
 

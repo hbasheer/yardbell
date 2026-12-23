@@ -379,3 +379,44 @@ describe('a review that the Reviews screen keeps', () => {
     expect(outcomeOf(done, 'done')).toEqual({ tone: 'ok', text: 'Asked for' })
   })
 })
+
+describe('a change to the To do list', () => {
+  const add = step('add_todo', { title: 'Fix the login', notes: 'It fails on CI', project: 'pro:/code/shop', place: 'shop', ai: true })
+  const update = (input: Record<string, unknown>) =>
+    step('update_todo', { id: 3, label: 'TODO-3', item: 'Fix the login', place: 'app', before: { title: 'Fix the login', notes: '' }, ...input })
+  const remove = step('delete_todo', { id: 3, label: 'TODO-3', title: 'Fix the login', place: 'app' })
+
+  it('names what it does and where', () => {
+    expect(stepTitle(add)).toBe('Add to To do: Fix the login')
+    expect(stepTitle(update({ title: 'Fix it' }))).toBe('Change TODO-3')
+    expect(stepTitle(update({ done: true }))).toBe('Finish TODO-3')
+    expect(stepTitle(update({ done: false }))).toBe('Put back TODO-3')
+    expect(stepTitle(remove)).toBe('Delete TODO-3')
+    expect(whereLine(add)).toBe('To do, shop')
+    expect(whereLine(remove)).toBe('To do, TODO-3 in app')
+  })
+
+  it('shows the item, the change and why it waits', () => {
+    expect(bodyBlocks(add)).toEqual([
+      { kind: 'label', text: 'Fix the login' },
+      { kind: 'long', text: 'It fails on CI' },
+      { kind: 'text', muted: true, text: 'The AI works there, so a change to its To do list always waits for you.' }
+    ])
+    expect(bodyBlocks(update({ title: 'Fix it', project: 'hp:/r/web', to: 'web', order: 0 }))).toEqual([
+      { kind: 'text', text: '"Fix the login"' },
+      { kind: 'label', text: 'Title' },
+      { kind: 'diff', rows: [{ op: 'del', text: 'Fix the login' }, { op: 'add', text: 'Fix it' }] },
+      { kind: 'text', text: 'Moves to web.' },
+      { kind: 'text', text: 'Goes to place 1 in its project.' }
+    ])
+    expect(bodyBlocks(remove)).toEqual([{ kind: 'text', text: 'Deletes "Fix the login" from the To do list.' }])
+  })
+
+  it('says what became of it and names its rule without a place', () => {
+    const done = (s: ActionEvent, text: string) => ({ ...s, status: 'approved' as const, result: { ok: true, text } })
+    expect(outcomeOf(done(add, '{"item":{"label":"TODO-4"}}'), 'done')?.text).toBe('Added TODO-4')
+    expect(outcomeOf(done(update({ done: true }), '{"item":{"label":"TODO-3"}}'), 'done')?.text).toBe('Changed TODO-3')
+    expect(outcomeOf(done(remove, '{"deleted":3,"label":"TODO-3"}'), 'done')?.text).toBe('Deleted TODO-3')
+    expect(trail(step('add_todo', {}, { rule: { action: 'add_todo', machine: 'any' } }), 'pending')).toBe('Proposed by Dispatch · Your rule: add to the To do list')
+  })
+})

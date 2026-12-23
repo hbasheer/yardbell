@@ -1,6 +1,6 @@
 # Using Yardbell
 
-A tour of the pages: dashboard, new sessions, Workspace, the terminal, adding machines, Settings and Dispatch.
+A tour of the pages: Now, To do, dashboard, new sessions, Workspace, the terminal, adding machines, Settings and Dispatch.
 
 ## Using Yardbell
 
@@ -63,6 +63,85 @@ if it asks something else or nothing, it types nothing and says so. A card you a
 its place and its text when the page updates. A machine that is away takes its cards with it; when
 it is back within a day, a card keeps its age and stays hidden if it was. The **Pipelines** and
 **Proposals** entries in the menu have no number of their own. `/ui/` still opens the Dashboard.
+
+### To do
+
+**To do** sits under **Now** in the sidebar, with the number of items not done yet beside it. It is
+one list, kept on the server, so the web page, the phone and Dispatch all see the same items. **To
+do** in a project's menu in the sidebar opens the page at that project.
+
+Items are grouped by project. Each heading names the project and its machine, with an **AI** or
+**Human** mark for who works there (see [Agent mode](#agent-mode)). Items with no project come first,
+under **No project yet**. Each open item shows its place in its project, and 1 is the project's next
+item. Each item also has a number such as **TODO-14**, which Dispatch, the Activity page and a run's
+branch use, and which the phone shows beside the title.
+
+- **Add a to do…** at the top of the page takes a new item. The first line is the title, up to 200
+  characters, and the lines after it are notes, up to 8000. **Enter** adds it at the bottom of the
+  project picked beside the box, which can be **No project yet**, and **Shift+Enter** starts a new
+  line. The list holds at most 200 items that are not done.
+- Click an item's title to change its words or its project. **Enter** saves and **Escape** cancels.
+- Drag an item, or use **Move up** and **Move down** in its menu, to change its place in its project.
+- **Done** in its menu finishes it. Finished items fold under **Done (4)** at the end of their
+  project, with **Put back**, and go after 30 days.
+- The trash icon deletes an item after you confirm. There is no Undo. Deleting a started item leaves
+  its session or run going.
+
+When a project is removed, its items stay, last on the page under **No longer a project**, and each
+says **Was in** and the project it was in. Their menu has **Move to…**, which picks a project for
+them, and **Done**. They cannot be started until you move them to a project.
+
+Each change has a line on the Activity page, under **Decisions**, such as **Added TODO-14 to app**.
+While the [emergency stop](#emergency-stop) is on, a line at the top says that nothing starts until
+you resume.
+
+**Start ▾** on an open item has two choices:
+
+- **Start a session** opens [New session](#new-session) in the item's project, with its title and
+  notes in the **Task** box, so the agent starts on them. You can change anything before you press
+  **Start session**. When the item's machine is not reached, the dialog says so and picks no other
+  machine. Pick one yourself to start there anyway.
+- **Run a pipeline…** picks a pipeline and runs it with the item as its ticket. **Start the run**
+  starts it.
+
+An item with **No project yet** asks for its project first, and moves there.
+
+Starting an item yourself makes the session or the run yours, with a **You** mark, even in a project
+where the AI works. The AI never takes over work you started. The item then says **Started by you**,
+with its session or its run, which opens it, and how long ago. A session's item stays started until
+you press **Done**. Once the session has ended, the item says **The session ended**, with **Done** and
+**Start again**, which opens New session for it again in its project, on that project's machine. An
+item under **No longer a project** has only **Done** there.
+
+A run started from an item:
+
+- works in the item's project, on a new branch named after the item, such as
+  `todo-14-fix-the-login`. Its Plan step is told to work there. A plan that picks another machine or
+  folder makes the run wait with a card that says so, with **Retry step**, **Drop**, **Continue on
+  fail** and **Continue on pass**.
+- is refused when the item's machine is not reached or Yardbell does not list its folder there. A
+  started item cannot start a second run.
+- has nothing to do in Linear. Steps that move a Linear ticket or comment on it pass and say "TODO-14
+  is a To do item; there is nothing in Linear to update." A `TODO-` number is never taken for a Linear
+  ticket, so with **Move Linear tickets by itself** on, nothing about the run reaches Linear.
+- finishes the item when it ends well, also with a pull request that is not merged yet. When it fails
+  at a step or is dropped, the item goes back to the top of its project with a line such as **The run
+  failed at Review** or **The run was dropped**, and **Open the run**. While the run waits for you,
+  the item stays started.
+
+Dispatch can keep the list too, see [Dispatch](#dispatch), and a follow-up kept for later can move
+into it, see [Proposals](#proposals).
+
+In the phone app, **To do** is a row of the Feed with the number of open items, there even when the
+list is empty so you can add the first one. Its screen groups the items as the page does. The box at
+the top adds an item, first line the title, with its send button, in the project you pick under it or
+in none. **Start a session** opens the phone's New session with the item's task, after asking for a
+project when it has none, and **Start again** does the same once its session ended. **Done** finishes
+an item into the **Done** fold, and the trash icon deletes it after you confirm. A started item has
+**Session**, which opens its session. Tapping the title of an item that is not done opens it for
+editing, first line the title and the rest notes, with its project to pick under it, then **Save** or
+**Cancel**. An item under **No longer a project** has **Move to…**, which opens the same editor, and
+**Put back** in the **Done** fold opens a done item again. Pipelines are started from the computer.
 
 ### Dashboard
 
@@ -225,6 +304,11 @@ as the task's next version.
    `<repo>-worktrees/<branch>`; an existing worktree for that branch is reused. A branch with a
    worktree has **Remove** in the list, and a folder that is a worktree says so above its
    subfolders with **Remove worktree**, both with the same checks as on the dashboard.
+4. **Task**, under the agent, is what the agent is told first. Leave it empty to start the agent
+   without one. [To do](#to-do) fills it with an item's title and notes. A task starts a new
+   conversation, so **Continue the last conversation** is off while it has words, and **Blank
+   Terminal** cannot be picked, since a blank terminal cannot take a task. The phone's New session
+   has a **Task** box too.
 
 When Yardbell creates a worktree for a repository that has a setup command (Settings, **Worktree
 setup**), the command runs in the new worktree before the agent starts, through your login shell,
@@ -660,6 +744,10 @@ runs are running, waiting and done, and **Needs you** when one waits.
 - **Waiting for me** lists every run that waits for you, across all pipelines, and any run held for 30
   minutes because its machine is short of memory.
 - **New pipeline** starts an **Empty pipeline** or copies a template, switched off.
+- **Switching on** a pipeline that starts from tickets lists the tickets that already wait for it,
+  such as those already in **Todo**, because it starts only new ones by itself. **Start them** starts a
+  run for each now, and **Only new ones** leaves them. A ticket this pipeline already runs is not listed.
+  Dispatch's `set_pipeline_enabled` says the same and points at `run_pipeline`.
 - **Settings** sets the agent steps at once per machine, a step's time limit, an optional memory limit
   that holds new steps, ticket safety, and QA notes per folder.
 
@@ -814,6 +902,18 @@ agent's wording as a diff, and always waits for you. **Edit in the builder** ope
 builder, where **Approve and save** saves it; a new pipeline starts switched off. In the builder,
 **Ask Dispatch to change it** starts a message to Dispatch about that pipeline.
 
+Dispatch keeps your [To do](#to-do) list as well: "what is next in feedgest?", "add a to do in
+commslayer to look at the Shopify sync", "move TODO-14 to the top" or "TODO-9 is done". It reads the
+list freely. Adding, changing, moving, finishing, putting back and deleting an item are steps like
+any other, and an item it added or changed says **Added by Dispatch**. A step for an item in a
+project where the AI works, or one that moves an item into such a project, always waits for your
+tap, even when your rules allow every step, so the AI cannot hand itself work. Elsewhere these steps
+follow **Before Dispatch starts, stops or types into a session** and your rules, which name them as
+**Add to the To do list**, **Change a To do item** and **Delete a To do item**. A pipeline run's own
+Dispatch turn cannot change the list, and nothing changes it while the
+[emergency stop](#emergency-stop) is on. Other MCP clients ask for the same changes as
+[proposals](#proposals). Starting an item is yours alone.
+
 ### Proposals
 
 The menu only shows **Proposals** while something waits there. **Settings, Let agents use Yardbell** links to the page at any time.
@@ -821,7 +921,14 @@ The menu only shows **Proposals** while something waits there. **Settings, Let a
 The page has two lists. One is the proposals of other MCP clients, described below. The other is
 **Follow-ups**: work that your agents noticed but did not do, left over from runs and sessions that are
 done, kept for later, or urgent. Choose one or several, then make a **Linear ticket** from them or
-**Drop** them. [Follow-ups](automation.md#follow-ups) says where they come from and what else you can do.
+**Drop** them. A follow-up kept for **Later** also has **Add to To do**, here and in the phone's
+**Inbox**. It becomes an item of the [To do](#to-do) list, with the follow-up's first words as its
+title and, in its notes, the whole text and the work the agent was doing. The item goes in the project
+whose folder its session or run worked in, or under **No project yet** when that folder is in no
+project or the follow-up was listed before Yardbell kept its folder. The follow-up then closes as
+**Moved to To do**, so it is listed in one place only. On the Proposals page, its **To do** opens the
+list. When the To do list already has 200 open items, it stays kept for later.
+[Follow-ups](automation.md#follow-ups) says where they come from and what else you can do.
 Proposals and urgent follow-ups are on the [Now](#now) page too. In the phone app this page is the **Inbox**.
 
 Other MCP clients, such as Claude Code with Yardbell added, can ask for the same changes. They wait
@@ -1468,11 +1575,12 @@ the last 20 reviews of a branch, for 90 days, in `reviews.json` in its state fol
 Dispatch conversation asked for comes back there as a card as well.
 
 The trash icon at the right end of a row deletes all its reviews, after you confirm. The branch and
-its code stay, and so does the row while a session works on the branch or a request is open. It is not
-there while a review is queued or being read: **Cancel** or **Stop waiting** first. When a read-only
+its code stay, and so does the row while a session works on the branch or a request is open. A review
+that is only queued has not started, so deleting cancels it, and a Dispatch conversation that asked for
+it hears so. The trash is not there while a review is being read: **Stop waiting** first. When a read-only
 session that Yardbell started for a review is still open, close it first, since only its review tells
 Yardbell that it reads and does not work on the branch. The Activity page keeps a line, such as
-**Deleted 2 reviews of eng-1301-inbox**.
+**Deleted 2 reviews of eng-1301-inbox** or **Cancelled the queued review of eng-1301-inbox**.
 
 In the phone app, **Reviews** is at the top of the Feed while a branch needs you, and always in the
 menu of Dispatch. **Review branch** in the menu of a session asks for a review and opens it there. Tap

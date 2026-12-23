@@ -1194,6 +1194,23 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
             let reason = format!("{} has {n} {word}", name_of(&run, &id));
             wait(run, WaitKind::Questions, &id, reason, "")
         }
+        Seen::Planned(Ok(plan))
+            if run
+                .home()
+                .is_some_and(|h| h.machine != plan.machine || h.folder != plan.folder) =>
+        {
+            let home = run.home().cloned().unwrap_or_default();
+            let ticket = run.subject.ticket.as_ref().map_or("", |t| t.id.as_str());
+            let reason = format!(
+                "{} picked {} on {}, but {ticket} is a To do item of {} on {}",
+                name_of(&run, &id),
+                plan.folder,
+                plan.machine,
+                home.folder,
+                home.machine
+            );
+            wait(run, WaitKind::Stopped, &id, reason, "")
+        }
         Seen::Planned(Ok(plan)) => {
             run.place.machine = plan.machine;
             run.place.folder = plan.folder;
@@ -3058,6 +3075,77 @@ pub(crate) mod tests {
             }]
         );
         assert_eq!(run.state, RunState::Running);
+    }
+
+    fn a_to_do_run() -> Run {
+        let mut run = run_of("Implement my tickets");
+        run.subject.ticket = Some(TicketRef {
+            source: crate::todos::SOURCE.into(),
+            item_id: "14".into(),
+            id: "TODO-14".into(),
+            title: "Fix the inbox".into(),
+            ..Default::default()
+        });
+        run.place = crate::pipeline::record::Place {
+            machine: "hp".into(),
+            folder: "slot2".into(),
+            branch: "todo-14-fix-the-inbox".into(),
+            path: "/r/slots/slot2".into(),
+        };
+        run
+    }
+
+    #[test]
+    fn a_to_do_run_plans_only_in_its_own_project() {
+        let at_home = Plan {
+            folder: "slot2".into(),
+            branch: "todo-14-inbox".into(),
+            ..plan()
+        };
+        let (run, _) = start(a_to_do_run(), at(0));
+        let (run, _) = step(run, Seen::Planned(Ok(at_home)), &cfg(), at(1));
+        assert_eq!(run.step, "implement");
+        assert_eq!(
+            (run.place.machine.as_str(), run.place.folder.as_str()),
+            ("hp", "slot2")
+        );
+        assert_eq!(run.place.path, "/r/slots/slot2");
+
+        for (machine, folder) in [("hp", "acme/app"), ("devbox", "slot2")] {
+            let away = Plan {
+                machine: machine.into(),
+                folder: folder.into(),
+                ..plan()
+            };
+            let (run, did) = start(a_to_do_run(), at(0));
+            assert_eq!(
+                did,
+                vec![Effect::Plan {
+                    step: "plan".into()
+                }]
+            );
+            let (run, did) = step(run, Seen::Planned(Ok(away)), &cfg(), at(1));
+            let (kind, at_step, reason) = waiting(&run);
+            assert_eq!((kind, at_step.as_str()), (WaitKind::Stopped, "plan"));
+            assert_eq!(
+                reason,
+                format!(
+                    "Plan picked {folder} on {machine}, but TODO-14 is a To do item of slot2 on hp"
+                )
+            );
+            assert!(matches!(&did[..], [Effect::Notify { .. }]), "{did:?}");
+            assert_eq!(run.place, a_to_do_run().place, "the place stays the item's");
+        }
+
+        let mut linear = run_of("Implement my tickets");
+        linear.place = a_to_do_run().place;
+        let (run, _) = start(linear, at(0));
+        let (run, _) = step(run, Seen::Planned(Ok(plan())), &cfg(), at(1));
+        assert_eq!(
+            (run.step.as_str(), run.place.folder.as_str()),
+            ("implement", "acme/app"),
+            "only a To do run keeps its place"
+        );
     }
 
     #[test]
