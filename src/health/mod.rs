@@ -321,6 +321,7 @@ fn facts_of(app: &AppState, cfg: &Config) -> Facts {
         unread_pulls: app.state.unread_pulls(),
         triggers,
         view,
+        deploy_steps_trouble: app.deploy_steps.trouble(),
     }
 }
 
@@ -581,6 +582,7 @@ mod tests {
                 link: "/settings#triggers".into(),
                 failed_once_at: None,
             }],
+            deploy_steps_trouble: None,
         }
     }
 
@@ -927,12 +929,67 @@ mod tests {
         .unwrap();
         assert_eq!(
             doctor_lines(&cfg, dir.path()),
-            [(true, "health checks: 6 of 6 on".to_string())]
+            [(true, "health checks: 7 of 7 on".to_string())]
         );
         ledger.round(&facts, &settings, at(0) + Duration::minutes(60));
         assert_eq!(
             doctor_lines(&cfg, dir.path())[1],
             (false, "Trigger t keeps failing: no".to_string())
+        );
+    }
+
+    #[test]
+    fn an_unreadable_deploy_steps_file_is_a_health_problem() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("deploy-steps.json");
+        std::fs::write(&file, "not json").unwrap();
+        let store = crate::deploy_steps::DeploySteps::load(file);
+        let facts = Facts {
+            triggers: vec![],
+            deploy_steps_trouble: store.trouble(),
+            ..quiet_facts()
+        };
+        let found = checks::findings(&facts, &HealthChecks::default(), at(0));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].key, "deploy_steps_unreadable");
+        assert_eq!(found[0].check, Check::DeployStepsUnreadable);
+        assert_eq!(found[0].title, "Deploy steps could not be read or saved");
+        assert_eq!(found[0].link, "/ui/activity?tab=deploy-steps");
+        assert!(
+            found[0]
+                .detail
+                .starts_with("It could not be read, so it was moved to "),
+            "{}",
+            found[0].detail
+        );
+        let none = Facts {
+            deploy_steps_trouble: None,
+            ..facts
+        };
+        assert_eq!(
+            checks::findings(&none, &HealthChecks::default(), at(0)),
+            vec![]
+        );
+
+        let mut ledger = Ledger::load(dir.path().join("health.json"));
+        let facts = Facts {
+            deploy_steps_trouble: store.trouble(),
+            ..none
+        };
+        let opened = ledger.round(&facts, &HealthChecks::default(), at(0));
+        assert_eq!(opened.fresh.len(), 1, "it is told at once");
+        let cfg = crate::config::Config::load(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/yardbell.yml"
+        )))
+        .unwrap();
+        let lines = doctor_lines(&cfg, dir.path());
+        assert_eq!(lines[0], (true, "health checks: 7 of 7 on".to_string()));
+        assert!(
+            lines[1]
+                .1
+                .starts_with("Deploy steps could not be read or saved: It could not be read"),
+            "{lines:?}"
         );
     }
 

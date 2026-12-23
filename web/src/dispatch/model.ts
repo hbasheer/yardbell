@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import type { SessionCounts } from '@/deploysteps/model'
 import type { FollowUpGroup } from '@/followups/model'
 import { readReply } from '@/lib/reply'
 
@@ -21,7 +22,7 @@ export type Progress = {
   run?: string
   pipeline?: string
 }
-export type Conversation = { id: string; events: Event[]; updated: string; busy: boolean; backend?: string; trigger?: Trigger; progress?: Progress[]; followups?: FollowUpGroup[] }
+export type Conversation = { id: string; events: Event[]; updated: string; busy: boolean; backend?: string; trigger?: Trigger; progress?: Progress[]; followups?: FollowUpGroup[]; deploy_steps?: SessionCounts[] }
 
 export const CLAUDE_MODELS: Record<string, string> = { fable: 'Fable 5.2', opus: 'Opus 5.5', sonnet: 'Sonnet 5.5', haiku: 'Haiku 5.5' }
 

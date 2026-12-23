@@ -3,6 +3,7 @@ import { cn } from '@/lib/class-names'
 import type { Session } from '@/lib/state'
 import { useQuery } from '@/pipelines/PipelinesPage'
 import { MoreMenu } from './DeleteLog'
+import { DeployStepsTab } from './DeployStepsTab'
 import { ExportMenu } from './ExportMenu'
 import { LogTab } from './LogTab'
 import { NumbersTab } from './NumbersTab'
@@ -12,6 +13,7 @@ import { ShippedTab } from './ShippedTab'
 const TABS: [string, string][] = [
   ['open', 'Open'],
   ['shipped', 'Shipped'],
+  ['deploy-steps', 'Deploy steps'],
   ['log', 'Log'],
   ['numbers', 'Numbers']
 ]
@@ -44,7 +46,7 @@ export function ActivityPage({ sessions, collapsed, onOpenSession }: Props) {
               </button>
             ))}
           </nav>
-          {tab !== 'open' && (
+          {tab !== 'open' && tab !== 'deploy-steps' && (
             <>
               <ExportMenu params={query} />
               <MoreMenu onDeleted={() => setReloads((n) => n + 1)} />
@@ -54,6 +56,7 @@ export function ActivityPage({ sessions, collapsed, onOpenSession }: Props) {
       </header>
       {tab === 'open' && <OpenTab onOpenSession={onOpenSession} />}
       {tab === 'shipped' && <ShippedTab key={reloads} />}
+      {tab === 'deploy-steps' && <DeployStepsTab />}
       {tab === 'log' && <LogTab key={reloads} query={query} setQuery={setQuery} live={live} onOpenSession={onOpenSession} />}
       {tab === 'numbers' && (
         <NumbersTab key={reloads} days={query.get('days') === '7' ? '7' : '30'} onDays={(days) => setQuery({ days: days === '30' ? null : days })} />

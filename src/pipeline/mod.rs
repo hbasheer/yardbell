@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 use store::Store;
 use tokio::task::JoinHandle;
 
+use crate::deploy_steps::{capture, DeploySteps};
 use crate::followups::{FollowUps, Listed, Source, Work};
 use crate::journal::{self, runs::Shown, Journal};
 use crate::linear_states::LinearStates;
@@ -95,6 +96,7 @@ pub struct Pipelines {
     stop: Arc<crate::stop::Stop>,
     journal: Journal,
     followups: Arc<FollowUps>,
+    deploy_steps: Arc<DeploySteps>,
     todos: Arc<Todos>,
     linear_states: LinearStates,
 }
@@ -200,6 +202,7 @@ impl Pipelines {
             stop: Arc::new(crate::stop::Stop::load(dir.join("stop.json"))),
             journal: Journal::default(),
             followups: Arc::new(FollowUps::load(dir.join("followups.json"))),
+            deploy_steps: Arc::new(DeploySteps::load(dir.join("deploy-steps.json"))),
             todos: Arc::new(Todos::load(dir.join("todos.json"))),
             linear_states: LinearStates::load(dir.join("linear-states.json")),
         }
@@ -207,6 +210,11 @@ impl Pipelines {
 
     pub fn with_follow_ups(mut self, followups: Arc<FollowUps>) -> Pipelines {
         self.followups = followups;
+        self
+    }
+
+    pub fn with_deploy_steps(mut self, deploy_steps: Arc<DeploySteps>) -> Pipelines {
+        self.deploy_steps = deploy_steps;
         self
     }
 
@@ -523,8 +531,23 @@ impl Pipelines {
         };
         self.followups
             .note(&source_of(&run), Some(&work_of(&run)), &noticed(&run), now);
+        self.keep_deploy_steps(&run, now);
         for note in notes.unwrap_or_default() {
             world.notify(run::Note::Waiting, &note, &run);
+        }
+    }
+
+    fn keep_deploy_steps(&self, run: &Run, now: chrono::DateTime<chrono::Local>) {
+        let place = capture::Place::of_run(run);
+        let joined = place.join(&self.deploy_steps, now);
+        let recorded = capture::run_lists(run).into_iter().map(|(from, items)| {
+            capture::record(&self.deploy_steps, &place, &items, &from, now).map(drop)
+        });
+        for e in std::iter::once(joined)
+            .chain(recorded)
+            .filter_map(Result::err)
+        {
+            tracing::warn!("deploy steps of run {}: {}", run.id, e.message());
         }
     }
 

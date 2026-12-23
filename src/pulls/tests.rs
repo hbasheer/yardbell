@@ -161,7 +161,7 @@ async fn gh_reads_the_changed_files_with_their_lines() {
     let fake = Arc::new(FakeRunner::default());
     fake.stub(
         "pulls/12/files",
-        Output::ok_with("db/migrate/1_x.rb\t30\napp/a.rb\t7\n"),
+        files(&[("db/migrate/1_x.rb", 30), ("app/a.rb", 7)]),
     );
     let gh = GitHub::new(fake.clone(), Ssh::new(std::path::PathBuf::from("/tmp/ssh")));
     let m: crate::config::Machine =
@@ -172,6 +172,7 @@ async fn gh_reads_the_changed_files_with_their_lines() {
         risk::Changes {
             files: vec![("db/migrate/1_x.rb".into(), 30), ("app/a.rb".into(), 7)],
             hidden: false,
+            ..Default::default()
         }
     );
     let asked = fake.calls().concat().join(" ");
@@ -203,7 +204,9 @@ fn gh_lists_both_names_of_a_renamed_file() {
     std::io::Write::write_all(jq.stdin.as_mut().unwrap(), page.to_string().as_bytes()).unwrap();
     let out = jq.wait_with_output().unwrap();
     assert_eq!(
-        github::parse_files(&String::from_utf8(out.stdout).unwrap()).files,
+        github::parse_files(&String::from_utf8(out.stdout).unwrap())
+            .unwrap()
+            .files,
         [
             ("docs/ci.yml".to_string(), 0),
             (".github/workflows/ci.yml".to_string(), 0),
@@ -2366,7 +2369,11 @@ fn files(list: &[(&str, u32)]) -> Output {
     Output::ok_with(
         &list
             .iter()
-            .map(|(path, lines)| format!("{path}\t{lines}\n"))
+            .map(|(path, lines)| {
+                let file = json!({ "filename": path, "previous_filename": null,
+                    "additions": lines, "deletions": 0, "patch": null });
+                format!("{file}\n")
+            })
             .collect::<String>(),
     )
 }
@@ -2509,6 +2516,134 @@ async fn no_changed_files_is_not_low_risk() {
     assert_eq!(
         why,
         "The pull request #12 is not approved, and its risk is not known (GitHub lists no changed files yet), so it needs an approval on GitHub first"
+    );
+}
+
+const PULL_12: &str = "https://github.com/acme/app/pull/12";
+
+fn changed(path: &str, patch: &str) -> Output {
+    let file = json!({ "filename": path, "additions": 1, "deletions": 0, "patch": patch });
+    Output::ok_with(&format!("{file}\n"))
+}
+
+fn commits(messages: &[&str]) -> Output {
+    let nodes: Vec<Value> = messages
+        .iter()
+        .enumerate()
+        .map(|(i, message)| json!({ "commit": { "oid": format!("{i}abc1234def"), "message": message } }))
+        .collect();
+    let answer =
+        json!({ "data": { "repository": { "pullRequest": { "commits": { "nodes": nodes } } } } });
+    Output::ok_with(&answer.to_string())
+}
+
+fn steps_store(rig: &Rig) -> Arc<crate::deploy_steps::DeploySteps> {
+    let file = rig.root.join("state/deploy-steps.json");
+    Arc::new(crate::deploy_steps::DeploySteps::load(file))
+}
+
+#[tokio::test]
+async fn deploy_steps_are_suggested_once_per_head() {
+    use crate::deploy_steps::{pull_url, Status};
+    let rig = Rig::new("");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&view_with("passing", "a", &[])));
+    rig.fake.stub(
+        "pulls/12/files",
+        changed(
+            "config/initializers/mailer.rb",
+            "@@ -0,0 +1 @@\n+key = ENV.fetch(\"MAILER_API_KEY\")",
+        ),
+    );
+    rig.fake.stub(
+        "commits(last: 100)",
+        Output::failed(1, "HTTP 502: Bad Gateway"),
+    );
+    let store = steps_store(&rig);
+    let pulls = rig.pulls().with_deploy_steps(store.clone());
+    let round = |now| rig.round_at(&pulls, now);
+    let start = Instant::now();
+    assert!(pulls.steps_unread(&rig.cfg, PULL_12, "a"));
+    round(start).await;
+    assert_eq!(rig.asked("commits(last: 100)"), 1);
+    assert!(pulls.steps_unread(&rig.cfg, PULL_12, "a"), "a failed read");
+    round(later(start, 5)).await;
+    assert_eq!(rig.asked("commits(last: 100)"), 1, "a failure waits");
+
+    rig.fake.restub(
+        "commits(last: 100)",
+        commits(&["Store regions\n\nAfter deploy, run `rake accounts:backfill_regions` once."]),
+    );
+    round(later(start, 601)).await;
+    assert_eq!(rig.asked("commits(last: 100)"), 2);
+    assert!(!pulls.steps_unread(&rig.cfg, PULL_12, "a"));
+    assert!(pulls.steps_read(PULL_12, "a"));
+    let list = store.list_of(&pull_url(PULL_12)).unwrap();
+    let steps: Vec<(&str, Status, &str)> = list
+        .steps
+        .iter()
+        .map(|s| (s.text.as_str(), s.status, s.head.as_str()))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (
+                "After deploy, run `rake accounts:backfill_regions` once.",
+                Status::Suggested,
+                "a"
+            ),
+            ("Set MAILER_API_KEY in production", Status::Suggested, "a"),
+        ]
+    );
+    assert_eq!(
+        (list.work.branch.as_str(), list.work.repo.as_str()),
+        ("eng-1", "acme/app")
+    );
+    round(later(start, 1200)).await;
+    assert_eq!(rig.asked("commits(last: 100)"), 2, "a head is read once");
+
+    rig.fake
+        .restub(BRANCH, Output::ok_with(&view_with("passing", "b", &[])));
+    rig.fake.restub(
+        "pulls/12/files",
+        changed("app/a.rb", "@@ -0,0 +1 @@\n+x = 1"),
+    );
+    rig.fake.restub("commits(last: 100)", commits(&["Tidy up"]));
+    round(later(start, 2400)).await;
+    assert_eq!(rig.asked("commits(last: 100)"), 3, "a new head is read");
+    assert!(pulls.steps_read(PULL_12, "b"));
+    assert_eq!(
+        store.list_of(&pull_url(PULL_12)),
+        None,
+        "a head that no longer shows them takes the suggestions away, also with nothing found"
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_read_for_deploy_steps_when_suggestions_are_off() {
+    let rig = Rig::new("deploy_steps:\n  suggest: false\n");
+    rig.fake
+        .stub(BRANCH, Output::ok_with(&view_with("passing", "a", &[])));
+    rig.fake.stub(
+        "pulls/12/files",
+        changed(
+            "app/a.rb",
+            "@@ -0,0 +1 @@\n+# Before deploy, warm the cache.",
+        ),
+    );
+    rig.fake.stub("commits(last: 100)", commits(&["Warm"]));
+    let store = steps_store(&rig);
+    let pulls = rig.pulls().with_deploy_steps(store.clone());
+    rig.round(&pulls).await;
+    assert!(rig.badge(0).unwrap().risk.is_some(), "the risk is read");
+    assert_eq!(rig.asked("commits(last: 100)"), 0);
+    assert!(store.lists().is_empty());
+    assert!(!pulls.steps_unread(&rig.cfg, PULL_12, "a"));
+
+    let on = Rig::new("");
+    assert!(
+        !rig.pulls().steps_unread(&on.cfg, PULL_12, "a"),
+        "without a store nothing waits"
     );
 }
 
@@ -2706,6 +2841,13 @@ impl Rig {
             .iter()
             .find(|s| s.tmux.as_deref() == Some(session));
         s.unwrap().merge_asked.clone()
+    }
+
+    async fn round_at(&self, pulls: &Pulls, now: Instant) {
+        let dispatch = self.dispatch();
+        pulls
+            .round(&self.cfg, &self.secrets(), &self.state, &dispatch, now)
+            .await;
     }
 
     async fn round(&self, pulls: &Pulls) {

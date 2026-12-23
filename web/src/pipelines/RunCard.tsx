@@ -1,5 +1,7 @@
 import { AlertCircle } from 'lucide-react'
 import { PullBadge, RiskChip } from '@/dashboard/PullMarks'
+import { DeployLine } from '@/deploysteps/DeploySteps'
+import { deployLine } from '@/deploysteps/model'
 import { FollowUps } from '@/followups/FollowUps'
 import { cn } from '@/lib/class-names'
 import { Inline } from '@/lib/markdown'
@@ -75,6 +77,7 @@ export function RunCard({ card, reload }: { card: Card; reload?: () => Promise<u
           <FollowUps group={card.followups} reload={reload} />
         </Part>
       )}
+      {card.deploy_steps && <DeployLine list={card.deploy_steps.list} text={deployLine(card.deploy_steps)} />}
       {p && (
         <Part id="pull" title={p.forge === 'gitlab' ? 'Merge request' : 'Pull request'}>
           <div className="flex flex-wrap items-center gap-1.5">

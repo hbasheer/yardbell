@@ -426,6 +426,7 @@ async fn pulls_from_the_cards() {
                 risk: None,
                 risk_why: None,
                 tap_approves: false,
+                ..Default::default()
             },
         )]
         .into(),

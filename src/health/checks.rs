@@ -20,16 +20,18 @@ pub enum Check {
     CiPending,
     TriggerFailing,
     MemoryShort,
+    DeployStepsUnreadable,
 }
 
 impl Check {
-    pub const ALL: [Check; 6] = [
+    pub const ALL: [Check; 7] = [
         Check::RunQueued,
         Check::RunWaiting,
         Check::StepQuiet,
         Check::CiPending,
         Check::TriggerFailing,
         Check::MemoryShort,
+        Check::DeployStepsUnreadable,
     ];
 
     pub fn setting(self, settings: &HealthChecks) -> (bool, u64) {
@@ -40,6 +42,8 @@ impl Check {
             Check::CiPending => (settings.ci_pending, settings.ci_pending_minutes),
             Check::TriggerFailing => (settings.trigger_failing, settings.trigger_failing_minutes),
             Check::MemoryShort => (settings.memory_short, settings.memory_short_minutes),
+            // A step could be lost, so it has no switch and is told at once.
+            Check::DeployStepsUnreadable => (true, 0),
         }
     }
 }
@@ -80,6 +84,7 @@ pub struct Facts {
     pub pulls: Vec<(Key, PullView)>,
     pub unread_pulls: Vec<Key>,
     pub triggers: Vec<FailingTrigger>,
+    pub deploy_steps_trouble: Option<String>,
 }
 
 fn time(text: &str) -> Option<DateTime<Local>> {
@@ -277,6 +282,23 @@ pub fn memory_short(view: &StateView) -> Vec<Finding> {
         .collect()
 }
 
+pub fn deploy_steps_unreadable(trouble: Option<&str>) -> Vec<Finding> {
+    trouble
+        .map(|trouble| Finding {
+            key: "deploy_steps_unreadable".into(),
+            check: Check::DeployStepsUnreadable,
+            title: "Deploy steps could not be read or saved".into(),
+            detail: clip(trouble),
+            link: "/ui/activity?tab=deploy-steps".into(),
+            since: None,
+            not_before: None,
+            mark: String::new(),
+            scopes: Vec::new(),
+        })
+        .into_iter()
+        .collect()
+}
+
 pub fn findings(facts: &Facts, settings: &HealthChecks, now: DateTime<Local>) -> Vec<Finding> {
     Check::ALL
         .into_iter()
@@ -290,6 +312,9 @@ pub fn findings(facts: &Facts, settings: &HealthChecks, now: DateTime<Local>) ->
             Check::CiPending => ci_pending(&facts.pulls),
             Check::TriggerFailing => trigger_failing(&facts.triggers, now),
             Check::MemoryShort => memory_short(&facts.view),
+            Check::DeployStepsUnreadable => {
+                deploy_steps_unreadable(facts.deploy_steps_trouble.as_deref())
+            }
         })
         .collect()
 }
@@ -419,6 +444,7 @@ mod tests {
                 risk: None,
                 risk_why: None,
                 tap_approves: false,
+                ..Default::default()
             },
         )
     }
@@ -628,6 +654,7 @@ mod tests {
             pulls: vec![pull(1, Ci::Pending, "open", "aaa")],
             unread_pulls: vec![],
             triggers: vec![],
+            deploy_steps_trouble: None,
         };
         let on = HealthChecks::default();
         let kinds = |settings: &HealthChecks| -> Vec<Check> {
@@ -662,6 +689,7 @@ mod tests {
             pulls: vec![],
             unread_pulls: vec![key],
             triggers: vec![],
+            deploy_steps_trouble: None,
         };
         assert_eq!(
             unread_scopes(&facts),

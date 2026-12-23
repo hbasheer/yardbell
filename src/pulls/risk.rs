@@ -1,3 +1,4 @@
+use crate::deploy_steps::find::Fact;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -29,6 +30,9 @@ pub struct Risk {
 pub struct Changes {
     pub files: Vec<(String, u32)>,
     pub hidden: bool,
+    // The diff itself is not kept, only what in it may need a deploy step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<Fact>,
 }
 
 impl Changes {
@@ -296,6 +300,7 @@ mod tests {
         Changes {
             files: paths.iter().map(|p| (p.to_string(), 10)).collect(),
             hidden: false,
+            ..Default::default()
         }
     }
 
@@ -364,6 +369,7 @@ mod tests {
                 ("docs/orders.md".into(), 300),
             ],
             hidden: false,
+            ..Default::default()
         };
         assert_eq!(
             classify(&changes, &rules),
@@ -375,6 +381,7 @@ mod tests {
         let small = Changes {
             files: vec![("app/models/order.rb".into(), 600)],
             hidden: false,
+            ..Default::default()
         };
         assert_eq!(classify(&small, &rules).level, Level::Low);
     }
@@ -422,6 +429,7 @@ mod tests {
         let big = Changes {
             files: vec![("lib/x.rb".into(), 51)],
             hidden: false,
+            ..Default::default()
         };
         assert_eq!(classify(&big, &rules).level, Level::Medium);
     }

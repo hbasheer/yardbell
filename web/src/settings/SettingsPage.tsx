@@ -12,6 +12,7 @@ import {
   Globe,
   History,
   Info,
+  ListChecks,
   Mic,
   Network,
   Palette,
@@ -31,7 +32,7 @@ import { cn } from '@/lib/class-names'
 import { api } from '@/pipelines/model'
 import { AboutSection, Appearance, Power, Security } from './General'
 import { Integrations, type SettingsData } from './Integrations'
-import { ActivityLogSection, DiagramsSection, DispatchSection, HealthSection, McpSection, MeshSection, PairSection, PhoneSection, SetupSection } from './Sections'
+import { ActivityLogSection, DeployStepsSection, DiagramsSection, DispatchSection, HealthSection, McpSection, MeshSection, PairSection, PhoneSection, SetupSection } from './Sections'
 import { setSavedNote, useSavedNote } from './saved'
 import { StatsSection, TriggersSection } from './More'
 import { VoiceSection } from './Voice'
@@ -76,6 +77,7 @@ const GROUPS: { title: string; items: Entry[] }[] = [
       { id: 'voice', title: 'Voice', icon: Mic, words: 'dictation whisper speech', native: true },
       { id: 'triggers', title: 'Triggers', icon: Zap, words: 'schedule cron task', native: true },
       { id: 'worktree-setup', title: 'Worktree setup', icon: GitBranch, words: 'setup command install', native: true },
+      { id: 'deploy-steps', title: 'Deploy steps', icon: ListChecks, words: 'deploy production env rake task migration flag suggest ask agents', native: true },
       { id: 'diagrams', title: 'Diagrams', icon: Workflow, words: 'archify', native: true },
       { id: 'health', title: 'Health checks', icon: Activity, words: 'ci memory queued waiting nudge stuck', native: true }
     ]
@@ -241,6 +243,7 @@ export function SettingsPage({ onBack }: { onBack: () => void }) {
                 (data ? <DispatchSection key={JSON.stringify((data as any).dispatch)} data={data} reload={load} /> : <Loading error={error} />)}
               {section === 'agent-mode' && <AgentModeSection />}
               {section === 'worktree-setup' && (data ? <SetupSection data={data} /> : <Loading error={error} />)}
+              {section === 'deploy-steps' && (data ? <DeployStepsSection data={data} reload={load} /> : <Loading error={error} />)}
               {section === 'diagrams' && <DiagramsSection />}
               {section === 'activity' && (data ? <ActivityLogSection data={data} reload={load} /> : <Loading error={error} />)}
               {section === 'health' && (data ? <HealthSection data={data} reload={load} /> : <Loading error={error} />)}

@@ -465,6 +465,8 @@ impl GitLab {
             for d in diffs {
                 let lines = d.changed_lines();
                 changes.hidden |= d.too_large || d.collapsed;
+                let facts = crate::deploy_steps::find::facts(&d.new_path, &d.diff);
+                changes.facts.extend(facts);
                 changes.add(d.new_path, d.old_path, lines);
             }
             if !full {
@@ -1562,6 +1564,7 @@ pub(crate) mod stub {
         pub pipelines: (u16, String),
         pub next_page: bool,
         pub diffs: Vec<String>,
+        pub commits: String,
         pub refs: String,
         pub tags: String,
     }
@@ -1582,6 +1585,7 @@ pub(crate) mod stub {
                 pipelines: ok("[]"),
                 next_page: false,
                 diffs: Vec::new(),
+                commits: "[]".into(),
                 refs: "[]".into(),
                 tags: "[]".into(),
             }
@@ -1655,6 +1659,9 @@ pub(crate) mod stub {
         }
         if path.ends_with("/refs") {
             return (StatusCode::OK, a.refs.clone()).into_response();
+        }
+        if path.ends_with("/commits") {
+            return (StatusCode::OK, a.commits.clone()).into_response();
         }
         if path.ends_with("/repository/tags") {
             return (StatusCode::OK, a.tags.clone()).into_response();

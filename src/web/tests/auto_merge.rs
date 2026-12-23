@@ -9,10 +9,12 @@ fn unapproved(head: &str) -> String {
     v.to_string()
 }
 
+// Reading deploy steps holds every head until its commits are read, which these tests leave out.
 fn set_auto(r: &Rig, on: bool) {
     let mut pr = r.app.config().unwrap().pull_requests;
     pr.auto_merge_low = on;
     r.app.settings.set_pull_requests(pr).unwrap();
+    suggest_steps(r, false);
 }
 
 fn reviewed(r: &Rig, head: &str, verdict: &str) {
@@ -58,12 +60,15 @@ fn auto_cards(r: &Rig) -> Vec<Value> {
         .collect()
 }
 
-async fn watch(r: &Rig, files: &str) {
+async fn watch(r: &Rig, path: &str, lines: u32) {
     r.fake.stub(
         "gh pr view 'eng-1301-inbox'",
         Output::ok_with(&unapproved(HEAD)),
     );
-    r.fake.stub("pulls/12/files", Output::ok_with(files));
+    r.fake.stub(
+        "pulls/12/files",
+        Output::ok_with(&changed_file(path, lines)),
+    );
     r.fake.stub("gh pr merge", Output::ok_with(""));
     poll(r, std::time::Instant::now()).await;
 }
@@ -85,7 +90,7 @@ async fn auto(r: &Rig, tried: &mut HashSet<(String, String)>) {
 async fn a_low_risk_green_pull_request_with_a_clean_review_merges_by_itself_once() {
     let r = rig();
     let mut tried = HashSet::new();
-    watch(&r, "app/inbox.rb\t12\n").await;
+    watch(&r, "app/inbox.rb", 12).await;
     reviewed(&r, HEAD, "ready");
     auto(&r, &mut tried).await;
     assert_eq!(merges(&r), 0, "off until the person turns it on");
@@ -129,7 +134,7 @@ async fn nothing_merges_by_itself_without_a_clean_review_of_that_commit() {
     let r = rig();
     set_auto(&r, true);
     let mut tried = HashSet::new();
-    watch(&r, "app/inbox.rb\t12\n").await;
+    watch(&r, "app/inbox.rb", 12).await;
     auto(&r, &mut tried).await;
     assert_eq!(merges(&r), 0, "no review yet");
     reviewed(&r, "old", "ready");
@@ -161,7 +166,7 @@ async fn a_review_that_read_other_code_merges_nothing() {
     for (what, change) in cases {
         let r = rig();
         set_auto(&r, true);
-        watch(&r, "app/inbox.rb\t12\n").await;
+        watch(&r, "app/inbox.rb", 12).await;
         reviewed_as(&r, HEAD, "ready", change);
         auto(&r, &mut HashSet::new()).await;
         assert_eq!(merges(&r), 0, "{what}");
@@ -176,7 +181,7 @@ async fn a_reviewers_own_report_on_the_pushed_commit_is_enough() {
         "gh pr view 'eng-1301-inbox'",
         Output::ok_with(&unapproved(PIN_A)),
     );
-    watch(&r, "app/inbox.rb\t12\n").await;
+    watch(&r, "app/inbox.rb", 12).await;
     stub_pin(&r, PIN_A, "");
     let cfg = r.app.config().unwrap();
     let m = cfg.machine("hp").unwrap().clone();
@@ -212,7 +217,7 @@ async fn a_reviewers_own_report_on_the_pushed_commit_is_enough() {
 async fn a_ready_review_that_still_found_something_waits_for_the_person() {
     let r = rig();
     set_auto(&r, true);
-    watch(&r, "app/inbox.rb\t12\n").await;
+    watch(&r, "app/inbox.rb", 12).await;
     reviewed_as(
         &r,
         HEAD,
@@ -237,7 +242,7 @@ async fn a_pull_request_merges_only_once_the_forge_knows_it_has_no_conflicts() {
         "gh pr view 'eng-1301-inbox'",
         Output::ok_with(&unknown.to_string()),
     );
-    watch(&r, "app/inbox.rb\t12\n").await;
+    watch(&r, "app/inbox.rb", 12).await;
     reviewed(&r, HEAD, "ready");
     auto(&r, &mut tried).await;
     assert_eq!(merges(&r), 0, "GitHub is still working it out");
@@ -260,7 +265,7 @@ async fn risky_or_stopped_pull_requests_wait_for_the_person() {
     let r = rig();
     set_auto(&r, true);
     let mut tried = HashSet::new();
-    watch(&r, "db/migrate/1_x.rb\t4\n").await;
+    watch(&r, "db/migrate/1_x.rb", 4).await;
     reviewed(&r, HEAD, "ready");
     auto(&r, &mut tried).await;
     assert_eq!(merges(&r), 0, "high risk");
@@ -270,14 +275,14 @@ async fn risky_or_stopped_pull_requests_wait_for_the_person() {
     let mut pr = r.app.config().unwrap().pull_requests;
     pr.tap_merges_up_to = crate::pulls::risk::Level::High;
     r.app.settings.set_pull_requests(pr).unwrap();
-    watch(&r, "db/migrate/1_x.rb\t4\n").await;
+    watch(&r, "db/migrate/1_x.rb", 4).await;
     reviewed(&r, HEAD, "ready");
     auto(&r, &mut HashSet::new()).await;
     assert_eq!(merges(&r), 0, "high risk, whatever a tap may merge");
 
     let r = rig();
     set_auto(&r, true);
-    watch(&r, "app/inbox.rb\t12\n").await;
+    watch(&r, "app/inbox.rb", 12).await;
     reviewed(&r, HEAD, "ready");
     r.app.stop.set("", chrono::Local::now()).unwrap();
     auto(&r, &mut tried).await;
@@ -289,7 +294,7 @@ async fn a_refused_merge_says_why_in_dispatch() {
     let r = rig();
     set_auto(&r, true);
     let mut tried = HashSet::new();
-    watch(&r, "app/inbox.rb\t12\n").await;
+    watch(&r, "app/inbox.rb", 12).await;
     r.fake.restub(
         "gh pr merge",
         Output::failed(1, "X the base branch policy prohibits the merge."),
@@ -303,4 +308,56 @@ async fn a_refused_merge_says_why_in_dispatch() {
         cards[0]["error"],
         "gh could not merge it: X the base branch policy prohibits the merge."
     );
+}
+
+#[tokio::test]
+async fn a_step_before_the_deploy_holds_the_merge_until_it_is_ticked() {
+    use crate::deploy_steps::{rules::pull_key, Key, Origin, When, Work};
+    let r = rig();
+    set_auto(&r, true);
+    let mut tried = HashSet::new();
+    watch(&r, "app/inbox.rb", 12).await;
+    reviewed(&r, HEAD, "ready");
+    let key = Key::Pull {
+        url: pull_key("https://github.com/acme/app/pull/12").unwrap(),
+    };
+    let now = chrono::Local::now();
+    let add = |text: &str, when| {
+        let added =
+            r.app
+                .deploy_steps
+                .add(&key, &Work::default(), text, Some(when), &Origin::You, now);
+        added.unwrap().id
+    };
+    add("run `bin/rails orders:backfill` once", When::After);
+    let before = add("add PAYMENTS_KEY to production", When::Before);
+    auto(&r, &mut tried).await;
+    assert_eq!(merges(&r), 0, "a step before the deploy is open");
+    assert!(!r.app.deploy_steps.list_of(&key).unwrap().is_due());
+
+    r.app.deploy_steps.tick(&before, true, now).unwrap();
+    auto(&r, &mut tried).await;
+    assert_eq!(merges(&r), 1, "ticked, so it merges on the next round");
+    assert!(r.app.deploy_steps.list_of(&key).unwrap().is_due());
+}
+
+#[tokio::test]
+async fn a_head_not_read_yet_waits_while_suggestions_are_on() {
+    let r = rig();
+    set_auto(&r, true);
+    suggest_steps(&r, true);
+    let mut tried = HashSet::new();
+    watch(&r, "app/inbox.rb", 12).await;
+    reviewed(&r, HEAD, "ready");
+    auto(&r, &mut tried).await;
+    assert_eq!(merges(&r), 0, "its commits could not be read");
+
+    let none =
+        json!({ "data": { "repository": { "pullRequest": { "commits": { "nodes": [] } } } } });
+    r.fake
+        .stub("commits(last: 100)", Output::ok_with(&none.to_string()));
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(601);
+    poll(&r, later).await;
+    auto(&r, &mut tried).await;
+    assert_eq!(merges(&r), 1, "read, with nothing found");
 }

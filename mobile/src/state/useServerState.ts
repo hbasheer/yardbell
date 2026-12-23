@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { AppState } from 'react-native'
 import { ApiClient } from '../api/client'
+import { KNOWS } from '../deploy-steps/api'
 import type { PairedServer } from '../servers/store'
 import type { Connection } from './liveSocket'
 import { liveStore } from './liveStore'
@@ -12,7 +13,7 @@ export const stateKey = (serverId: string) => ['state', serverId] as const
 export function stateQuery(server: PairedServer) {
   return {
     queryKey: stateKey(server.id),
-    queryFn: () => new ApiClient(server).get<StateView>('/state'),
+    queryFn: () => new ApiClient(server).get<StateView>(`/state?${KNOWS}`),
     meta: { serverId: server.id }
   }
 }

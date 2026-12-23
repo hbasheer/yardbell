@@ -50,7 +50,7 @@ fn high_risk(r: &Rig) {
     );
     r.fake.stub(
         "pulls/12/files",
-        Output::ok_with("db/migrate/20261221_add_payments.rb\t12\n"),
+        Output::ok_with(&changed_file("db/migrate/20261221_add_payments.rb", 12)),
     );
     r.fake.stub("gh pr merge", Output::ok_with(""));
 }

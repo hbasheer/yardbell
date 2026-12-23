@@ -35,7 +35,9 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
         };
         let clean = crate::dispatch::review_mark_for(&marks, &t.machine, &t.path, &t.branch)
             .is_some_and(|m| m.state == "ready" && m.findings == 0 && m.read == p.head);
-        if !clean || !alone(p) || app.pipelines.owns_pull(&p.url, &t.machine, &t.path) {
+        let owned = app.pipelines.owns_pull(&p.url, &t.machine, &t.path);
+        let unread = pulls.steps_unread(&cfg, &p.url, &p.head);
+        if !clean || !alone(p) || owned || held_by_steps(app, p) || unread {
             continue;
         }
         if !tried.insert((p.url.clone(), p.head.clone())) {
@@ -59,8 +61,15 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
                 },
             )
             .await;
-        if let Err(why) = &merged {
-            tracing::warn!(machine = %t.machine, branch = %t.branch, "{} did not merge by itself: {why}", p.url);
+        match &merged {
+            Ok(pull) => {
+                if let Err(e) = app.deploy_steps.merged(&pull.url, "", chrono::Local::now()) {
+                    tracing::warn!("{}", e.message());
+                }
+            }
+            Err(why) => {
+                tracing::warn!(machine = %t.machine, branch = %t.branch, "{} did not merge by itself: {why}", p.url);
+            }
         }
         let entry = match &merged {
             Ok(pull) => lines::merged(pull, How::Automatic),
@@ -71,6 +80,10 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
             .record(entry.session(&t.machine, session).branch(&t.branch));
         post(app, &t, p, merged);
     }
+}
+
+pub fn held_by_steps(app: &AppState, p: &PullView) -> bool {
+    app.deploy_steps.holds_merge(&p.url)
 }
 
 fn alone(p: &PullView) -> bool {

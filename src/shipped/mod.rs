@@ -5,6 +5,8 @@ mod tests;
 pub use says::sentence;
 
 use crate::config::{Config, Machine};
+use crate::deploy_steps::capture::pull_work;
+use crate::deploy_steps::{pull_url, DeploySteps, Stage};
 use crate::journal::pulls as lines;
 use crate::journal::read::time;
 use crate::journal::{stamp, Entry, PullNote};
@@ -27,6 +29,9 @@ const ROUND: std::time::Duration = std::time::Duration::from_secs(60);
 const DAYS: i64 = 30;
 const ASKED_PER_ROUND: usize = 5;
 const HEARD_PER_ROUND: usize = 3;
+// A pull request with deploy steps to do is asked about this often, so they come due soon after
+// its merge.
+const STEPS_MINUTES: i64 = 5;
 
 // What is kept of a pull request when its session and its folder may be gone, so that its merge
 // and the release that has it can still be found.
@@ -58,6 +63,9 @@ pub struct Known {
     logged: bool,
     release: String,
     looked: String,
+    // The head its deploy steps were read at. Pulls drops its own record of one without a session
+    // at its next round, and on a restart, so without this a merged head is read at every ask.
+    steps_read: String,
 }
 
 // An open pull request that no session works on any more. What its checks and its reviewers said
@@ -81,6 +89,12 @@ struct Sight {
     approvers: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Steps {
+    pub to_do: bool,
+    pub before: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Ask {
     Merge,
@@ -102,12 +116,22 @@ fn within(at: &str, now: DateTime<Local>, age: Duration) -> bool {
 
 // Soon at first, then rarely: what has not happened after a day can wait a few hours more.
 fn due(asked: &str, since: &str, first: Duration, now: DateTime<Local>) -> bool {
+    let young = time(since).is_some_and(|since| now.fixed_offset() - since < Duration::days(1));
+    every(
+        asked,
+        since,
+        first,
+        Duration::hours(if young { 1 } else { 6 }),
+        now,
+    )
+}
+
+fn every(asked: &str, since: &str, first: Duration, then: Duration, now: DateTime<Local>) -> bool {
     let (now, since) = (now.fixed_offset(), time(since));
     let Some(asked) = time(asked).filter(|asked| since.is_none_or(|since| *asked >= since)) else {
         return since.is_none_or(|since| now - since >= first);
     };
-    let young = since.is_some_and(|since| now - since < Duration::days(1));
-    now - asked >= Duration::hours(if young { 1 } else { 6 })
+    now - asked >= then
 }
 
 impl Known {
@@ -191,28 +215,48 @@ impl Known {
         }
     }
 
-    // Nobody else looks at an open one without a session. A merged one is asked about until its
-    // forge has told when it was merged, and then until a release has it.
+    #[cfg(test)]
     fn asks(&self, here: bool, now: DateTime<Local>) -> Option<Ask> {
+        self.asks_with(here, Steps::default(), now)
+    }
+
+    // Nobody else looks at an open one without a session. A merged one is asked about until its
+    // forge has told when it was merged, and then until a release has it. Deploy steps to do keep
+    // it asked about every few minutes, closed too and past the 30 days, so a merge or a reopen
+    // is learned soon.
+    fn asks_with(&self, here: bool, steps: Steps, now: DateTime<Local>) -> Option<Ask> {
         let minutes = Duration::minutes;
-        let (ask, then) = match self.state.as_str() {
-            "open" => (
-                Ask::Merge,
-                !here && due(&self.asked, &self.seen, minutes(10), now),
-            ),
-            "merged" if self.merged.is_empty() => {
-                (Ask::Merge, due(&self.asked, &self.noticed, minutes(1), now))
+        let soon = |since: &str, first: Duration| match steps.to_do {
+            true => {
+                let often = minutes(STEPS_MINUTES);
+                every(&self.asked, since, first.min(often), often, now)
             }
+            false => due(&self.asked, since, first, now),
+        };
+        let (ask, then) = match self.state.as_str() {
+            "open" => (Ask::Merge, !here && soon(&self.seen, minutes(10))),
+            "closed" if steps.to_do => (Ask::Merge, !here && soon(&self.seen, minutes(10))),
+            "merged" if self.merged.is_empty() => (Ask::Merge, soon(&self.noticed, minutes(1))),
             "merged" => (
                 Ask::Live,
                 !self.commit.is_empty()
                     && self.release.is_empty()
-                    && within(&self.merged, now, Duration::days(DAYS))
+                    && (steps.before || within(&self.merged, now, Duration::days(DAYS)))
                     && due(&self.asked, &self.merged, minutes(10), now),
             ),
             _ => return None,
         };
         then.then_some(ask)
+    }
+
+    fn steps_of(&self, store: &DeploySteps) -> Steps {
+        let Some(list) = store.list_of(&pull_url(&self.pull.url)) else {
+            return Steps::default();
+        };
+        Steps {
+            to_do: list.needs_you(),
+            before: list.counts().1 > 0,
+        }
     }
 
     fn still_wanted(&self, now: DateTime<Local>) -> bool {
@@ -310,12 +354,15 @@ impl Shipped {
         for known in app.pipelines.runs().iter().filter_map(Known::of_run) {
             self.known.entry(known.pull.url.clone()).or_insert(known);
         }
-        self.known
-            .retain(|url, k| sights.contains_key(url) || k.still_wanted(now));
+        let store = &app.deploy_steps;
+        self.known.retain(|url, k| {
+            sights.contains_key(url) || k.still_wanted(now) || k.steps_of(store).to_do
+        });
         if !app.stop.is_on() {
             self.hear(app, &cfg, &sights).await;
             self.ask(app, &cfg, &sights, now).await;
         }
+        self.settle(app, now);
         self.tell_left(app, now);
         self.save();
     }
@@ -344,6 +391,62 @@ impl Shipped {
         app.state.set_pull_fates(fates.collect());
     }
 
+    // A merge whose line a delete took is never asked about, so its record may still say open.
+    fn settle(&self, app: &AppState, now: DateTime<Local>) {
+        let store = &app.deploy_steps;
+        for (url, known) in &self.known {
+            let Some(list) = store.list_of(&pull_url(url)) else {
+                continue;
+            };
+            let merged = known.state == "merged" || app.journal.merge_deleted(url, now);
+            let settled = match known.state.as_str() {
+                _ if merged => match list.merged.is_empty() {
+                    true => store.merged(url, &known.merged, now),
+                    false => Ok(()),
+                },
+                "closed" if list.closed.is_empty() && list.merged.is_empty() => {
+                    store.closed(url, now)
+                }
+                "open" if list.stage() == Stage::SetAside => store.reopened(url, now),
+                _ => Ok(()),
+            };
+            if let Err(e) = settled {
+                tracing::warn!("{}", e.message());
+            }
+        }
+        self.to_new_pulls_of_closed_ones(store, now);
+    }
+
+    fn to_new_pulls_of_closed_ones(&self, store: &DeploySteps, now: DateTime<Local>) {
+        let place = |url: &str| {
+            PrRef::parse(url).map(|pr| (pr.host.to_lowercase(), pr.project.to_lowercase()))
+        };
+        for (url, known) in &self.known {
+            let aside = store.list_of(&pull_url(url));
+            let Some(list) = aside.filter(|l| l.stage() == Stage::SetAside && l.needs_you()) else {
+                continue;
+            };
+            let branch = match known.branch.as_str() {
+                "" => list.work.branch.as_str(),
+                branch => branch,
+            };
+            let mut open = self.known.iter().filter(|(other, k)| {
+                k.state == "open"
+                    && *other != url
+                    && !branch.is_empty()
+                    && k.branch == branch
+                    && place(other).is_some_and(|at| place(url) == Some(at))
+            });
+            let Some((new, k)) = open.next() else {
+                continue;
+            };
+            let work = pull_work(new, &k.pull.title, &k.branch, None);
+            if let Err(e) = store.joined(&list.key, &pull_url(new), &work, now) {
+                tracing::warn!("{}", e.message());
+            }
+        }
+    }
+
     // What the session said last is read once for each commit, when its agent is done with it.
     async fn hear(&mut self, app: &AppState, cfg: &Config, sights: &Sights) {
         let mut heard = 0;
@@ -368,7 +471,8 @@ impl Shipped {
 
     async fn ask(&mut self, app: &AppState, cfg: &Config, sights: &Sights, now: DateTime<Local>) {
         let asking = self.known.iter().filter_map(|(url, known)| {
-            let ask = known.asks(sights.contains_key(url), now)?;
+            let steps = known.steps_of(&app.deploy_steps);
+            let ask = known.asks_with(sights.contains_key(url), steps, now)?;
             // A delete took its merge line, and what the forge says would log the merge again.
             if app.journal.merge_deleted(url, now) {
                 return None;
@@ -393,8 +497,9 @@ impl Shipped {
             known.asked = stamp(now);
             match ask {
                 Ask::Merge => forge.ask_merge(m, &pr, known, now).await,
-                Ask::Live => forge.ask_live(m, &pr, known).await,
+                Ask::Live => forge.ask_live(m, &pr, known, now).await,
             }
+            forge.read_steps(m, &pr, &url, known, now).await;
         }
     }
 }
@@ -430,7 +535,7 @@ impl Forge<'_> {
         }
     }
 
-    async fn ask_live(&self, m: &Machine, pr: &PrRef, known: &mut Known) {
+    async fn ask_live(&self, m: &Machine, pr: &PrRef, known: &mut Known, now: DateTime<Local>) {
         let merge = Merge {
             at: known.merged.clone(),
             commit: known.commit.clone(),
@@ -444,11 +549,60 @@ impl Forge<'_> {
                 self.app
                     .journal
                     .record(known.at(live).commit(&known.commit));
+                self.tell_live(&known.pull.url, &release, now);
                 known.release = release;
             }
             Ok(Live::NotYet(looked)) => known.looked = looked,
             Err(why) => tracing::debug!("the releases for {} could not be read: {why}", pr.url),
         }
+    }
+
+    // A head pushed after its session ended, or merged before a round read it, is read once by
+    // the address of its pull request.
+    async fn read_steps(
+        &self,
+        m: &Machine,
+        pr: &PrRef,
+        url: &str,
+        known: &mut Known,
+        now: DateTime<Local>,
+    ) {
+        let pulls = &self.app.pulls;
+        let young = within(&known.merged, now, Duration::days(1));
+        let unread =
+            known.steps_read != known.head && pulls.steps_unread(self.cfg, url, &known.head);
+        if known.state != "merged" || known.head.is_empty() || !young || !unread {
+            return;
+        }
+        let found = match pulls.found_at(self.cfg, &self.hosts, m, pr).await {
+            Ok(found) => found,
+            Err(why) => return tracing::debug!("the deploy steps of {url} were not read: {why}"),
+        };
+        let tickets = self.cfg.ticket_regex();
+        let work = pull_work(url, &known.pull.title, &known.branch, tickets.as_ref());
+        let store = &self.app.deploy_steps;
+        match store.suggested(&pull_url(url), &work, &found, &known.head, now) {
+            Ok(_) => {
+                pulls.note_steps_read(url, &known.head);
+                known.steps_read = known.head.clone();
+            }
+            Err(e) => tracing::warn!("{}", e.message()),
+        }
+    }
+
+    fn tell_live(&self, url: &str, release: &str, now: DateTime<Local>) {
+        if !self.cfg.phone_notifications.deploy_steps {
+            return;
+        }
+        let list = match self.app.deploy_steps.take_live_alert(url, release, now) {
+            Ok(Some(list)) => list,
+            Ok(None) => return,
+            Err(e) => return tracing::warn!("{}", e.message()),
+        };
+        let saved = crate::mcp_read::saved_values(self.app);
+        let base = crate::phone::base_url(self.cfg);
+        let push = crate::phone::steps::live(&list, release, &saved, base.as_deref());
+        self.app.phone.inbox.add(push.as_slice());
     }
 }
 

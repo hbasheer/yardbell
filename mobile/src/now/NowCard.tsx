@@ -1,6 +1,8 @@
 import type { ComponentType } from 'react'
 import { Linking, Pressable, Text } from 'react-native'
-import { CircleCheck, CircleQuestionMark, CircleSlash, CircleX, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, SquareTerminal, Workflow } from 'lucide-react-native'
+import { CircleCheck, CircleQuestionMark, CircleSlash, CircleX, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, Rocket, SquareTerminal, Workflow } from 'lucide-react-native'
+import { AddStep, DeploySteps } from '../deploy-steps/DeploySteps'
+import { pullOf, stepsLine, type DeployList } from '../deploy-steps/model'
 import { optionLabel, pullNoun, pullRef, readable, type Badge, type Tone } from '../dispatch/cards/model'
 import { Buttons, CardButton, CardFrame, CardHead, NoteLine, ScreenBox } from '../dispatch/cards/parts'
 import type { ActionEvent, Decision } from '../dispatch/types'
@@ -22,6 +24,7 @@ const LOOK: Record<Kind, [ComponentType<IconProps>, Tone]> = {
   run: [Workflow, 'warn'],
   step: [Workflow, 'warn'],
   approval: [Workflow, 'warn'],
+  deploy: [Rocket, 'warn'],
   stopped: [OctagonAlert, 'error'],
   stuck: [Hourglass, 'warn'],
   pull: [GitPullRequest, 'error'],
@@ -56,6 +59,7 @@ export type Acts = {
   dropRun: (card: Card, run: Run) => void
   reload: () => Promise<unknown>
   dropped: (ids: string[]) => void
+  droppedStep: (id: string) => void
   machines?: string[]
   agents?: AgentChoice[]
 }
@@ -171,6 +175,36 @@ function EndedCard({ card, ended, a }: { card: Card; ended: Ended; a: Acts }) {
   )
 }
 
+// A tick or a drop leaves the card for the next read to settle, since the list may still be due.
+function DeployCard({ card, list, a }: { card: Card; list: DeployList; a: Acts }) {
+  useColorScheme()
+  const doing = a.busy(card)
+  const problem = a.problem(card)
+  const pull = pullOf(list)
+  const where = [stepsLine({ ...list, list: list.id }), ago(card.since)].filter(Boolean).join(' · ')
+  return (
+    <CardFrame>
+      <Pressable
+        onPress={() => openUrl(pull)}
+        disabled={!pull}
+        accessibilityRole={pull ? 'link' : undefined}
+        accessibilityLabel={pull ? `Open ${card.title}` : undefined}
+        style={({ pressed }) => pressed && styles.pressed}
+      >
+        <CardHead icon={Rocket} tint="warn" title={card.title} where={where} whereLines={2} />
+      </Pressable>
+      <DeploySteps server={a.server} list={list} reload={a.reload} limit={5} onDropped={a.droppedStep} />
+      <AddStep server={a.server} target={{ list: list.id }} onAdded={a.reload} />
+      {problem ? <NoteLine text={problem} tone="error" /> : null}
+      {card.can_hide ? (
+        <Buttons>
+          <CardButton label="Not now" busy={doing === 'hide'} disabled={doing !== null} onPress={() => a.hide(card)} />
+        </Buttons>
+      ) : null}
+    </CardFrame>
+  )
+}
+
 // Until the list brings what a card draws, its title says what it is about.
 function TitleOnly({ card }: { card: Card }) {
   const [Icon, tone] = LOOK[card.kind]
@@ -194,6 +228,10 @@ export function NowCard({ card, list, a }: { card: Card; list: NowList; a: Acts 
   if (card.kind === 'followup') {
     const group = list.followups[card.id]
     return group ? <FollowUpCard server={a.server} group={group} reload={a.reload} onDropped={a.dropped} /> : <TitleOnly card={card} />
+  }
+  if (card.kind === 'deploy') {
+    const steps = list.deploy_steps?.[card.id]
+    return steps ? <DeployCard card={card} list={steps} a={a} /> : <TitleOnly card={card} />
   }
   if (card.ended) return <EndedCard card={card} ended={card.ended} a={a} />
   return <SessionCard card={card} a={a} />

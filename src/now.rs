@@ -1,6 +1,7 @@
 pub mod ended;
 pub mod kept;
 
+use crate::deploy_steps::{List, Status, Step as DeployStep, When};
 use crate::detect;
 use crate::dispatch::{self, ReviewMark};
 use crate::events;
@@ -9,9 +10,13 @@ use crate::pipeline::record::{Run, RunState, WaitKind};
 use crate::pulls::{risk::Level, Ci, Mergeable, PullView};
 use crate::snapshot::{still, Activity};
 use crate::state::{SessionView, StateView};
+use chrono::{DateTime, Local};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+
+const DEPLOY_LINES: usize = 5;
+const MORNING_HOUR: i64 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -20,6 +25,7 @@ pub enum Kind {
     Run,
     Step,
     Approval,
+    Deploy,
     Stopped,
     Stuck,
     Pull,
@@ -37,17 +43,18 @@ impl Kind {
         match self {
             Kind::Question | Kind::Run => 1,
             Kind::Step | Kind::Approval => 2,
-            Kind::Stopped | Kind::Stuck | Kind::Pull | Kind::Review => 3,
-            Kind::Merge | Kind::Ready => 4,
-            Kind::Proposal => 5,
-            Kind::Followup => 6,
-            Kind::Ended => 7,
+            Kind::Deploy => 3,
+            Kind::Stopped | Kind::Stuck | Kind::Pull | Kind::Review => 4,
+            Kind::Merge | Kind::Ready => 5,
+            Kind::Proposal => 6,
+            Kind::Followup => 7,
+            Kind::Ended => 8,
         }
     }
 
     // The others have a refusal of their own.
     fn can_hide(self) -> bool {
-        matches!(self.group(), 1 | 3 | 4 | 7) && self != Kind::Run
+        matches!(self.group(), 1 | 3 | 4 | 5 | 8) && self != Kind::Run
     }
 
     // A run keeps its card when it goes from a question to its approval.
@@ -56,6 +63,7 @@ impl Kind {
             Kind::Question => "question",
             Kind::Run | Kind::Approval => "run",
             Kind::Step => "step",
+            Kind::Deploy => "deploy",
             Kind::Stopped => "stopped",
             Kind::Stuck => "stuck",
             Kind::Pull => "pull",
@@ -138,7 +146,12 @@ pub struct Facts<'a> {
     // The pull requests that a pipeline run looks after, by url.
     pub owned: &'a [String],
     pub merges_alone: bool,
+    // The pull requests a step before the deploy keeps from merging by themselves, by url.
+    pub held: &'a [String],
     pub ended: &'a ended::Ended,
+    // The lists that are due and still wait for the person.
+    pub deploy_steps: &'a [List],
+    pub day: &'a str,
 }
 
 // What a session asks, and what tells it from another question. Moving the selection in its
@@ -162,6 +175,7 @@ pub fn cards(facts: &Facts) -> Vec<Card> {
     let pending = |p: &&Value| p["status"] == "pending";
     all.extend(facts.proposals.iter().filter(pending).map(of_proposal));
     all.extend(of_follow_ups(facts.follow_ups));
+    all.extend(facts.deploy_steps.iter().map(|l| of_deploy(l, facts.day)));
     all.extend(of_sessions(facts));
     all.sort_by_key(|c| c.kind.group());
     all
@@ -252,6 +266,74 @@ fn of_proposal(proposal: &Value) -> Card {
         since: text(proposal, "at").into(),
         about: id.into(),
         ..card(Kind::Proposal, id, String::new(), title, String::new())
+    }
+}
+
+// Not now on a list lasts until the morning: its day turns at six, not at midnight.
+pub fn day_of(now: DateTime<Local>) -> String {
+    let day = now - chrono::Duration::hours(MORNING_HOUR);
+    day.format("%Y-%m-%d").to_string()
+}
+
+fn waiting_rank(s: &DeployStep) -> Option<u8> {
+    match (s.status, s.when) {
+        (Status::Open, When::Before) => Some(0),
+        (Status::Open, When::After) => Some(1),
+        (Status::Suggested, When::Before) => Some(2),
+        (Status::Suggested, When::After) => Some(3),
+        (Status::Done | Status::Dropped, _) => None,
+    }
+}
+
+fn deploy_line(s: &DeployStep) -> String {
+    let mut line = match (s.status, s.when) {
+        (Status::Suggested, _) => format!("Suggested: {}", s.text),
+        (_, When::Before) => format!("Before the deploy: {}", s.text),
+        (_, When::After) => s.text.clone(),
+    };
+    if s.masked {
+        line.push_str(" (a value was taken out)");
+    }
+    if s.unlisted {
+        line.push_str(" (no longer listed)");
+    }
+    line
+}
+
+fn of_deploy(list: &List, day: &str) -> Card {
+    let work = &list.work;
+    let named = [work.ticket.as_str(), work.title.as_str()];
+    let named: Vec<&str> = named.into_iter().filter(|w| !w.is_empty()).collect();
+    let title = match (named.is_empty(), work.branch.is_empty()) {
+        (false, _) => named.join(" "),
+        (true, false) => work.branch.clone(),
+        (true, true) => "Deploy steps".to_string(),
+    };
+    let mut waiting: Vec<(u8, &DeployStep)> = list
+        .steps
+        .iter()
+        .filter_map(|s| Some((waiting_rank(s)?, s)))
+        .collect();
+    waiting.sort_by_key(|(rank, _)| *rank);
+    let mut lines: Vec<String> = waiting
+        .iter()
+        .take(DEPLOY_LINES)
+        .map(|(_, s)| deploy_line(s))
+        .collect();
+    if waiting.len() > DEPLOY_LINES {
+        lines.push(format!("and {} more", waiting.len() - DEPLOY_LINES));
+    }
+    let mut ids: Vec<&str> = list.steps.iter().map(|s| s.id.as_str()).collect();
+    ids.sort_unstable();
+    let state = format!("{day}:{}", ids.join(","));
+    let since = match list.merged.is_empty() {
+        true => &list.session_ended,
+        false => &list.merged,
+    };
+    Card {
+        since: since.clone(),
+        about: list.id.clone(),
+        ..card(Kind::Deploy, &list.id, state, title, lines.join("\n"))
     }
 }
 
@@ -616,9 +698,15 @@ fn ready(owners: &Owners, s: &SessionView) -> Option<Card> {
         Ci::None => "no checks",
         _ => "checks passed",
     };
+    let alone = owners.facts.merges_alone && p.low_risk();
+    let held = alone && owners.facts.held.contains(&p.url);
+    let mut text = format!("{why}, {checks}");
+    if held {
+        text.push_str(". Waits for you: a step before the deploy");
+    }
     Some(Card {
-        waits_first: owners.facts.merges_alone && p.low_risk(),
-        ..of_pull(Kind::Ready, s, p, format!("{why}, {checks}"))
+        waits_first: alone && !held,
+        ..of_pull(Kind::Ready, s, p, text)
     })
 }
 
@@ -626,6 +714,7 @@ fn ready(owners: &Owners, s: &SessionView) -> Option<Card> {
 mod tests {
     use super::*;
     use crate::config::HostTerminal;
+    use crate::deploy_steps::{Key, Origin};
     use crate::followups::{Source, Work};
     use crate::pipeline::record::{
         Held, HoldKind, PrRef, RunState, StepState, Subject, WaitKind, Waiting,
@@ -653,6 +742,9 @@ mod tests {
         reviewers: Vec<String>,
         owned: Vec<String>,
         merges_alone: bool,
+        held: Vec<String>,
+        deploy_steps: Vec<List>,
+        day: String,
     }
 
     impl World {
@@ -670,7 +762,10 @@ mod tests {
                 reviewers: &self.reviewers,
                 owned: &self.owned,
                 merges_alone: self.merges_alone,
+                held: &self.held,
                 ended: &ended::Ended::default(),
+                deploy_steps: &self.deploy_steps,
+                day: &self.day,
             })
         }
 
@@ -718,6 +813,9 @@ mod tests {
             reviewers: vec![],
             owned: vec![],
             merges_alone: false,
+            held: vec![],
+            deploy_steps: vec![],
+            day: "2026-12-21".into(),
         }
     }
 
@@ -777,6 +875,7 @@ mod tests {
             risk: None,
             risk_why: None,
             tap_approves: false,
+            ..Default::default()
         }
     }
 
@@ -892,6 +991,47 @@ mod tests {
             "input": { "machine": "hp", "name": "hp-app", "text": "Go on" },
             "from": "claude-code", "at": AT,
         })
+    }
+
+    fn deploy_step(id: &str, text: &str, when: When, status: Status) -> DeployStep {
+        DeployStep {
+            id: id.into(),
+            text: text.into(),
+            command: String::new(),
+            when,
+            acts_on: String::new(),
+            from: Origin::You,
+            status,
+            was: None,
+            kept: false,
+            unlisted: false,
+            masked: false,
+            head: String::new(),
+            added: AT.into(),
+            changed: AT.into(),
+            ticked: String::new(),
+        }
+    }
+
+    fn due_list(steps: Vec<DeployStep>) -> List {
+        List {
+            id: "l1".into(),
+            key: Key::Pull { url: URL.into() },
+            work: crate::deploy_steps::Work {
+                ticket: "ABC-1".into(),
+                title: "Fix the login".into(),
+                repo: "acme/app".into(),
+                branch: "abc-1-fix-the-login".into(),
+                on_default: false,
+            },
+            session_ended: String::new(),
+            merged: AT.into(),
+            closed: String::new(),
+            alerted: AT.into(),
+            live_alerted: String::new(),
+            changed: AT.into(),
+            steps,
+        }
     }
 
     #[test]
@@ -1325,6 +1465,33 @@ mod tests {
         assert!(!waits(approved(), true), "Yardbell merges only a low risk");
     }
 
+    #[test]
+    fn a_ready_card_held_by_a_step_before_the_deploy_says_so_at_once() {
+        let mut w = world(vec![with_pull(
+            "hp-app",
+            Activity::Idle,
+            low_risk(pull(Ci::Passing, "approved")),
+        )]);
+        w.merges_alone = true;
+        w.held = vec![URL.into()];
+        let card = w.only();
+        assert_eq!(
+            card.text,
+            "Approved, checks passed. Waits for you: a step before the deploy"
+        );
+        assert!(!card.waits_first);
+
+        w.merges_alone = false;
+        let card = w.only();
+        assert_eq!(
+            card.text, "Approved, checks passed",
+            "nothing merges by itself"
+        );
+        w.held = vec![];
+        w.merges_alone = true;
+        assert!(w.only().waits_first);
+    }
+
     fn asking(mut s: SessionView, pull: Option<PullView>, why: Option<&str>) -> SessionView {
         s.merge_asked = Some(crate::state::AskedView {
             at: 1_700_000_000,
@@ -1594,7 +1761,106 @@ mod tests {
         w.follow_ups = vec![follow_up("f1", true, "r9")];
         w.proposals = vec![proposal("p1")];
         w.steps = vec![step("s1")];
+        let open = deploy_step(
+            "s1",
+            "add FOO_API_KEY to production",
+            When::Before,
+            Status::Open,
+        );
+        w.deploy_steps = vec![due_list(vec![open])];
+        let mut done = crate::pipeline::engine::tests::run_of("Implement my tickets");
+        done.state = RunState::Done;
+        done.ended = (chrono::Local::now() - chrono::Duration::days(1)).to_rfc3339();
+        done.report = "Fixed the redirect.".into();
+        w.runs = vec![done];
         let groups: Vec<u8> = w.cards().iter().map(|c| c.kind.group()).collect();
-        assert_eq!(groups, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(groups, [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn a_due_list_is_a_card_right_after_to_approve() {
+        let before = deploy_step(
+            "s1",
+            "add FOO_API_KEY to production",
+            When::Before,
+            Status::Open,
+        );
+        let masked = DeployStep {
+            masked: true,
+            ..deploy_step(
+                "s2",
+                "rotate SMTP_PASSWORD in production",
+                When::After,
+                Status::Open,
+            )
+        };
+        let unlisted = DeployStep {
+            unlisted: true,
+            ..deploy_step("s3", "Turn on bulk_export", When::After, Status::Suggested)
+        };
+        let done = deploy_step(
+            "s4",
+            "run `rake accounts:backfill`",
+            When::After,
+            Status::Done,
+        );
+        let mut w = world(vec![]);
+        w.deploy_steps = vec![due_list(vec![done, unlisted, masked, before])];
+        let card = w.only();
+        assert_eq!(
+            (card.id.as_str(), card.kind, card.kind.group()),
+            ("deploy:l1", Kind::Deploy, 3)
+        );
+        assert!(card.can_hide);
+        assert_eq!(card.title, "ABC-1 Fix the login");
+        assert_eq!(
+            card.text,
+            "Before the deploy: add FOO_API_KEY to production\n\
+rotate SMTP_PASSWORD in production (a value was taken out)\n\
+Suggested: Turn on bulk_export (no longer listed)"
+        );
+        assert_eq!(card.state, "2026-12-21:s1,s2,s3,s4");
+        assert_eq!((card.about.as_str(), card.since.as_str()), ("l1", AT));
+    }
+
+    #[test]
+    fn not_now_on_deploy_steps_lasts_until_six_in_the_morning() {
+        let at = |hour: u32, minute: u32| {
+            let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+            let time = day.and_hms_opt(hour, minute, 0).unwrap();
+            time.and_local_timezone(chrono::Local).unwrap()
+        };
+        assert_eq!(day_of(at(5, 59)), "2026-12-21");
+        assert_eq!(day_of(at(6, 0)), "2026-12-22");
+        assert_eq!(day_of(at(23, 0)), "2026-12-22");
+
+        let steps = (1..=7)
+            .map(|n| {
+                deploy_step(
+                    &format!("s{n}"),
+                    &format!("step {n}"),
+                    When::After,
+                    Status::Open,
+                )
+            })
+            .collect();
+        let mut w = world(vec![]);
+        w.deploy_steps = vec![due_list(steps)];
+        let card = w.only();
+        assert_eq!(
+            card.text,
+            "step 1\nstep 2\nstep 3\nstep 4\nstep 5\nand 2 more"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let kept = kept::Kept::load(dir.path().join("now.json"));
+        let sort = |w: &World, now| kept.sort(w.cards(), &[], now);
+        w.day = day_of(at(5, 0));
+        sort(&w, at(5, 0));
+        assert_eq!(kept.hide(&card.id, &card.state), Ok(true));
+        assert!(sort(&w, at(5, 59)).shown.is_empty(), "hidden for the night");
+        w.day = day_of(at(6, 0));
+        let morning = sort(&w, at(6, 0));
+        assert_eq!(morning.shown.len(), 1, "back in the morning");
     }
 }

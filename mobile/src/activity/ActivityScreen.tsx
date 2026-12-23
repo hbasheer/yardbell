@@ -20,6 +20,7 @@ import { colors, spacing, themedStyleSheet, useColorScheme } from '../ui/theme'
 import { useAppActive } from '../ui/useAppActive'
 import { deleteLog, readMonths, readPlaces } from './api'
 import { DeleteSheet } from './DeleteSheet'
+import { DeployStepsTab } from './DeployStepsTab'
 import { FilterSheet } from './FilterSheet'
 import { LogTab } from './LogTab'
 import { cannotDelete, deleteConfirm, deletedText, filtersOn, NO_FILTER, type Filter, type Months } from './model'
@@ -30,11 +31,12 @@ import { ShippedTab } from './ShippedTab'
 const TYPED_MS = 300
 const NOTICE_MS = 6000
 
-type Tab = 'shipped' | 'log' | 'numbers'
+type Tab = 'shipped' | 'log' | 'numbers' | 'deploy-steps'
 const TABS: Segment<Tab>[] = [
   { id: 'shipped', label: 'Shipped' },
   { id: 'log', label: 'Log' },
-  { id: 'numbers', label: 'Numbers' }
+  { id: 'numbers', label: 'Numbers' },
+  { id: 'deploy-steps', label: 'Deploy steps' }
 ]
 
 export function ActivityScreen({ server, multipleServers }: { server: PairedServer; multipleServers: boolean }) {
@@ -145,9 +147,11 @@ export function ActivityScreen({ server, multipleServers }: { server: PairedServ
                 />
               </>
             ) : null}
-            <View ref={moreRef} collapsable={false}>
-              <NavBarButton icon={MoreHorizontal} accessibilityLabel="More for the log" active={moreOpen} onPress={() => setMoreOpen(true)} />
-            </View>
+            {tab === 'deploy-steps' ? null : (
+              <View ref={moreRef} collapsable={false}>
+                <NavBarButton icon={MoreHorizontal} accessibilityLabel="More for the log" active={moreOpen} onPress={() => setMoreOpen(true)} />
+              </View>
+            )}
           </>
         }
       />
@@ -162,6 +166,7 @@ export function ActivityScreen({ server, multipleServers }: { server: PairedServ
         {tab === 'shipped' ? <ShippedTab key={reloads} {...shared} /> : null}
         {tab === 'log' ? <LogTab key={reloads} {...shared} state={state} filter={filter} onClear={clear} /> : null}
         {tab === 'numbers' ? <NumbersTab {...shared} /> : null}
+        {tab === 'deploy-steps' ? <DeployStepsTab {...shared} /> : null}
       </View>
       <FilterSheet visible={filtering} filter={filter} places={places.data} onChange={setFilter} onClose={() => setFiltering(false)} />
       <PullDownMenu visible={moreOpen} anchorRef={moreRef} groups={[deletes]} onClose={() => setMoreOpen(false)} />

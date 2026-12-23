@@ -26,6 +26,7 @@ import {
   type Months,
   type Shipped
 } from './model'
+import { shippedSteps } from '../deploy-steps/model'
 
 const entry = (id: string, more: Partial<Entry> = {}): Entry => ({
   id,
@@ -159,6 +160,26 @@ describe('what shipped', () => {
         '- !12 Change 12 https://github.com/acme/app/pull/12'
       ].join('\n')
     )
+  })
+
+  it('copies the open deploy steps under their pull request, the ones before the deploy first', () => {
+    const open = [
+      { text: 'Run rake orders:backfill', when: 'after' as const },
+      { text: 'Add MAIL_API_KEY to production', when: 'before' as const }
+    ]
+    const pulls = [merged(77, 'acme/app', '2026-12-18T12:00:00', { deploy_steps: { list: 'l1', done: 1, all: 3, suggested: 0, open } }), merged(12, 'acme/app', '2026-12-18T11:00:00')]
+    expect(shippedText(pulls, now).split('\n').slice(2)).toEqual([
+      'acme/app',
+      '- #77 Change 77 https://github.com/acme/app/pull/77',
+      '  - Before the deploy: Add MAIL_API_KEY to production',
+      '  - After the deploy: Run rake orders:backfill',
+      '- #12 Change 12 https://github.com/acme/app/pull/12'
+    ])
+  })
+
+  it('says how many deploy steps of a merged pull request are done', () => {
+    expect(shippedSteps({ list: 'l1', done: 1, all: 3, suggested: 0, open: [] })).toBe('Deploy steps: 1 of 3 done')
+    expect(shippedSteps(undefined)).toBeNull()
   })
 
   it('copies several days under their dates, never as today or yesterday', () => {

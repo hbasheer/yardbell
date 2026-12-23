@@ -1,5 +1,9 @@
 use super::*;
+use crate::config::PhoneNotifications;
+use crate::deploy_steps::rules::pull_key;
+use crate::deploy_steps::{Key, List, Origin, Stage, When, Work};
 use crate::journal::{Delete, Entry, How};
+use crate::phone::steps;
 use crate::pulls::PullView;
 use crate::shipped::Shipped;
 use chrono::{DateTime, Duration, Local};
@@ -26,8 +30,18 @@ fn pull(number: u64, state: &str) -> PullView {
     .unwrap()
 }
 
+fn on_pull(number: u64) -> Key {
+    Key::Pull {
+        url: pull_key(&pull(number, "open").url).unwrap(),
+    }
+}
+
+const BACKFILL: &str = "run `bin/rails orders:backfill` once";
+const PAYMENTS: &str = "add PAYMENTS_KEY to production";
+
 fn watch() -> Watch {
     let r = rig();
+    suggest_steps(&r, false);
     let shipped = Shipped::load(r._dir.path().join("shipped.json"));
     Watch {
         r,
@@ -68,6 +82,16 @@ impl Watch {
     async fn after(&mut self, minutes: i64) {
         self.now += Duration::minutes(minutes);
         self.shipped.round(&self.r.app, self.now).await;
+    }
+
+    async fn polls(&self) {
+        let app = &self.r.app;
+        let cfg = app.config().unwrap();
+        let secrets = crate::secrets::Secrets::for_config(&app.cfg_path).map_err(|e| e.to_string());
+        let now = std::time::Instant::now();
+        app.pulls
+            .round(&cfg, &secrets, &app.state, &app.dispatch, now)
+            .await;
     }
 
     // The forge's clock says the merge was this many minutes ago.
@@ -119,6 +143,39 @@ impl Watch {
     fn asked(&self, part: &str) -> usize {
         let calls = self.r.fake.calls();
         calls.iter().filter(|c| c.join(" ").contains(part)).count()
+    }
+
+    fn step(&self, number: u64, text: &str, when: When) -> String {
+        let work = Work {
+            ticket: "ENG-1301".into(),
+            ..Work::default()
+        };
+        let added = self.r.app.deploy_steps.add(
+            &on_pull(number),
+            &work,
+            text,
+            Some(when),
+            &Origin::You,
+            self.now,
+        );
+        added.unwrap().id
+    }
+
+    fn list(&self, number: u64) -> List {
+        self.r.app.deploy_steps.list_of(&on_pull(number)).unwrap()
+    }
+
+    fn told(&self) -> Vec<(String, String)> {
+        let page = self
+            .r
+            .app
+            .phone
+            .inbox
+            .page(Some("older"), 0, std::time::Instant::now());
+        page.notes
+            .into_iter()
+            .map(|n| (n.title, n.message))
+            .collect()
     }
 
     async fn tab(&self) -> Value {
@@ -425,4 +482,200 @@ async fn open_requests_are_listed_also_after_their_session_ended() {
     let open = || get_json(&w.r, "/api/activity/open".into(), c.clone());
     let (_, body) = open().await;
     assert_eq!(body["left"], json!([]), "a merged one is not open");
+}
+
+#[tokio::test]
+async fn a_pull_request_with_steps_to_do_is_asked_often_and_set_aside_while_closed() {
+    let mut w = watch();
+    w.shows("open");
+    w.after(0).await;
+    w.shows_nothing();
+    w.step(12, BACKFILL, When::After);
+    w.forge_says("OPEN", 0);
+    w.after(5).await;
+    assert_eq!(w.asked("pullRequest(number"), 1);
+    w.after(5).await;
+    assert_eq!(w.asked("pullRequest(number"), 2, "not once an hour");
+    assert_eq!(w.list(12).stage(), Stage::Waiting);
+
+    w.forge_says("CLOSED", 0);
+    w.after(5).await;
+    assert_eq!(w.list(12).stage(), Stage::SetAside);
+    w.after(5).await;
+    assert_eq!(w.asked("pullRequest(number"), 4, "a closed one too");
+
+    w.forge_says("OPEN", 0);
+    w.after(5).await;
+    assert_eq!(w.list(12).stage(), Stage::Waiting, "reopened");
+}
+
+#[tokio::test]
+async fn a_new_pull_request_from_the_same_branch_takes_the_open_steps() {
+    let mut w = watch();
+    w.shows_pull(12, "open");
+    w.after(0).await;
+    let id = w.step(12, BACKFILL, When::After);
+    w.shows_pull(12, "closed");
+    w.after(1).await;
+    assert_eq!(w.list(12).stage(), Stage::SetAside);
+
+    w.shows_pull(13, "open");
+    w.after(1).await;
+    let (list, step) = w.r.app.deploy_steps.find(&id).unwrap();
+    assert_eq!(list.key, on_pull(13));
+    assert_eq!(
+        (list.stage(), step.text.as_str()),
+        (Stage::Waiting, BACKFILL)
+    );
+    assert_eq!(list.work.ticket, "ENG-1301");
+    assert_eq!(list.work.branch, "eng-1301-inbox");
+    assert!(w.r.app.deploy_steps.list_of(&on_pull(12)).is_none());
+}
+
+#[tokio::test]
+async fn a_tag_with_the_merge_alerts_once_while_a_step_before_the_deploy_is_open() {
+    for done in [false, true] {
+        let mut w = watch();
+        w.shows("open");
+        w.after(0).await;
+        let id = w.step(12, PAYMENTS, When::Before);
+        if done {
+            w.r.app.deploy_steps.tick(&id, true, w.now).unwrap();
+        }
+        w.shows("merged");
+        w.after(1).await;
+        w.forge_says("MERGED", 1);
+        w.after(1).await;
+        assert!(w.list(12).is_due());
+        w.released("v1.5.0", "ahead");
+        w.after(11).await;
+        w.after(60).await;
+        assert_eq!(w.what(), ["pull.merged", "pull.shipped", "pull.live"]);
+        let expected = match done {
+            false => vec![(
+                "Deploy steps to do".to_string(),
+                "ENG-1301 is in v1.5.0 and \"add PAYMENTS_KEY to production\" is not done."
+                    .to_string(),
+            )],
+            true => vec![],
+        };
+        assert_eq!(w.told(), expected, "done: {done}");
+        let again = w.r.app.deploy_steps.take_live_alert(URL, "v1.6.0", w.now);
+        assert_eq!(again.unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn a_merge_on_the_forge_without_a_session_comes_due_and_alerts_once() {
+    let mut w = watch();
+    w.shows("open");
+    w.after(0).await;
+    w.shows_nothing();
+    w.step(12, BACKFILL, When::After);
+    w.forge_says("MERGED", 0);
+    w.after(11).await;
+    assert!(w.list(12).is_due());
+
+    let cfg = w.r.app.config().unwrap();
+    let view =
+        w.r.app
+            .state
+            .view(&cfg, w.r.app.ports.as_ref(), "localhost");
+    let store = &w.r.app.deploy_steps;
+    let told = steps::to_tell(store, &view, Local::now());
+    assert_eq!(told.len(), 1);
+    assert_eq!(steps::to_tell(store, &view, Local::now()), vec![], "once");
+    let push = steps::own(&PhoneNotifications::default(), &told[0], None).unwrap();
+    assert_eq!(push.message, "ENG-1301 merged: 1 deploy step to do.");
+}
+
+#[tokio::test]
+async fn a_merge_whose_line_was_deleted_still_makes_its_steps_due() {
+    let mut w = watch();
+    w.shows("open");
+    w.after(0).await;
+    w.step(12, BACKFILL, When::After);
+    w.tap();
+    w.shows_nothing();
+    w.r.app.journal.delete(Delete::whole(Who::You)).unwrap();
+    w.forge_says("MERGED", 1);
+    w.after(30).await;
+    assert_eq!(w.asked("pullRequest(number"), 0, "its forge is not asked");
+    assert!(w.list(12).is_due());
+}
+
+#[tokio::test]
+async fn a_closed_pull_request_with_steps_to_do_is_asked_after_thirty_days() {
+    let mut w = watch();
+    w.shows("open");
+    w.after(0).await;
+    w.shows_nothing();
+    w.step(12, BACKFILL, When::After);
+    w.forge_says("CLOSED", 0);
+    w.after(44640).await;
+    let asked = w.asked("pullRequest(number");
+    assert_eq!(asked, 1);
+    assert_eq!(w.list(12).stage(), Stage::SetAside);
+    w.after(5).await;
+    assert_eq!(w.asked("pullRequest(number"), asked + 1);
+    w.after(5).await;
+    assert_eq!(w.asked("pullRequest(number"), asked + 2);
+}
+
+#[tokio::test]
+async fn a_merged_head_never_read_is_read_once_by_its_address() {
+    use crate::deploy_steps::Status;
+    let mut w = watch();
+    suggest_steps(&w.r, true);
+    let commits = json!({ "data": { "repository": { "pullRequest": { "commits": { "nodes": [
+        { "commit": { "oid": "4f1c2d9e7a", "message": "Store regions\n\nAfter deploy, run `rake accounts:backfill_regions` once." } },
+    ] } } } } });
+    w.r.fake
+        .stub("commits(last: 100)", Output::ok_with(&commits.to_string()));
+    let file = json!({ "filename": "config/initializers/mailer.rb", "additions": 1, "deletions": 0,
+        "patch": "@@ -0,0 +1 @@\n+key = ENV.fetch(\"MAILER_API_KEY\")" });
+    w.r.fake
+        .stub("pulls/12/files", Output::ok_with(&format!("{file}\n")));
+    w.shows("open");
+    w.after(0).await;
+    w.shows_nothing();
+    w.forge_says("MERGED", 0);
+    w.after(11).await;
+
+    let list = w.list(12);
+    assert!(list.is_due());
+    let steps: Vec<(&str, Status, &str)> = list
+        .steps
+        .iter()
+        .map(|s| (s.text.as_str(), s.status, s.head.as_str()))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (
+                "After deploy, run `rake accounts:backfill_regions` once.",
+                Status::Suggested,
+                HEAD
+            ),
+            ("Set MAILER_API_KEY in production", Status::Suggested, HEAD),
+        ]
+    );
+    assert_eq!(list.work.branch, "eng-1301-inbox");
+    let files: Vec<String> = w.r.fake.calls().iter().map(|c| c.join(" ")).collect();
+    let files: Vec<&String> = files
+        .iter()
+        .filter(|c| c.contains("pulls/12/files"))
+        .collect();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].contains("cd '/'"), "by its address: {files:?}");
+    let asks = w.asked("releases(first");
+    for minutes in [11, 60, 60] {
+        w.polls().await;
+        w.after(minutes).await;
+    }
+    w.shipped = Shipped::load(w.r._dir.path().join("shipped.json"));
+    w.after(60).await;
+    assert_eq!(w.asked("releases(first"), asks + 4, "asked at each round");
+    assert_eq!(w.asked("pulls/12/files"), 1, "once");
+    assert_eq!(w.asked("commits(last: 100)"), 1);
 }

@@ -218,3 +218,57 @@ fn what_is_known_outlives_a_restart_and_a_broken_file_starts_afresh() {
     std::fs::write(&file, "{").unwrap();
     assert!(Shipped::load(file).known.is_empty());
 }
+
+#[test]
+fn with_deploy_steps_to_do_the_forge_is_asked_every_five_minutes() {
+    let to_do = Steps {
+        to_do: true,
+        before: false,
+    };
+    let mut known = open_known();
+    assert_eq!(known.asks_with(false, to_do, at(18, 9, 4)), None);
+    assert_eq!(
+        known.asks_with(false, to_do, at(18, 9, 5)),
+        Some(Ask::Merge)
+    );
+    known.asked = stamp(at(18, 9, 5));
+    assert_eq!(known.asks_with(false, to_do, at(18, 9, 9)), None);
+    assert_eq!(
+        known.asks_with(false, to_do, at(18, 9, 10)),
+        Some(Ask::Merge)
+    );
+    assert_eq!(
+        known.asks(false, at(18, 9, 10)),
+        None,
+        "once an hour without steps"
+    );
+    assert_eq!(
+        known.asks_with(true, to_do, at(18, 9, 10)),
+        None,
+        "the poller looks at it"
+    );
+
+    let day_40 = at(18, 9, 0) + Duration::days(40);
+    let mut closed = open_known();
+    closed.see(&pull(json!({ "state": "closed" })), &sight(), at(18, 9, 1));
+    assert_eq!(closed.asks(false, day_40), None);
+    assert_eq!(closed.asks_with(false, to_do, day_40), Some(Ask::Merge));
+
+    let mut merged = open_known();
+    merged.learned(Merge {
+        state: "merged".into(),
+        at: stamp(at(18, 9, 30)),
+        commit: "fed".into(),
+        ..Merge::default()
+    });
+    assert_eq!(
+        merged.asks_with(true, to_do, day_40),
+        None,
+        "only steps after the deploy"
+    );
+    let before = Steps {
+        to_do: true,
+        before: true,
+    };
+    assert_eq!(merged.asks_with(true, before, day_40), Some(Ask::Live));
+}
