@@ -244,7 +244,8 @@ pub struct Fence {
 }
 
 impl Fence {
-    // Letting agents merge is the person's leave for their own agents; the AI never merges.
+    // Letting agents merge is the person's leave for their own agents; the AI never merges, and
+    // a push to main would land its work without a pull request.
     pub fn for_folder(
         pulls: &crate::config::PullRequests,
         label: &str,
@@ -256,10 +257,11 @@ impl Fence {
         }
         let folders = [label.to_string(), path.to_string()];
         Some(Fence {
-            protect_main: pulls
-                .protect_main
-                .iter()
-                .any(|glob| crate::dispatch::folder_matches(glob, &folders)),
+            protect_main: ai
+                || pulls
+                    .protect_main
+                    .iter()
+                    .any(|glob| crate::dispatch::folder_matches(glob, &folders)),
         })
     }
 }
@@ -1902,11 +1904,22 @@ mod tests {
         };
         assert_eq!(
             Fence::for_folder(&pulls, "web", "/r/web", true),
-            Some(Fence {
-                protect_main: false
-            })
+            Some(Fence { protect_main: true })
         );
         assert_eq!(Fence::for_folder(&pulls, "web", "/r/web", false), None);
+    }
+
+    #[test]
+    fn ai_work_never_pushes_to_main() {
+        let pulls = crate::config::PullRequests::default();
+        assert!(pulls.protect_main.is_empty());
+        let protects = |ai| {
+            Fence::for_folder(&pulls, "web", "/r/web", ai)
+                .unwrap()
+                .protect_main
+        };
+        assert!(protects(true));
+        assert!(!protects(false));
     }
 
     #[test]

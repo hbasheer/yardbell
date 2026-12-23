@@ -175,6 +175,16 @@ impl AppState {
         }
     }
 
+    pub(crate) fn taken_from_the_ai(&self, key: &str) {
+        self.wakes.let_go(key);
+        let Some(id) = self.dispatch.ai_conversation_of(key) else {
+            return;
+        };
+        if let Err(e) = self.dispatch.took_over(&id) {
+            tracing::warn!(error = %e.message(), work = %key, "could not close the AI's questions on work taken over");
+        }
+    }
+
     // Typing that reaches a session through Yardbell takes it from the AI; any other typing
     // cannot be seen.
     pub fn typed_in(&self, cfg: &Config, machine: &str, name: &str) {
@@ -201,6 +211,7 @@ impl AppState {
         }
         match self.hands.take_over(&key, chrono::Local::now()) {
             Ok(true) => {
+                self.taken_from_the_ai(&key);
                 self.journal.record(mode::taken(machine, name, true));
                 self.state.touch();
             }
@@ -299,11 +310,12 @@ fn noted(entry: crate::journal::Entry, run: &Option<Run>) -> crate::journal::Ent
 }
 
 fn take(app: &AppState, t: Target) -> Result<Response, ApiError> {
-    if app
+    let taken = app
         .hands
         .take_over(&t.key, chrono::Local::now())
-        .map_err(failed)?
-    {
+        .map_err(failed)?;
+    app.taken_from_the_ai(&t.key);
+    if taken {
         app.journal
             .record(noted(mode::taken(&t.machine, &t.name, false), &t.run));
         app.state.touch();
@@ -316,9 +328,7 @@ const UNFENCED: &str =
 
 fn hand(app: &AppState, t: Target, line: &str) -> Result<Response, ApiError> {
     let cfg = app.config()?;
-    if cfg.pull_requests.agents_merge
-        && crate::mcp::with_seen(app, &cfg, |seen| crate::ai::place::unfenced(seen, &t.key))
-    {
+    if crate::mcp::with_seen(app, &cfg, |seen| crate::ai::place::unfenced(seen, &t.key)) {
         return Err(ApiError(StatusCode::CONFLICT, UNFENCED.into()));
     }
     app.hands

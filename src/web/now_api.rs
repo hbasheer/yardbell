@@ -156,6 +156,16 @@ fn sorted(app: &AppState) -> Result<Sorted, ApiError> {
     Ok(Waiting::read(app).sort(app, &cfg, &view))
 }
 
+// Whether a card on Now would carry the AI's summary of this conversation's work.
+pub(crate) fn shows_summary_of(app: &AppState, conversation: &str) -> Result<bool, ApiError> {
+    let Sorted { shown, .. } = sorted(app)?;
+    let runs = app.pipelines.runs();
+    let its = |key: &String| app.dispatch.ai_conversation_of(key).as_deref() == Some(conversation);
+    Ok(shown
+        .iter()
+        .any(|card| crate::ai::ready::keys_of(card, &runs).iter().any(its)))
+}
+
 pub(super) fn count(app: &AppState, cfg: &Config, view: &StateView) -> (usize, usize) {
     let shown = Waiting::read(app).sort(app, cfg, view).shown;
     let ended = shown.iter().filter(|c| c.kind == Kind::Ended).count();

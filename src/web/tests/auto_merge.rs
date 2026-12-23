@@ -304,3 +304,25 @@ async fn a_refused_merge_says_why_in_dispatch() {
         "gh could not merge it: X the base branch policy prohibits the merge."
     );
 }
+
+#[tokio::test]
+async fn the_ais_work_never_merges_by_itself() {
+    let r = rig();
+    set_auto(&r, true);
+    super::agent_mode::with_levels(&r, |am| am.everywhere = crate::agent_mode::Mode::Ai);
+    let mut tried = HashSet::new();
+    watch(&r, "app/inbox.rb\t12\n").await;
+    reviewed(&r, HEAD, "ready");
+    auto(&r, &mut tried).await;
+    assert_eq!(merges(&r), 0, "the AI's work waits for the person's tap");
+    r.app
+        .hands
+        .take_over("session:hp:hp-eng-1301", chrono::Local::now())
+        .unwrap();
+    auto(&r, &mut tried).await;
+    assert_eq!(
+        merges(&r),
+        1,
+        "work the person took over is theirs to merge"
+    );
+}

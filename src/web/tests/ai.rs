@@ -938,6 +938,329 @@ async fn the_agent_mode_page_shows_the_ais_line() {
     assert_eq!(line["never"], json!(crate::ai::line::NEVER));
     assert_eq!(line["card"], json!(crate::ai::line::CARD));
     assert_eq!(line["now"], json!(crate::ai::line::NOW));
-    assert_eq!(line["card"].as_array().unwrap().len(), 8);
+    assert_eq!(line["card"].as_array().unwrap().len(), 10);
     assert_eq!(line["now"].as_array().unwrap().len(), 6);
+}
+
+fn shows(r: &Rig, activity: crate::snapshot::Activity, screen: &str) {
+    let mut snap = r.app.state.snapshot("hp").unwrap();
+    snap.sessions[0].activity = activity;
+    let id = snap.sessions[0].id();
+    snap.seen.insert(
+        id,
+        crate::snapshot::Seen {
+            screen: screen.into(),
+            still: crate::snapshot::still(screen),
+            ..Default::default()
+        },
+    );
+    r.app.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: Local::now(),
+    });
+}
+
+fn change_checks(r: &Rig) -> serde_json::Value {
+    let checks = serde_json::to_value(&r.app.config().unwrap().health_checks).unwrap();
+    json!({ "area": "health_checks", "value": checks })
+}
+
+#[tokio::test]
+async fn deciding_the_ais_card_wakes_it() {
+    for (decision, said) in [("reject", "rejected"), ("approve", "approved")] {
+        let r = rig();
+        set_rules(&r, "allow", json!([]));
+        ai_everywhere(&r);
+        let c = cookie(&r.app).await;
+        let id = ai_conversation_for(&r, SESSION_KEY);
+        let result = dispatch_tool(&r, Some(&id), "change_settings", change_checks(&r)).await;
+        assert_eq!(text(&result), AI_PROPOSED, "{result}");
+        let step = r.app.dispatch.pending(&id).pop().unwrap();
+        assert!(r.app.wakes.queued(SESSION_KEY).is_empty());
+        let url = format!("/dispatch/conversations/{id}/actions/{step}");
+        let (status, body) = step_post(&r, &c, &url, json!({ "decision": decision })).await;
+        assert_eq!(status, StatusCode::OK, "{decision}: {body}");
+        assert_eq!(
+            r.app.wakes.queued(SESSION_KEY),
+            [Event::Decided {
+                step: "changing the health_checks settings".into(),
+                decision: said.into(),
+            }],
+            "{decision}"
+        );
+        let due = crate::web::ai_api::due_now(&r.app);
+        assert_eq!(due.len(), 1, "{decision}");
+    }
+    let r = rig();
+    set_rules(&r, "ask", json!([]));
+    let c = cookie(&r.app).await;
+    let plain = r.app.dispatch.open_conversation("plain");
+    dispatch_tool(&r, Some(&plain), "send_to_session", send()).await;
+    let step = r.app.dispatch.pending(&plain).pop().unwrap();
+    let url = format!("/dispatch/conversations/{plain}/actions/{step}");
+    step_post(&r, &c, &url, json!({ "decision": "reject" })).await;
+    assert!(
+        r.app.wakes.queued(SESSION_KEY).is_empty(),
+        "only the AI is woken"
+    );
+}
+
+#[tokio::test]
+async fn the_ais_group_starts_no_turn_of_its_own_and_a_paused_ai_asks_nothing() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    ai_everywhere(&r);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let child = |label: &str, branch: &str| json!({ "label": label, "machine": "hp", "path": "/r/slots/slot2", "branch": branch, "new_branch": true, "prompt": "fix the inbox" });
+    let group = json!({ "title": "Fix the inbox two ways", "gather": "Compare them",
+                        "children": [child("One", "eng-1-a"), child("Two", "eng-1-b")] });
+    let result = dispatch_tool(&r, Some(&id), "start_group", group).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let events = r.app.dispatch.get(&id).unwrap()["events"].clone();
+    let started = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["role"] == "group")
+        .unwrap()
+        .clone();
+    assert_eq!(started["follow"], false, "{started}");
+    let cfg = r.app.config().unwrap();
+    let group = started["id"].as_str().unwrap();
+    let follows = r
+        .app
+        .dispatch
+        .follow_up(&id, group, cfg.port, &cfg.dispatch, None)
+        .await;
+    assert_eq!(follows, Ok(false));
+
+    r.app.ai_pause.set("test", Local::now()).unwrap();
+    let asked = dispatch_tool(&r, Some(&id), "ask_person", docker_ask()).await;
+    assert!(text(&asked).starts_with("The AI is paused"), "{asked}");
+    let handed = dispatch_tool(&r, Some(&id), "hand_back", hand_back_of("Low")).await;
+    assert!(text(&handed).starts_with("The AI is paused"), "{handed}");
+    assert_eq!(r.app.dispatch.open_asks_in(&id), 0);
+}
+
+#[tokio::test]
+async fn a_run_the_ai_drives_never_merges_from_its_own_turn() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    agents_merge(&r, true);
+    ai_everywhere(&r);
+    let turn = r.app.dispatch.open_conversation("COM-1 report");
+    let run = ai_run(&r, WaitKind::Asking);
+    let mut held = r.app.pipelines.run(&run).unwrap();
+    held.conversation = turn.clone();
+    r.app.pipelines.put(held);
+    let merge = json!({ "machine": "hp", "name": SLOT });
+    let result = dispatch_tool(&r, Some(&turn), "merge_pull", merge.clone()).await;
+    assert!(
+        text(&result).starts_with("Refused, not run: only the person merges"),
+        "{result}"
+    );
+    assert!(!ran(&r, "gh pr merge"));
+    let main = json!({ "machine": "hp", "path": "/r/slots/slot2", "branch": "main" });
+    let pushed = dispatch_tool(&r, Some(&turn), "push_branch", main).await;
+    assert!(text(&pushed).starts_with("Refused, not run"), "{pushed}");
+
+    r.app
+        .hands
+        .take_over(&format!("run:{run}"), Local::now())
+        .unwrap();
+    let theirs = dispatch_tool(&r, Some(&turn), "merge_pull", merge).await;
+    assert!(
+        !text(&theirs).starts_with("Refused, not run: only the person merges"),
+        "a run the person drives keeps their leave: {theirs}"
+    );
+}
+
+#[tokio::test]
+async fn a_held_or_failing_run_step_waits_for_the_person() {
+    let held = |kind: WaitKind, reason: Option<&str>, runs: u32| {
+        let r = rig();
+        set_rules(&r, "allow", json!([]));
+        ai_everywhere(&r);
+        let run = ai_run(&r, kind);
+        let mut changed = r.app.pipelines.run(&run).unwrap();
+        if let Some(reason) = reason {
+            changed.waiting.as_mut().unwrap().reason = reason.into();
+        }
+        changed.steps.get_mut("implement").unwrap().runs = runs;
+        r.app.pipelines.put(changed);
+        (r, run)
+    };
+    for (kind, reason, runs, carded) in [
+        (WaitKind::RunLimit, None, 1, true),
+        (WaitKind::Refused, None, 1, true),
+        (
+            WaitKind::Stopped,
+            Some(crate::pipeline::engine::HALTED),
+            1,
+            true,
+        ),
+        (WaitKind::Stopped, None, 1, false),
+        (WaitKind::NoResult, None, 2, false),
+        (WaitKind::NoResult, None, 3, true),
+    ] {
+        let (r, run) = held(kind, reason, runs);
+        let id = ai_conversation_for(&r, &format!("run:{run}"));
+        let input = json!({ "id": run, "action": "retry" });
+        let result = dispatch_tool(&r, Some(&id), "answer_run", input).await;
+        let pending = r.app.dispatch.pending(&id).len();
+        assert_eq!(
+            pending,
+            usize::from(carded),
+            "{kind:?} {reason:?} {runs}: {result}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn taking_over_closes_the_ais_questions_and_its_summary() {
+    let r = rig();
+    ai_everywhere(&r);
+    ready_pull(&r);
+    let c = cookie(&r.app).await;
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    dispatch_tool(&r, Some(&id), "ask_person", docker_ask()).await;
+    let handed = dispatch_tool(&r, Some(&id), "hand_back", hand_back_of("Low")).await;
+    assert_eq!(handed["isError"], false, "{handed}");
+    let (_, ask) = r.app.dispatch.open_asks().pop().unwrap();
+    let work = crate::ai::AiWork {
+        key: SESSION_KEY.into(),
+        title: "hp-eng-1301 on hp".into(),
+    };
+    r.app.wakes.push(&work, Event::Finished);
+    let listed = now(&r, &c).await;
+    assert_eq!(listed["asks"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(
+        listed["summaries"].as_object().unwrap().len(),
+        1,
+        "{listed}"
+    );
+
+    let (status, _) = step_post(&r, &c, "/sessions/hp/hp-eng-1301/take-over", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = now(&r, &c).await;
+    assert!(listed["asks"].as_array().unwrap().is_empty(), "{listed}");
+    assert!(
+        listed["summaries"].as_object().unwrap().is_empty(),
+        "{listed}"
+    );
+    let closed = r
+        .app
+        .dispatch
+        .ask_event(&id, ask["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(closed["status"], "closed");
+    assert_eq!(closed["closed"]["why"], "You took this over");
+    assert!(r.app.wakes.queued(SESSION_KEY).is_empty());
+    let at = format!("/api/ai/asks/{id}/{}", ask["id"].as_str().unwrap());
+    let (status, _) = step_post(&r, &c, &at, json!({ "key": "yes" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let back = format!("/api/ai/work/{id}/send-back");
+    let (status, body) = step_post(&r, &c, &back, json!({ "line": "Add a test" })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "It is yours now. Hand it to the AI first.");
+    assert!(r.app.wakes.queued(SESSION_KEY).is_empty());
+}
+
+#[tokio::test]
+async fn work_with_no_ready_card_is_not_handed_back() {
+    let r = rig();
+    ai_everywhere(&r);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(&r, Some(&id), "hand_back", hand_back_of("Medium")).await;
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        text(&result).starts_with("Not handed back: no Ready card on Now shows this work yet"),
+        "{result}"
+    );
+    assert!(r.app.dispatch.latest_ready(&id).is_none());
+}
+
+#[tokio::test]
+async fn the_ai_answers_only_a_question_the_session_still_shows() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    ai_everywhere(&r);
+    r.fake.stub("send-keys", Output::ok_with(""));
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let work = crate::ai::AiWork {
+        key: SESSION_KEY.into(),
+        title: "hp-eng-1301 on hp".into(),
+    };
+    let asks = "Use which slot?\n1) slot1\n2) slot2";
+    shows(&r, crate::snapshot::Activity::Blocked, asks);
+    r.app.wakes.push(
+        &work,
+        Event::Asks {
+            screen: asks.into(),
+        },
+    );
+    r.app.wakes.due(&r.app.dispatch, |_| true);
+    shows(&r, crate::snapshot::Activity::Active, "Setting up slot1");
+    let result = dispatch_tool(&r, Some(&id), "send_to_session", send()).await;
+    assert!(
+        text(&result).starts_with("Not sent: the session no longer shows"),
+        "{result}"
+    );
+    assert!(!ran(&r, "send-keys"));
+    let again = dispatch_tool(&r, Some(&id), "send_to_session", send()).await;
+    assert_eq!(again["isError"], false, "once told, it may send: {again}");
+
+    r.app.wakes.push(
+        &work,
+        Event::Asks {
+            screen: asks.into(),
+        },
+    );
+    r.app.wakes.due(&r.app.dispatch, |_| true);
+    shows(&r, crate::snapshot::Activity::Blocked, asks);
+    let answered = dispatch_tool(&r, Some(&id), "send_to_session", send()).await;
+    assert_eq!(answered["isError"], false, "{answered}");
+}
+
+#[tokio::test]
+async fn an_unfenced_session_is_not_the_ais_even_when_agents_may_not_merge() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(&r, Some(&id), "send_to_session", send()).await;
+    assert!(
+        text(&result).starts_with("Refused, not run: this is the person's"),
+        "{result}"
+    );
+    let c = cookie(&r.app).await;
+    let (status, body) = step_post(&r, &c, "/sessions/hp/hp-eng-1301/hand-to-ai", json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+#[tokio::test]
+async fn a_session_or_run_leads_to_the_ais_conversation() {
+    let r = rig();
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let at = "/api/ai/sessions/hp/hp-eng-1301/conversation".to_string();
+    let (status, _) = get_json(&r, at.clone(), c.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let (status, body) = get_json(&r, at, c.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["id"], id.as_str());
+    let run = ai_run(&r, WaitKind::Asking);
+    let of_run = ai_conversation_for(&r, &format!("run:{run}"));
+    let (_, body) = get_json(&r, format!("/api/ai/runs/{run}/conversation"), c.clone()).await;
+    assert_eq!(body["id"], of_run.as_str());
+    let (_, body) = get_json(&r, "/api/ai/sessions/hp/hp-eng-1301/conversation".into(), c).await;
+    assert_eq!(
+        body["id"],
+        of_run.as_str(),
+        "a session of a run leads to the run's"
+    );
 }

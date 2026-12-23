@@ -1,5 +1,5 @@
 use super::{refused, ApiError, AppState};
-use crate::ai::place::Seen;
+use crate::ai::place::{of_work, Place, Seen};
 use crate::ai::wake::{self, Event, Look};
 use crate::ai::{AiWork, Answer};
 use crate::journal;
@@ -7,7 +7,7 @@ use crate::snapshot::Activity;
 use axum::extract::{Path, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 const LONGEST_ANSWER: usize = 2000;
 const LONGEST_LINE: usize = 500;
 const TICK: Duration = Duration::from_secs(10);
+const HUMAN_NOW: &str = "It is in a Human place now, where the AI does not work.";
 
 pub fn start_loop(app: Arc<AppState>) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -81,8 +82,8 @@ async fn round(app: &Arc<AppState>) {
         return;
     }
     let Ok(cfg) = app.config() else {
-        for (work, events) in due {
-            app.wakes.requeue(&work, events);
+        for (work, _) in due {
+            app.wakes.put_back(&work.key, false);
         }
         return;
     };
@@ -103,13 +104,21 @@ async fn round(app: &Arc<AppState>) {
             Ok((_, mut rx)) => {
                 let app = app.clone();
                 tokio::spawn(async move {
-                    while rx.recv().await.is_some() {}
+                    // A turn someone stopped was meant to end.
+                    let mut failed = false;
+                    while let Some(event) = rx.recv().await {
+                        failed |= event["role"] == "error" && event["text"] != "stopped";
+                    }
+                    match failed {
+                        true => app.wakes.put_back(&work.key, true),
+                        false => app.wakes.told(&work.key),
+                    }
                     app.state.touch();
                 });
             }
             Err(e) => {
                 tracing::warn!(error = %e, work = %work.key, "the AI could not start a turn");
-                app.wakes.requeue(&work, events);
+                app.wakes.put_back(&work.key, false);
             }
         }
     }
@@ -120,6 +129,36 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/ai/asks/{conversation}/{ask}", post(answer))
         .route("/api/ai/work/{conversation}/send-back", post(send_back))
+        .route(
+            "/api/ai/sessions/{machine}/{name}/conversation",
+            get(of_session),
+        )
+        .route("/api/ai/runs/{id}/conversation", get(of_run))
+}
+
+fn conversation_of(app: &AppState, key: &str) -> Result<Response, ApiError> {
+    let id = app.dispatch.ai_conversation_of(key).ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "The AI has no conversation for this work yet.".into(),
+        )
+    })?;
+    Ok(Json(json!({ "id": id })).into_response())
+}
+
+async fn of_session(
+    AxState(app): AxState<Arc<AppState>>,
+    Path((machine, name)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let runs = app.pipelines.runs();
+    conversation_of(&app, &crate::agent_mode::key_for(&machine, &name, &runs))
+}
+
+async fn of_run(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    conversation_of(&app, &crate::agent_mode::run_key(&id))
 }
 
 fn bad(message: &str) -> ApiError {
@@ -215,6 +254,16 @@ async fn send_back(
     let line = req.line.trim();
     if line.is_empty() || line.chars().count() > LONGEST_LINE {
         return Err(bad("Write a line of 1 to 500 characters"));
+    }
+    let cfg = app.config()?;
+    let place = crate::mcp::with_seen(&app, &cfg, |seen| of_work(seen, &work.key));
+    let refusal = match place {
+        Place::Yours => Some(crate::dispatch::YOURS_NOW),
+        Place::Human => Some(HUMAN_NOW),
+        Place::Ai | Place::Nowhere => None,
+    };
+    if let Some(why) = refusal {
+        return Err(ApiError(StatusCode::CONFLICT, why.into()));
     }
     app.dispatch
         .send_back(&conversation, line)

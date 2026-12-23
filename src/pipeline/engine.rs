@@ -12,6 +12,7 @@ use chrono::{DateTime, Duration, Local};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
+pub const HALTED: &str = "The emergency stop ended this step.";
 const OFFLINE_MINUTES: i64 = 30;
 const RETRY_MINUTES: [i64; 4] = [1, 2, 4, 8];
 const SCREEN_LINES: usize = 10;
@@ -1164,10 +1165,10 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
         }
         Seen::Refused(reason) => wait(run, WaitKind::Refused, &id, reason, ""),
         Seen::Outside(reason) => wait(run, WaitKind::Outside, &id, reason, ""),
-        Seen::Halted if run.state == RunState::Running => {
-            let reason = "The emergency stop ended this step.".to_string();
-            (wait(run, WaitKind::Stopped, &id, reason, "").0, vec![])
-        }
+        Seen::Halted if run.state == RunState::Running => (
+            wait(run, WaitKind::Stopped, &id, HALTED.into(), "").0,
+            vec![],
+        ),
         Seen::ToolChanged {
             hash,
             reason,

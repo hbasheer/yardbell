@@ -773,6 +773,7 @@ async fn a_session_of_a_run_hands_over_the_run() {
     let r = rig();
     ai_slots(&r).await;
     r.app.pipelines.put(a_run("r1", SLOT));
+    r.app.fenced.mark("hp", SLOT, chrono::Local::now()).unwrap();
     let c = cookie(&r.app).await;
     let take = format!("/sessions/hp/{SLOT}/take-over");
     let (status, _, body) = post_json(&r.app, &c, &take, "{}").await;

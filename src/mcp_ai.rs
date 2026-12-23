@@ -11,6 +11,10 @@ const ASKED: &str = "Asked. Stop here: the person's answer comes as the next mes
 const NOT_THE_AI: &str = "Only the AI asks with a card";
 const HANDED: &str = "Handed back. Stop here: the person decides on Now.";
 const NOT_THE_AIS_WORK: &str = "Only the AI hands work back";
+const NO_READY_CARD: &str = "Not handed back: no Ready card on Now shows this work yet, so the \
+person would not see it. A Ready card needs an open pull request that is not a draft, with its \
+checks passed, no conflicts, and an approval or a risk one tap may merge. If it waits for \
+something else, call ask_person to tell the person what is done and what it waits for.";
 const SUMMARY: [&str; 5] = ["changes", "tested", "check", "risk", "decided"];
 const LONGEST_LINE: usize = 600;
 
@@ -41,7 +45,7 @@ pub fn tools() -> Vec<Value> {
     ),
     tool(
         "hand_back",
-        "Only in a conversation where you are Yardbell's AI following a piece of work. Hands finished work back to the person: when the checks are green and the review is clean, say what changed, what you tested, what the person should check, the risk and what you decided on the way. It shows on the work's Ready card on Yardbell's Now page, where the person merges it, sends it back to you with a line, or takes it over. You never merge. After handing back, stop: if the person sends it back, their line comes as the next message.",
+        "Only in a conversation where you are Yardbell's AI following a piece of work. Hands finished work back to the person: when the checks are green and the review is clean, say what changed, what you tested, what the person should check, the risk and what you decided on the way. It shows on the work's Ready card on Yardbell's Now page, where the person merges it, sends it back to you with a line, or takes it over; with no Ready card yet it is refused, and you ask_person instead. You never merge. After handing back, stop: if the person sends it back, their line comes as the next message.",
         json!({
             "changes": { "type": "string", "description": "What changed, at most 600 characters" },
             "tested": { "type": "string", "description": "What you tested and how, at most 600 characters" },
@@ -88,6 +92,7 @@ fn ask_person(
     if app.stop.is_on() {
         return Err(ApiError(StatusCode::CONFLICT, crate::stop::REFUSED.into()));
     }
+    crate::mcp::ai_paused(app)?;
     let ask: Ask =
         serde_json::from_value(args.clone()).map_err(|e| bad(format!("Not asked: {e}")))?;
     ask.check().map_err(bad)?;
@@ -115,6 +120,7 @@ fn hand_back(app: &AppState, conversation: Option<&str>, args: &Value) -> Result
     let Some(id) = conversation.filter(|id| app.dispatch.is_ai(id)) else {
         return Err(ApiError(StatusCode::FORBIDDEN, NOT_THE_AIS_WORK.into()));
     };
+    crate::mcp::ai_paused(app)?;
     for field in SUMMARY {
         let text = args[field].as_str().unwrap_or_default();
         if text.trim().is_empty() || text.chars().count() > LONGEST_LINE {
@@ -122,6 +128,9 @@ fn hand_back(app: &AppState, conversation: Option<&str>, args: &Value) -> Result
                 "Not handed back: {field} is 1 to {LONGEST_LINE} characters"
             )));
         }
+    }
+    if !crate::web::now_api::shows_summary_of(app, id)? {
+        return Err(ApiError(StatusCode::CONFLICT, NO_READY_CARD.into()));
     }
     app.dispatch
         .hand_back(id, args)

@@ -1,8 +1,11 @@
 use super::place::Place;
 use crate::config::{Approval, Config};
 use crate::dispatch::Verdict;
+use crate::pipeline::definition::{Definition, StepKind};
 use crate::pipeline::record::WaitKind;
+use regex::Regex;
 use serde_json::Value;
+use std::sync::LazyLock;
 
 pub const NEVER: [&str; 8] = [
     "Merge, by any route: the Merge button, merge_pull, a merge command, a merge tool or a push to main",
@@ -15,14 +18,16 @@ pub const NEVER: [&str; 8] = [
     "Act on anything in a Human place, or anything that is yours",
 ];
 
-pub const CARD: [&str; 8] = [
+pub const CARD: [&str; 10] = [
     "A change to a setting shared with Human places",
     "Saving or switching a pipeline, a connection, a saved prompt or a trigger",
     "Calling a tool of an integration",
     "Adding, moving or deleting a To do item",
     "Starting a group of sessions",
-    "A run held by its token limit, a changed tool, an outside wait or an approval step",
+    "A run held by its token or run limit, a refused or changed tool, an outside wait, an approval step or the emergency stop",
     "Passing or failing a run's step, or saying you did your step",
+    "Letting a run go on that waits for a ticket, a date or its place in line",
+    "A third try of the same step",
     "A new dependency, a migration, a deploy, high risk, or anything it is unsure about",
 ];
 
@@ -42,23 +47,60 @@ pub enum Judged {
     Now,
 }
 
-fn never(cfg: &Config, tool: &str, input: &Value) -> Option<&'static str> {
-    let merges = || {
-        input["tool"]
-            .as_str()
-            .is_some_and(|t| t.to_lowercase().contains("merge"))
-    };
-    match tool {
-        "merge_pull" => Some("only the person merges"),
-        "call_tool" if merges() => Some("only the person merges"),
-        "push_branch"
-            if matches!(
-                input["branch"].as_str().map(str::trim),
-                Some("main" | "master")
-            ) =>
-        {
-            Some("only the person merges")
+// What the line needs to know beyond the step itself: the wait of the run it answers, and
+// whether a pipeline it starts has a step that merges.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Facts {
+    pub wait: Option<WaitKind>,
+    pub halted: bool,
+    pub tries: u32,
+    pub merges: bool,
+}
+
+const MAX_TRIES: u32 = 3;
+
+fn named_merge(name: &str) -> bool {
+    name.to_lowercase().contains("merge")
+}
+
+static MERGING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(pr|mr)\s+merge\b|/merge\b|\bpush\b[^\n;&|]*\b(main|master)\b")
+        .expect("static regex")
+});
+
+pub fn command_merges(command: &str) -> bool {
+    MERGING.is_match(command)
+}
+
+pub fn pipeline_merges(def: &Definition) -> bool {
+    def.steps.iter().any(|step| match &step.kind {
+        StepKind::Tool { tool, .. } => named_merge(tool),
+        StepKind::Call { call, .. } => named_merge(call),
+        StepKind::Command { command, approved } => {
+            command_merges(command) || command_merges(approved)
         }
+        _ => false,
+    })
+}
+
+// Every route to a merge, the same for the AI's own steps and for the turns of a run it drives.
+pub fn merges(tool: &str, input: &Value) -> bool {
+    match tool {
+        "merge_pull" => true,
+        "call_tool" => input["tool"].as_str().is_some_and(named_merge),
+        "push_branch" => matches!(
+            input["branch"].as_str().map(str::trim),
+            Some("main" | "master")
+        ),
+        _ => false,
+    }
+}
+
+fn never(cfg: &Config, tool: &str, input: &Value, facts: Facts) -> Option<&'static str> {
+    if merges(tool, input) || (tool == "run_pipeline" && facts.merges) {
+        return Some("only the person merges");
+    }
+    match tool {
         "change_settings" => {
             if input["secrets"].as_array().is_some_and(|s| !s.is_empty()) {
                 Some("secrets and logins are the person's")
@@ -77,7 +119,8 @@ fn never(cfg: &Config, tool: &str, input: &Value) -> Option<&'static str> {
 }
 
 // The person's own decision on a run stays theirs; dropping it is always open, since it only stops.
-fn card(tool: &str, input: &Value, wait: Option<WaitKind>) -> Option<&'static str> {
+// A step the emergency stop ended waits for the person, so a resume restarts nothing alone.
+fn card(tool: &str, input: &Value, facts: Facts) -> Option<&'static str> {
     match tool {
         "change_settings"
         | "save_pipeline"
@@ -92,18 +135,27 @@ fn card(tool: &str, input: &Value, wait: Option<WaitKind>) -> Option<&'static st
         "start_group" => Some("a group of sessions starts with the person"),
         "answer_run" => {
             let action = input["action"].as_str().unwrap_or_default();
-            let held = wait.is_some_and(|w| {
-                matches!(
-                    w,
-                    WaitKind::TokenLimit
-                        | WaitKind::TokenUnknown
-                        | WaitKind::ToolChanged
-                        | WaitKind::Outside
-                        | WaitKind::WaitStep
-                        | WaitKind::YourStep
-                )
-            });
-            let decides = matches!(action, "did_it" | "continue_pass" | "continue_fail");
+            let held = facts.halted
+                || facts.wait.is_some_and(|w| {
+                    matches!(
+                        w,
+                        WaitKind::TokenLimit
+                            | WaitKind::TokenUnknown
+                            | WaitKind::ToolChanged
+                            | WaitKind::Outside
+                            | WaitKind::WaitStep
+                            | WaitKind::YourStep
+                            | WaitKind::RunLimit
+                            | WaitKind::Refused
+                    )
+                });
+            let decides = matches!(
+                action,
+                "did_it" | "continue_pass" | "continue_fail" | "go_on" | "start_next"
+            );
+            if action == "retry" && facts.tries >= MAX_TRIES {
+                return Some("the step has failed three times");
+            }
             (decides || (held && action != "drop"))
                 .then_some("the run waits for the person's own decision")
         }
@@ -119,10 +171,25 @@ pub fn judge(
     place: Place,
     wait: Option<WaitKind>,
 ) -> Judged {
+    let facts = Facts {
+        wait,
+        ..Facts::default()
+    };
+    judge_with(cfg, verdict, tool, input, place, facts)
+}
+
+pub fn judge_with(
+    cfg: &Config,
+    verdict: &Verdict,
+    tool: &str,
+    input: &Value,
+    place: Place,
+    facts: Facts,
+) -> Judged {
     if verdict.approval == Approval::Deny {
         return Judged::Never("your Dispatch rules refuse it".into());
     }
-    if let Some(why) = never(cfg, tool, input) {
+    if let Some(why) = never(cfg, tool, input, facts) {
         return Judged::Never(why.into());
     }
     match place {
@@ -130,7 +197,7 @@ pub fn judge(
         Place::Yours => return Judged::Never("this is the person's".into()),
         Place::Ai | Place::Nowhere => {}
     }
-    match card(tool, input, wait) {
+    match card(tool, input, facts) {
         Some(why) => Judged::Card(why.into()),
         None => Judged::Now,
     }
@@ -326,10 +393,14 @@ mod tests {
             ),
             Judged::Now
         );
-        assert_eq!(
-            run(json!({ "id": "r1", "action": "go_on" }), WaitKind::WaitsFor),
-            Judged::Now
-        );
+        for action in ["go_on", "start_next"] {
+            for wait in [WaitKind::WaitsFor, WaitKind::ContinueOn] {
+                assert!(matches!(
+                    run(json!({ "id": "r1", "action": action }), wait),
+                    Judged::Card(_)
+                ));
+            }
+        }
         for action in ["continue_pass", "continue_fail"] {
             assert!(matches!(
                 run(json!({ "id": "r1", "action": action }), WaitKind::Asking),
@@ -341,11 +412,103 @@ mod tests {
             WaitKind::ToolChanged,
             WaitKind::Outside,
             WaitKind::WaitStep,
+            WaitKind::RunLimit,
+            WaitKind::Refused,
         ] {
             assert!(matches!(
                 run(json!({ "id": "r1", "action": "retry" }), wait),
                 Judged::Card(_)
             ));
+        }
+    }
+
+    #[test]
+    fn a_step_the_stop_ended_or_that_failed_three_times_waits_for_the_person() {
+        let cfg = cfg_ai();
+        let retry = json!({ "id": "r1", "action": "retry" });
+        let with =
+            |facts: Facts| judge_with(&cfg, &allowed(), "answer_run", &retry, Place::Ai, facts);
+        let stopped = Facts {
+            wait: Some(WaitKind::Stopped),
+            ..Facts::default()
+        };
+        assert_eq!(
+            with(stopped),
+            Judged::Now,
+            "a session that stopped by itself"
+        );
+        assert!(matches!(
+            with(Facts {
+                halted: true,
+                ..stopped
+            }),
+            Judged::Card(_)
+        ));
+        let failed = |tries| Facts {
+            wait: Some(WaitKind::NoResult),
+            tries,
+            ..Facts::default()
+        };
+        assert_eq!(with(failed(2)), Judged::Now);
+        assert_eq!(
+            with(failed(3)),
+            Judged::Card("the step has failed three times".into())
+        );
+        let drop = json!({ "id": "r1", "action": "drop" });
+        assert_eq!(
+            judge_with(&cfg, &allowed(), "answer_run", &drop, Place::Ai, failed(9)),
+            Judged::Now
+        );
+    }
+
+    #[test]
+    fn a_pipeline_that_merges_is_never_the_ais_to_start() {
+        let cfg = cfg_ai();
+        let start = json!({ "id": "p1" });
+        let started = |merges| {
+            let facts = Facts {
+                merges,
+                ..Facts::default()
+            };
+            judge_with(&cfg, &allowed(), "run_pipeline", &start, Place::Ai, facts)
+        };
+        assert_eq!(
+            started(true),
+            Judged::Never("only the person merges".into())
+        );
+        assert_eq!(started(false), Judged::Now);
+        let def = |step: Value| -> Definition {
+            serde_json::from_value(json!({
+                "id": "p1", "name": "P", "enabled": true, "version": 1,
+                "trigger": { "kind": "manual" }, "start": "s", "steps": [step],
+            }))
+            .unwrap()
+        };
+        let tool = |name: &str| {
+            def(json!({ "id": "s", "name": "S", "kind": "tool", "server": "github", "tool": name }))
+        };
+        assert!(pipeline_merges(&tool("merge_pull_request")));
+        assert!(!pipeline_merges(&tool("create_issue")));
+        let command = |text: &str| {
+            def(
+                json!({ "id": "s", "name": "S", "kind": "command", "command": text, "approved": text }),
+            )
+        };
+        for merging in [
+            "gh pr merge 12 --squash",
+            "glab mr merge 3",
+            "git push origin HEAD:main",
+            "git push origin master",
+            "gh api -X PUT repos/acme/app/pulls/12/merge",
+        ] {
+            assert!(pipeline_merges(&command(merging)), "{merging}");
+        }
+        for plain in [
+            "cargo test",
+            "git push origin eng-1301",
+            "git merge-base HEAD origin/x",
+        ] {
+            assert!(!pipeline_merges(&command(plain)), "{plain}");
         }
     }
 

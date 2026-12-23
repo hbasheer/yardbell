@@ -794,7 +794,8 @@ impl Dispatch {
             "at": at,
         });
         // Only a group asked for in a message the person sent starts a turn of its own, so turns
-        // Yardbell starts cannot keep starting more.
+        // Yardbell starts cannot keep starting more. The AI hears its group's results when its
+        // sessions wake it, which Pause the AI and its open cards hold.
         let mut group = group;
         let follows = self.shared.edit(id, |s| {
             let chained = s
@@ -803,7 +804,7 @@ impl Dispatch {
                 .rev()
                 .find(|e| e["role"] == "user")
                 .is_some_and(|e| e["by"] == "yardbell");
-            let follows = !plan.gather.is_empty() && !chained;
+            let follows = !plan.gather.is_empty() && !chained && s.ai.is_none();
             group["follow"] = json!(follows);
             s.events.push(group.clone());
             s.events.extend(events.iter().cloned());
@@ -1025,8 +1026,10 @@ impl Dispatch {
                 .iter()
                 .find(|e| e["role"] == "group" && e["id"] == group)
                 .ok_or("no such group")?;
-            if g["follow"] != true || c.busy || actions::pending(&c.stored.events).next().is_some()
-            {
+            let held = c.busy
+                || c.stored.ai.is_some()
+                || actions::pending(&c.stored.events).next().is_some();
+            if g["follow"] != true || held {
                 return Ok(false);
             }
             (text(g, "title").to_string(), text(g, "gather").to_string())

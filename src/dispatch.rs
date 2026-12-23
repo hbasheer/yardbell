@@ -842,7 +842,33 @@ impl Dispatch {
         let chats = self.shared.lock();
         let mut events = chats.get(id)?.stored.events.iter();
         let ready = events.rfind(|e| e["role"] == "ready")?;
-        ready.get("sent_back").is_none().then(|| ready.clone())
+        let waits = ready.get("sent_back").is_none() && ready.get("taken").is_none();
+        waits.then(|| ready.clone())
+    }
+
+    // Work the person takes over is theirs: the AI's questions about it close, and its summary
+    // no longer waits for them, so nothing on Now offers to send it back to the AI.
+    pub fn took_over(&self, id: &str) -> Result<Vec<Value>, Refusal> {
+        if self.open_asks_in(id) == 0 && self.latest_ready(id).is_none() {
+            return Ok(Vec::new());
+        }
+        let at = now();
+        self.shared.edit(id, |s| {
+            let mut changed = Vec::new();
+            for ask in s.events.iter_mut().filter(|e| is_open_ask(e)) {
+                ask["status"] = json!("closed");
+                ask["closed"] = json!({ "why": TAKEN_OVER, "at": at });
+                changed.push(ask.clone());
+            }
+            let ready = s.events.iter_mut().rfind(|e| e["role"] == "ready");
+            if let Some(ready) = ready.filter(|r| r.get("sent_back").is_none()) {
+                if ready.get("taken").is_none() {
+                    ready["taken"] = json!({ "at": at });
+                    changed.push(ready.clone());
+                }
+            }
+            Ok(changed)
+        })
     }
 
     // Sent back, the summary is no longer what waits for the person, so Now stops showing it.
@@ -853,6 +879,9 @@ impl Dispatch {
             let Some(ready) = events.rfind(|e| e["role"] == "ready") else {
                 return Ok(None);
             };
+            if ready.get("taken").is_some() {
+                return Err(Refusal::Taken(YOURS_NOW.into()));
+            }
             if ready.get("sent_back").is_some() {
                 return Ok(None);
             }
@@ -1260,6 +1289,9 @@ fn track(stored: &mut Stored, action: &Value) {
         None => stored.sessions.push(t),
     }
 }
+
+const TAKEN_OVER: &str = "You took this over";
+pub const YOURS_NOW: &str = "It is yours now. Hand it to the AI first.";
 
 fn is_open_ask(event: &Value) -> bool {
     event["role"] == "ask" && event["status"] == "open"

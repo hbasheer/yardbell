@@ -6,18 +6,25 @@ and the project uses [Semantic Versioning](https://semver.org).
 ## [Unreleased]
 
 - **The AI follows work in AI places.** Each session or pipeline run where the AI works gets a Dispatch
-  conversation of its own, and Yardbell wakes the AI when the work waits, asks, stops, finishes or
-  ends, when you answer it, hand it work or send work back. What happens while it is busy goes in its
-  next turn, wakes are kept over a restart, and nothing wakes it while **Pause the AI** or the
-  emergency stop is on. It does not take To do items or Linear tickets yet.
+  conversation of its own, marked **The AI's** on the web and the phone, and **Open the AI's
+  conversation** in a session's or a run's menu goes there. Yardbell wakes the AI when the work
+  waits, asks, stops, finishes or ends, when you answer it, approve or reject its card, hand it work
+  or send work back. What happens while it is busy goes in its next turn, wakes are kept over a
+  restart, a turn cut short is told again, and nothing wakes it while **Pause the AI** or the
+  emergency stop is on. A run the emergency stop ended waits for you after **Resume**. It does not
+  take To do items or Linear tickets yet.
 - **The AI acts within a fixed line.** Some steps it never takes, some wait for your tap on **Now**
   as **The AI proposes ...**, and the rest it takes at once. Settings, **Agent mode** lists all three
   under **When the AI acts**, and no setting or rule changes them. What your Dispatch rules deny, the
   AI may not do either. Work in a Human place, and work you took over or typed into, is out of its
-  reach.
+  reach, also a session that outlives a run you took over. Taking work over closes the AI's open
+  questions about it.
 - **The AI never merges.** Not with the **Merge** button, `merge_pull`, a merge command, a merge tool
   or a push to main, and not with **Let agents merge** on: sessions Yardbell starts in AI places keep
-  the merge fence, and **Hand to the AI** refuses a session that started without it.
+  the merge fence, which refuses a push to main there too, and a session that started without it
+  stays yours whatever **Let agents merge** says. It cannot start a pipeline with a step that merges,
+  a run it drives cannot merge from its own Dispatch turns, and **Merge low-risk pull requests by
+  themselves** leaves its work for your tap.
 - **The AI asks you on Now.** **The AI asks** is the first group on **Now** on the web and the phone,
   with what the AI found, its **Advice** and **Why**, its choices as buttons and a box for your own
   words. Writing in its conversation answers too, and the AI goes on with your answer. The phone
@@ -25,7 +32,8 @@ and the project uses [Semantic Versioning](https://semver.org).
   (`phone_notifications.ai_asks`).
 - **Finished work comes back as Ready for you.** The AI's Ready card on **Now** says what changed,
   what was tested, what to check, the risk and what it decided on the way, with **Send back**, which
-  wakes the AI with your line, and **Take over**. **Merge** stays your tap.
+  wakes the AI with your line, and **Take over**. Work with no Ready card yet comes as a question
+  instead. **Merge** stays your tap.
 - **The Activity log names the AI.** What the AI did, what it was refused, its questions, your answers
   and what it handed back each have a line, and **Who** has **The AI**.
 - **The AI mark on a To do project says what the AI does today.** Its tooltip said the AI takes the

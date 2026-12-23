@@ -647,7 +647,8 @@ it stays low risk only whatever `tap_merges_up_to` says. Dispatch never changes 
 a small check in front of `gh`, `glab` and `git` that refuses a merge and tells Yardbell, which shows
 it on Now for you to merge, and Dispatch's `merge_pull` always waits for you. `protect_main` takes
 folder patterns as in Dispatch's rules, such as `commslayer/*` or `/srv/shop`; it does nothing while
-`agents_merge` is on. Both hold for sessions started after the change. The check is a fence, not a
+`agents_merge` is on. Sessions in AI places keep the check, and refuse a push to main, whatever
+these say. Both hold for sessions started after the change. The check is a fence, not a
 wall: see [Agents ask, you merge](usage.md#agents-ask-you-merge) for what it does not cover, and for
 a login that cannot merge. Dispatch cannot change either.
 

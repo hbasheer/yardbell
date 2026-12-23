@@ -1876,7 +1876,35 @@ pub(super) async fn detached<T: Send + 'static>(
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
+// The AI stops at a card and waits for the person, so their decision is what wakes it.
+fn tell_the_ai(app: &AppState, id: &str, step: &Value, decision: &str) {
+    let Some(work) = app.dispatch.ai_work(id) else {
+        return;
+    };
+    let event = crate::ai::wake::Event::Decided {
+        step: crate::dispatch::step_subject(step),
+        decision: decision.into(),
+    };
+    app.wakes.push(&work, event);
+}
+
 async fn decide(
+    app: &Arc<AppState>,
+    id: &str,
+    action: &str,
+    req: &Decision,
+) -> Result<Value, ApiError> {
+    let decided = decide_step(app, id, action, req).await?;
+    let decision = match decided["status"].as_str() {
+        Some("rejected") => "rejected",
+        Some("approved" | "edited") if !decided["result"].is_null() => "approved",
+        _ => return Ok(decided),
+    };
+    tell_the_ai(app, id, &decided, decision);
+    Ok(decided)
+}
+
+async fn decide_step(
     app: &Arc<AppState>,
     id: &str,
     action: &str,

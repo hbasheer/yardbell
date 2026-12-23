@@ -1,4 +1,4 @@
-use super::place::{unfenced, Seen};
+use super::place::{left_by_a_run, unfenced, Seen};
 use super::AiWork;
 use crate::agent_mode::{
     key_for, may_decide, run_driver, run_key, session_driver, session_key, Driver,
@@ -40,11 +40,18 @@ pub enum Event {
     SentBack {
         line: String,
     },
+    Decided {
+        step: String,
+        decision: String,
+    },
 }
 
 impl Event {
     fn is_the_persons(&self) -> bool {
-        matches!(self, Event::Answered { .. } | Event::SentBack { .. })
+        matches!(
+            self,
+            Event::Answered { .. } | Event::SentBack { .. } | Event::Decided { .. }
+        )
     }
 
     fn words(&self) -> String {
@@ -62,6 +69,9 @@ impl Event {
             Event::Handed { line } if line.is_empty() => "The person handed this to you.".into(),
             Event::Handed { line } => format!("The person handed this to you: {line}"),
             Event::SentBack { line } => format!("The person sent it back: {line}"),
+            Event::Decided { step, decision } => {
+                format!("The person {decision} what you proposed: {step}.")
+            }
         }
     }
 }
@@ -83,6 +93,8 @@ struct Queued {
     events: Vec<Event>,
     #[serde(default)]
     order: u64,
+    #[serde(default)]
+    tries: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -97,6 +109,12 @@ struct Stored {
     looked: bool,
     #[serde(default)]
     looked_on: BTreeSet<String>,
+    // Taken for a turn that has not ended yet, so a restart or a failed turn does not lose them.
+    #[serde(default)]
+    told: BTreeMap<String, Queued>,
+    // What a session showed when the AI was told it asks, by session, until the AI answers.
+    #[serde(default)]
+    asked: BTreeMap<String, String>,
 }
 
 impl Stored {
@@ -118,11 +136,42 @@ impl Stored {
                 work: work.clone(),
                 events: Vec::new(),
                 order,
+                tries: 0,
             })
             .events
             .push(event);
     }
+
+    // A turn that never started puts its events back as they were; one that started and failed
+    // counts a try, so a turn that keeps failing does not keep spending.
+    fn put_back(&mut self, key: &str, counted: bool) -> bool {
+        let Some(mut q) = self.told.remove(key) else {
+            return false;
+        };
+        if counted {
+            q.tries += 1;
+        }
+        if q.tries > MAX_TRIES {
+            tracing::warn!(work = %key, "the AI's turn failed {MAX_TRIES} times; its news is dropped");
+            return true;
+        }
+        let order = self.next_order();
+        let now = self
+            .queued
+            .entry(key.to_string())
+            .or_insert_with(|| Queued {
+                events: Vec::new(),
+                order,
+                ..q.clone()
+            });
+        let newer = std::mem::replace(&mut now.events, q.events);
+        now.events.extend(newer);
+        now.tries = now.tries.max(q.tries);
+        true
+    }
 }
+
+const MAX_TRIES: u32 = 2;
 
 pub struct Wakes {
     file: PathBuf,
@@ -145,12 +194,22 @@ fn run_mark(run: &Run) -> String {
     format!("{}:{}:{}:{wait}", word(run.state), run.step, run.step_since)
 }
 
-fn session_mark(s: &SessionView) -> String {
+// A blocked session's mark holds what its screen shows, so a new question between two looks is
+// still news.
+fn session_mark(s: &SessionView, screens: &HashMap<String, String>) -> String {
+    let showing = match (s.activity, screens.get(&s.id)) {
+        (Activity::Blocked, Some(screen)) => format!("#{}", crate::snapshot::still(screen)),
+        _ => String::new(),
+    };
     format!(
-        "{}:{}",
+        "{}{showing}:{}",
         word(s.activity),
         s.stopped.as_deref().unwrap_or_default()
     )
+}
+
+fn showing(screen: &str) -> String {
+    crate::snapshot::still(screen)
 }
 
 fn of_run(run: &Run) -> Option<Event> {
@@ -160,6 +219,12 @@ fn of_run(run: &Run) -> Option<Event> {
         });
     }
     let waiting = run.waiting.as_ref().filter(|_| run.waits_for_person())?;
+    // What the emergency stop ended waits for the person, even once the stop is cleared.
+    if waiting.kind == crate::pipeline::record::WaitKind::Stopped
+        && waiting.reason == crate::pipeline::engine::HALTED
+    {
+        return None;
+    }
     let step = match waiting.step.as_str() {
         "" => run.step.clone(),
         step => step.to_string(),
@@ -177,12 +242,16 @@ fn of_session(
     screens: &HashMap<String, String>,
 ) -> Option<Event> {
     let (was_activity, was_stopped) = was.and_then(|m| m.split_once(':')).unwrap_or_default();
+    let (was_activity, was_showing) = was_activity.split_once('#').unwrap_or((was_activity, ""));
     if let Some(why) = s.stopped.as_deref().filter(|why| *why != was_stopped) {
         return Some(Event::Stopped { why: why.into() });
     }
+    let screen = screens.get(&s.id);
+    let asks_again =
+        screen.is_some_and(|screen| !was_showing.is_empty() && was_showing != showing(screen));
     match s.activity {
-        Activity::Blocked if was_activity != "blocked" => Some(Event::Asks {
-            screen: screens.get(&s.id).cloned().unwrap_or_default(),
+        Activity::Blocked if was_activity != "blocked" || asks_again => Some(Event::Asks {
+            screen: screen.cloned().unwrap_or_default(),
         }),
         Activity::Idle if was_activity == "active" => Some(Event::Finished),
         _ => None,
@@ -211,12 +280,7 @@ fn session_drives(seen: &Seen, s: &SessionView, name: &str, key: &str) -> Option
     if part_of_a_run(seen, s, name) {
         return None;
     }
-    let left_by_a_run = seen.runs.iter().any(|r| {
-        r.steps
-            .values()
-            .any(|st| st.machine == s.machine && st.session == name)
-    });
-    if left_by_a_run && seen.hands.get(key).is_none() {
+    if left_by_a_run(seen, &s.machine, name) {
         return Some(false);
     }
     Some(drives(
@@ -254,11 +318,16 @@ fn gone(look: &Look, key: &str) -> bool {
 }
 
 impl Wakes {
+    // A turn that was under way when Yardbell stopped never ended, so its news goes again.
     pub fn load(file: PathBuf) -> Wakes {
-        let stored = std::fs::read(&file)
+        let mut stored: Stored = std::fs::read(&file)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        let keys: Vec<String> = stored.told.keys().cloned().collect();
+        for key in keys {
+            stored.put_back(&key, true);
+        }
         Wakes {
             file,
             stored: Mutex::new(stored),
@@ -299,21 +368,29 @@ impl Wakes {
             .unwrap_or_default()
     }
 
-    pub fn requeue(&self, work: &AiWork, events: Vec<Event>) {
-        if events.is_empty() {
-            return;
-        }
+    pub fn put_back(&self, key: &str, failed: bool) {
+        self.change(|s| s.put_back(key, failed));
+    }
+
+    pub fn told(&self, key: &str) {
+        self.change(|s| s.told.remove(key).is_some());
+    }
+
+    // Work the person took over is theirs: what waited for the AI there is no longer its to hear.
+    pub fn let_go(&self, key: &str) {
         self.change(|s| {
-            let order = s.next_order();
-            let q = s.queued.entry(work.key.clone()).or_insert_with(|| Queued {
-                work: work.clone(),
-                events: Vec::new(),
-                order,
-            });
-            let newer = std::mem::replace(&mut q.events, events);
-            q.events.extend(newer);
-            true
+            let had = s.queued.remove(key).is_some() | s.told.remove(key).is_some();
+            had | s.asked.remove(key).is_some()
         });
+    }
+
+    pub fn asked(&self, key: &str) -> Option<String> {
+        let stored = self.stored.lock().expect("wakes lock");
+        stored.asked.get(key).cloned()
+    }
+
+    pub fn answered(&self, key: &str) {
+        self.change(|s| s.asked.remove(key).is_some());
     }
 
     // The first look of this version only remembers: otherwise an upgrade would wake the AI for
@@ -351,7 +428,7 @@ impl Wakes {
                     continue;
                 };
                 let key = session_key(&session.machine, name);
-                let mark = session_mark(session);
+                let mark = session_mark(session, look.screens);
                 let was = s.marks.insert(key.clone(), mark.clone());
                 if let Some(driven) = session_drives(seen, session, name, &key) {
                     follow(&mut s.followed, &key, driven);
@@ -391,6 +468,7 @@ impl Wakes {
                 true => runs.contains(key),
                 false => !gone(look, key),
             });
+            s.asked.retain(|key, _| !gone(look, key));
             *s != before
         });
     }
@@ -450,14 +528,33 @@ impl Wakes {
         let mut due = Vec::new();
         self.change(|s| {
             for (_, work, keys) in groups {
-                let events: Vec<Event> = keys
+                let taken: Vec<(String, Queued)> = keys
                     .iter()
-                    .filter_map(|key| s.queued.remove(key))
-                    .flat_map(|q| q.events)
+                    .filter_map(|key| Some((key.clone(), s.queued.remove(key)?)))
                     .collect();
-                if !events.is_empty() {
-                    due.push((work, events));
+                for (key, q) in &taken {
+                    for event in &q.events {
+                        if let Event::Asks { screen } = event {
+                            if !screen.is_empty() {
+                                s.asked.insert(key.clone(), showing(screen));
+                            }
+                        }
+                    }
                 }
+                let tries = taken.iter().map(|(_, q)| q.tries).max().unwrap_or(0);
+                let events: Vec<Event> = taken.into_iter().flat_map(|(_, q)| q.events).collect();
+                if events.is_empty() {
+                    continue;
+                }
+                let order = s.next_order();
+                let held = s.told.entry(work.key.clone()).or_insert_with(|| Queued {
+                    work: work.clone(),
+                    events: Vec::new(),
+                    order,
+                    tries,
+                });
+                held.events.extend(events.iter().cloned());
+                due.push((work, events));
             }
             true
         });
@@ -536,10 +633,14 @@ mod tests {
 
     fn world() -> World {
         let (dir, wakes) = wakes();
+        let fenced = Fenced::load(dir.path().join("ai_fenced.json"));
+        for name in ["hp-web-1", "hp-web-2", "hp-web-3", "hp-app-1"] {
+            fenced.mark("hp", name, chrono::Local::now()).unwrap();
+        }
         World {
             cfg: cfg(&[("/r/web", Mode::Ai), ("/r/app", Mode::Human)]),
             hands: Hands::load(dir.path().join("agent_mode.json")),
-            fenced: Fenced::load(dir.path().join("ai_fenced.json")),
+            fenced,
             sessions: Vec::new(),
             runs: Vec::new(),
             screens: HashMap::new(),
@@ -623,6 +724,7 @@ mod tests {
         );
         let again = Wakes::load(dir.path().join("ai_wake.json"));
         assert_eq!(again.due(&dispatch, |_| true)[0].1.len(), 2);
+        again.told("run:r1");
         let third = Wakes::load(dir.path().join("ai_wake.json"));
         assert!(third.due(&dispatch, |_| true).is_empty());
     }
@@ -948,7 +1050,7 @@ mod tests {
                 line: String::new(),
             },
         );
-        wakes.requeue(&due[0].0, due[0].1.clone());
+        wakes.put_back(&due[0].0.key, false);
         assert_eq!(
             wakes.queued(SESSION),
             vec![
@@ -958,6 +1060,154 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn a_new_question_between_two_looks_wakes_the_ai_again() {
+        let mut w = world();
+        w.sessions = vec![working("hp-web-1", "/r/web", Activity::Active)];
+        w.look();
+        w.screens
+            .insert("hp:hp-web-1".into(), "Allow the edit? (y/n)".into());
+        w.sessions = vec![working("hp-web-1", "/r/web", Activity::Blocked)];
+        w.look();
+        w.look();
+        w.screens
+            .insert("hp:hp-web-1".into(), "Run npm test? (y/n)".into());
+        w.look();
+        assert_eq!(
+            w.wakes.queued("session:hp:hp-web-1"),
+            vec![
+                Event::Asks {
+                    screen: "Allow the edit? (y/n)".into()
+                },
+                Event::Asks {
+                    screen: "Run npm test? (y/n)".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_blocked_session_seen_before_this_version_is_not_news() {
+        let mut w = world();
+        w.sessions = vec![working("hp-web-1", "/r/web", Activity::Active)];
+        w.look();
+        w.sessions = vec![working("hp-web-1", "/r/web", Activity::Blocked)];
+        w.look();
+        assert_eq!(w.wakes.queued("session:hp:hp-web-1").len(), 1);
+        w.screens
+            .insert("hp:hp-web-1".into(), "Allow the edit? (y/n)".into());
+        w.look();
+        assert_eq!(w.wakes.queued("session:hp:hp-web-1").len(), 1);
+    }
+
+    #[test]
+    fn a_run_the_emergency_stop_ended_waits_for_the_person() {
+        let mut w = world();
+        w.runs = vec![run("r1", RunState::Running, "hp-web-1", "/r/web")];
+        w.look();
+        let mut halted = waiting("r1", "build", "2026-12-23T10:00:00+03:00");
+        let wait = halted.waiting.as_mut().unwrap();
+        wait.kind = WaitKind::Stopped;
+        wait.reason = crate::pipeline::engine::HALTED.into();
+        w.runs = vec![halted];
+        w.look();
+        assert!(w.wakes.queued("run:r1").is_empty());
+    }
+
+    #[test]
+    fn news_of_a_turn_that_never_ended_goes_again() {
+        let (dir, wakes) = wakes();
+        let dispatch = fake_claude(dir.path(), "true");
+        let work = AiWork {
+            key: SESSION.into(),
+            title: "hp-eng-1301 on hp".into(),
+        };
+        wakes.push(&work, Event::Finished);
+        assert_eq!(wakes.due(&dispatch, |_| true).len(), 1);
+        assert!(wakes.queued(SESSION).is_empty());
+        let restarted = Wakes::load(dir.path().join("ai_wake.json"));
+        assert_eq!(restarted.queued(SESSION), vec![Event::Finished]);
+        restarted.due(&dispatch, |_| true);
+        restarted.told(SESSION);
+        let again = Wakes::load(dir.path().join("ai_wake.json"));
+        assert!(
+            again.queued(SESSION).is_empty(),
+            "a turn that ended is done"
+        );
+        assert!(again.due(&dispatch, |_| true).is_empty());
+    }
+
+    #[test]
+    fn a_turn_that_keeps_failing_gives_up() {
+        let (dir, wakes) = wakes();
+        let dispatch = fake_claude(dir.path(), "true");
+        let work = AiWork {
+            key: SESSION.into(),
+            title: "hp-eng-1301 on hp".into(),
+        };
+        wakes.push(&work, Event::Finished);
+        for _ in 0..MAX_TRIES {
+            assert_eq!(wakes.due(&dispatch, |_| true).len(), 1);
+            wakes.put_back(SESSION, true);
+            assert_eq!(wakes.queued(SESSION), vec![Event::Finished]);
+        }
+        wakes.due(&dispatch, |_| true);
+        wakes.put_back(SESSION, true);
+        assert!(wakes.queued(SESSION).is_empty());
+        wakes.push(&work, Event::Finished);
+        wakes.due(&dispatch, |_| true);
+        for _ in 0..5 {
+            wakes.put_back(SESSION, false);
+            assert_eq!(
+                wakes.due(&dispatch, |_| true).len(),
+                1,
+                "a turn that never started"
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_session_asked_is_kept_until_the_ai_answers() {
+        let (dir, wakes) = wakes();
+        let dispatch = fake_claude(dir.path(), "true");
+        let work = AiWork {
+            key: SESSION.into(),
+            title: "hp-eng-1301 on hp".into(),
+        };
+        wakes.push(
+            &work,
+            Event::Asks {
+                screen: "Allow the edit? (y/n)".into(),
+            },
+        );
+        assert_eq!(wakes.asked(SESSION), None, "not told yet");
+        wakes.due(&dispatch, |_| true);
+        assert_eq!(
+            wakes.asked(SESSION),
+            Some(crate::snapshot::still("Allow the edit? (y/n)"))
+        );
+        wakes.answered(SESSION);
+        assert_eq!(wakes.asked(SESSION), None);
+    }
+
+    #[test]
+    fn work_the_person_takes_over_drops_what_waited_for_the_ai() {
+        let (dir, wakes) = wakes();
+        let dispatch = fake_claude(dir.path(), "true");
+        let work = AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        };
+        let answered = Event::Answered {
+            question: "Migrate?".into(),
+            answer: "Yes".into(),
+        };
+        wakes.push(&work, answered);
+        wakes.let_go("run:r1");
+        assert!(wakes.queued("run:r1").is_empty());
+        assert!(wakes.due(&dispatch, |_| true).is_empty());
     }
 
     #[test]
@@ -972,6 +1222,20 @@ mod tests {
                 },
             ]),
             "The person handed this to you.\n\nThe person sent it back: Add a test"
+        );
+        assert_eq!(
+            words(&[
+                Event::Decided {
+                    step: "changing the health_checks settings".into(),
+                    decision: "rejected".into(),
+                },
+                Event::Decided {
+                    step: "adding a To do item".into(),
+                    decision: "approved".into(),
+                },
+            ]),
+            "The person rejected what you proposed: changing the health_checks settings.\n\n\
+The person approved what you proposed: adding a To do item."
         );
         assert_eq!(
             words(&[

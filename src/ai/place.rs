@@ -1,5 +1,7 @@
 use super::fenced::Fenced;
-use crate::agent_mode::{mode_at, run_driver, session_driver, session_key, Driver, Hands, Mode};
+use crate::agent_mode::{
+    key_for, mode_at, run_driver, session_driver, session_key, Driver, Hands, Mode,
+};
 use crate::config::Config;
 use crate::dispatch::Step;
 use crate::pipeline::definition::{Definition, MachineChoice, StepKind};
@@ -45,20 +47,33 @@ fn listed<'a>(seen: &'a Seen, machine: &str, name: &str) -> Option<&'a SessionVi
         .find(|s| s.machine == machine && s.tmux.as_deref() == Some(name))
 }
 
+// A session a run worked in that outlives the run. The run's hand went with the run, so only a
+// hand of the session's own says the AI may have it: the person may have taken the run over.
+pub fn left_by_a_run(seen: &Seen, machine: &str, name: &str) -> bool {
+    let key = session_key(machine, name);
+    key_for(machine, name, seen.runs) == key
+        && seen.hands.get(&key).is_none()
+        && seen.runs.iter().any(|r| {
+            r.steps
+                .values()
+                .any(|st| st.machine == machine && st.session == name)
+        })
+}
+
 pub fn of_session(seen: &Seen, machine: &str, name: &str) -> Place {
     let Some(s) = listed(seen, machine, name) else {
         return Place::Human;
     };
-    of_driver(session_driver(seen.cfg, seen.hands, s, seen.runs), || {
-        unfenced(seen, &session_key(machine, name))
-    })
+    let driver = session_driver(seen.cfg, seen.hands, s, seen.runs);
+    if driver.is_some() && left_by_a_run(seen, machine, name) {
+        return Place::Yours;
+    }
+    of_driver(driver, || unfenced(seen, &session_key(machine, name)))
 }
 
-// While agents may merge, only a session launched behind the fence is safe to leave to the AI.
+// Only a session launched behind the fence is safe to leave to the AI. The fence is set at launch,
+// so a session started by hand, or while agents might merge, stays without it.
 pub fn unfenced(seen: &Seen, key: &str) -> bool {
-    if !seen.cfg.pull_requests.agents_merge {
-        return false;
-    }
     if let Some((machine, name)) = key
         .strip_prefix("session:")
         .and_then(|rest| rest.split_once(':'))
@@ -187,6 +202,23 @@ fn of_todo(cfg: &Config, item: Option<&str>, tool: &str, input: &Value) -> Place
     }
 }
 
+// Where work stands that is still going on; work that is over has no place.
+pub fn of_work(seen: &Seen, key: &str) -> Place {
+    if let Some((machine, name)) = key
+        .strip_prefix("session:")
+        .and_then(|rest| rest.split_once(':'))
+    {
+        return match listed(seen, machine, name) {
+            Some(_) => of_session(seen, machine, name),
+            None => Place::Nowhere,
+        };
+    }
+    match key.strip_prefix("run:") {
+        Some(id) if seen.runs.iter().any(|r| r.id == id && r.state.active()) => of_run(seen, id),
+        _ => Place::Nowhere,
+    }
+}
+
 // The machine resolves `..` through any symlink, so where such a path lands is not known here.
 fn plain(path: &str) -> Option<String> {
     let mut parts = Vec::new();
@@ -293,10 +325,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut on_mini = session("mini-web-1", "/r/web");
         on_mini.machine = "mini".into();
+        let fenced = Fenced::load(dir.path().join("ai_fenced.json"));
+        fenced.mark("hp", "hp-eng-1301", Local::now()).unwrap();
+        fenced.mark("mini", "mini-web-1", Local::now()).unwrap();
         World {
             cfg,
             hands: Hands::load(dir.path().join("agent_mode.json")),
-            fenced: Fenced::load(dir.path().join("ai_fenced.json")),
+            fenced,
             sessions: vec![session("hp-eng-1301", "/r/slots/slot2"), on_mini],
             runs: Vec::new(),
             _dir: dir,
@@ -424,21 +459,51 @@ mod tests {
     }
 
     #[test]
-    fn an_unfenced_session_is_yours_while_agents_may_merge() {
+    fn an_unfenced_session_is_yours_whether_agents_may_merge_or_not() {
         let mut w = world();
-        w.cfg.pull_requests.agents_merge = true;
-        assert!(unfenced(&w.seen(), "session:hp:hp-eng-1301"));
-        assert_eq!(of_session(&w.seen(), "hp", "hp-eng-1301"), Place::Yours);
-        w.fenced.mark("hp", "hp-eng-1301", Local::now()).unwrap();
-        assert!(!unfenced(&w.seen(), "session:hp:hp-eng-1301"));
-        assert_eq!(of_session(&w.seen(), "hp", "hp-eng-1301"), Place::Ai);
-        w.cfg.pull_requests.agents_merge = false;
         let fresh = Fenced::load(w._dir.path().join("other.json"));
-        let seen = Seen {
-            fenced: &fresh,
-            ..w.seen()
-        };
-        assert!(!unfenced(&seen, "session:hp:hp-eng-1301"));
+        for merge in [true, false] {
+            w.cfg.pull_requests.agents_merge = merge;
+            let seen = Seen {
+                fenced: &fresh,
+                ..w.seen()
+            };
+            assert!(unfenced(&seen, "session:hp:hp-eng-1301"), "{merge}");
+            assert_eq!(of_session(&seen, "hp", "hp-eng-1301"), Place::Yours);
+            assert!(!unfenced(&w.seen(), "session:hp:hp-eng-1301"));
+            assert_eq!(of_session(&w.seen(), "hp", "hp-eng-1301"), Place::Ai);
+        }
+    }
+
+    #[test]
+    fn a_session_a_run_left_behind_is_yours_until_handed_to_the_ai() {
+        let mut w = world();
+        w.runs.push(run(
+            "r1",
+            RunState::Running,
+            "hp-eng-1301",
+            "/r/slots/slot2",
+        ));
+        let now = Local::now();
+        w.hands.take_over("run:r1", now).unwrap();
+        assert_eq!(of_session(&w.seen(), "hp", "hp-eng-1301"), Place::Yours);
+        w.runs[0].state = RunState::Done;
+        w.hands.observe(&w.sessions, &["hp"], &w.runs, now).unwrap();
+        assert!(
+            w.hands.get("run:r1").is_none(),
+            "the run's hand went with it"
+        );
+        assert_eq!(of_session(&w.seen(), "hp", "hp-eng-1301"), Place::Yours);
+        let send = json!({ "machine": "hp", "name": "hp-eng-1301", "text": "yes" });
+        assert_eq!(w.call(&[], None, "send_to_session", send), Place::Yours);
+        w.hands
+            .hand_to_ai("session:hp:hp-eng-1301", "", now)
+            .unwrap();
+        assert_eq!(of_session(&w.seen(), "hp", "hp-eng-1301"), Place::Ai);
+        w.sessions[1].tmux = Some("mini-web-1".into());
+        w.runs[0].steps.get_mut("build").unwrap().machine = "mini".into();
+        w.runs[0].steps.get_mut("build").unwrap().session = "mini-web-1".into();
+        assert_eq!(of_session(&w.seen(), "mini", "mini-web-1"), Place::Human);
     }
 
     #[test]
@@ -461,14 +526,22 @@ mod tests {
             ),
             Place::Human
         );
-        w.cfg.pull_requests.agents_merge = true;
-        assert!(unfenced(&w.seen(), "run:r1"));
+        let fresh = Fenced::load(w._dir.path().join("other.json"));
+        let seen = Seen {
+            fenced: &fresh,
+            ..w.seen()
+        };
+        assert!(unfenced(&seen, "run:r1"));
+        let step = Step {
+            action: "answer_run".into(),
+            machine: String::new(),
+            folders: Some(Vec::new()),
+        };
         assert_eq!(
-            w.call(&[], None, "answer_run", answer.clone()),
+            of_call(&seen, &[], None, "answer_run", &answer, &step),
             Place::Yours
         );
-        w.fenced.mark("hp", "hp-eng-1301", Local::now()).unwrap();
-        assert_eq!(w.call(&[], None, "answer_run", answer.clone()), Place::Ai);
+        assert!(!unfenced(&w.seen(), "run:r1"));
         w.hands.take_over("run:r1", Local::now()).unwrap();
         assert_eq!(w.call(&[], None, "answer_run", answer), Place::Yours);
     }

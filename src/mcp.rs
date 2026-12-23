@@ -1,4 +1,4 @@
-use crate::ai::line::{judge, Judged};
+use crate::ai::line::{judge_with, pipeline_merges, Facts, Judged};
 use crate::ai::place::{of_call, Place, Seen};
 use crate::config::{Approval, Config};
 use crate::dispatch::{By, ChildStart, MemoryChange, ReviewOf, Rule, Step, Verdict};
@@ -607,6 +607,15 @@ pipelines, runs, the To do list or anything in an integration. Report what you f
     }
     let cfg = app.config()?;
     let (tool, input, mut review) = plan(app, &cfg, name, args)?;
+    if let Some(c) = conversation.filter(|c| ai_drives_its_run(app, &cfg, c)) {
+        if crate::ai::line::merges(name, &input) {
+            let refused = journal::steps::refused_by_line(c, &tool, &input, review.as_ref());
+            app.journal.record(refused);
+            return Err(not_the_ais(
+                "only the person merges the work of a run the AI drives",
+            ));
+        }
+    }
     let step = step_of(app, name, &input);
     if let Some(conversation) = conversation.filter(|c| app.dispatch.is_ai(c)) {
         let call = AiCall {
@@ -698,6 +707,14 @@ pipelines, runs, the To do list or anything in an integration. Report what you f
     }
 }
 
+fn ai_drives_its_run(app: &AppState, cfg: &Config, conversation: &str) -> bool {
+    app.pipelines.runs().iter().any(|r| {
+        r.conversation == conversation
+            && crate::agent_mode::run_driver(cfg, &app.hands, r)
+                == Some(crate::agent_mode::Driver::Ai)
+    })
+}
+
 pub const AI_PROPOSED: &str =
     "Not run yet: it is on a card for the person. Stop here: their decision comes as the next message.";
 
@@ -712,7 +729,7 @@ fn not_the_ais(reason: &str) -> ApiError {
     )
 }
 
-fn ai_paused(app: &AppState) -> Result<(), ApiError> {
+pub(crate) fn ai_paused(app: &AppState) -> Result<(), ApiError> {
     if app.ai_pause.is_on() {
         return Err(ApiError(StatusCode::CONFLICT, AI_PAUSED.into()));
     }
@@ -739,20 +756,42 @@ fn ai_judged(
         _ => Vec::new(),
     };
     let item = todo_project(app, name, input);
-    let (place, wait) = with_seen(app, cfg, |seen| {
-        let wait = match name {
+    let merges = defs
+        .iter()
+        .any(|d| Some(d.id.as_str()) == input["id"].as_str() && pipeline_merges(d));
+    let (place, facts) = with_seen(app, cfg, |seen| {
+        let run = match name {
             "answer_run" => seen
                 .runs
                 .iter()
-                .find(|r| Some(r.id.as_str()) == input["id"].as_str())
-                .and_then(|r| r.waiting.as_ref())
-                .map(|w| w.kind),
+                .find(|r| Some(r.id.as_str()) == input["id"].as_str()),
             _ => None,
         };
+        let facts = Facts {
+            merges,
+            ..run.map(run_facts).unwrap_or_default()
+        };
         let place = of_call(seen, &defs, item.as_deref(), name, input, step);
-        (place, wait)
+        (place, facts)
     });
-    judge(cfg, verdict, name, input, place, wait)
+    judge_with(cfg, verdict, name, input, place, facts)
+}
+
+fn run_facts(run: &crate::pipeline::record::Run) -> Facts {
+    let Some(w) = run.waiting.as_ref() else {
+        return Facts::default();
+    };
+    let step = match w.step.as_str() {
+        "" => run.step.as_str(),
+        step => step,
+    };
+    Facts {
+        wait: Some(w.kind),
+        halted: w.kind == crate::pipeline::record::WaitKind::Stopped
+            && w.reason == crate::pipeline::engine::HALTED,
+        tries: run.steps.get(step).map_or(0, |st| st.runs),
+        merges: false,
+    }
 }
 
 pub(crate) fn with_seen<T>(app: &AppState, cfg: &Config, look: impl FnOnce(&Seen) -> T) -> T {
@@ -818,6 +857,9 @@ async fn ai_step(
             .map_err(|e| ApiError(StatusCode::NOT_FOUND, e.message().to_string()))?;
         return Ok(AI_PROPOSED.into());
     }
+    if tool == "send_to_session" {
+        still_asking(app, cfg, &input)?;
+    }
     let task = crate::followups::task(&tool, review.is_some(), input.clone());
     let outcome = perform(app, &tool, for_conversation(&tool, task, conversation)).await;
     let recorded = outcome.as_ref().map(Value::clone).map_err(|e| e.1.clone());
@@ -832,6 +874,32 @@ async fn ai_step(
         None,
     );
     outcome.map(|value| serde_json::to_string_pretty(&value).unwrap_or_default())
+}
+
+const MOVED_ON: &str = "Not sent: the session no longer shows the question it asked you about. \
+The person or the agent may have answered it. Read the session again before you send anything.";
+
+// The person may answer a session's question on Now while the AI is being told of it, and an
+// answer typed into a session that moved on lands as a new instruction.
+fn still_asking(app: &AppState, cfg: &Config, input: &Value) -> Result<(), ApiError> {
+    let text = |key: &str| input[key].as_str().unwrap_or_default();
+    let key = crate::agent_mode::session_key(text("machine"), text("name"));
+    let Some(asked) = app.wakes.asked(&key) else {
+        return Ok(());
+    };
+    app.wakes.answered(&key);
+    let showing = with_seen(app, cfg, |seen| {
+        seen.sessions
+            .iter()
+            .find(|s| s.machine == text("machine") && s.tmux.as_deref() == Some(text("name")))
+            .filter(|s| s.activity == crate::snapshot::Activity::Blocked)
+            .and_then(|s| app.state.screen(&s.machine, &s.id))
+            .map(|screen| crate::snapshot::still(&screen))
+    });
+    match showing {
+        Some(now) if now == asked => Ok(()),
+        _ => Err(ApiError(StatusCode::CONFLICT, MOVED_ON.into())),
+    }
 }
 
 pub(crate) fn earlier_review(
