@@ -651,14 +651,44 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/ai/next/skip", post(skip_next))
 }
 
-// The list is kept from the last look, so what has left an AI place since is not offered.
+// The list is kept from the last look, so what has left an AI place, or was started, since is
+// neither offered nor taken.
+fn free(app: &AppState, cfg: &Config, items: &[Todo], work: &Work) -> Result<(), String> {
+    let in_place = match work.source {
+        Source::Todo if work.project.is_empty() => works_anywhere(cfg),
+        Source::Todo => ai_project(cfg, &work.project).is_some(),
+        Source::Linear => {
+            cfg.agent_mode.linear_to.as_deref() == Some(work.project.as_str())
+                && ai_project(cfg, &work.project).is_some()
+        }
+    };
+    if !in_place {
+        return Err(format!("{} is no longer in an AI place", work.id));
+    }
+    let open = |t: &Todo| {
+        t.id.to_string() == work.item && t.project.as_deref().unwrap_or_default() == work.project
+    };
+    if work.source == Source::Todo && !items.iter().any(open) {
+        return Err(format!(
+            "{} was started, closed or moved since the AI looked",
+            work.id
+        ));
+    }
+    if let Some(going) = app.pipelines.running(&work.key) {
+        return Err(format!(
+            "{} is already in a run of {}",
+            work.id, going.pipeline_name
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn offered(app: &AppState, cfg: &Config) -> Vec<Next> {
-    let linear_to = cfg.agent_mode.linear_to.as_deref();
+    let items = app.todos.for_ai();
     app.taken
         .next()
         .into_iter()
-        .filter(|n| ai_project(cfg, &n.work.project).is_some())
-        .filter(|n| n.work.source == Source::Todo || linear_to == Some(n.work.project.as_str()))
+        .filter(|n| free(app, cfg, &items, &n.work).is_ok())
         .collect()
 }
 
@@ -699,10 +729,26 @@ async fn start_next(
     let cfg = app.config()?;
     let works = app.taken.take_next(&keys).map_err(not_listed)?;
     let now = Local::now();
+    let items = app.todos.for_ai();
+    let mut asking = app
+        .taken
+        .marks()
+        .values()
+        .any(|m| matches!(m, Mark::Asked { .. }));
     let (mut started, mut ids, mut left) = (Vec::new(), Vec::new(), Vec::new());
     for work in &works {
-        match take(&app, &cfg, work, now).await {
+        let unplaced = work.project.is_empty();
+        let taken = match free(&app, &cfg, &items, work) {
+            Err(why) => Err(why),
+            Ok(()) if unplaced && asking => Err(format!(
+                "{} has no project yet, and the AI asks where to put one item at a time. Start it after you answer the one it asks about now",
+                work.id
+            )),
+            Ok(()) => take(&app, &cfg, work, now).await,
+        };
+        match taken {
             Ok(_) => {
+                asking |= unplaced;
                 started.push(work.key.clone());
                 ids.push(work.id.clone());
             }

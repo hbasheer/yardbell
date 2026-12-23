@@ -1018,6 +1018,128 @@ async fn the_look_answers_what_waits() {
 }
 
 #[tokio::test]
+async fn an_unplaced_item_that_waited_is_offered_and_start_now_asks_about_one() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    with_projects(&r, &["/r/slots"]);
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let first = todo_in(&r, None, "Fix the inbox");
+    let second = todo_in(&r, None, "Clean up the logs");
+    let (status, body) = step_post(&r, &c, "/api/ai/look", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let keys = [
+        format!("ticket:todo:{first}"),
+        format!("ticket:todo:{second}"),
+    ];
+    let listed: Vec<(&str, &str, &str)> = body["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            let field = |k: &str| n[k].as_str().unwrap_or_default();
+            (field("key"), field("place"), field("why"))
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (keys[0].as_str(), "", "waiting"),
+            (keys[1].as_str(), "", "waiting")
+        ],
+        "{body}"
+    );
+    let (status, body) = step_post(&r, &c, "/api/ai/next/start", json!({ "keys": keys })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["started"], json!([keys[0]]), "{body}");
+    assert_eq!(body["left"][0]["key"], keys[1], "{body}");
+    assert!(
+        body["left"][0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("one item at a time"),
+        "{body}"
+    );
+    assert!(matches!(
+        &r.app.wakes.queued(&keys[0])[..],
+        [Event::Unplaced { id, .. }] if *id == format!("TODO-{first}")
+    ));
+    assert!(r.app.wakes.queued(&keys[1]).is_empty());
+    assert!(matches!(
+        r.app.taken.marks().get(&keys[0]),
+        Some(Mark::Asked { .. })
+    ));
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    let (status, body) =
+        step_post(&r, &c, "/api/ai/next/start", json!({ "keys": [keys[1]] })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["started"], json!([]), "{body}");
+    assert!(r.app.wakes.queued(&keys[1]).is_empty());
+}
+
+#[tokio::test]
+async fn start_now_leaves_what_was_started_since_the_look() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let said = said_with(json!([com("COM-1", "Todo")]));
+    said.lock().unwrap()["standing"]["u-COM-1"] = standing("me", "Todo");
+    ai_project(&r, &fake_linear(said.clone()).await).await;
+    let def = copied(&r);
+    let id = todo(&r, "Fix the inbox");
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    let item = format!("ticket:todo:{id}");
+    assert_eq!(
+        next_of(&r),
+        [
+            ("ticket:COM-1".to_string(), Why::Waiting),
+            (item.clone(), Why::Waiting)
+        ]
+    );
+    r.app
+        .todos
+        .start_session(id, crate::todos::By::You, "hp", "mine", false, Local::now())
+        .unwrap();
+    r.app
+        .pipelines
+        .start_alone(&def.id, linear_ticket("COM-1"), None, "a trigger")
+        .unwrap();
+    let (status, listed) = get_json(&r, "/api/now?asks=true".into(), c.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["next"], json!([]), "{listed}");
+    let (status, body) = step_post(
+        &r,
+        &c,
+        "/api/ai/next/start",
+        json!({ "keys": ["ticket:COM-1", item] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["started"], json!([]), "{body}");
+    let whys: Vec<&str> = body["left"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["why"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        whys,
+        [
+            "COM-1 is already in a run of Implement my tickets",
+            "TODO-1 was started, closed or moved since the AI looked",
+        ],
+        "{body}"
+    );
+    for key in ["ticket:COM-1", item.as_str()] {
+        assert!(
+            !matches!(r.app.taken.marks().get(key), Some(Mark::Took { .. })),
+            "{key}"
+        );
+        assert!(r.app.wakes.queued(key).is_empty(), "{key}");
+    }
+    assert!(lines_of(&r, "ai.took").is_empty());
+    assert!(lines_of(&r, "ai.next_started").is_empty());
+}
+
+#[tokio::test]
 async fn next_leaves_out_what_is_no_longer_in_an_ai_place() {
     let r = rig();
     let c = cookie(&r.app).await;
