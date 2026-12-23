@@ -261,13 +261,18 @@ export function AgentModeSection() {
   const everywhere = (pending.everywhere as Choice) || ai.everywhere || 'human'
   const linearTo = (pending.linear as string | undefined) ?? ai.linear_to ?? ''
   const savedTakes = ai.takes || DEFAULT_TAKES
+  const savedTakesJson = JSON.stringify(savedTakes)
   // Every save sends the whole of takes, so a change made before the state catches up must build
-  // on the one sent just before it, or it would put the older value back.
+  // on the one sent just before it, or it would put the older value back. Once the state moves on
+  // it is the truth, even if Undo or another tab later brings back the value from before the save.
   const sentTakes = useRef<{ over: string; takes: Takes } | null>(null)
-  const takes = sentTakes.current?.over === JSON.stringify(savedTakes) ? sentTakes.current.takes : savedTakes
+  useEffect(() => {
+    if (sentTakes.current && sentTakes.current.over !== savedTakesJson) sentTakes.current = null
+  }, [savedTakesJson])
+  const takes = sentTakes.current?.over === savedTakesJson ? sentTakes.current.takes : savedTakes
   const atOnce = Number(pending.at_once ?? takes.at_once)
   const saveTakes: SaveTakes = (next, key, choice, said) => {
-    const sent = { over: JSON.stringify(savedTakes), takes: next }
+    const sent = { over: savedTakesJson, takes: next }
     sentTakes.current = sent
     void send(key, choice, '/api/agent-mode', { takes: next }, () => said).then((ok) => {
       if (!ok && sentTakes.current === sent) sentTakes.current = null

@@ -7482,6 +7482,29 @@ class Suite:
             self.api("POST", "/api/agent-mode", {"takes": {}})
         self.check_errors("What the AI takes")
 
+    def test_agent_mode_takes_follow_a_change_made_elsewhere(self):
+        b = self.b
+        self.reset_projects()
+        self.api("POST", "/api/agent-mode", {"takes": {}})
+        folder = os.path.join(self.y.root, "takes-proj")
+        os.makedirs(folder, exist_ok=True)
+        b.goto(self.url("/ui/settings#agent-mode"))
+        select = "document.querySelector('select[aria-label=\"Tickets at once\"]')"
+        saved = lambda check: f"(async () => (await (await fetch('/state')).json()).ai.takes{check})()"
+        try:
+            b.wait(f"document.querySelector('[aria-label=\"Agent mode for {MACHINE}\"]') && {select}?.value === '2'", "the state loaded with 2 at once")
+            b.js(f"(() => {{ const s = {select}; s.value = '3'; s.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()")
+            b.wait(saved(".at_once === 3"), "Tickets at once saved")
+            # A later change the page shows proves its state holds the save before the takes change back.
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+            b.wait("document.querySelector('[aria-label=\"Agent mode for takes-proj\"]')", "the page caught up with the save")
+            self.api("POST", "/api/agent-mode", {"takes": {}})
+            b.wait(f"{select}.value === '2'", "the select back at 2 after a change made elsewhere")
+        finally:
+            self.api("POST", "/api/agent-mode", {"takes": {}})
+            self.reset_projects()
+        self.check_errors("What the AI takes follows changes")
+
     def test_agent_mode_summary_says_what_the_server_does(self):
         b = self.b
         self.reset_projects()
