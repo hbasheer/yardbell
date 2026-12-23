@@ -7,7 +7,7 @@ use crate::state::{SessionView, StateView};
 use axum::extract::{Path, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -19,7 +19,12 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/sessions/{machine}/{name}/hand-to-ai", post(hand_session))
         .route("/api/runs/{id}/take-over", post(take_run))
         .route("/api/runs/{id}/hand-to-ai", post(hand_run))
-        .route("/api/agent-mode", post(levels))
+        .route("/api/agent-mode", get(line).post(levels))
+}
+
+async fn line() -> Json<serde_json::Value> {
+    use crate::ai::line::{CARD, NEVER, NOW};
+    Json(json!({ "line": { "never": NEVER, "card": CARD, "now": NOW } }))
 }
 
 fn given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {

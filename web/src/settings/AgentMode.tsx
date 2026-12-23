@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { FolderPlus } from 'lucide-react'
 import { api } from '@/pipelines/model'
@@ -12,7 +12,42 @@ import { Group, Row, Section, Segmented, SwitchRow, inputClass } from './ui'
 type Choice = Mode | 'inherit'
 
 const AI_LINE =
-  "New sessions and runs here are the AI's: they carry an AI mark, and you can take one over or hand it back. The AI does not act on them yet. When it does, it takes your To do items and, for the project they go to, your Linear tickets, runs them, answers what your instructions cover, and makes a card on Now for the rest."
+  "New sessions and runs here are the AI's: they carry an AI mark, and you can take one over or hand it back. The AI follows them: it answers what it can, asks you with a card on Now for the rest, and hands finished work back as Ready for you. It does not take To do items or Linear tickets yet."
+
+type AiLine = { never: string[]; card: string[]; now: string[] }
+
+function useAiLine(): AiLine | null {
+  const [line, setLine] = useState<AiLine | null>(null)
+  useEffect(() => {
+    api<{ line: AiLine }>('GET', '/api/agent-mode').then(
+      (r) => setLine(r.line),
+      (e) => toast.error(`Could not read what the AI does: ${(e as Error).message}`)
+    )
+  }, [])
+  return line
+}
+
+function WhenTheAiActs({ line }: { line: AiLine }) {
+  const lists: [string, string[]][] = [
+    ['Never', line.never],
+    ['Asks you first', line.card],
+    ['Does at once', line.now]
+  ]
+  return (
+    <Group title="When the AI acts" description="In AI places. What your Dispatch rules deny, the AI may not do either.">
+      {lists.map(([label, items]) => (
+        <div key={label} data-ai-line={label} className="space-y-1 py-3">
+          <div className="text-[13px] font-medium">{label}</div>
+          <ul className="list-disc space-y-0.5 pl-4 text-xs leading-relaxed text-muted-foreground">
+            {items.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </Group>
+  )
+}
 
 function kept(n: number): string {
   if (n === 0) return ''
@@ -89,6 +124,7 @@ export function AgentModeSection() {
   const projects = state?.projects || []
   const machines = state?.machines || []
   const ai: AiState = state?.ai || { projects: 0 }
+  const line = useAiLine()
 
   async function send(key: string, choice: Choice | string, url: string, body: object, said: (n: number) => string) {
     setPending((p) => ({ ...p, [key]: choice }))
@@ -111,7 +147,7 @@ export function AgentModeSection() {
   const linearTo = (pending.linear as string | undefined) ?? ai.linear_to ?? ''
 
   return (
-    <Section title="Agent mode" description="Where Yardbell's AI works. Today it only marks sessions; see below for what it will do.">
+    <Section title="Agent mode" description="Where Yardbell's AI works, and what it does there.">
       <div className="space-y-1.5 text-[12.5px] leading-relaxed text-muted-foreground">
         <p>
           <span className="font-medium text-foreground">Human</span> You follow each session and decide. Yardbell works as it always has.
@@ -242,6 +278,8 @@ export function AgentModeSection() {
           }
         />
       </Group>
+
+      {line && <WhenTheAiActs line={line} />}
 
       <Group>
         <SwitchRow

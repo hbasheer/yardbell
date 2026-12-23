@@ -7434,8 +7434,11 @@ class Suite:
             if "agent_mode:" not in config or "everywhere: ai" not in config:
                 raise Failure(f"yardbell.yml does not hold the levels:\n{config}")
             text = "document.body.innerText"
-            for line in ["You follow each session and decide. Yardbell works as it always has.", "The AI does not act on them yet.", "In both, only you merge."]:
+            for line in ["You follow each session and decide. Yardbell works as it always has.", "The AI follows them", "When the AI acts", "Asks you first", "Does at once", "In both, only you merge."]:
                 b.wait(f"{text}.includes({json.dumps(line)})", f"the page says: {line}")
+            for gone in ["The AI does not act on them yet.", "Today it only marks sessions"]:
+                if b.js(f"{text}.includes({json.dumps(gone)})"):
+                    raise Failure(f"the page still says: {gone}")
         finally:
             self.reset_agent_mode()
         self.check_errors("Agent mode levels")

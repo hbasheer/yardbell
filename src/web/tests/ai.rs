@@ -921,3 +921,23 @@ async fn send_back_wakes_the_ai_with_the_line() {
     let (status, _) = step_post(&r, &c, &at, json!({ "line": "Add a test" })).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn the_agent_mode_page_shows_the_ais_line() {
+    let r = rig();
+    let (status, body) = get_json(&r, "/api/agent-mode".into(), cookie(&r.app).await).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let line = &body["line"];
+    assert!(
+        line["never"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("Merge, by any route"),
+        "{body}"
+    );
+    assert_eq!(line["never"], json!(crate::ai::line::NEVER));
+    assert_eq!(line["card"], json!(crate::ai::line::CARD));
+    assert_eq!(line["now"], json!(crate::ai::line::NOW));
+    assert_eq!(line["card"].as_array().unwrap().len(), 8);
+    assert_eq!(line["now"].as_array().unwrap().len(), 6);
+}
