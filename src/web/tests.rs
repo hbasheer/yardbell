@@ -244,6 +244,9 @@ fn rig() -> Rig {
         fenced: Arc::new(crate::ai::fenced::Fenced::load(
             dir.path().join("ai_fenced.json"),
         )),
+        wakes: Arc::new(crate::ai::wake::Wakes::load(
+            dir.path().join("ai_wake.json"),
+        )),
         journal,
         automatic: Arc::new(crate::automatic::Automatic::load(
             dir.path().join("automatic.json"),

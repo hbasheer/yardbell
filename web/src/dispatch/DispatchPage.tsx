@@ -929,7 +929,9 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
         const by =
           e.by === 'yardbell'
             ? 'Sent by Yardbell once the results were in'
-            : e.improve
+            : e.by === 'ai'
+              ? 'Sent by Yardbell to wake the AI'
+              : e.improve
               ? `Suggest a better prompt for ${e.improve.name} on ${e.improve.machine}`
               : e.task
                 ? `Saved prompt ${e.task.name} · version ${e.task.version}`

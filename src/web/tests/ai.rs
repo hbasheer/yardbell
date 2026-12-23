@@ -2,6 +2,7 @@ use super::agent_mode::{with_levels, with_projects, SLOT};
 use super::mcp_pipeline::waiting_run;
 use super::*;
 use crate::agent_mode::Mode;
+use crate::ai::wake::Event;
 use crate::journal::Who;
 use crate::mcp::AI_PROPOSED;
 use crate::pipeline::record::{StepState, WaitKind};
@@ -728,4 +729,72 @@ async fn an_ai_step_card_says_the_ai_proposes() {
         };
         assert!(title.starts_with(by), "{title}");
     }
+}
+
+#[tokio::test]
+async fn handing_a_session_to_the_ai_wakes_it() {
+    let r = rig();
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    r.app.fenced.mark("hp", SLOT, Local::now()).unwrap();
+    let c = cookie(&r.app).await;
+    let url = "/sessions/hp/hp-eng-1301/hand-to-ai";
+    let (status, body) = step_post(&r, &c, url, json!({ "line": "Finish the inbox" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        r.app.wakes.queued(SESSION_KEY),
+        [Event::Handed {
+            line: "Finish the inbox".into()
+        }]
+    );
+    let due = crate::web::ai_api::due_now(&r.app);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].0.title, "hp-eng-1301 on hp");
+}
+
+#[tokio::test]
+async fn answering_an_ask_wakes_the_ai() {
+    let r = rig();
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    dispatch_tool(&r, Some(&id), "ask_person", docker_ask()).await;
+    let (_, ask) = r.app.dispatch.open_asks().pop().unwrap();
+    r.app.ai_pause.set("test", Local::now()).unwrap();
+    let at = format!("/api/ai/asks/{id}/{}", ask["id"].as_str().unwrap());
+    let (status, body) = step_post(&r, &c, &at, json!({ "key": "yes" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answered = Event::Answered {
+        question: "Add a migration for refunds?".into(),
+        answer: "Yes".into(),
+    };
+    assert_eq!(
+        r.app.wakes.queued(SESSION_KEY),
+        std::slice::from_ref(&answered)
+    );
+    assert!(crate::web::ai_api::due_now(&r.app).is_empty());
+    assert_eq!(
+        r.app.wakes.queued(SESSION_KEY),
+        std::slice::from_ref(&answered)
+    );
+    r.app.ai_pause.clear().unwrap();
+    let due = crate::web::ai_api::due_now(&r.app);
+    assert_eq!(due.len(), 1);
+    assert_eq!(
+        (due[0].0.key.as_str(), &due[0].1),
+        (SESSION_KEY, &vec![answered])
+    );
+}
+
+#[tokio::test]
+async fn the_stop_wakes_nothing() {
+    let r = rig();
+    ai_everywhere(&r);
+    let work = crate::ai::AiWork {
+        key: SESSION_KEY.into(),
+        title: "hp-eng-1301 on hp".into(),
+    };
+    r.app.wakes.push(&work, Event::Finished);
+    r.app.stop.set("test", Local::now()).unwrap();
+    assert!(crate::web::ai_api::due_now(&r.app).is_empty());
+    assert_eq!(r.app.wakes.queued(SESSION_KEY), [Event::Finished]);
 }

@@ -42,12 +42,14 @@ impl<'a> From<&'a str> for Message<'a> {
 
 // Who sends a turn's message: the person, with what the page knows about where the message came
 // from (such as the saved task it ran), a trigger that opens a conversation, or Yardbell in a
-// conversation that exists, with a note for Claude that nobody typed it.
+// conversation that exists, with a note for Claude that nobody typed it. The AI is woken the way
+// Yardbell writes, with its own mark so the page says why.
 #[derive(Clone, Copy)]
 enum Author<'a> {
     Person(Option<&'a Value>),
     Trigger(&'a Opening<'a>),
     Yardbell(&'a str),
+    Ai(&'a str),
 }
 
 impl Author<'_> {
@@ -55,7 +57,7 @@ impl Author<'_> {
         match self {
             Author::Person(_) => None,
             Author::Trigger(o) => Some(o.note),
-            Author::Yardbell(note) => Some(note),
+            Author::Yardbell(note) | Author::Ai(note) => Some(note),
         }
     }
 
@@ -220,8 +222,10 @@ impl Dispatch {
         if !files.is_empty() {
             message["attachments"] = files.iter().map(File::event).collect();
         }
-        if matches!(sender, Author::Yardbell(_)) {
-            message["by"] = json!("yardbell");
+        match sender {
+            Author::Yardbell(_) => message["by"] = json!("yardbell"),
+            Author::Ai(_) => message["by"] = json!("ai"),
+            _ => {}
         }
         if let Author::Person(Some(Value::Object(about))) = sender {
             for (key, value) in about {
@@ -312,6 +316,27 @@ impl Dispatch {
         self.turn(
             Some(id),
             Author::Yardbell(note),
+            text.into(),
+            port,
+            settings,
+            integrations,
+        )
+        .await
+    }
+
+    pub async fn ai_turn(
+        &self,
+        id: &str,
+        text: &str,
+        port: u16,
+        settings: &DispatchSettings,
+        integrations: Option<&str>,
+    ) -> Result<(String, mpsc::Receiver<Value>), String> {
+        let work = self.ai_work(id).ok_or("not the AI's conversation")?;
+        let note = crate::ai::note(&work);
+        self.turn(
+            Some(id),
+            Author::Ai(&note),
             text.into(),
             port,
             settings,

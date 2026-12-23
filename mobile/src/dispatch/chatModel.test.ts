@@ -152,6 +152,7 @@ describe('sentEvent and captions', () => {
 
   it('captions messages that came from Yardbell, a saved prompt or a prompt suggestion', () => {
     expect(userCaption({ role: 'user', text: '', by: 'yardbell' })).toBe('Sent by Yardbell once the results were in')
+    expect(userCaption({ role: 'user', text: 'x', by: 'ai' })).toBe('Sent by Yardbell to wake the AI')
     expect(userCaption({ role: 'user', text: '', task: { name: 'Fix', version: 3 } })).toBe('Saved prompt Fix · version 3')
     expect(userCaption({ role: 'user', text: '', improve: { machine: 'hp', name: 'app-1' } })).toBe('Suggest a better prompt for app-1 on hp')
     expect(userCaption({ role: 'user', text: 'plain' })).toBe('')

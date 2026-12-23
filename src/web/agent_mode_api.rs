@@ -322,6 +322,16 @@ fn hand(app: &AppState, t: Target, line: &str) -> Result<Response, ApiError> {
     let line = app.hands.get(&t.key).map(|h| h.line).unwrap_or_default();
     app.journal
         .record(noted(mode::handed(&t.machine, &t.name, &line), &t.run));
+    let title = match &t.run {
+        Some(run) => run.subject.label(),
+        None => format!("{} on {}", t.name, t.machine),
+    };
+    let work = crate::ai::AiWork {
+        key: t.key.clone(),
+        title,
+    };
+    app.wakes
+        .push(&work, crate::ai::wake::Event::Handed { line });
     app.state.touch();
     Ok(Json(json!({ "driver": Driver::Ai })).into_response())
 }

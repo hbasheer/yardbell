@@ -1,15 +1,119 @@
 use super::{refused, ApiError, AppState};
-use crate::ai::Answer;
+use crate::ai::place::Seen;
+use crate::ai::wake::{self, Event, Look};
+use crate::ai::{AiWork, Answer};
 use crate::journal;
+use crate::snapshot::Activity;
 use axum::extract::{Path, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::task::JoinHandle;
 
 const LONGEST_ANSWER: usize = 2000;
+const TICK: Duration = Duration::from_secs(10);
+
+pub fn start_loop(app: Arc<AppState>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(TICK);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            round(&app).await;
+        }
+    })
+}
+
+pub(crate) fn due_now(app: &AppState) -> Vec<(AiWork, Vec<Event>)> {
+    if app.stop.is_on() {
+        return Vec::new();
+    }
+    let Ok(cfg) = app.config() else {
+        return Vec::new();
+    };
+    let view = app.state.view(&cfg, app.ports.as_ref(), "");
+    let runs = app.pipelines.runs();
+    let up: Vec<&str> = view
+        .machines
+        .iter()
+        .filter(|m| m.up)
+        .map(|m| m.name.as_str())
+        .collect();
+    if let Err(e) = app
+        .fenced
+        .observe(&view.sessions, &up, chrono::Local::now())
+    {
+        tracing::warn!(error = %e, "could not let go of ended sessions' fence marks");
+    }
+    let screens: HashMap<String, String> = view
+        .sessions
+        .iter()
+        .filter(|s| s.activity == Activity::Blocked)
+        .filter_map(|s| Some((s.id.clone(), app.state.screen(&s.machine, &s.id)?)))
+        .collect();
+    let seen = Seen {
+        cfg: &cfg,
+        hands: &app.hands,
+        fenced: &app.fenced,
+        sessions: &view.sessions,
+        runs: &runs,
+    };
+    app.wakes.notice(&Look {
+        seen: &seen,
+        screens: &screens,
+        up: &up,
+    });
+    let (paused, stopped) = (app.ai_pause.is_on(), app.stop.is_on());
+    app.wakes.due(&app.dispatch, |key| {
+        app.wakes.may(&seen, key, paused, stopped)
+    })
+}
+
+async fn round(app: &Arc<AppState>) {
+    let due = due_now(app);
+    if due.is_empty() {
+        return;
+    }
+    let Ok(cfg) = app.config() else {
+        for (work, events) in due {
+            app.wakes.requeue(&work, events);
+        }
+        return;
+    };
+    let integrations = crate::mcp_integrations::names(&cfg);
+    for (work, events) in due {
+        let id = app.dispatch.ai_conversation(&work);
+        let started = app
+            .dispatch
+            .ai_turn(
+                &id,
+                &wake::words(&events),
+                cfg.port,
+                &cfg.dispatch,
+                integrations.as_deref(),
+            )
+            .await;
+        match started {
+            Ok((_, mut rx)) => {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    while rx.recv().await.is_some() {}
+                    app.state.touch();
+                });
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, work = %work.key, "the AI could not start a turn");
+                app.wakes.requeue(&work, events);
+            }
+        }
+    }
+    app.state.touch();
+}
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/api/ai/asks/{conversation}/{ask}", post(answer))
@@ -77,6 +181,13 @@ async fn answer(
     let question = answered["question"].as_str().unwrap_or_default();
     app.journal
         .record(journal::ai::answered(&conversation, question, &words));
+    if let Some(work) = app.dispatch.ai_work(&conversation) {
+        let event = Event::Answered {
+            question: question.to_string(),
+            answer: words,
+        };
+        app.wakes.push(&work, event);
+    }
     app.state.touch();
     Ok(Json(json!({ "ok": true, "ask": answered })).into_response())
 }

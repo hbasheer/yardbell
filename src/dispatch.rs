@@ -2228,6 +2228,35 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
         assert!(!dispatch.is_busy("nope"));
     }
 
+    #[tokio::test]
+    async fn an_ai_turn_is_marked_as_the_ais() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        let settings = DispatchSettings::default();
+        let woke = "The session finished and is idle.";
+        let (_, rx) = dispatch
+            .ai_turn(&id, woke, 4000, &settings, None)
+            .await
+            .unwrap();
+        drain(rx).await;
+        let events = dispatch.get(&id).unwrap()["events"].clone();
+        let sent = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|e| e["role"] == "user")
+            .unwrap()
+            .clone();
+        assert_eq!((&sent["by"], &sent["text"]), (&json!("ai"), &json!(woke)));
+        let plain = dispatch.open_conversation("plain");
+        let refused = dispatch.ai_turn(&plain, woke, 4000, &settings, None).await;
+        assert_eq!(refused.err().as_deref(), Some("not the AI's conversation"));
+    }
+
     fn migration() -> crate::ai::Ask {
         serde_json::from_value(json!({
             "about": "docker stack",

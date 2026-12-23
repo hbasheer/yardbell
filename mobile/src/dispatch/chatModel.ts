@@ -111,6 +111,7 @@ export function sentEvent(text: string, attachments: readonly AskAttachment[], t
 
 export function userCaption(event: UserEvent): string {
   if (event.by === 'yardbell') return 'Sent by Yardbell once the results were in'
+  if (event.by === 'ai') return 'Sent by Yardbell to wake the AI'
   if (event.improve) return `Suggest a better prompt for ${event.improve.name} on ${event.improve.machine}`
   if (event.task) return `Saved prompt ${event.task.name} · version ${event.task.version}`
   return ''
