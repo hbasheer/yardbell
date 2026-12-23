@@ -10,6 +10,7 @@ import {
   isOlder,
   liveLookup,
   mergeStreamed,
+  openAskNote,
   pendingSteps,
   promptSave,
   proposedPrompt,
@@ -163,6 +164,14 @@ describe('sentEvent and captions', () => {
     expect(askAnswer(ask)).toBe('Waiting for your answer on Now')
     expect(askAnswer({ ...ask, status: 'answered', answer: { key: 'yes', label: 'Yes' } })).toBe('You answered: Yes')
     expect(askAnswer({ ...ask, status: 'answered', answer: { text: 'Use slot 2' } })).toBe('You answered: Use slot 2')
+    expect(askAnswer({ ...ask, status: 'closed', closed: { why: 'You took this over' } })).toBe('You took this over')
+  })
+
+  it('says writing answers the AI while it has a question open', () => {
+    const ask = (status: string) => ({ role: 'ask', status })
+    expect(openAskNote([ask('answered'), { role: 'user' }])).toBe('')
+    expect(openAskNote([ask('open'), ask('closed')])).toBe("What you write here answers the AI's open question.")
+    expect(openAskNote([ask('open'), ask('open')])).toBe("What you write here answers the AI's 2 open questions.")
   })
 })
 

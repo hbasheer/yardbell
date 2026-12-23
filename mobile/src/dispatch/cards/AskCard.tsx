@@ -20,7 +20,7 @@ export function AskCard({ event }: { event: AskEvent }) {
           </Text>
         ) : null
       )}
-      <NoteLine text={askAnswer(event)} tone={event.status === 'answered' ? 'ok' : 'warn'} />
+      <NoteLine text={askAnswer(event)} tone={event.status === 'answered' ? 'ok' : event.status === 'closed' ? 'muted' : 'warn'} />
     </CardFrame>
   )
 }

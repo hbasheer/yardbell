@@ -228,8 +228,9 @@ export type AskEvent = {
   advice?: string
   why?: string
   choices: { key: string; label: string }[]
-  status: 'open' | 'answered'
+  status: 'open' | 'answered' | 'closed'
   answer?: { key?: string; label?: string; text?: string; at?: string }
+  closed?: { why: string; at?: string }
   at?: string
 }
 
@@ -283,7 +284,10 @@ export type ConversationSummary = {
   waiting: number
   trigger: string | null
   backend?: Backend
+  ai?: AiWork | null
 }
+
+export type AiWork = { key: string; title: string }
 
 export type Conversation = {
   id: string
@@ -296,6 +300,7 @@ export type Conversation = {
   trigger?: Trigger | null
   backend?: Backend
   followups?: FollowUpGroup[]
+  ai?: AiWork | null
 }
 
 export type SavedPrompt = {

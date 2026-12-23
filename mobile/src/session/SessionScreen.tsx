@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router'
-import { Activity, Bot, ChevronLeft, Eraser, ExternalLink, FileDiff, FolderTree, Hand, Info, MoreHorizontal, Search, Square, Terminal, Type } from 'lucide-react-native'
+import { Activity, Bot, ChevronLeft, MessagesSquare, Eraser, ExternalLink, FileDiff, FolderTree, Hand, Info, MoreHorizontal, Search, Square, Terminal, Type } from 'lucide-react-native'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppState, Keyboard, KeyboardAvoidingView, Linking, Pressable, StyleSheet, Text, View, type HostInstance } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -37,7 +37,8 @@ import { terminalHtml } from '@/terminal/terminalHtml'
 import { isListedLive, shouldReconnectOnForeground } from '@/terminal/reconnect'
 import { useTerminalSocket } from '@/terminal/useTerminalSocket'
 import { ActionSheet, type ActionSheetAction } from '@/ui/ActionSheet'
-import { handToAi, takeOver } from '@/mode/api'
+import { dispatchHref } from '@/dispatch/listModel'
+import { aiConversationOf, handToAi, takeOver } from '@/mode/api'
 import { modeActions } from '@/mode/model'
 import { HandSheet } from '@/mode/HandSheet'
 import { ConfirmModal } from '@/ui/ConfirmModal'
@@ -382,19 +383,32 @@ function Session({ server, machine, name }: { server: PairedServer; machine: str
   }
   const [handOpen, setHandOpen] = useState(false)
   const refreshState = () => queryClient.refetchQueries({ queryKey: stateKey(serverId) }).catch(() => {})
+  const openAiChat: ActionSheetAction = {
+    label: "Open the AI's conversation",
+    icon: MessagesSquare,
+    closeBeforePress: true,
+    onPress: () => {
+      aiConversationOf(server, machine, name)
+        .then((id) => router.push(dispatchHref(serverId, id) as never))
+        .catch(report("Could not open the AI's conversation"))
+    }
+  }
   const modeItems: ActionSheetAction[] = session
-    ? modeActions(session).map((action) =>
+    ? modeActions(session).flatMap((action) =>
         action === 'take-over'
-          ? {
-              label: 'Take over',
-              icon: Hand,
-              onPress: () => {
-                takeOver(server, machine, name)
-                  .then(() => refreshState())
-                  .catch(report('Could not take it over'))
-              }
-            }
-          : { label: 'Hand to the AI…', icon: Bot, closeBeforePress: true, onPress: () => setHandOpen(true) }
+          ? [
+              {
+                label: 'Take over',
+                icon: Hand,
+                onPress: () => {
+                  takeOver(server, machine, name)
+                    .then(() => refreshState())
+                    .catch(report('Could not take it over'))
+                }
+              },
+              openAiChat
+            ]
+          : [{ label: 'Hand to the AI…', icon: Bot, closeBeforePress: true, onPress: () => setHandOpen(true) }]
       )
     : []
   const pullUrl = session?.pull?.url
