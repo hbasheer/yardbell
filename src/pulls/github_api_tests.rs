@@ -360,3 +360,64 @@ async fn a_token_reads_how_a_linked_pull_request_stands() {
     assert_eq!(closed, Ok(Some("closed".into())));
     assert_eq!(api.state_of("acme/app", 14).await, Ok(None));
 }
+
+#[tokio::test]
+async fn github_api_reads_the_change_and_the_commits_by_address() {
+    use crate::deploy_steps::find::{Commit, Fact, What};
+    use crate::pipeline::record::PrRef;
+    let s = stub().await;
+    let files = json!([{ "filename": "app/inbox.rb", "additions": 1, "deletions": 0,
+        "patch": "@@ -3,0 +4 @@\n+    return split if Flipper.enabled?(:split_inbox)" }]);
+    s.answer(
+        "/repos/acme/app/pulls/12/files?per_page=100&page=1",
+        200,
+        &files.to_string(),
+    );
+    let commits = json!({ "data": { "repository": { "pullRequest": { "commits": { "nodes": [
+        { "commit": { "oid": "4f1c2d9e7a", "message": "Split the inbox" } },
+    ] } } } } });
+    s.answer("/graphql", 200, &commits.to_string());
+    let fake = Arc::new(FakeRunner::default());
+    let api = Arc::new(api(&fake, &s.base, "git@github.com:acme/app.git"));
+    let gh = super::GitHub::new(fake.clone(), Ssh::new(std::path::PathBuf::from("/tmp/ssh")));
+    let either = GitHubEither::new(Arc::new(gh), api.clone());
+    let cfg = PullRequests {
+        github_via: GithubVia::Token,
+        ..Default::default()
+    };
+    either.configure(&cfg, &Err("no secrets".into()));
+    api.set_token(Ok("shh-gh-token".into()));
+    let pr = PrRef::parse("https://github.com/acme/app/pull/12").unwrap();
+
+    let changes = either.changes_at(&machine(), &pr).await.unwrap();
+    assert_eq!(changes.files, [("app/inbox.rb".to_string(), 1)]);
+    assert_eq!(
+        changes.facts,
+        [Fact {
+            file: "app/inbox.rb".into(),
+            line: 4,
+            added: true,
+            what: What::Flag("split_inbox".into()),
+        }]
+    );
+    let read = either.commits_at(&machine(), &pr).await.unwrap();
+    assert_eq!(
+        read,
+        [Commit {
+            sha: "4f1c2d9e7a".into(),
+            message: "Split the inbox".into(),
+        }]
+    );
+    let asked = s.asked.lock().unwrap().clone();
+    assert!(
+        asked.iter().any(|a| a.3.contains("commits(last: 100)")),
+        "{asked:?}"
+    );
+    assert!(fake.calls().is_empty(), "the address is enough");
+
+    let elsewhere = PrRef::parse("https://git.acme.test/acme/app/pull/12").unwrap();
+    let why = either.changes_at(&machine(), &elsewhere).await.unwrap_err();
+    assert!(why.contains("the GitHub token is not sent there"), "{why}");
+    let why = either.commits_at(&machine(), &elsewhere).await.unwrap_err();
+    assert!(why.contains("the GitHub token is not sent there"), "{why}");
+}

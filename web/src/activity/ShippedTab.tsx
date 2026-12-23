@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { Copy } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { pill, TONE } from '@/dashboard/PullMarks'
+import { DeployLine } from '@/deploysteps/DeploySteps'
+import { shippedSteps } from '@/deploysteps/model'
 import { copy } from '@/lib/actions'
 import { cn } from '@/lib/class-names'
 import { api } from '@/pipelines/model'
@@ -32,6 +34,7 @@ function Pull({ p }: { p: Merged }) {
           )}
         </p>
         {p.says && <p className="text-xs leading-relaxed break-words text-foreground/75">{p.says}</p>}
+        {p.deploy_steps && <DeployLine list={p.deploy_steps.list} text={shippedSteps(p.deploy_steps)} />}
       </div>
     </li>
   )

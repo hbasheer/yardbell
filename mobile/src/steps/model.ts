@@ -26,7 +26,8 @@ const TITLES: Record<string, string> = {
   move_session: 'Move a session',
   call_connector: 'Call a connected tool',
   call_tool: 'Call an MCP tool',
-  save_connector: 'Save a connection'
+  save_connector: 'Save a connection',
+  add_deploy_step: 'Add a deploy step'
 }
 
 const MEMORY_TITLES: Record<string, string> = { add: 'Remember this', replace: 'Change a memory', forget: 'Forget a memory' }
@@ -83,7 +84,9 @@ const RULE_STEPS: Record<string, string> = {
   save_pipeline: 'save pipelines',
   set_pipeline_enabled: 'turn pipelines on or off',
   run_pipeline: 'run pipelines',
-  answer_run: 'answer runs'
+  answer_run: 'answer runs',
+  add_deploy_step: 'add deploy steps',
+  tick_deploy_step: 'tick deploy steps'
 }
 
 export const MEMORY_LIMIT = 500
@@ -153,6 +156,8 @@ export function stepTitle(step: ActionEvent): string {
       const how = i.action === 'continue_pass' ? ' as passed' : i.action === 'continue_fail' ? ' as failed' : ''
       return `${RUN_ACTIONS[i.action] ?? 'Answer'} ${text(i.subject)}${how}`.trim()
     }
+    case 'tick_deploy_step':
+      return i.done === false ? 'Untick a deploy step' : 'Tick a deploy step'
   }
   return reviewOf(step) ? 'Start a review' : (TITLES[step.tool] ?? step.tool)
 }
@@ -197,6 +202,9 @@ export function whereLine(step: ActionEvent): string {
       return `${i.connector ?? ''} · ${i.call ?? ''}`
     case 'call_tool':
       return `${i.server ?? ''} · ${i.tool ?? ''}`
+    case 'add_deploy_step':
+    case 'tick_deploy_step':
+      return `${i.on ?? ''} · ${i.text ?? ''}`
     case 'start_session': {
       const branch = i.branch ? ` · ${i.branch}${i.new_branch ? ` new${i.base ? ` from ${i.base}` : ''}` : ''}` : ''
       const folder = text(i.folder) || text(i.path)
@@ -336,7 +344,7 @@ export function clock(stamp: string | undefined, now: Date = new Date()): string
 
 export function ruleText(r: NonNullable<ActionEvent['rule']>): string {
   const action = RULE_STEPS[r.action ?? ''] ?? 'any step'
-  if (['save_connector', 'call_connector', 'call_tool', 'remember', 'change_settings', 'save_task', 'run_trigger', 'save_pipeline', 'set_pipeline_enabled', 'run_pipeline', 'answer_run'].includes(r.action ?? '')) return action
+  if (['save_connector', 'call_connector', 'call_tool', 'remember', 'change_settings', 'save_task', 'run_trigger', 'save_pipeline', 'set_pipeline_enabled', 'run_pipeline', 'answer_run', 'add_deploy_step', 'tick_deploy_step'].includes(r.action ?? '')) return action
   const machine = !r.machine || r.machine === 'any' ? 'any machine' : r.machine
   return `${action} on ${machine}${r.folder ? ` in ${r.folder}` : ''}`
 }

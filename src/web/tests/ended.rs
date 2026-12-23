@@ -66,7 +66,9 @@ impl End {
         let changes = app.dispatch.observe(&view);
         let now = std::time::Instant::now();
         let on = &cfg.phone_notifications;
-        let pushes = app.phone.observe(on, &view, None, now, &followed(&changes));
+        let pushes = app
+            .phone
+            .observe(on, &view, None, now, &followed(&changes), &[]);
         app.phone.inbox.add(&pushes);
         for change in changes.iter().filter(|c| c.state == "ended") {
             self.report(change).await;

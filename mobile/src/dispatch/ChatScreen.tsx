@@ -247,6 +247,7 @@ export function ChatScreen({ server, routeId, run, ask, suggest, serverCount }: 
         source={source}
         review={reviewing}
         followUps={chat.meta.followUps}
+        deploySteps={chat.meta.deploySteps}
         onReload={reload}
       />
     )

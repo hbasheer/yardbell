@@ -19,6 +19,7 @@ export const PHONE_PULLS: [PhoneKey, string][] = [
   ['pull_conflicts', 'Merge conflicts'],
   ['pull_ready', 'Ready to merge'],
   ['pull_merged', 'Merged'],
+  ['deploy_steps', 'Deploy steps to do'],
   ['pull_closed', 'Closed without merging']
 ]
 

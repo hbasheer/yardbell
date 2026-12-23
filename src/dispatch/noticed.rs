@@ -35,6 +35,7 @@ impl Dispatch {
         let Some(turn) = heard.turn.as_mut() else {
             return heard;
         };
+        turn.text = crate::deploy_steps::parse::without(&turn.text);
         let Some((texts, rest)) = followups::taken(&turn.text) else {
             return heard;
         };

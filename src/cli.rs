@@ -159,6 +159,10 @@ pub async fn serve_in(
         dir.join("automatic.json"),
     ));
     let now = Arc::new(crate::now::kept::Kept::load(dir.join("now.json")));
+    let deploy_steps = Arc::new(
+        crate::deploy_steps::DeploySteps::load(dir.join("deploy-steps.json"))
+            .with_journal(journal.clone()),
+    );
     let dispatch = Arc::new(
         crate::dispatch::Dispatch::new(runner.clone(), dir.join("dispatch"))
             .with_journal(journal.clone()),
@@ -181,6 +185,7 @@ pub async fn serve_in(
     let after_state = state.clone();
     let after_tunnels = tunnels.clone();
     let after_phone = phone.clone();
+    let after_steps = deploy_steps.clone();
     let awake = Arc::new(crate::awake::Awake::system());
     awake.set_mode(cfg.keep_awake);
     let after_awake = awake.clone();
@@ -237,12 +242,19 @@ pub async fn serve_in(
             }
         }
         let changes = after_dispatch.observe(&view);
+        let now = chrono::Local::now();
+        crate::phone::steps::from_view(&after_steps, &view, now);
+        let due = match after_phone.inbox.listening(Instant::now()) {
+            true => crate::phone::steps::to_tell(&after_steps, &view, now),
+            false => Vec::new(),
+        };
         let pushes = after_phone.observe(
             &cfg.phone_notifications,
             &view,
             base.as_deref(),
             Instant::now(),
             &crate::ended::followed(&changes),
+            &due,
         );
         after_phone.inbox.add(&pushes);
         after_dispatch.place_follow_ups(&view);
@@ -325,7 +337,8 @@ pub async fn serve_in(
         crate::pipeline::Pipelines::new(dir.clone())
             .with_stop(stop.clone())
             .with_journal(journal.clone())
-            .with_follow_ups(dispatch.follow_ups().clone()),
+            .with_follow_ups(dispatch.follow_ups().clone())
+            .with_deploy_steps(deploy_steps.clone()),
     );
     let _ = runs_later.set(pipelines.clone());
     let (runs, asked, own) = (pipelines.clone(), dispatch.clone(), reviews.clone());
@@ -352,6 +365,7 @@ pub async fn serve_in(
         )
         .with_insights(insights.clone())
         .with_journal(journal.clone())
+        .with_deploy_steps(deploy_steps.clone())
         .with_owner(Box::new(move |n| {
             owners.owns_pull(&n.pull.url, &n.machine, &n.path)
         })),
@@ -442,6 +456,7 @@ pub async fn serve_in(
         automatic,
         now,
         reviews: reviews.clone(),
+        deploy_steps,
         releases: crate::about::github(),
         refresh: Arc::new(move |machine: Option<String>| {
             let poller = poller.clone();
@@ -465,6 +480,7 @@ pub async fn serve_in(
     crate::web::now_api::start_loop(app.clone());
     crate::web::activity_api::start_loop(app.clone());
     crate::shipped::Shipped::load(dir.join("shipped.json")).start_loop(app.clone());
+    crate::deploy_steps::listen::Listen::default().start_loop(app.clone());
     crate::web::ticket_mover::start_loop(
         app.clone(),
         crate::pipeline::forge::Forge::new(runner.clone(), ssh.clone()),

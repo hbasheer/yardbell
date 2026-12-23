@@ -1,3 +1,5 @@
+import type { StepCounts } from '../deploy-steps/model'
+
 export type Activity = 'active' | 'idle' | 'blocked'
 
 export type HealthView = {
@@ -36,6 +38,8 @@ export type PullView = {
   risk?: { level: string; reasons?: string[] }
   risk_why?: string
   tap_approves?: boolean
+  deploy_before?: string[]
+  deploy_after?: number
 }
 
 export type SessionView = {
@@ -58,6 +62,7 @@ export type SessionView = {
   worktree?: boolean
   driver?: 'ai' | 'you' | null
   line?: string
+  deploy_steps?: StepCounts
 }
 
 export type EndedView = {

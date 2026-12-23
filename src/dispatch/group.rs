@@ -160,17 +160,21 @@ pub fn clash_message(places: &[Place], (a, b): (usize, usize)) -> String {
 }
 
 // The end of every child's task: the block Yardbell reads back when it gathers the group.
-pub fn with_request(prompt: &str, title: &str, gather: &str) -> String {
+pub fn with_request(prompt: &str, title: &str, gather: &str, deploy_steps: bool) -> String {
     if prompt.trim().is_empty() {
         return prompt.to_string();
     }
+    let deploy_step = match deploy_steps {
+        true => format!("\ndeploy step: {}", crate::deploy_steps::parse::LINE),
+        false => String::new(),
+    };
     let mut text = format!(
         "{prompt}\n\nThis session is one of several that Yardbell started together as the group \
 \"{title}\". When you are done, end your reply with this block and nothing after it, so Yardbell \
 can gather your result with the others:\n\n{START}\nstatus: done, partial, or failed\n\
 summary: one to three sentences on what you did and what you found\n\
 branch: the branch your work is on\n- one line for each detail worth knowing, such as a test \
-result or a risk\nfollow-up: {}\n{END}",
+result or a risk\nfollow-up: {}{deploy_step}\n{END}",
         crate::followups::LINE
     );
     if !gather.is_empty() {
@@ -219,13 +223,8 @@ fn status(word: &str) -> Option<&'static str> {
 // is not a status, so a screen that only shows the task, or a block still being written, gives
 // None.
 pub fn parse(screen: &str) -> Option<Outcome> {
-    let rest = crate::followups::taken(screen).map(|(_, rest)| rest);
-    let lines: Vec<&str> = rest
-        .as_deref()
-        .unwrap_or(screen)
-        .lines()
-        .map(unframed)
-        .collect();
+    let rest = crate::deploy_steps::parse::without(&crate::followups::without(screen));
+    let lines: Vec<&str> = rest.lines().map(unframed).collect();
     let start = lines.iter().rposition(|l| is_marker(l, START))?;
     let end = start + lines[start..].iter().position(|l| is_marker(l, END))?;
     let mut found = None;
@@ -711,7 +710,10 @@ fn results(events: &[Value], group: &Value, due: &Due, heard: &[Heard]) -> Value
             });
             match (outcome, heard.said()) {
                 (Some(outcome), _) => child["result"] = outcome,
-                (None, Some(said)) => child["said"] = json!(crate::followups::without(&said)),
+                (None, Some(said)) => {
+                    let said = crate::followups::without(&said);
+                    child["said"] = json!(crate::deploy_steps::parse::without(&said));
+                }
                 (None, None) => {}
             }
             child
@@ -829,7 +831,7 @@ impl Dispatch {
 
     // The input a step runs with: a child's task asks for the result block at its end, and any
     // other session's task for what it notices.
-    pub fn run_input(&self, id: &str, step: &str, mut input: Value) -> Value {
+    pub fn run_input(&self, id: &str, step: &str, mut input: Value, deploy_steps: bool) -> Value {
         let chats = self.shared.lock();
         let Some(events) = chats.get(id).map(|c| &c.stored.events) else {
             return input;
@@ -843,14 +845,15 @@ impl Dispatch {
         let group = action["group"]
             .as_str()
             .and_then(|g| events.iter().find(|e| e["role"] == "group" && e["id"] == g));
+        let reviews = action["review"].is_object();
         let Some(group) = group else {
-            let reviews = action["review"].is_object();
-            return crate::followups::task(text(action, "tool"), reviews, input);
+            return crate::followups::task(text(action, "tool"), reviews, input, deploy_steps);
         };
         let prompt = with_request(
             text(&input, "prompt"),
             text(group, "title"),
             text(group, "gather"),
+            deploy_steps && !reviews,
         );
         if !prompt.is_empty() {
             input["prompt"] = json!(prompt);
@@ -1244,7 +1247,12 @@ mod tests {
             Err(Refusal::Missing("no such group".into()))
         );
 
-        let input = dispatch.run_input(&id, steps[0].as_deref().unwrap(), ask["input"].clone());
+        let input = dispatch.run_input(
+            &id,
+            steps[0].as_deref().unwrap(),
+            ask["input"].clone(),
+            false,
+        );
         let prompt = input["prompt"].as_str().unwrap();
         assert!(
             prompt.starts_with("Fix it in the guard.\n\nThis session is one of several"),
@@ -1261,7 +1269,10 @@ mod tests {
             "{prompt}"
         );
         let lone = json!({ "machine": "hp", "prompt": "x" });
-        assert_eq!(dispatch.run_input(&id, "zzzzzzzz", lone.clone()), lone);
+        assert_eq!(
+            dispatch.run_input(&id, "zzzzzzzz", lone.clone(), true),
+            lone
+        );
 
         let siblings = dispatch
             .siblings(&id, steps[0].as_deref().unwrap())
@@ -1826,6 +1837,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_childs_deploy_steps_are_no_part_of_its_result() {
+        let secret = "before: add PAYMENTS_WEBHOOK_SECRET to production";
+        let backfill = "after: run `bin/rails orders:backfill` once";
+        for text in [
+            format!("YARDBELL RESULT\nstatus: done\nsummary: Guarded the redirect.\nbranch: a\n- 12 tests pass\nfollow-up: The README names the old port\ndeploy step: {secret}\nEND RESULT"),
+            format!("YARDBELL RESULT\nstatus: done\nsummary: Guarded the redirect.\nbranch: a\n- 12 tests pass\ndeploy steps:\n- {secret}\n- {backfill}\nfollow-up: The README names the old port\nEND RESULT"),
+        ] {
+            let outcome = parse(&text).unwrap();
+            assert_eq!(outcome.summary, "Guarded the redirect.", "{text}");
+            assert_eq!(outcome.details, vec!["12 tests pass"], "{text}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, id, _, _) = started(dir.path()).await;
+        let t0 = Local::now();
+        check(&dispatch, &working(), t0);
+        let (_, due) = check(&dispatch, &quiet(), t0);
+        let words = format!("Guarded it.\n\nDeploy steps:\n- {secret}\n\nFollow-ups:\n- The README names the old port");
+        assert!(dispatch.gathered(&due[0], &[DONE.into(), said(&words, &[])]));
+        let router = last(&dispatch, &id)["children"][1].clone();
+        assert_eq!(router["said"], "Guarded it.");
+    }
+
+    #[test]
+    fn a_child_is_asked_for_deploy_steps_only_when_on() {
+        let line = format!("\ndeploy step: {}\n{END}", crate::deploy_steps::parse::LINE);
+        let on = with_request("Fix the redirect.", "Three ways", "", true);
+        assert!(on.contains(&line), "{on}");
+        assert!(on.contains(&format!("follow-up: {}{line}", crate::followups::LINE)));
+        let off = with_request("Fix the redirect.", "Three ways", "", false);
+        assert!(!off.contains("deploy step:"), "{off}");
+        assert_eq!(parse(&on), None, "the request itself is not a result");
+    }
+
+    #[tokio::test]
     async fn a_child_without_a_result_is_quoted_without_its_follow_ups() {
         let dir = tempfile::tempdir().unwrap();
         let (dispatch, id, _, _) = started(dir.path()).await;
@@ -2069,8 +2115,13 @@ mod tests {
 
     #[test]
     fn each_task_asks_for_a_result_block() {
-        assert_eq!(with_request("", "t", ""), "");
-        let asked = with_request("Fix the redirect.", "Three ways", "pick the smallest fix");
+        assert_eq!(with_request("", "t", "", true), "");
+        let asked = with_request(
+            "Fix the redirect.",
+            "Three ways",
+            "pick the smallest fix",
+            false,
+        );
         assert!(asked.starts_with("Fix the redirect.\n\nThis session is one of several"));
         assert!(asked.contains("group \"Three ways\""));
         assert!(asked.contains(&format!("{START}\nstatus: done, partial, or failed\n")));

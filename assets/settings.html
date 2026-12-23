@@ -37,6 +37,7 @@
       <a href="#triggers"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg><span>Triggers</span></a>
       <a href="#diagrams"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg><span>Diagrams</span></a>
       <a href="#worktree-setup"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg><span>Worktree setup</span></a>
+      <a href="#deploy-steps"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5h8M13 12h8M13 19h8M3 17l2 2 4-4M3 7l2 2 4-4"/></svg><span>Deploy steps</span></a>
       <a href="#connections"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg><span>Connections</span></a>
       <a href="#mcp"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg><span>Let agents use Yardbell</span></a>
       <p class="nav-label">General</p>
@@ -162,6 +163,7 @@
         <label class="set-row"><span class="set-text"><span class="set-label">Pipeline needs you</span></span><input type="checkbox" class="switch" name="pipeline_waiting"></label>
         <label class="set-row"><span class="set-text"><span class="set-label">Pipeline finished</span></span><input type="checkbox" class="switch" name="pipeline_finished"></label>
         <label class="set-row"><span class="set-text"><span class="set-label">Proposals from MCP clients</span></span><input type="checkbox" class="switch" name="proposals"></label>
+        <label class="set-row"><span class="set-text"><span class="set-label">Dispatch steps waiting for you, and automatic reviews that need you</span></span><input type="checkbox" class="switch" name="dispatch"></label>
       </div>
       <h3 class="set-group-title">Pull and merge requests of your sessions</h3>
       <div class="panel set-card">
@@ -169,6 +171,7 @@
         <label class="set-row"><span class="set-text"><span class="set-label">Merge conflicts</span></span><input type="checkbox" class="switch" name="pull_conflicts"></label>
         <label class="set-row"><span class="set-text"><span class="set-label">Ready to merge</span></span><input type="checkbox" class="switch" name="pull_ready"></label>
         <label class="set-row"><span class="set-text"><span class="set-label">Merged</span></span><input type="checkbox" class="switch" name="pull_merged"></label>
+        <label class="set-row"><span class="set-text"><span class="set-label">Deploy steps to do</span></span><input type="checkbox" class="switch" name="deploy_steps"></label>
         <label class="set-row"><span class="set-text"><span class="set-label">Closed without merging</span></span><input type="checkbox" class="switch" name="pull_closed"></label>
       </div>
       <div class="form-foot">
@@ -544,6 +547,17 @@
     </form>
   </section>
 
+
+  <section id="deploy-steps">
+    <div class="section-head"><h2>Deploy steps</h2></div>
+    <p class="help phone-app">Steps production needs that the code cannot do, such as a task to run once after the deploy or an ENV value to add before it. Each pull request keeps its own list, and Yardbell asks about it from the merge until every step is ticked or dropped. A session started by hand outside Yardbell is not read, so add its steps yourself.</p>
+    <form class="set-form" id="deploy-steps-form">
+      <div class="panel set-card">
+        <label class="set-row"><span class="set-text"><span class="set-label">Ask agents for deploy steps</span><span class="set-desc">Sessions Yardbell starts and pipeline steps that write code end with their deploy steps, naming an ENV key but never its value.</span></span><input type="checkbox" class="switch" name="ask_agents"></label>
+        <label class="set-row"><span class="set-text"><span class="set-label">Suggest steps from commits and changes</span><span class="set-desc">Yardbell suggests steps from each pull request's commits and change: a commit that names the deploy, a new rake task that backfills or fixes data, a new ENV key, a flag added or removed. You keep or drop each one.</span></span><input type="checkbox" class="switch" name="suggest"></label>
+      </div>
+    </form>
+  </section>
 
   <section id="connections">
     <div class="section-head"><h2>Connections</h2><button class="btn primary small-link" type="button" id="conn-new">New connection</button></div>

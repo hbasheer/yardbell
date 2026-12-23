@@ -19,6 +19,7 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
+  Rocket,
   Search,
   Server,
   Settings2,
@@ -42,6 +43,8 @@ import { Hint } from '@/components/ui/tooltip'
 import { confirmAction } from '@/lib/confirm'
 import { copy, openShell } from '@/lib/actions'
 import { cn } from '@/lib/class-names'
+import { DeployStepsDialog, type Opened } from '@/deploysteps/DeploySteps'
+import { deployMark } from '@/deploysteps/model'
 import { openInsights } from '@/insights/Insights'
 import { pageOfLegacy, pathOf } from '@/shell/pages'
 import { MoveDialog, RemoveWorktreeDialog, SetupDialog, setupNote } from './Dialogs'
@@ -144,8 +147,9 @@ function StatusBadge({ s }: { s: Sess }) {
   )
 }
 
-function Marks({ s, onSetup }: { s: Sess; onSetup: (r: Setup) => void }) {
+function Marks({ s, onSetup, onDeploy }: { s: Sess; onSetup: (r: Setup) => void; onDeploy: (s: Sess) => void }) {
   const m = reviewMark(s)
+  const deploy = deployMark(s.deploy_steps)
   return (
     <>
       <AiMark driver={s.driver} line={s.line} />
@@ -188,6 +192,20 @@ function Marks({ s, onSetup }: { s: Sess; onSetup: (r: Setup) => void }) {
           className={cn(pill, s.setup.ok ? TONE[''] : TONE.bad)}
         >
           {s.setup.ok ? 'Setup ran' : s.setup.timed_out ? 'Setup timed out' : 'Setup failed'}
+        </button>
+      )}
+      {deploy && (
+        <button
+          type="button"
+          data-deploy-mark
+          title={deploy.title}
+          onClick={(e) => {
+            e.stopPropagation()
+            onDeploy(s)
+          }}
+          className={cn(pill, TONE[deploy.tone], 'hover:underline')}
+        >
+          {deploy.word}
         </button>
       )}
     </>
@@ -320,6 +338,7 @@ type Ctx = {
   menu: (s: Sess) => MenuEntry[]
   merge: (s: Sess) => void
   setup: (r: Setup) => void
+  deploy: (s: Sess) => void
 }
 
 function Identity({ s, ctx, extra }: { s: Sess | (Ended & { pull?: null }); ctx: Ctx; extra?: React.ReactNode }) {
@@ -335,7 +354,7 @@ function Identity({ s, ctx, extra }: { s: Sess | (Ended & { pull?: null }); ctx:
       </div>
       <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
         {s.branch && <span className="max-w-[18rem] truncate font-mono text-[11px]">{s.branch}</span>}
-        {'ports' in s && <Marks s={sess} onSetup={ctx.setup} />}
+        {'ports' in s && <Marks s={sess} onSetup={ctx.setup} onDeploy={ctx.deploy} />}
         {s.agent && <span>{ctx.agentLabel(s.agent)}</span>}
       </div>
     </div>
@@ -662,7 +681,7 @@ function BoardCard({ s, ctx, onPreview }: { s: Sess; ctx: Ctx; onPreview: (s: Se
         )}
       </button>
       <div className="flex flex-wrap items-center gap-1">
-        <Marks s={s} onSetup={ctx.setup} />
+        <Marks s={s} onSetup={ctx.setup} onDeploy={ctx.deploy} />
       </div>
       <div className="flex w-full items-center gap-2 text-[11px] text-muted-foreground">
         <span className="inline-flex size-[18px] shrink-0 items-center justify-center rounded-[5px] bg-muted-foreground/10" title={s.machine}>
@@ -747,7 +766,7 @@ function Preview({ s, ctx, onClose, onOpen }: { s: Sess | null; ctx: Ctx; onClos
           </div>
           <div className="flex shrink-0 items-center gap-1.5 border-t border-border/60 px-3 py-1.5">
             <div className="flex flex-wrap items-center gap-1">
-              <Marks s={s} onSetup={ctx.setup} />
+              <Marks s={s} onSetup={ctx.setup} onDeploy={ctx.deploy} />
             </div>
             <span className="ml-auto" />
             <RowMenu items={ctx.menu(s).filter((e) => !(e && typeof e === 'object' && e.label === 'Open in Workspace'))} label={`More for ${s.tmux}`} />
@@ -774,7 +793,8 @@ const STUCK: Record<string, { icon: typeof Workflow; word: string; open: string 
   step_quiet: { icon: SquareTerminal, word: 'Pipeline step', open: 'Open run' },
   ci_pending: { icon: GitPullRequest, word: 'Pull request', open: 'Open' },
   trigger_failing: { icon: Zap, word: 'Trigger', open: 'Open trigger' },
-  memory_short: { icon: MemoryStick, word: 'Machine', open: 'Open' }
+  memory_short: { icon: MemoryStick, word: 'Machine', open: 'Open' },
+  deploy_steps_unreadable: { icon: Rocket, word: 'Deploy steps', open: 'Open' }
 }
 
 // What the health checks found, each with what it is, how long it has lasted and a way to it.
@@ -889,6 +909,7 @@ export function DashboardPage({
   const [moving, setMoving] = useState<Sess | null>(null)
   const [removing, setRemoving] = useState<{ machine: string; path: string } | null>(null)
   const [setupRun, setSetupRun] = useState<Setup | null>(null)
+  const [deploySteps, setDeploySteps] = useState<Opened | null>(null)
   const [checking, setChecking] = useState(false)
   const [leaving, setLeaving] = useState<Map<string, number>>(new Map())
   const [, setTick] = useState(0)
@@ -1012,6 +1033,8 @@ export function DashboardPage({
     })
   }
 
+  const openDeploySteps = (s: Sess) => setDeploySteps({ list: s.deploy_steps?.list, machine: s.machine, name: s.tmux || '' })
+
   const sessionMenu = (s: Sess): MenuEntry[] => [
     { label: 'Open in Workspace', icon: SquareTerminal, onSelect: () => open(s) },
     { label: 'Open in a new window', icon: ExternalLink, onSelect: () => window.open(`/term/${enc(s.machine)}/${enc(s.tmux!)}`, '_blank', 'noopener') },
@@ -1032,6 +1055,7 @@ export function DashboardPage({
         })
     },
     { label: 'Insights', onSelect: () => insights(s.machine, s.tmux!) },
+    { label: 'Deploy steps', onSelect: () => openDeploySteps(s) },
     { label: 'Move to another machine…', onSelect: () => setMoving(s) },
     s.worktree && s.path && { label: 'Remove worktree…', onSelect: () => setRemoving({ machine: s.machine, path: s.path }) },
     { label: 'Copy session name', onSelect: () => copy(s.tmux!, 'the session name') },
@@ -1040,7 +1064,7 @@ export function DashboardPage({
     { label: 'Stop', danger: true, onSelect: () => stop(s) }
   ]
 
-  const ctx: Ctx | null = state ? { state, agentLabel, focusedId, open, menu: sessionMenu, merge, setup: setSetupRun } : null
+  const ctx: Ctx | null = state ? { state, agentLabel, focusedId, open, menu: sessionMenu, merge, setup: setSetupRun, deploy: openDeploySteps } : null
 
   const startAndOpen = async (body: Record<string, unknown>) => {
     const res = await api('POST', '/sessions', { ...body, wait: true })
@@ -1417,6 +1441,7 @@ export function DashboardPage({
       <MoveDialog session={moving} state={state} onClose={() => setMoving(null)} onOpen={onOpenSession} onLeave={leave} />
       <RemoveWorktreeDialog target={removing} onClose={() => setRemoving(null)} />
       <SetupDialog run={setupRun} onClose={() => setSetupRun(null)} />
+      <DeployStepsDialog of={deploySteps} onClose={() => setDeploySteps(null)} />
     </div>
   )
 }

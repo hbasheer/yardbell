@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react'
-import { CircleCheck, CircleQuestionMark, CircleSlash, CircleX, ExternalLink, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, Workflow, type LucideIcon } from 'lucide-react'
+import { CircleCheck, CircleQuestionMark, CircleSlash, CircleX, ExternalLink, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, Rocket, Workflow, type LucideIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { follow } from '@/dashboard/DashboardPage'
 import { mergePull } from '@/dashboard/merge'
 import { api, enc, ref } from '@/dashboard/model'
 import { PullBadge, RiskChip } from '@/dashboard/PullMarks'
+import { AddStep, DeploySteps } from '@/deploysteps/DeploySteps'
+import { deployLine, type DeployList } from '@/deploysteps/model'
 import { Lit } from '@/dispatch/DispatchPage'
 import type { Legacy } from '@/dispatch/legacy'
 import { optionLabel, readable } from '@/dispatch/model'
@@ -31,6 +33,7 @@ const LOOK: Record<Kind, [LucideIcon, string]> = {
   run: [Workflow, ASKS],
   step: [Workflow, ASKS],
   approval: [Workflow, ASKS],
+  deploy: [Rocket, ASKS],
   stopped: [OctagonAlert, WRONG],
   stuck: [Hourglass, ASKS],
   pull: [GitPullRequest, WRONG],
@@ -220,6 +223,40 @@ function FollowUpsCard({ card, group, a }: { card: Card; group: NonNullable<Item
   )
 }
 
+// A tick or a drop leaves the card for the next read to settle, since the list may still be due.
+function DeployCard({ card, list, a }: { card: Card; list: DeployList; a: Acts }) {
+  const pull = list.key.kind === 'pull' ? list.key.url : ''
+  return (
+    <Frame
+      card={card}
+      title={
+        pull ? (
+          <a href={pull} target="_blank" rel="noopener" className="hover:underline">
+            {card.title} <ExternalLink aria-hidden className="inline size-3 align-[-1px] text-muted-foreground" />
+          </a>
+        ) : undefined
+      }
+      about={deployLine({ ...list, list: list.id })}
+      foot={
+        <span className="ml-auto flex flex-wrap justify-end gap-1.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={a.busy(card)}
+            title="Hides this until tomorrow morning"
+            onClick={() => a.decide(card, () => api('POST', '/api/now/hide', { id: card.id, state: card.state }))}
+          >
+            Not now
+          </Button>
+        </span>
+      }
+    >
+      <DeploySteps list={list} reload={a.reload} shown={5} />
+      <AddStep target={{ list: list.id }} onAdded={a.reload} />
+    </Frame>
+  )
+}
+
 function EndedCard({ card, ended, a }: { card: Card; ended: NonNullable<Card['ended']>; a: Acts }) {
   const { pull } = card
   const run = `/pipeline?p=${enc(ended.pipeline)}&run=${enc(ended.run)}`
@@ -261,7 +298,7 @@ function EndedCard({ card, ended, a }: { card: Card; ended: NonNullable<Card['en
 }
 
 export function NowCard({ item, legacy, a }: { item: Item; legacy: Legacy | null; a: Acts }) {
-  const { card, step, run, group } = item
+  const { card, step, run, group, list } = item
   if (step && legacy)
     return (
       <div data-now={card.id} className="min-w-0">
@@ -270,7 +307,8 @@ export function NowCard({ item, legacy, a }: { item: Item; legacy: Legacy | null
     )
   if (run) return <RunsCard card={card} run={run} a={a} />
   if (group) return <FollowUpsCard card={card} group={group} a={a} />
+  if (list) return <DeployCard card={card} list={list} a={a} />
   if (card.ended) return <EndedCard card={card} ended={card.ended} a={a} />
-  if (card.kind === 'step' || card.kind === 'proposal') return <Frame card={card} />
+  if (card.kind === 'step' || card.kind === 'proposal' || card.kind === 'deploy') return <Frame card={card} />
   return <SessionCard card={card} a={a} />
 }

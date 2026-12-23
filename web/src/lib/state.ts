@@ -77,7 +77,7 @@ export function useYardbellState(): { state: YardbellState | null; live: boolean
     let poll = 0
 
     const load = () =>
-      getJson<YardbellState>('/state')
+      getJson<YardbellState>('/state?knows=deploy')
         .then((s) => {
           if (stopped) return
           setState(s)

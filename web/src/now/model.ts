@@ -1,9 +1,10 @@
 import type { PullInfo } from '@/dashboard/model'
+import type { DeployList } from '@/deploysteps/model'
 import type { Event } from '@/dispatch/model'
 import type { FollowUpGroup } from '@/followups/model'
 import type { Run } from '@/pipelines/model'
 
-export type Kind = 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup' | 'ended'
+export type Kind = 'question' | 'run' | 'step' | 'approval' | 'deploy' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup' | 'ended'
 
 export type Card = {
   id: string
@@ -33,15 +34,17 @@ export type Now = {
   runs: Record<string, Run>
   proposals: Record<string, Event>
   followups: Record<string, FollowUpGroup>
+  deploy_steps?: Record<string, DeployList>
 }
 
-export type Item = { card: Card; step?: Event; run?: Run; group?: FollowUpGroup }
+export type Item = { card: Card; step?: Event; run?: Run; group?: FollowUpGroup; list?: DeployList }
 
 export const GROUP: Record<Kind, string> = {
   question: 'An agent stands still',
   run: 'An agent stands still',
   step: 'To approve',
   approval: 'To approve',
+  deploy: 'Deploy steps to do',
   stopped: 'Something went wrong',
   stuck: 'Something went wrong',
   pull: 'Something went wrong',
@@ -58,6 +61,7 @@ function withData(now: Now, card: Card): Item {
   if (card.kind === 'proposal') return { card, step: now.proposals[card.about] }
   if (card.kind === 'run' || card.kind === 'approval') return { card, run: now.runs[card.about] }
   if (card.kind === 'followup') return { card, group: now.followups[card.id] }
+  if (card.kind === 'deploy') return { card, list: now.deploy_steps?.[card.id] }
   return { card }
 }
 

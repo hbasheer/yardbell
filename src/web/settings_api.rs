@@ -34,6 +34,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/settings/pull-requests", post(pull_requests_save))
         .route("/api/settings/pull-requests/folders", get(pull_folders))
         .route("/api/settings/linear", post(linear_save))
+        .route("/api/settings/deploy-steps", post(deploy_steps_save))
         .route("/api/settings/agents", post(add_agent))
         .route("/api/settings/devices", get(devices))
         .route("/api/settings/devices/{id}/revoke", post(device_revoke))
@@ -119,6 +120,7 @@ async fn show(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
             "pull_conflicts": phone.pull_conflicts,
             "pull_ready": phone.pull_ready,
             "pull_merged": phone.pull_merged,
+            "deploy_steps": phone.deploy_steps,
             "pull_closed": phone.pull_closed,
             "limit_reset": phone.limit_reset,
         },
@@ -152,6 +154,10 @@ async fn show(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
             "risk_defaults": crate::pulls::risk::RiskRules::default(),
         },
         "linear": linear_view(&app, &cfg.linear),
+        "deploy_steps": {
+            "ask_agents": cfg.deploy_steps.ask_agents,
+            "suggest": cfg.deploy_steps.suggest,
+        },
         "can_undo": app.settings.can_undo(),
         "undo_note": app.settings.undo_note(),
         "service_installed": crate::service::installed(),
@@ -376,6 +382,27 @@ async fn linear_save(
     };
     app.settings.change(save).map_err(bad)?;
     app.state.touch();
+    Ok(Json(json!({ "saved": true })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeployStepsEdit {
+    ask_agents: Option<bool>,
+    suggest: Option<bool>,
+}
+
+async fn deploy_steps_save(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(edit): Json<DeployStepsEdit>,
+) -> Result<Response, ApiError> {
+    let save = |cfg: &mut crate::config::Config| {
+        let steps = &mut cfg.deploy_steps;
+        steps.ask_agents = edit.ask_agents.unwrap_or(steps.ask_agents);
+        steps.suggest = edit.suggest.unwrap_or(steps.suggest);
+        Ok(())
+    };
+    app.settings.change(save).map_err(bad)?;
     Ok(Json(json!({ "saved": true })).into_response())
 }
 

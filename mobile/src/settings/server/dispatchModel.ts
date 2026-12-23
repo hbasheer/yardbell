@@ -26,6 +26,8 @@ export const RULE_STEPS: [string, string][] = [
   ['set_pipeline_enabled', 'Turn a pipeline on or off'],
   ['run_pipeline', 'Run a pipeline'],
   ['answer_run', 'Answer a run'],
+  ['add_deploy_step', 'Add a deploy step'],
+  ['tick_deploy_step', 'Tick a deploy step'],
   ['remember', "Change Dispatch's memory"]
 ]
 
@@ -40,7 +42,9 @@ const UNPLACED = new Set([
   'save_pipeline',
   'set_pipeline_enabled',
   'run_pipeline',
-  'answer_run'
+  'answer_run',
+  'add_deploy_step',
+  'tick_deploy_step'
 ])
 
 export const RULE_THEN: { id: string; label: string }[] = [
@@ -50,7 +54,7 @@ export const RULE_THEN: { id: string; label: string }[] = [
 ]
 
 export const APPROVAL_CHOICES = [
-  { id: 'prompt', label: 'Ask first', detail: 'Each step waits as a card you approve, edit or reject.' },
+  { id: 'prompt', label: 'Ask first', detail: 'Each step waits as a card you approve, edit or reject. A deploy step Dispatch adds goes on the list at once.' },
   { id: 'allow', label: 'Go ahead', detail: 'Steps run at once. Memory changes still ask.' },
   { id: 'deny', label: 'Refuse', detail: 'Every step is refused unless a rule allows it.' }
 ]

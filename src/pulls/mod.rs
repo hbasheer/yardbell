@@ -15,6 +15,9 @@ pub(crate) use gitlab::{glab_error, run_glab};
 pub use remote::{folder_remotes_command, parse_folder_remotes, service_of, Remotes, Repo};
 
 use crate::config::{Config, Machine, MergeMethod, ReviewSessions};
+use crate::deploy_steps::capture::pull_work;
+use crate::deploy_steps::find::{self, Fact};
+use crate::deploy_steps::{pull_url, DeploySteps};
 use crate::dispatch::Dispatch;
 use crate::insights::{Event, Insights};
 use crate::pipeline::record::PrRef;
@@ -122,7 +125,7 @@ pub struct Pull {
     pub mergeable: Mergeable,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PullView {
     pub forge: String,
     pub number: u64,
@@ -146,6 +149,11 @@ pub struct PullView {
     pub risk_why: Option<String>,
     #[serde(default)]
     pub tap_approves: bool,
+    // A suggestion the agent no longer lists holds nothing, so the merge question leaves it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deploy_before: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub deploy_after: u64,
 }
 
 impl From<&Pull> for PullView {
@@ -166,6 +174,7 @@ impl From<&Pull> for PullView {
             risk: None,
             risk_why: None,
             tap_approves: false,
+            ..Default::default()
         }
     }
 }
@@ -281,6 +290,21 @@ pub trait Forge: Send + Sync {
         _number: u64,
     ) -> BoxFuture<'a, Result<risk::Changes, String>> {
         Box::pin(async { Err("Yardbell cannot read the changes on this forge".into()) })
+    }
+    // By its address, without a folder or a branch on the machine.
+    fn changes_at<'a>(
+        &'a self,
+        _m: &'a Machine,
+        _pr: &'a PrRef,
+    ) -> BoxFuture<'a, Result<risk::Changes, String>> {
+        Box::pin(async { Err("Yardbell cannot read the changes on this forge".into()) })
+    }
+    fn commits_at<'a>(
+        &'a self,
+        _m: &'a Machine,
+        _pr: &'a PrRef,
+    ) -> BoxFuture<'a, Result<Vec<find::Commit>, String>> {
+        Box::pin(async { Err("Yardbell cannot read the commits on this forge".into()) })
     }
     fn query<'a>(
         &'a self,
@@ -1153,9 +1177,17 @@ struct Read {
     again: Instant,
 }
 
+// The head a pull request's commits and change were read at for deploy steps. A failed read is
+// tried again from `again` on.
+struct StepsRead {
+    head: String,
+    again: Option<Instant>,
+}
+
 #[derive(Default)]
 struct Inner {
     risks: HashMap<String, Read>,
+    steps: HashMap<String, StepsRead>,
     entries: HashMap<Key, Entry>,
     away: HashMap<Away, Instant>,
     seen: BTreeMap<String, Seen>,
@@ -1173,6 +1205,7 @@ pub struct Pulls {
     insights: Option<Arc<Insights>>,
     owner: Option<Owner>,
     journal: crate::journal::Journal,
+    deploy_steps: Option<Arc<DeploySteps>>,
 }
 
 // Whether something other than a card takes this pull request's failures and comments.
@@ -1205,7 +1238,13 @@ impl Pulls {
             insights: None,
             owner: None,
             journal: crate::journal::Journal::default(),
+            deploy_steps: None,
         }
+    }
+
+    pub fn with_deploy_steps(mut self, store: Arc<DeploySteps>) -> Pulls {
+        self.deploy_steps = Some(store);
+        self
     }
 
     pub fn with_journal(mut self, journal: crate::journal::Journal) -> Pulls {
@@ -1335,6 +1374,102 @@ impl Pulls {
                     again: now + AWAY,
                 },
             );
+        }
+    }
+
+    pub fn steps_read(&self, url: &str, head: &str) -> bool {
+        let inner = self.lock();
+        let read = inner.steps.get(url);
+        read.is_some_and(|r| r.head == head && r.again.is_none())
+    }
+
+    pub fn note_steps_read(&self, url: &str, head: &str) {
+        let read = StepsRead {
+            head: head.to_string(),
+            again: None,
+        };
+        self.lock().steps.insert(url.to_string(), read);
+    }
+
+    pub fn steps_unread(&self, cfg: &Config, url: &str, head: &str) -> bool {
+        self.deploy_steps.is_some() && cfg.deploy_steps.suggest && !self.steps_read(url, head)
+    }
+
+    async fn read_deploy_steps(
+        &self,
+        cfg: &Config,
+        hosts: &[GitLabAccess],
+        targets: &[Target],
+        now: Instant,
+    ) {
+        let Some(store) = self
+            .deploy_steps
+            .as_ref()
+            .filter(|_| cfg.deploy_steps.suggest)
+        else {
+            return;
+        };
+        type Due<'a> = (&'a Target, Pull, Result<Vec<Fact>, String>);
+        let due: Vec<Due> = {
+            let mut inner = self.lock();
+            let known: HashSet<String> = inner
+                .entries
+                .values()
+                .filter_map(|e| e.pull.as_ref().map(|p| p.url.clone()))
+                .collect();
+            inner.steps.retain(|url, _| known.contains(url));
+            let mut seen = HashSet::new();
+            targets
+                .iter()
+                .filter_map(|t| {
+                    let p = inner.entries.get(&t.key())?.pull.as_ref()?;
+                    let tried = inner.steps.get(&p.url).is_some_and(|r| {
+                        r.head == p.head && r.again.is_none_or(|again| again > now)
+                    });
+                    if p.state != "open" || tried || !seen.insert(p.url.clone()) {
+                        return None;
+                    }
+                    let read = inner.risks.get(&p.url).filter(|r| r.head == p.head)?;
+                    let facts = read.changes.as_ref().map(|c| c.facts.clone());
+                    Some((t, p.clone(), facts.map_err(String::clone)))
+                })
+                .collect()
+        };
+        let read = futures::future::join_all(due.into_iter().map(|(t, pull, facts)| async move {
+            let found = async {
+                let facts = facts?;
+                let m = cfg
+                    .machine(&t.machine)
+                    .ok_or_else(|| format!("{} is not in yardbell.yml", t.machine))?;
+                let pr = PrRef::parse(&pull.url)
+                    .ok_or_else(|| format!("{} is not an address Yardbell can read", pull.url))?;
+                let commits = self.commits_of(cfg, hosts, m, &pr).await?;
+                Ok::<_, String>(find::found(&facts, &commits))
+            };
+            (t, found.await, pull)
+        }))
+        .await;
+        let tickets = cfg.ticket_regex();
+        for (t, found, pull) in read {
+            let saved = found.and_then(|found| {
+                let work = pull_work(&pull.url, &pull.title, &t.branch, tickets.as_ref());
+                let key = pull_url(&pull.url);
+                let at = chrono::Local::now();
+                store
+                    .suggested(&key, &work, &found, &pull.head, at)
+                    .map_err(|e| e.message().to_string())
+            });
+            match saved {
+                Ok(_) => self.note_steps_read(&pull.url, &pull.head),
+                Err(why) => {
+                    tracing::debug!("the deploy steps of {} were not read: {why}", pull.url);
+                    let read = StepsRead {
+                        head: pull.head.clone(),
+                        again: Some(now + AWAY),
+                    };
+                    self.lock().steps.insert(pull.url.clone(), read);
+                }
+            }
         }
     }
 
@@ -1991,6 +2126,7 @@ impl Pulls {
         state.set_asked(asked);
         let notices = self.poll(cfg, &hosts, &targets, now).await;
         self.read_risks(cfg, &hosts, &targets, now).await;
+        self.read_deploy_steps(cfg, &hosts, &targets, now).await;
         {
             let mut inner = self.lock();
             inner.health.github_checked = self.github.checked();

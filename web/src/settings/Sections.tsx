@@ -81,6 +81,7 @@ const PHONE_PULLS: [string, string][] = [
   ['pull_conflicts', 'Merge conflicts'],
   ['pull_ready', 'Ready to merge'],
   ['pull_merged', 'Merged'],
+  ['deploy_steps', 'Deploy steps to do'],
   ['pull_closed', 'Closed without merging']
 ]
 
@@ -515,6 +516,54 @@ export function HealthSection({ data, reload }: Props) {
   )
 }
 
+const DEPLOY_STEPS: [string, string, string][] = [
+  [
+    'ask_agents',
+    'Ask agents for deploy steps',
+    'Sessions Yardbell starts and pipeline steps that write code end with their deploy steps, naming an ENV key but never its value.'
+  ],
+  [
+    'suggest',
+    'Suggest steps from commits and changes',
+    "Yardbell suggests steps from each pull request's commits and change: a commit that names the deploy, a new rake task that backfills or fixes data, a new ENV key, a flag added or removed. You keep or drop each one."
+  ]
+]
+
+export function DeployStepsSection({ data, reload }: Props) {
+  const steps = D(data).deploy_steps
+  const [busy, setBusy] = useState(false)
+  if (!steps) return null
+  const flip = (key: string) => async (on: boolean) => {
+    setBusy(true)
+    try {
+      await api('POST', '/api/settings/deploy-steps', { [key]: on })
+      saved('Deploy steps updated.')
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+      reload()
+    }
+  }
+  return (
+    <Section
+      title="Deploy steps"
+      description="Steps production needs that the code cannot do, such as a task to run once after the deploy or an ENV value to add before it. Each pull request keeps its own list, and Yardbell asks about it from the merge until every step is ticked or dropped. A session started by hand outside Yardbell is not read, so add its steps yourself."
+    >
+      <Group>
+        {DEPLOY_STEPS.map(([key, label, description]) => (
+          <Row
+            key={key}
+            label={label}
+            description={description}
+            control={<Switch checked={Boolean(steps[key])} disabled={busy} onCheckedChange={flip(key)} aria-label={label} />}
+          />
+        ))}
+      </Group>
+    </Section>
+  )
+}
+
 const LOGGED: [string, string, string][] = [
   ['pulls', 'Pull requests', 'Opened, approved, merged, and repairs of their checks.'],
   ['runs', 'Runs', 'Pipeline runs, triggers and tickets moved in Linear.'],
@@ -926,6 +975,8 @@ const RULE_STEPS: Record<string, string> = {
   set_pipeline_enabled: 'Turn a pipeline on or off',
   run_pipeline: 'Run a pipeline',
   answer_run: 'Answer a run',
+  add_deploy_step: 'Add a deploy step',
+  tick_deploy_step: 'Tick a deploy step',
   remember: "Change Dispatch's memory"
 }
 const UNPLACED = new Set([
@@ -939,12 +990,14 @@ const UNPLACED = new Set([
   'save_pipeline',
   'set_pipeline_enabled',
   'run_pipeline',
-  'answer_run'
+  'answer_run',
+  'add_deploy_step',
+  'tick_deploy_step'
 ])
 type Rule = { action: string; machine: string; folder: string; approval: string }
 
 const APPROVALS: { value: string; label: string; detail: string; icon: React.ComponentType<{ className?: string }>; tone: string }[] = [
-  { value: 'prompt', label: 'Ask first', detail: 'Each step waits as a card you approve, edit or reject.', icon: ShieldCheck, tone: 'text-foreground' },
+  { value: 'prompt', label: 'Ask first', detail: 'Each step waits as a card you approve, edit or reject. A deploy step Dispatch adds goes on the list at once.', icon: ShieldCheck, tone: 'text-foreground' },
   { value: 'allow', label: 'Go ahead', detail: 'Steps run at once. Memory changes still ask.', icon: ShieldAlert, tone: 'text-amber-600 dark:text-amber-400' },
   { value: 'deny', label: 'Refuse', detail: 'Every step is refused unless a rule allows it.', icon: ShieldX, tone: 'text-destructive' }
 ]

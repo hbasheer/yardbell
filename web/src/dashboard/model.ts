@@ -1,3 +1,4 @@
+import type { StepCounts } from '@/deploysteps/model'
 import { readReply } from '@/lib/reply'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -17,6 +18,8 @@ export type PullInfo = {
   risk?: { level: string; reasons?: string[] }
   risk_why?: string
   tap_approves?: boolean
+  deploy_before?: string[]
+  deploy_after?: number
 }
 export type Port = { service: string; local?: number; remote: number; status: string; url?: string }
 export type Setup = { ok: boolean; timed_out?: boolean; command: string; path: string; seconds: number; exit?: number | null; output?: string; log?: string }
@@ -44,6 +47,7 @@ export type Sess = {
   worktree?: boolean
   driver?: import('@/lib/mode').Driver | null
   line?: string
+  deploy_steps?: StepCounts
 }
 export type Ended = { id: string; machine: string; folder: string; ticket: string; branch?: string; agent: string; path?: string; worktree?: boolean }
 export type Health = {
@@ -232,6 +236,12 @@ function tapText(p: PullInfo, forge: string) {
   return ` Nobody approved it on ${forge}. It is ${level} risk${why}, so your tap approves it.`
 }
 
+function deployText(p: PullInfo) {
+  const before = (p.deploy_before || []).map((step) => step.replace(/\.$/, ''))
+  const said = before.length ? ` Before the deploy: ${before.join('; ')}.` : ''
+  return p.deploy_after ? `${said} After the deploy: ${plural(p.deploy_after, 'step')}.` : said
+}
+
 export const reviewable = (s: Sess) => Boolean(s.tmux && s.pull?.state === 'open' && !s.stale)
 
 // GitHub can take a moment to say whether a pull request merges cleanly, so only a known conflict
@@ -243,7 +253,7 @@ export function mergeText(p: PullInfo) {
   const tap = tapText(p, forge)
   return {
     title: `Merge ${ref(p)}?`,
-    body: `${p.title ? `${p.title}. ` : ''}It merges into ${p.base || 'its base branch'} on ${forge}, the way Settings says, and only if nothing was pushed to the ${noun(p).toLowerCase()} since this page showed it. The branch is kept.${tap}`
+    body: `${p.title ? `${p.title}. ` : ''}It merges into ${p.base || 'its base branch'} on ${forge}, the way Settings says, and only if nothing was pushed to the ${noun(p).toLowerCase()} since this page showed it. The branch is kept.${tap}${deployText(p)}`
   }
 }
 

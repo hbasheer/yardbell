@@ -1,7 +1,9 @@
 pub mod devices;
 pub mod inbox;
+pub mod steps;
 
 use crate::config::{Config, PhoneNotifications};
+use crate::deploy_steps::{pull_url, List};
 use crate::events::{self, Event, Message, PullChange, Tracker};
 use crate::pulls::PullView;
 use crate::snapshot::Activity;
@@ -148,6 +150,7 @@ impl Phone {
         base: Option<&str>,
         now: Instant,
         ended: &HashSet<String>,
+        due: &[List],
     ) -> Vec<Push> {
         let mut watch = self.watch.lock().expect("phone lock");
         let events = watch.tracker.observe(view, now);
@@ -158,6 +161,7 @@ impl Phone {
         }
         watch.held.retain(|held| !answered(view, &held.session_id));
         let mut pushes = Vec::new();
+        let mut carried = HashSet::new();
         for event in events.into_iter().filter(|event| enabled(settings, event)) {
             match waiting_session(&event) {
                 Some(id) if settings.wait_minutes > 0 => {
@@ -167,7 +171,12 @@ impl Phone {
                 }
                 _ if is_ready(&event) => watch.ready.push((event, now)),
                 _ => {
-                    let push = push_for(&event, view, base, 0);
+                    let mut push = push_for(&event, view, base, 0);
+                    if let Some(list) = merged_list(&event, due) {
+                        if steps::carry(&mut push, list, base) {
+                            carried.insert(list.id.as_str());
+                        }
+                    }
                     match ended_session(&event).filter(|id| ended.contains(*id)) {
                         Some(id) => drop(watch.ends.insert(id.to_string(), push)),
                         None => pushes.push(push),
@@ -175,6 +184,8 @@ impl Phone {
                 }
             }
         }
+        let uncarried = due.iter().filter(|l| !carried.contains(l.id.as_str()));
+        pushes.extend(uncarried.filter_map(|l| steps::own(settings, l, base)));
         pushes.extend(watch.reviewed(view, base, now));
         pushes.extend(watch.release(settings, view, base, now));
         pushes
@@ -302,6 +313,19 @@ fn still_open<'a>(view: &'a StateView, event: &Event) -> Option<&'a PullView> {
     there.find(|p| p.url == pull.url && p.head == pull.head && p.state == "open")
 }
 
+fn merged_list<'a>(event: &Event, due: &'a [List]) -> Option<&'a List> {
+    let Event::Pull {
+        pull,
+        change: PullChange::Merged,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let key = pull_url(&pull.url);
+    due.iter().find(|l| l.key == key)
+}
+
 fn ended_session(event: &Event) -> Option<&str> {
     match event {
         Event::SessionEnded { session_id, .. } => Some(session_id),
@@ -328,9 +352,12 @@ fn still_waiting(view: &StateView, session_id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::config::HostTerminal;
+    use crate::deploy_steps::rules::pull_key;
+    use crate::deploy_steps::{DeploySteps, Key, Origin, When, Work};
     use crate::pulls::{Ci, Mergeable};
     use crate::snapshot::Health;
     use crate::state::{AgentView, MachineView, SessionView};
+    use chrono::Local;
     use std::path::Path;
 
     const BASE: &str = "http://100.64.0.10:4000";
@@ -507,12 +534,17 @@ mod tests {
         }
 
         fn observe(&self, view: &StateView, secs: u64) -> Vec<Push> {
+            self.observe_due(view, secs, &[])
+        }
+
+        fn observe_due(&self, view: &StateView, secs: u64, due: &[List]) -> Vec<Push> {
             self.phone.observe(
                 &self.settings,
                 view,
                 self.base,
                 self.t0 + Duration::from_secs(secs),
                 &HashSet::new(),
+                due,
             )
         }
     }
@@ -788,6 +820,7 @@ mod tests {
             risk: None,
             risk_why: None,
             tap_approves: false,
+            ..Default::default()
         };
         view(
             vec![machine("devbox", true)],
@@ -941,7 +974,7 @@ mod tests {
         let followed = HashSet::from(["s1".to_string()]);
         let see = |view: &StateView, secs: u64| {
             rig.phone
-                .observe(&rig.settings, view, rig.base, at(secs), &followed)
+                .observe(&rig.settings, view, rig.base, at(secs), &followed, &[])
         };
         assert_eq!(see(&both, 0), vec![]);
         assert_eq!(see(&gone, 5), vec![], "not told yet");
@@ -1155,5 +1188,205 @@ mod tests {
         cfg.listen_ip = None;
         cfg.machines[0].mesh_ip = None;
         assert_eq!(base_url(&cfg), None);
+    }
+
+    const PULL: &str = "https://github.com/acme/api/pull/12";
+
+    fn on_pull() -> Key {
+        Key::Pull {
+            url: pull_key(PULL).unwrap(),
+        }
+    }
+
+    fn eng_12() -> Work {
+        Work {
+            ticket: "ENG-12".into(),
+            ..Work::default()
+        }
+    }
+
+    fn store(dir: &tempfile::TempDir) -> DeploySteps {
+        DeploySteps::load(dir.path().join("deploy-steps.json"))
+    }
+
+    fn with_steps(
+        dir: &tempfile::TempDir,
+        key: &Key,
+        work: &Work,
+        steps: &[(&str, When)],
+    ) -> DeploySteps {
+        let store = store(dir);
+        for (text, when) in steps {
+            let added = store.add(key, work, *text, Some(*when), &Origin::You, Local::now());
+            added.unwrap();
+        }
+        store
+    }
+
+    fn on_pull_steps(dir: &tempfile::TempDir, steps: &[(&str, When)]) -> DeploySteps {
+        with_steps(dir, &on_pull(), &eng_12(), steps)
+    }
+
+    const BEFORE: (&str, When) = ("add PAYMENTS_KEY to production", When::Before);
+    const AFTER: (&str, When) = ("run `bin/rails orders:backfill` once", When::After);
+
+    fn sent(pushes: &[Push]) -> Vec<(&str, &str)> {
+        pushes
+            .iter()
+            .map(|p| (p.title.as_str(), p.message.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_merged_alert_carries_the_deploy_steps_and_opens_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = on_pull_steps(&dir, &[BEFORE, AFTER]);
+        let rig = Rig::new();
+        let open = with_pull("open", Ci::Passing);
+        assert_eq!(rig.observe_due(&open, 0, &[]), vec![]);
+        let merged = with_pull("merged", Ci::Passing);
+        steps::from_view(&store, &merged, Local::now());
+        let due = steps::to_tell(&store, &merged, Local::now());
+        let pushes = rig.observe_due(&merged, 5, &due);
+        assert_eq!(pushes.len(), 1, "{pushes:?}");
+        assert_eq!(pushes[0].title, "acme/api: #12 was merged");
+        assert_eq!(
+            pushes[0].message,
+            "Fix login, on devbox. 2 deploy steps to do (1 before the deploy)"
+        );
+        assert_eq!(pushes[0].click.as_deref(), Some(&*format!("{BASE}/ui/now")));
+        assert_eq!(pushes[0].priority, 4);
+
+        let due = steps::to_tell(&store, &merged, Local::now());
+        assert_eq!(due, vec![], "told once");
+        assert_eq!(rig.observe_due(&merged, 10, &due), vec![]);
+    }
+
+    #[test]
+    fn with_merged_alerts_off_the_deploy_steps_switch_sends_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = on_pull_steps(&dir, &[AFTER]);
+        let mut rig = Rig::new();
+        rig.settings.pull_merged = false;
+        rig.observe_due(&with_pull("open", Ci::Passing), 0, &[]);
+        let merged = with_pull("merged", Ci::Passing);
+        steps::from_view(&store, &merged, Local::now());
+        let due = steps::to_tell(&store, &merged, Local::now());
+        let pushes = rig.observe_due(&merged, 5, &due);
+        assert_eq!(
+            sent(&pushes),
+            [("Deploy steps to do", "ENG-12 merged: 1 deploy step to do.")]
+        );
+        assert_eq!(pushes[0].tags, ["clipboard"]);
+        assert_eq!(pushes[0].priority, 3, "nothing waits before the deploy");
+        assert_eq!(pushes[0].click.as_deref(), Some(&*format!("{BASE}/ui/now")));
+
+        rig.settings.deploy_steps = false;
+        assert_eq!(steps::own(&rig.settings, &due[0], rig.base), None);
+    }
+
+    #[test]
+    fn a_due_list_waits_while_the_view_still_shows_it_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = on_pull_steps(&dir, &[AFTER]);
+        store.merged(PULL, "", Local::now()).unwrap();
+        let open = with_pull("open", Ci::Passing);
+        assert_eq!(steps::to_tell(&store, &open, Local::now()), vec![]);
+        assert_eq!(store.list_of(&on_pull()).unwrap().alerted, "");
+        let merged = with_pull("merged", Ci::Passing);
+        let told = steps::to_tell(&store, &merged, Local::now());
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].key, on_pull());
+    }
+
+    #[test]
+    fn the_tag_alert_names_the_open_step_before_the_deploy() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = "opensesame42";
+        let words = format!("sign in once with {secret}");
+        let store = on_pull_steps(&dir, &[(&words, When::Before), AFTER]);
+        let list = store.list_of(&on_pull()).unwrap();
+        let saved = [secret.to_string()];
+        let push = steps::live(&list, "v1.4.0", &saved, Some(BASE)).unwrap();
+        assert_eq!(push.title, "Deploy steps to do");
+        assert_eq!(
+            push.message,
+            "ENG-12 is in v1.4.0 and \"sign in once with (hidden)\" is not done."
+        );
+        assert_eq!((push.tags, push.priority), (vec!["warning".to_string()], 4));
+        assert_eq!(push.click, Some(format!("{BASE}/ui/now")));
+
+        store
+            .add(
+                &on_pull(),
+                &eng_12(),
+                BEFORE.0,
+                Some(When::Before),
+                &Origin::You,
+                Local::now(),
+            )
+            .unwrap();
+        let list = store.list_of(&on_pull()).unwrap();
+        let push = steps::live(&list, "v1.4.0", &saved, Some(BASE)).unwrap();
+        assert_eq!(
+            push.message,
+            "ENG-12 is in v1.4.0 and \"sign in once with (hidden)\" and 1 more are not done."
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let after_only = on_pull_steps(&dir, &[AFTER]);
+        let list = after_only.list_of(&on_pull()).unwrap();
+        assert_eq!(steps::live(&list, "v1.4.0", &saved, Some(BASE)), None);
+    }
+
+    #[test]
+    fn a_default_branch_list_alerts_when_its_session_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = Key::Session {
+            machine: "devbox".into(),
+            path: "/r/api".into(),
+            branch: "main".into(),
+        };
+        let work = Work {
+            branch: "main".into(),
+            on_default: true,
+            ..Work::default()
+        };
+        let store = with_steps(&dir, &key, &work, &[AFTER]);
+        let nobody = devbox(vec![]);
+        assert_eq!(steps::to_tell(&store, &nobody, Local::now()), vec![]);
+        store.session_ended(&key, Local::now()).unwrap();
+        let due = steps::to_tell(&store, &nobody, Local::now());
+        let rig = Rig::new();
+        let pushes = rig.observe_due(&nobody, 0, &due);
+        assert_eq!(
+            sent(&pushes),
+            [(
+                "Deploy steps to do",
+                "The session on main ended: 1 deploy step to do."
+            )]
+        );
+        let pull_merged_only = PhoneNotifications {
+            deploy_steps: false,
+            pull_merged: true,
+            ..PhoneNotifications::default()
+        };
+        assert_eq!(steps::own(&pull_merged_only, &due[0], Some(BASE)), None);
+    }
+
+    #[test]
+    fn a_merge_the_view_shows_makes_its_list_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = on_pull_steps(&dir, &[AFTER]);
+        steps::from_view(&store, &with_pull("open", Ci::Passing), Local::now());
+        assert!(!store.list_of(&on_pull()).unwrap().is_due());
+        let merged = with_pull("merged", Ci::Passing);
+        steps::from_view(&store, &merged, Local::now());
+        let list = store.list_of(&on_pull()).unwrap();
+        assert!(list.is_due());
+        assert!(!list.merged.is_empty());
+        let later = Local::now() + chrono::Duration::minutes(5);
+        steps::from_view(&store, &merged, later);
+        assert_eq!(store.lists(), vec![list], "a second look changes nothing");
     }
 }

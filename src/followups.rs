@@ -17,7 +17,7 @@ const MARKS: [char; 11] = ['\\', '`', '*', '_', '[', ']', '<', '>', '#', '|', '~
 const LINK_ENDS: [char; 12] = ['\\', '`', '*', '[', ']', '<', '>', '(', ')', '|', '"', '\''];
 pub const LINE: &str = "work you noticed but did not do, one line for each, with urgent at its \
 start when it cannot wait";
-const HEADS: [&str; 4] = ["follow-up", "follow-ups", "follow up", "follow ups"];
+pub(crate) const HEADS: [&str; 4] = ["follow-up", "follow-ups", "follow up", "follow ups"];
 const ASK: &str = "Work that you notice but do not do: list it at the end of your last message \
 under \"Follow-ups:\", only when there is any, with \"Urgent:\" before one that cannot wait.";
 const CUT_SHORT: &str = "Yardbell stopped before it was done with this one. Look whether it \
@@ -167,15 +167,16 @@ pub fn worded(text: &str) -> String {
     }
 }
 
-fn heading(line: &str) -> Option<(&'static str, &str)> {
+fn heading<'a>(line: &'a str, heads: &[&'static str]) -> Option<(&'static str, &'a str)> {
     let line = bare(bullet(line).unwrap_or(line));
     let (name, rest) = line.split_once(':').unwrap_or((line, ""));
     let name = match name.split_once('(') {
         Some((name, remark)) if remark.trim_end().ends_with(')') => name,
         _ => name,
     };
-    let head = HEADS
-        .into_iter()
+    let head = heads
+        .iter()
+        .copied()
         .find(|h| bare(name).eq_ignore_ascii_case(h))?;
     Some((head, bare(rest)))
 }
@@ -189,13 +190,27 @@ struct List {
 
 // None without such a list, which says nothing about what the agent listed before.
 pub fn taken(text: &str) -> Option<(Vec<String>, String)> {
+    listed(text, &HEADS, &crate::deploy_steps::parse::HEADS)
+}
+
+// A message can end with more than one list, so each list ends at another list's heading.
+pub fn listed(
+    text: &str,
+    heads: &[&'static str],
+    ends_at: &[&'static str],
+) -> Option<(Vec<String>, String)> {
     let mut items: Vec<String> = Vec::new();
     let mut kept: Vec<&str> = Vec::new();
     let mut list: Option<List> = None;
     let mut found = false;
     for raw in text.lines() {
         let line = unframed(raw);
-        if let Some((head, rest)) = heading(line) {
+        if heading(line, ends_at).is_some() {
+            list = None;
+            kept.push(raw);
+            continue;
+        }
+        if let Some((head, rest)) = heading(line, heads) {
             found = true;
             let intro = rest.is_empty() || rest.ends_with(':');
             if !intro {
@@ -266,10 +281,11 @@ pub fn without(text: &str) -> String {
 }
 
 // A reviewer changes nothing, so it has no work to leave.
-pub fn task(tool: &str, reviews: bool, mut input: Value) -> Value {
+pub fn task(tool: &str, reviews: bool, mut input: Value, deploy_steps: bool) -> Value {
     let prompt = input["prompt"].as_str().unwrap_or_default();
     if tool == "start_session" && !reviews && !prompt.trim().is_empty() {
-        input["prompt"] = json!(format!("{prompt}\n\n{ASK}"));
+        let asked = format!("{prompt}\n\n{ASK}");
+        input["prompt"] = json!(crate::deploy_steps::parse::asked(&asked, deploy_steps));
     }
     input
 }
@@ -1027,16 +1043,32 @@ Pull request: https://github.com/acme/app/pull/7"
     #[test]
     fn only_a_working_session_with_a_task_is_asked() {
         let input = json!({ "machine": "hp", "prompt": "Fix the login." });
-        let asked = task("start_session", false, input.clone());
+        let asked = task("start_session", false, input.clone(), false);
         let text = asked["prompt"].as_str().unwrap();
         assert!(text.starts_with("Fix the login.\n\n"), "{text}");
         assert!(text.contains("\"Follow-ups:\""), "{text}");
         assert_eq!(taken(text), None, "the sentence itself is no list");
-        assert_eq!(task("start_session", true, input.clone()), input);
-        assert_eq!(task("save_task", false, input.clone()), input);
+        assert_eq!(task("start_session", true, input.clone(), false), input);
+        assert_eq!(task("save_task", false, input.clone(), false), input);
         for empty in [json!({ "machine": "hp", "prompt": " " }), json!({})] {
-            assert_eq!(task("start_session", false, empty.clone()), empty);
+            assert_eq!(task("start_session", false, empty.clone(), false), empty);
+            assert_eq!(task("start_session", false, empty.clone(), true), empty);
         }
+    }
+
+    #[test]
+    fn deploy_steps_are_asked_after_follow_ups_only_when_on() {
+        use crate::deploy_steps::parse;
+        let input = json!({ "machine": "hp", "prompt": "Fix the login." });
+        let off = task("start_session", false, input.clone(), false);
+        let off = off["prompt"].as_str().unwrap();
+        assert!(!off.contains("Deploy steps"), "{off}");
+        let on = task("start_session", false, input.clone(), true);
+        let on = on["prompt"].as_str().unwrap();
+        assert_eq!(on, format!("{off}\n\n{}", parse::ASK));
+        assert_eq!(parse::taken(on), None, "the sentence itself is no list");
+        assert_eq!(task("start_session", true, input.clone(), true), input);
+        assert_eq!(task("save_task", false, input.clone(), true), input);
     }
 
     #[test]

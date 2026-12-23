@@ -31,6 +31,17 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **A machine Yardbell could not reach when it started keeps its running work yours.** If the AI is
   switched on for it before Yardbell reaches it, the sessions already running there stay yours once
   they show, as on a machine Yardbell was watching the whole time.
+- **Deploy steps.** Each pull or merge request keeps the steps production needs before or after its
+  deploy, such as a task to run once or an ENV key to add, and Yardbell asks about them from the
+  merge until each one is ticked or dropped. Agents that Yardbell starts end with their steps,
+  Yardbell suggests more from the commits and the change, and you or Dispatch add your own. A merged
+  pull request with steps to do gets a card on **Now** and a phone notification, the merge question
+  names the steps before the deploy, and merging by itself waits for them. The **Deploy steps** tab
+  on the Activity page shows every list by ticket. Values are taken out of a step before it is
+  saved. Sessions started by hand outside Yardbell are not read. **Settings, Deploy steps** has
+  **Ask agents for deploy steps** and **Suggest steps from commits and changes**, and **Settings,
+  Notifications** has **Deploy steps to do**, all on; in `yardbell.yml` they are `deploy_steps` and
+  `phone_notifications.deploy_steps`.
 
 ## [0.11.121] - 2026-12-22
 

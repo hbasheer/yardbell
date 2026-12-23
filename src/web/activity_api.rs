@@ -151,7 +151,7 @@ async fn log(
         (number, journal.page(&filter, cursor.as_ref(), PAGE))
     })
     .await?;
-    let mut answer = json!(page);
+    let mut answer = sweep(json!(page), &saved_values(&app));
     answer["problem"] = json!(app.journal.problem());
     answer["hidden"] = json!(hidden);
     answer["delete_number"] = json!(number);
@@ -177,7 +177,7 @@ async fn tickets(
         (number, groups)
     })
     .await?;
-    let mut answer = json!(groups);
+    let mut answer = sweep(json!(groups), &saved_values(&app));
     answer["problem"] = json!(app.journal.problem());
     answer["hidden"] = json!(hidden);
     answer["delete_number"] = json!(number);
@@ -209,6 +209,7 @@ async fn shipped(
     })
     .await?;
     let mut answer = json!(shipped);
+    super::deploy_steps_api::on_shipped(&app, &mut answer);
     answer["delete_number"] = json!(number);
     Ok(Json(answer).into_response())
 }

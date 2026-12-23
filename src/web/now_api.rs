@@ -1,4 +1,6 @@
-use super::{detached, find_machine, followups_api, pipeline_api, ApiError, AppState};
+use super::{
+    deploy_steps_api, detached, find_machine, followups_api, pipeline_api, ApiError, AppState,
+};
 use crate::config::{Config, Machine};
 use crate::detect;
 use crate::moment::Look;
@@ -6,7 +8,7 @@ use crate::now::{self, kept::Sorted, Card, Facts, Kind, Stuck};
 use crate::pipeline::{self, record::Run};
 use crate::snapshot::{Activity, Session};
 use crate::state::{SessionView, StateView};
-use axum::extract::State as AxState;
+use axum::extract::{Query, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -103,7 +105,14 @@ impl Waiting {
                 .collect::<Vec<_>>(),
             owned: &sessions().filter_map(owned).collect::<Vec<_>>(),
             merges_alone: works && pulls.auto_merge_low,
+            held: &sessions()
+                .filter_map(|s| s.pull.as_ref())
+                .filter(|p| crate::web::auto_merge::held_by_steps(app, p))
+                .map(|p| p.url.clone())
+                .collect::<Vec<_>>(),
             ended: &ended(app, cfg, now),
+            deploy_steps: &app.deploy_steps.due(),
+            day: &now::day_of(now),
         };
         app.now.sort(now::cards(&facts), &now::over(view), now)
     }
@@ -152,12 +161,39 @@ fn unmoved(app: &AppState, key: &str, now: DateTime<Local>) -> String {
 
 fn sorted(app: &AppState) -> Result<Sorted, ApiError> {
     let cfg = app.config()?;
-    let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
+    let mut view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
+    deploy_steps_api::with_steps(app, &mut view);
     Ok(Waiting::read(app).sort(app, &cfg, &view))
 }
 
-pub(super) fn count(app: &AppState, cfg: &Config, view: &StateView) -> (usize, usize) {
-    let shown = Waiting::read(app).sort(app, cfg, view).shown;
+// An app from before deploy steps cannot draw their card, so it is told of it only when it says it
+// knows it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct Knows {
+    knows: String,
+}
+
+impl Knows {
+    pub(super) fn deploy(&self) -> bool {
+        self.knows.split(',').any(|k| k.trim() == "deploy")
+    }
+
+    fn keep(&self, cards: &mut Vec<Card>) {
+        if !self.deploy() {
+            cards.retain(|c| c.kind != Kind::Deploy);
+        }
+    }
+}
+
+pub(super) fn count(
+    app: &AppState,
+    cfg: &Config,
+    view: &StateView,
+    knows: &Knows,
+) -> (usize, usize) {
+    let mut shown = Waiting::read(app).sort(app, cfg, view).shown;
+    knows.keep(&mut shown);
     let ended = shown.iter().filter(|c| c.kind == Kind::Ended).count();
     (shown.len() - ended, ended)
 }
@@ -172,13 +208,24 @@ struct Listed {
     runs: HashMap<String, Value>,
     proposals: HashMap<String, Value>,
     followups: HashMap<String, followups_api::Group>,
+    deploy_steps: HashMap<String, deploy_steps_api::ListView>,
 }
 
-async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+async fn list(
+    AxState(app): AxState<Arc<AppState>>,
+    Query(knows): Query<Knows>,
+) -> Result<Response, ApiError> {
     let cfg = app.config()?;
-    let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
+    let mut view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
+    deploy_steps_api::with_steps(&app, &mut view);
     let waiting = Waiting::read(&app);
-    let Sorted { shown, hidden } = waiting.sort(&app, &cfg, &view);
+    let Sorted {
+        mut shown,
+        mut hidden,
+    } = waiting.sort(&app, &cfg, &view);
+    knows.keep(&mut shown);
+    knows.keep(&mut hidden);
+    let deploy_steps = deploy_steps_api::on_cards(&app, shown.iter_mut().chain(hidden.iter_mut()));
     let (ended, mut shown): (Vec<Card>, Vec<Card>) =
         shown.into_iter().partition(|c| c.kind == Kind::Ended);
     let about = |kinds: &[Kind]| -> HashSet<String> {
@@ -217,6 +264,7 @@ async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
             .filter(|(id, _)| proposed.contains(id))
             .collect(),
         followups,
+        deploy_steps,
         ended,
         cards: shown,
         hidden,

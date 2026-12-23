@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const ANY: &str = "any";
 pub const REMEMBER: &str = "remember";
-pub(crate) const ACTIONS: [&str; 23] = [
+pub(crate) const ACTIONS: [&str; 25] = [
     "start_session",
     "stop_session",
     "send_to_session",
@@ -27,11 +27,13 @@ pub(crate) const ACTIONS: [&str; 23] = [
     "call_tool",
     "run_command",
     "save_connector",
+    "add_deploy_step",
+    "tick_deploy_step",
     REMEMBER,
 ];
 
 // Steps that change Yardbell itself rather than a machine, so a rule for them names neither.
-const UNPLACED: [&str; 8] = [
+const UNPLACED: [&str; 10] = [
     "save_connector",
     "change_settings",
     "save_task",
@@ -40,6 +42,8 @@ const UNPLACED: [&str; 8] = [
     "set_pipeline_enabled",
     "run_pipeline",
     "answer_run",
+    "add_deploy_step",
+    "tick_deploy_step",
 ];
 
 fn any() -> String {
@@ -209,6 +213,19 @@ pub fn decide_always_wait<'a>(default: Approval, rules: &'a [Rule], step: &Step)
             approval: Approval::Prompt,
             rule: verdict.rule.filter(|r| r.approval == Approval::Prompt),
         },
+    }
+}
+
+// A step that only reminds the person goes ahead without a rule that names it, unless they refuse
+// every step.
+pub fn decide_at_once<'a>(default: Approval, rules: &'a [Rule], step: &Step) -> Verdict<'a> {
+    let verdict = decide(default, rules, step);
+    match (verdict.rule, verdict.approval) {
+        (None, Approval::Prompt) => Verdict {
+            approval: Approval::Allow,
+            rule: None,
+        },
+        _ => verdict,
     }
 }
 
@@ -500,7 +517,7 @@ mod tests {
         let cases = [
             (
                 vec![rule("kill", "any", "", Approval::Deny)],
-                "dispatch rule 1: action \"kill\" must be one of start_session, stop_session, send_to_session, review_session, scan_folder, draw_diagram, remove_worktree, integrate_branches, push_branch, merge_pull, move_session, change_settings, save_task, run_trigger, save_pipeline, set_pipeline_enabled, run_pipeline, answer_run, call_connector, call_tool, run_command, save_connector, remember, or any",
+                "dispatch rule 1: action \"kill\" must be one of start_session, stop_session, send_to_session, review_session, scan_folder, draw_diagram, remove_worktree, integrate_branches, push_branch, merge_pull, move_session, change_settings, save_task, run_trigger, save_pipeline, set_pipeline_enabled, run_pipeline, answer_run, call_connector, call_tool, run_command, save_connector, add_deploy_step, tick_deploy_step, remember, or any",
             ),
             (
                 vec![rule("any", "nope", "", Approval::Deny)],
@@ -583,6 +600,48 @@ mod tests {
             assert_eq!(anywhere.describe(), format!("deny {action}"));
             assert!(validate(&[anywhere], |_| true).is_ok());
         }
+    }
+
+    #[test]
+    fn a_deploy_step_is_added_at_once_unless_a_rule_says_otherwise() {
+        let step = Step {
+            action: "add_deploy_step".into(),
+            machine: String::new(),
+            folders: Some(Vec::new()),
+        };
+        for default in [Approval::Prompt, Approval::Allow] {
+            assert_eq!(
+                decide_at_once(default, &[], &step),
+                Verdict {
+                    approval: Approval::Allow,
+                    rule: None
+                }
+            );
+        }
+        assert_eq!(
+            decide_at_once(Approval::Deny, &[], &step).approval,
+            Approval::Deny
+        );
+        let asks = [rule("add_deploy_step", "any", "", Approval::Prompt)];
+        assert_eq!(
+            decide_at_once(Approval::Allow, &asks, &step),
+            Verdict {
+                approval: Approval::Prompt,
+                rule: Some(&asks[0])
+            }
+        );
+    }
+
+    #[test]
+    fn rules_may_name_the_deploy_step_tools() {
+        let named = [
+            rule("add_deploy_step", "any", "", Approval::Prompt),
+            rule("tick_deploy_step", "any", "", Approval::Deny),
+        ];
+        assert!(validate(&named, |_| true).is_ok());
+        let placed = [rule("add_deploy_step", "m1", "", Approval::Allow)];
+        let refused = validate(&placed, |_| true).unwrap_err();
+        assert!(refused.contains("is on no machine or folder"), "{refused}");
     }
 
     #[test]

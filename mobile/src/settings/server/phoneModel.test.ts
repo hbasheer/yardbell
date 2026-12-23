@@ -24,7 +24,12 @@ describe('switches', () => {
     const keys = [...PHONE_MAIN, ...PHONE_PULLS].map(([k]) => k)
     expect(new Set(keys).size).toBe(keys.length)
     expect(keys).toEqual(expect.arrayContaining(['dispatch', 'session_ended', 'session_stuck', 'pull_closed', 'limit_reset']))
-    expect(keys).toHaveLength(14)
+    expect(keys).toHaveLength(15)
+  })
+
+  it('puts Deploy steps to do right after Merged', () => {
+    const at = PHONE_PULLS.findIndex(([k]) => k === 'pull_merged')
+    expect(PHONE_PULLS[at + 1]).toEqual(['deploy_steps', 'Deploy steps to do'])
   })
 
   it('shows a value being saved over the server value', () => {

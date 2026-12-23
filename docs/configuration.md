@@ -203,6 +203,7 @@ phone_notifications:
   pull_conflicts: true
   pull_ready: true
   pull_merged: true
+  deploy_steps: true
   pull_closed: true
   limit_reset: true
 ```
@@ -225,6 +226,7 @@ Every key is optional. The values above are the defaults. Older configs may stil
 | `pull_conflicts` | `true` | Notify when a session's pull or merge request gets merge conflicts with its base branch. |
 | `pull_ready` | `true` | Notify when it is approved or within the risk `tap_merges_up_to` allows, green and free of conflicts. |
 | `pull_merged` | `true` | Notify when it is merged. |
+| `deploy_steps` | `true` | Notify when a merged pull or merge request has deploy steps to do. |
 | `pull_closed` | `true` | Notify when it is closed without merging. |
 | `limit_reset` | `true` | Notify when an agent that stopped at its usage limit can go on, because the reset time it printed has passed. |
 
@@ -249,6 +251,24 @@ A month goes once its last day is more than that many months ago, so at least th
 with 3 months on 21 December 2026, August 2026 and earlier go. Yardbell checks when it starts and
 every hour, and each delete leaves a Settings line in the Activity log. Saving a shorter time in
 Settings asks first when months would go.
+
+### `deploy_steps` (optional)
+
+What Yardbell does for [deploy steps](usage.md#deploy-steps), the steps production needs before or
+after a change is deployed. The **Deploy steps** section of the Settings page edits these.
+
+```yaml
+deploy_steps:
+  ask_agents: true
+  suggest: true
+```
+
+Both keys are optional, and the values above are the defaults, which are not written to the file.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `ask_agents` | `true` | Ask the sessions Yardbell starts, and pipeline steps that write code, to end with their deploy steps, naming an ENV key but never its value. Off, nothing is added to prompts, and a list an agent writes anyway is still read. Sessions started by hand outside Yardbell are never read. |
+| `suggest` | `true` | Suggest steps from each pull or merge request's commit messages and change: a sentence that names the deploy, a new rake task that backfills or fixes data, a new ENV key, a flag added or removed. You keep or drop each one. Off, Yardbell reads neither. |
 
 ### `health_checks` (optional)
 

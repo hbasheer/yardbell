@@ -5,7 +5,7 @@ import { canvas, fitAll, settle as fitCanvases, triggerWords } from "/pipeline-c
 // Dispatch's steps that change something (start, stop or type into a session) and the results of
 // reviews, drawn as cards the person approves, edits, rejects or acts on.
 
-export const CHANGING = new Set(["save_connector", "call_connector", "call_tool", "start_session", "send_to_session", "stop_session", "review_session", "scan_folder", "draw_diagram", "remove_worktree", "integrate_branches", "push_branch", "move_session", "remember", "change_settings", "save_task", "run_trigger", "save_pipeline", "set_pipeline_enabled", "run_pipeline", "answer_run"]);
+export const CHANGING = new Set(["save_connector", "call_connector", "call_tool", "start_session", "send_to_session", "stop_session", "review_session", "scan_folder", "draw_diagram", "remove_worktree", "integrate_branches", "push_branch", "move_session", "remember", "change_settings", "save_task", "run_trigger", "save_pipeline", "set_pipeline_enabled", "run_pipeline", "answer_run", "add_deploy_step", "tick_deploy_step"]);
 
 const ICONS = {
   start_session: html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5v9l7-4.5z"/></svg>`,
@@ -46,6 +46,7 @@ const TITLES = {
   call_connector: "Call a connected tool",
   call_tool: "Call an MCP tool",
   save_connector: "Save a connection",
+  add_deploy_step: "Add a deploy step",
 };
 
 const MEMORY_TITLES = { add: "Remember this", replace: "Change a memory", forget: "Forget a memory" };
@@ -216,6 +217,7 @@ function where(e) {
   if (e.tool === "save_connector") return html`<strong>${i.connector?.name}</strong> · can reach <code>${i.host}</code>`;
   if (e.tool === "call_connector") return html`<strong>${i.connector}</strong> · <code>${i.call}</code>`;
   if (e.tool === "call_tool") return html`<strong>${i.server}</strong> · <code>${i.tool}</code>`;
+  if (e.tool === "add_deploy_step" || e.tool === "tick_deploy_step") return `${i.on} · ${i.text}`;
   if (e.tool === "start_session") {
     const folder = i.folder || ctx.short(i.path);
     const branch = i.branch ? html` · <code>${i.branch}</code>${i.new_branch ? ` new${i.base ? ` from ${i.base}` : ""}` : ""}` : nothing;
@@ -638,8 +640,8 @@ function worktreeOutcome(tool, text) {
   }
 }
 
-const RULE_STEPS = { draw_diagram: "draw diagrams", save_connector: "save connections", call_connector: "call connected tools", call_tool: "call MCP tools", start_session: "start sessions", stop_session: "stop sessions", send_to_session: "type into sessions", review_session: "start reviews", scan_folder: "start scans", remove_worktree: "remove worktrees", integrate_branches: "integrate branches", push_branch: "push branches", merge_pull: "merge pull requests", move_session: "move sessions", remember: "change Dispatch's memory", change_settings: "change settings", save_task: "save tasks", run_trigger: "run triggers", save_pipeline: "save pipelines", set_pipeline_enabled: "turn pipelines on or off", run_pipeline: "run pipelines", answer_run: "answer runs" };
-const UNPLACED = new Set(["save_connector", "call_connector", "call_tool", "remember", "change_settings", "save_task", "run_trigger", "save_pipeline", "set_pipeline_enabled", "run_pipeline", "answer_run"]);
+const RULE_STEPS = { draw_diagram: "draw diagrams", save_connector: "save connections", call_connector: "call connected tools", call_tool: "call MCP tools", start_session: "start sessions", stop_session: "stop sessions", send_to_session: "type into sessions", review_session: "start reviews", scan_folder: "start scans", remove_worktree: "remove worktrees", integrate_branches: "integrate branches", push_branch: "push branches", merge_pull: "merge pull requests", move_session: "move sessions", remember: "change Dispatch's memory", change_settings: "change settings", save_task: "save tasks", run_trigger: "run triggers", save_pipeline: "save pipelines", set_pipeline_enabled: "turn pipelines on or off", run_pipeline: "run pipelines", answer_run: "answer runs", add_deploy_step: "add deploy steps", tick_deploy_step: "tick deploy steps" };
+const UNPLACED = new Set(["save_connector", "call_connector", "call_tool", "remember", "change_settings", "save_task", "run_trigger", "save_pipeline", "set_pipeline_enabled", "run_pipeline", "answer_run", "add_deploy_step", "tick_deploy_step"]);
 
 export function ruleText(r) {
   if (UNPLACED.has(r.action)) return RULE_STEPS[r.action];
@@ -713,6 +715,7 @@ function stepTitle(e) {
     const how = a === "continue_pass" ? " as passed" : a === "continue_fail" ? " as failed" : "";
     return `${RUN_ACTIONS[a] || "Answer"} ${e.input?.subject || ""}${how}`.trim();
   }
+  if (e.tool === "tick_deploy_step") return e.input?.done === false ? "Untick a deploy step" : "Tick a deploy step";
   return e.review ? "Start a review" : TITLES[e.tool] || e.tool;
 }
 

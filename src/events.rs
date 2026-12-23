@@ -1176,6 +1176,7 @@ mod tests {
             risk: None,
             risk_why: None,
             tap_approves: false,
+            ..Default::default()
         }
     }
 

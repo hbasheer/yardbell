@@ -35,8 +35,14 @@ default_agent: claude            # preselected in New session; built in: claude,
 #   pull_conflicts: true         # ... got merge conflicts
 #   pull_ready: true             # ... is approved, green and free of conflicts
 #   pull_merged: true            # ... was merged
+#   deploy_steps: true           # a merged pull request has deploy steps to do
 #   pull_closed: true            # ... was closed without merging
 #   limit_reset: true            # an agent stopped at its usage limit and the limit has reset
+
+# Steps production needs before or after a deploy, kept for each pull request.
+# deploy_steps:
+#   ask_agents: true             # sessions Yardbell starts end with their deploy steps
+#   suggest: true                # suggest steps from each pull request's commits and change
 
 # Outside tools pipelines can take work from. Settings, Connections adds Trello in one click.
 # pull_requests:

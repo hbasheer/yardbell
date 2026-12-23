@@ -51,6 +51,8 @@ describe('rules', () => {
     expect(ruleSummary(rule())).toEqual({ title: 'Start a session', detail: 'Allow · hp · acme/web' })
     expect(ruleSummary(rule({ machine: 'any', folder: '', approval: 'deny' }))).toEqual({ title: 'Start a session', detail: 'Deny · any machine · any folder' })
     expect(ruleSummary(rule({ action: 'remember', approval: 'prompt' }))).toEqual({ title: "Change Dispatch's memory", detail: 'Ask' })
+    expect(ruleSummary(rule({ action: 'add_deploy_step', approval: 'prompt' }))).toEqual({ title: 'Add a deploy step', detail: 'Ask' })
+    expect(ruleSummary(rule({ action: 'tick_deploy_step', approval: 'deny' }))).toEqual({ title: 'Tick a deploy step', detail: 'Deny' })
   })
 })
 

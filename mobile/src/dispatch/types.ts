@@ -1,3 +1,4 @@
+import type { SessionCounts } from '../deploy-steps/model'
 import type { FollowUpGroup } from '../followups/model'
 import type { Activity, PullView } from '../state/types'
 
@@ -269,6 +270,7 @@ export type Conversation = {
   trigger?: Trigger | null
   backend?: Backend
   followups?: FollowUpGroup[]
+  deploy_steps?: SessionCounts[]
 }
 
 export type SavedPrompt = {

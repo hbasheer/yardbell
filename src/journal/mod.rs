@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 pub mod count;
 mod delete;
+pub mod deploy_steps;
 pub mod mode;
 pub mod numbers;
 pub mod pulls;

@@ -131,7 +131,8 @@ window and `Ctrl+Q` quits.
 
 Yardbell can tell your phone when an agent is waiting for you, a session ends, a machine goes down
 or comes back, a machine's memory reaches 95%, a pipeline run needs you or finishes, a proposal
-waits, or something happens to a session's pull or merge request. No browser tab or desktop app has to be open.
+waits, something happens to a session's pull or merge request, or a merged one has deploy steps to
+do. No browser tab or desktop app has to be open.
 
 The Android app does it with nothing to set up. While it is signed in to a server, it keeps a
 connection to it in the background and shows its notifications. Android asks once whether Yardbell
@@ -163,6 +164,12 @@ they arrive within a couple of minutes, and each has its own switch:
   [reviews your sessions' pull requests](usage.md#reviewing-your-sessions-pull-requests) by itself,
   it waits for the review of that commit, at most 30 minutes, and says what the review found.
 - **Merged** and **Closed without merging:** when the state changes.
+- **Deploy steps to do:** a merged pull or merge request has [deploy steps](usage.md#deploy-steps)
+  that are not ticked or dropped. With **Merged** on, the merged notification says so, as **2 deploy
+  steps to do (1 before the deploy)**; with it off, this switch sends its own. Once per pull request,
+  wherever it was merged. Work on the default branch is told when its session ends. When the release
+  or tag that holds the merge is found and a step before the deploy is still not done, it says so
+  once more. Tapping it opens **Now**.
 
 **Session stuck, or no result:** a session that Dispatch started stopped moving and a nudge did not
 help, or its agent was gone before it answered. Once each, see

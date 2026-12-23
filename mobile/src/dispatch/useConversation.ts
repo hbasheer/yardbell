@@ -2,6 +2,7 @@ import { useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import { routeIfSignedOut } from '../api/signedOut'
+import type { SessionCounts } from '../deploy-steps/model'
 import type { FollowUpGroup } from '../followups/model'
 import { useAppActive } from '../ui/useAppActive'
 import type { PairedServer } from '../servers/store'
@@ -53,6 +54,7 @@ export type ChatMeta = {
   trigger: Trigger | null
   backend?: Backend
   followUps: FollowUpGroup[]
+  deploySteps: SessionCounts[]
 }
 
 export type CardActions = {
@@ -70,7 +72,7 @@ export type CardActions = {
 
 const messageOf = (error: unknown) => (error instanceof Error && error.message ? error.message : String(error))
 
-const EMPTY_META: ChatMeta = { title: '', progress: [], trigger: null, followUps: [] }
+const EMPTY_META: ChatMeta = { title: '', progress: [], trigger: null, followUps: [], deploySteps: [] }
 
 export function useConversation(server: PairedServer, routeId: string, onCreated: (id: string) => void, onMoved: (id: string) => void) {
   const fresh = routeId === 'new' ? null : routeId
@@ -134,7 +136,8 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
         progress: keptProgress(was.progress, conversation.progress),
         trigger: conversation.trigger ?? null,
         backend: conversation.backend,
-        followUps: conversation.followups ?? []
+        followUps: conversation.followups ?? [],
+        deploySteps: conversation.deploy_steps ?? []
       }))
       if (hasNews(shown.current, conversation) || conversation.events.length !== eventsRef.current.length) {
         update(() => conversation.events.slice())
@@ -204,7 +207,7 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
       if (phase.current === 'sending' || phase.current === 'streaming') {
         setMeta((was) => ({ ...was, progress: keptProgress(was.progress, conversation.progress) }))
         update((list) => replaceSteps(list, conversation.events))
-        setMeta((now) => ({ ...now, followUps: conversation.followups ?? [] }))
+        setMeta((now) => ({ ...now, followUps: conversation.followups ?? [], deploySteps: conversation.deploy_steps ?? [] }))
         return
       }
       adopt(conversation)

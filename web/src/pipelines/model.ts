@@ -1,4 +1,5 @@
 import type { PullInfo } from '@/dashboard/model'
+import type { StepCounts } from '@/deploysteps/model'
 import type { FollowUpGroup } from '@/followups/model'
 import { readReply } from '@/lib/reply'
 
@@ -76,6 +77,7 @@ export type Card = {
   followups?: FollowUpGroup
   noticed?: CardItem[]
   pull?: PullInfo
+  deploy_steps?: StepCounts
 }
 
 export const cardItems = (card: Card) => [...card.check, ...card.changes, ...card.tested, ...card.left]

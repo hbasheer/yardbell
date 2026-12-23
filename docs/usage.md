@@ -18,19 +18,24 @@ The cards come in this order, and inside a group the one that has waited longest
    same box as on the Pipelines page.
 2. **To approve.** A Dispatch step that waits, with **Approve**, **Edit** and **Reject** as in
    Dispatch, and a pipeline run that waits for your approval, with its report.
-3. **Something went wrong.** A session that stopped on an error or is stuck. A pull request with
+3. **Deploy steps to do.** A merged pull request, or ended work on the default branch, whose
+   [deploy steps](#deploy-steps) are not all ticked or dropped: its ticket and title, the steps
+   before the deploy first, then the rest, and suggestions with **Keep** and **Drop**. Tick a step
+   when you did it, or add one with **Add a step**. It stays until every step is ticked or dropped.
+   **Not now** hides it until the next morning.
+4. **Something went wrong.** A session that stopped on an error or is stuck. A pull request with
    failed checks, a conflict or changes requested, with **Send to the agent** when Dispatch has a card
    for it. A review by Yardbell that found something to fix in the current commit, with **Open the
    review**.
-4. **Ready to merge.** Approved, or within the risk that **Merge with one tap** allows, with checks
+5. **Ready to merge.** Approved, or within the risk that **Merge with one tap** allows, with checks
    green and no conflict. **Merge** asks first, as on the Dashboard. A pull request that an agent asked
    to merge comes first, as **hp-app asks to merge #12: Fix the redirect**, with its risk and why, its
    checks and its review, and **Merge**, **Not now** and **Open session**. See [Agents ask, you
    merge](#agents-ask-you-merge).
-5. **Proposals** from other MCP clients: **Approve**, **Edit** and **Reject**.
-6. **Urgent follow-ups:** **Do it now**, **Linear ticket**, **Later** and **Drop**, with **Undo** for a
+6. **Proposals** from other MCP clients: **Approve**, **Edit** and **Reject**.
+7. **Urgent follow-ups:** **Do it now**, **Linear ticket**, **Later** and **Drop**, with **Undo** for a
    few seconds after a drop. Follow-ups that are not urgent stay on the Proposals page.
-7. **Runs that ended.** A pipeline run that ended says how, as **COM-12 Fix the login: done**,
+8. **Runs that ended.** A pipeline run that ended says how, as **COM-12 Fix the login: done**,
    **...: failed at Review** or **...: dropped**, with the first lines of its report, its pull
    request and the tokens it used, and **Got it**, **Open pull request** and **Open run**. These cards
    wait for nobody, so the number beside **Now** leaves them out. One goes after 7 days, once its pull
@@ -44,7 +49,8 @@ the run speaks for it, and a session has at most one card: a question before an 
 before stuck, stuck before its pull request. A pull request is not on the page while its agent works
 on it, while a pipeline run looks after it, or while Yardbell is about to fix it by itself. With
 **Merge low-risk pull requests by themselves** on, a ready one that Yardbell may merge shows after 5
-minutes, in case it was not merged.
+minutes, in case it was not merged. One that waits for a step before the deploy shows at once, and
+says **Waits for you: a step before the deploy**.
 
 **Not now** hides a card until something about it changes: a new question, error, commit, check
 result or review. It is kept on the server, so the browser and the phone agree. The end of the page
@@ -497,6 +503,8 @@ Settings shows one section at a time; pick it from the section list (a row of bu
   (the default), 12, 6 or 3 months. Older months are then deleted by themselves, a whole month at a
   time, and a shorter time that deletes months now asks first. The section says what the log holds,
   such as **The log holds 14 months, from November 2025, 38 MB.**, see [Activity](#activity).
+- **Deploy steps:** **Ask agents for deploy steps** and **Suggest steps from commits and changes**,
+  see [Deploy steps](#deploy-steps).
 - **About:** which Yardbell the server runs: its version and build, the machine, system and
   architecture it runs on, how long it has been running, and where its config and state live, with
   links to this version's release notes, the changelog and the docs. Opening it asks GitHub for the
@@ -1476,8 +1484,8 @@ finding opens the file at that line, and a notification about a review opens tha
 
 **Activity** in the sidebar (under **More** on a phone) keeps a record of what Yardbell
 did and what you decided, until you delete it. In the phone app it opens with the clock
-at the top of the Feed, or from the menu of Dispatch. It has four tabs, and the
-phone app has the last three.
+at the top of the Feed, or from the menu of Dispatch. It has five tabs, and the
+phone app has all but **Open**.
 
 **Open** lists the open pull and merge requests of your sessions, with the state of CI, the risk and
 the newest review: first those **Ready to merge**, then those that need a fix, then the rest. The
@@ -1501,6 +1509,14 @@ its session, or its title alone when there is neither.
 - **Copy** beside a day, or **Copy 7 days**, copies the list as plain text, for a standup message.
 - A merge that happened while Yardbell was off, or after its session was closed, is found later, for
   up to 30 days after the session was last seen.
+- **Deploy steps: 1 of 3 done** under a pull request opens its [deploy steps](#deploy-steps), and
+  **Copy** lists the steps not done under it, those before the deploy first.
+
+**Deploy steps** lists every [deploy steps](#deploy-steps) list with a step to do or a suggestion,
+grouped by ticket. Each says whether it is **working**, **waiting for the merge**, **due** or **set
+aside**. Lists that are all done or dropped stay for 90 days under **Done**, which opens with a
+click. Type a ticket beside **Add a step** to add one before its work has a session or a pull
+request.
 
 **Log** has one row for each ticket that something happened to in the last seven days, the newest
 first. A row shows the ticket, its pull or merge request, where the work stands, such as **Ready for
@@ -1513,8 +1529,9 @@ goes by its folder, and what belongs to no branch, such as changed settings, is 
 The log has the steps you approved or refused in Dispatch,
 sessions that started, stopped, got stuck or ended, the repairs, nudges and other messages Yardbell
 sent to sessions by itself, pipeline runs and what they waited for, reviews, merges, what became of
-follow-ups, triggers that fired, the emergency stop, tickets moved in Linear, and which settings
-changed, never with the value of a secret. Each entry says who did it: you, Dispatch, a pipeline, a
+follow-ups, deploy steps added, kept, dropped, ticked or unticked and lists that came due,
+triggers that fired, the emergency stop, tickets moved in Linear, and which settings changed, never
+with the value of a secret. Each entry says who did it: you, Dispatch, a pipeline, a
 trigger, Yardbell by itself, or an outside tool by its name. Click the text to open the run, the
 conversation or the part of Settings it is about.
 
@@ -1565,3 +1582,102 @@ paired phone, can delete the log: Dispatch and other agents cannot.
 Dispatch reads the log too: ask "what happened while I was away?" or "who approved the commit of
 #77?". It can also count it, such as merges by who over a quarter, but it cannot delete or export
 it.
+
+### Deploy steps
+
+Some changes need a step in production that the code cannot do by itself: a task to run once after
+the deploy, a job to enqueue by hand, an ENV value or secret to add before it, a flag to turn on or
+remove, a setting to change in an admin page. Yardbell keeps these steps with the work, one list for
+each pull or merge request, and asks about them from the merge until each one is ticked or dropped.
+It never runs a step: you do each one, and tick it.
+
+**Where steps come from.**
+
+- **Agents.** The sessions Yardbell starts, and pipeline steps that write code, are asked to end with
+  their steps, naming an ENV key but never its value:
+
+  ```
+  Deploy steps:
+  - before: add PAYMENTS_TOKEN to production
+  - after: run `bin/rails orders:backfill` once
+  ```
+
+  or `Deploy steps: none`. Yardbell reads the list from the last answer of a session it started with
+  Claude Code or Codex, and from a pipeline step's result. Each list adds its new steps. A step that
+  a later list leaves out turns back into a suggestion marked **(no longer listed)**.
+- **Commits and the change.** Yardbell reads a pull request's commit messages and its change once
+  for each new head commit, and suggests: a sentence that says "before deploy", "before the deploy",
+  "pre-deploy", "after deploy", "after the deployment", "post-deploy", "once deployed" or the like; a
+  new rake task that backfills, repairs, fixes or migrates data, or reads `DRY_RUN`, `APPLY` or
+  `CONFIRM`; an ENV key the change starts reading; a Flipper flag it starts checking, or stops
+  checking. A suggestion has **Keep** and **Drop**, and a dropped one does not come back. One nobody
+  kept or dropped goes by itself once the newest commit no longer has what it was found in.
+- **You and Dispatch.** **Add a step** on any list, with **Yardbell picks**, **Before the deploy** or
+  **After the deploy**. Or tell Dispatch: it adds a step at once, and ticks one when you say you did
+  it, asking first as its approval setting says. An outside MCP client can only suggest a step.
+
+Sessions started by hand outside Yardbell are not read, because they leave no last answer Yardbell
+can read. Add their steps yourself, from **Deploy steps** in the session's menu on the Dashboard.
+
+One step said in different words is one step: steps match on what they act on (a command, a rake
+task, an ENV key or a flag), then on their text with case and spaces ignored. The newest statement
+says whether a step comes before or after the deploy. Without either word, a step about an ENV key,
+a secret, a credential or infrastructure comes before, and the rest after. A part in backticks is a
+command, shown with **Copy**.
+
+**Secrets.** Before a step is saved, Yardbell takes out what looks like a value: `NAME=value` or
+`NAME: value` for a name with KEY, SECRET, TOKEN, PASSWORD, DSN or PRIVATE in it, a password in a
+URL, and long random strings. The step then says **(a value was taken out)**. Every page, alert and
+answer that shows a step hides the [secrets](configuration.md#secrets) you saved, too.
+
+**Which list a step goes on.** Until a session or a pipeline run has a pull request, its steps wait
+on its own list, and they join the pull request's list once Yardbell sees it. Steps for a ticket wait
+on the ticket and join the first pull request whose branch has that ticket. Work on the default
+branch has no pull request to wait for, so its list comes due when the session ends. A list shows
+under the ticket of its branch, which is only a label: two pull requests of one ticket keep their own
+lists.
+
+**Where they show.**
+
+- **Dashboard:** a session with steps to do or suggested has a mark such as **2 deploy steps**,
+  amber when one comes before the deploy. It opens the list, and so does **Deploy steps** in the
+  session's menu. In the phone app the list is in the session's details.
+- **Dispatch and pipeline runs:** a session's card and a run's card say **Deploy steps: 2 (1 before
+  the deploy)**, with **, 1 suggested** when there are suggestions, and open the list.
+- **The merge question**, on the Dashboard, the classic pages and the phone, adds **Before the
+  deploy:** and the steps before the deploy that are not done, and **After the deploy: 2 steps.**
+- **Now:** a card under **Deploy steps to do** from the merge until every step is ticked or dropped,
+  see [Now](#now).
+- **Activity:** the **Deploy steps** tab, a line under each pull request on **Shipped**, and a line
+  in the log for each change, see [Activity](#activity).
+
+**At the merge.** A list comes due when its pull request is merged, in Yardbell, by itself or on
+GitHub and GitLab. While a pull request has steps to do, Yardbell asks GitHub or GitLab about it
+every 5 minutes, closed ones too, so a merge or a reopen made there is learned soon. The phone's
+**Merged** notification then says **2 deploy steps to do (1 before the deploy)**, or, with that
+switch off, **Deploy steps to do** sends its own, once. When the release or tag that holds the merge
+is found and a step before the deploy is still not done, another notification says so, such as
+**ENG-12 is in v2.7.3 and "add PAYMENTS_TOKEN to production" is not done.**
+
+**Merging by itself.** With **Merge low-risk pull requests by themselves** on, Yardbell passes over a
+pull request while a step before the deploy is not done, a suggestion before the deploy is not kept
+or dropped, or, with suggestions on, its newest commit is not read yet. Its Ready card on **Now**
+says **Waits for you: a step before the deploy**. Once the step is ticked or dropped, it merges on
+the next round. A step never holds your own **Merge**.
+
+**Closed without merging.** The list is set aside, still on the **Deploy steps** tab, and Yardbell
+keeps asking whether the pull request was reopened. A new pull request from the same branch takes
+its steps to do. A set-aside list goes 90 days after it last changed, and ticked and dropped steps 90
+days after theirs. A step to do on a list that is working or due never goes by itself.
+
+The lists are in `deploy-steps.json` in the state folder, readable only by you. When the file cannot
+be read, Yardbell moves it aside as `deploy-steps.json.bad` and starts with no lists, and the top of
+the Dashboard shows **Deploy steps could not be read or saved**, as the
+[health checks](automation.md#health-checks) do. When a change cannot be saved, it is taken back and
+the page says why.
+
+**Settings, Deploy steps** turns **Ask agents for deploy steps** and **Suggest steps from commits and
+changes** on or off. Both are on. With the ask off, a list an agent writes anyway is still read.
+**Settings, Notifications** has the **Deploy steps to do** switch. In `yardbell.yml` they are
+`deploy_steps` and `phone_notifications.deploy_steps`, see
+[Configuration](configuration.md#deploy_steps-optional).

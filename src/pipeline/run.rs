@@ -104,6 +104,9 @@ pub trait World: Send + Sync {
         marker: &'a str,
     ) -> BoxFuture<'a, Option<String>>;
     fn saves_result_file(&self, agent: &str, read_only: bool) -> bool;
+    fn asks_deploy_steps(&self) -> bool {
+        false
+    }
     fn result_file<'a>(
         &'a self,
         machine: &'a str,
@@ -616,8 +619,10 @@ async fn start_with(
         .unwrap_or_else(|| world.notes(&run.place.folder));
     let answer = Some(state.answer.as_str()).filter(|a| !a.is_empty());
     let marker = prompts::marker(run, &step.id);
-    let task = prompts::agent(run, step, text, answer, &notes);
+    let asks = world.asks_deploy_steps();
+    let task = prompts::agent(run, step, text, answer, &notes, asks);
     let prompt = asking_for_file(world, step, &marker, task);
+    let reminder = || prompts::result_reminder(&marker, asks && !read_only);
     let view = world.view();
     let machine = state.machine.clone();
     if let Some(shared) = shared_session(run, &view, step, &machine) {
@@ -634,7 +639,7 @@ async fn start_with(
         }
         let has_its_task = run.retried && state.typed && shared.session == state.session;
         let text = match has_its_task {
-            true => asking_for_file(world, step, &marker, prompts::result_reminder(&marker)),
+            true => asking_for_file(world, step, &marker, reminder()),
             false => prompt,
         };
         let input = json!({ "machine": live_machine, "name": shared.session, "text": text });
@@ -659,7 +664,7 @@ async fn start_with(
                         at: (state.session, old.machine.clone(), state.path),
                     }];
                 }
-                let text = asking_for_file(world, step, &marker, prompts::result_reminder(&marker));
+                let text = asking_for_file(world, step, &marker, reminder());
                 let input = json!({ "machine": old.machine, "name": state.session, "text": text });
                 return match run_step(world, run, "send_to_session", input).await {
                     Ok(_) => vec![Seen::Sent(Ok(()))],
@@ -1638,6 +1643,10 @@ impl World for Live {
         self.cfg
             .agent(name)
             .is_some_and(|a| a.saves_result_file(read_only))
+    }
+
+    fn asks_deploy_steps(&self) -> bool {
+        self.cfg.deploy_steps.ask_agents
     }
 
     fn result_file<'a>(

@@ -35,7 +35,9 @@ can start a run from a diagram. change_settings (after \
 reading the area), save_task, run_trigger, save_connector, save_pipeline, set_pipeline_enabled, run_pipeline and \
 answer_run change Yardbell. From Dispatch they follow the user's approval setting and rules; from \
 any other client each one is checked, then kept in the user's Proposals inbox, and it never runs \
-before the user approves it.";
+before the user approves it. deploy_steps lists deploy steps and changes nothing. add_deploy_step \
+adds one: from Dispatch at once, from other clients as a suggestion the user keeps or drops. Only \
+Dispatch calls tick_deploy_step, under the user's approval setting and rules.";
 
 pub fn token_matches(expected: &str, given: &str) -> bool {
     let (a, b) = (expected.as_bytes(), given.as_bytes());
@@ -438,6 +440,7 @@ pub(crate) fn tools() -> Vec<Value> {
     all.extend(crate::mcp_read::tools());
     all.extend(crate::mcp_integrations::tools());
     all.extend(crate::mcp_activity::tools());
+    all.extend(crate::mcp_deploy_steps::tools());
     all
 }
 
@@ -473,6 +476,9 @@ async fn call_tool(app: &AppState, params: &Value, caller: &Caller) -> Value {
     let outcome = match caller {
         Caller::Client(from) if WAIT_FOR_PROPOSALS.contains(&name) => {
             client_proposal(app, from, name, args).await
+        }
+        Caller::Client(from) if crate::mcp_deploy_steps::owns(name) => {
+            client_deploy_step(app, from, name, args).await
         }
         Caller::Dispatch(conversation) if name == "start_group" => {
             dispatch_group(app, conversation.as_deref(), args).await
@@ -559,6 +565,46 @@ can approve it, edit it first, or reject it. Do not call it again.",
     ))
 }
 
+// An outside client's deploy step is only a suggestion the person keeps or drops, and a refusing
+// rule still refuses it. A tick says the person did the step, which only they or Dispatch can say.
+async fn client_deploy_step(
+    app: &AppState,
+    from: &str,
+    name: &str,
+    args: Value,
+) -> Result<String, ApiError> {
+    if name != "add_deploy_step" {
+        return Err(bad(
+            "only Dispatch ticks a deploy step, through a step the user approves; the user ticks \
+it in Yardbell"
+                .into(),
+        ));
+    }
+    let cfg = app.config()?;
+    let args = crate::mcp_deploy_steps::placed(app, name, args).await?;
+    let (tool, input, _) = plan(app, &cfg, name, args)?;
+    let step = step_of(app, name, &input);
+    let verdict =
+        crate::dispatch::decide_at_once(cfg.dispatch.approval, &cfg.dispatch.rules, &step);
+    if verdict.approval == Approval::Deny {
+        let barred = journal::steps::barred("", &tool, &input, None);
+        app.journal.record(barred.from(from));
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            refusal(verdict.rule, &step),
+        ));
+    }
+    let added =
+        crate::mcp_deploy_steps::perform(app, &tool, input, &crate::deploy_steps::Origin::Client)?;
+    let said = |key: &str| added[key].as_str().unwrap_or_default().to_string();
+    Ok(format!(
+        "Added as a suggestion, step {}, to the deploy steps of {}. The user keeps or drops it in \
+Yardbell. Do not add it again.",
+        said("step"),
+        said("on")
+    ))
+}
+
 fn proposal_note(id: &str) -> String {
     format!(
         "Not run yet. This is now proposal {id}, waiting in Dispatch for the user, who can \
@@ -578,16 +624,21 @@ async fn dispatch_step(
     args: Value,
 ) -> Result<String, ApiError> {
     let outside = name == crate::mcp_integrations::CHANGE;
-    if (outside || WAIT_FOR_PROPOSALS.contains(&name))
+    let deploy_step = crate::mcp_deploy_steps::owns(name);
+    if (outside || deploy_step || WAIT_FOR_PROPOSALS.contains(&name))
         && conversation.is_some_and(|c| app.pipelines.runs().iter().any(|r| r.conversation == c))
     {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "A pipeline run's own Dispatch turn cannot change settings, tasks, triggers, \
-pipelines, runs or anything in an integration. Report what you found instead."
+pipelines, runs, deploy steps or anything in an integration. Report what you found instead."
                 .into(),
         ));
     }
+    let args = match deploy_step {
+        true => crate::mcp_deploy_steps::placed(app, name, args).await?,
+        false => args,
+    };
     let cfg = app.config()?;
     let (tool, input, mut review) = plan(app, &cfg, name, args)?;
     let step = step_of(app, name, &input);
@@ -607,6 +658,8 @@ pipelines, runs or anything in an integration. Report what you found instead."
         {
             crate::dispatch::decide_always_wait(default, rules, &step)
         }
+        // A step only reminds the person, who can drop it.
+        "add_deploy_step" => crate::dispatch::decide_at_once(default, rules, &step),
         _ => crate::dispatch::decide_step(default, rules, &step),
     };
     if verdict.approval != Approval::Deny {
@@ -650,7 +703,8 @@ pipelines, runs or anything in an integration. Report what you found instead."
             // Only a session that a conversation follows has someone to list them for.
             let asked = match conversation {
                 Some(id) => {
-                    let task = crate::followups::task(&tool, review.is_some(), input.clone());
+                    let asks = cfg.deploy_steps.ask_agents;
+                    let task = crate::followups::task(&tool, review.is_some(), input.clone(), asks);
                     for_conversation(&tool, task, id)
                 }
                 None => input.clone(),
@@ -859,9 +913,10 @@ try again or reach the same result another way.",
                 format!("{n}) {label}: proposal {step}, waiting for the user's approval.")
             }
             (ChildStart::Run(_), Some(step)) => {
+                let asks = cfg.deploy_steps.ask_agents;
                 let input = app
                     .dispatch
-                    .run_input(conversation, step, child.input.clone());
+                    .run_input(conversation, step, child.input.clone(), asks);
                 let outcome = perform(app, "start_session", input)
                     .await
                     .map_err(|ApiError(_, message)| message);
@@ -911,6 +966,7 @@ pub(crate) fn step_of(app: &AppState, called: &str, input: &Value) -> Step {
             | "call_connector"
             | "call_tool"
     ) || crate::mcp_pipeline::owns(called)
+        || crate::mcp_deploy_steps::owns(called)
     {
         return Step {
             action: called.to_string(),
@@ -1041,6 +1097,10 @@ pub(crate) fn plan(
         let input = crate::mcp_pipeline::plan(app, cfg, name, args)?;
         return Ok((name.to_string(), input, None));
     }
+    if crate::mcp_deploy_steps::owns(name) {
+        let input = crate::mcp_deploy_steps::plan(app, name, args)?;
+        return Ok((name.to_string(), input, None));
+    }
     if name == "save_task" {
         let task: TaskSave = arg(args)?;
         check_task(&task)?;
@@ -1161,6 +1221,9 @@ pub fn check(app: &AppState, cfg: &Config, tool: &str, input: &Value) -> Result<
         crate::mcp_integrations::CHANGE => crate::mcp_integrations::check(app, cfg, input),
         tool if crate::mcp_pipeline::owns(tool) => {
             crate::mcp_pipeline::check(app, cfg, tool, input)
+        }
+        tool if crate::mcp_deploy_steps::owns(tool) => {
+            crate::mcp_deploy_steps::check(app, tool, input)
         }
         tool if crate::web::worktrees_api::TOOLS.contains(&tool) => {
             crate::web::worktrees_api::check(app, cfg, tool, input)
@@ -1349,7 +1412,7 @@ pub(crate) fn screenshots(
 
 // None of these starts an agent or moves code. A run answered while stopped only records what
 // to do next; the pipelines carry it out after the resume.
-const ALLOWED_WHILE_STOPPED: [&str; 9] = [
+const ALLOWED_WHILE_STOPPED: [&str; 11] = [
     "stop_session",
     "remember",
     "change_settings",
@@ -1359,6 +1422,8 @@ const ALLOWED_WHILE_STOPPED: [&str; 9] = [
     "save_pipeline",
     "set_pipeline_enabled",
     "answer_run",
+    "add_deploy_step",
+    "tick_deploy_step",
 ];
 
 pub async fn perform(app: &AppState, tool: &str, input: Value) -> Result<Value, ApiError> {
@@ -1390,6 +1455,10 @@ async fn perform_step(app: &AppState, tool: &str, input: Value) -> Result<Value,
     }
     if crate::mcp_pipeline::owns(tool) {
         return crate::mcp_pipeline::perform(app, tool, input).await;
+    }
+    if crate::mcp_deploy_steps::owns(tool) {
+        let from = crate::deploy_steps::Origin::Dispatch;
+        return crate::mcp_deploy_steps::perform(app, tool, input, &from);
     }
     if tool == "run_trigger" {
         return run_trigger(app, input["name"].as_str().unwrap_or_default()).await;

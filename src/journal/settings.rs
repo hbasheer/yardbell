@@ -46,6 +46,7 @@ fn section(cfg: &Config, key: &str) -> Value {
         "pull_requests" => serde_json::to_value(&cfg.pull_requests),
         "pipelines" => serde_json::to_value(&cfg.pipelines),
         "linear" => serde_json::to_value(&cfg.linear),
+        "deploy_steps" => serde_json::to_value(&cfg.deploy_steps),
         _ => return whole(),
     };
     value.unwrap_or_default()
@@ -197,6 +198,25 @@ mod tests {
         assert_eq!(
             texts(&cfg(), &new),
             [("linear".to_string(), text.to_string())]
+        );
+    }
+
+    #[test]
+    fn a_deploy_steps_settings_change_names_its_switch() {
+        let mut new = cfg();
+        new.deploy_steps.suggest = false;
+        let text = "Changed the settings of deploy steps: suggest";
+        assert_eq!(
+            texts(&cfg(), &new),
+            [("deploy_steps".to_string(), text.to_string())]
+        );
+
+        let mut new = cfg();
+        new.phone_notifications.deploy_steps = false;
+        let text = "Changed the settings of notifications: deploy steps";
+        assert_eq!(
+            texts(&cfg(), &new),
+            [("phone".to_string(), text.to_string())]
         );
     }
 
