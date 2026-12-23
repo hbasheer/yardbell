@@ -34,6 +34,8 @@ pub(super) struct Stored {
     pub(super) trigger: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tokens: Option<crate::pipeline::tokens::Tokens>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) ai: Option<crate::ai::AiWork>,
 }
 
 pub(super) struct Conversation {

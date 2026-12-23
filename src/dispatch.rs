@@ -64,6 +64,7 @@ pub use tasks::{History as TaskHistory, SavedTask, Version as TaskVersion, MAX_V
 pub use turn::{Message, Opening};
 pub use usage::ClaudeAccount;
 
+use crate::ai::AiWork;
 use crate::config::RunsOn;
 use crate::followups::FollowUps;
 use crate::journal::{steps, Journal, Who};
@@ -273,6 +274,7 @@ impl Dispatch {
                 "waiting": actions::pending(&c.stored.events).count(),
                 "trigger": c.stored.trigger.as_ref().map(|t| &t["name"]),
                 "backend": c.stored.backend,
+                "ai": c.stored.ai,
             }))
             .collect::<Vec<_>>())
     }
@@ -293,6 +295,7 @@ impl Dispatch {
             "busy": c.busy,
             "trigger": c.stored.trigger,
             "backend": c.stored.backend,
+            "ai": c.stored.ai,
         }))
     }
 
@@ -406,6 +409,57 @@ impl Dispatch {
         );
         self.shared.save(&id);
         id
+    }
+
+    pub fn ai_conversation(&self, work: &AiWork) -> String {
+        let id = {
+            let mut chats = self.shared.lock();
+            if let Some(id) = ai_conversation_in(&chats, &work.key) {
+                return id;
+            }
+            let id = store::new_id();
+            let stamp = now();
+            chats.insert(
+                id.clone(),
+                Conversation::new(Stored {
+                    id: id.clone(),
+                    title: store::title_of(&work.title),
+                    created: stamp.clone(),
+                    updated: stamp,
+                    ai: Some(work.clone()),
+                    ..Stored::default()
+                }),
+            );
+            id
+        };
+        self.shared.save(&id);
+        id
+    }
+
+    pub fn ai_conversation_of(&self, key: &str) -> Option<String> {
+        ai_conversation_in(&self.shared.lock(), key)
+    }
+
+    pub fn ai_work(&self, id: &str) -> Option<AiWork> {
+        self.shared.lock().get(id)?.stored.ai.clone()
+    }
+
+    pub fn is_ai(&self, id: &str) -> bool {
+        self.shared
+            .lock()
+            .get(id)
+            .is_some_and(|c| c.stored.ai.is_some())
+    }
+
+    pub fn is_busy(&self, id: &str) -> bool {
+        self.shared.lock().get(id).is_some_and(|c| c.busy)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold(&self, id: &str, busy: bool) {
+        if let Some(c) = self.shared.lock().get_mut(id) {
+            c.busy = busy;
+        }
     }
 
     pub fn propose(
@@ -1044,6 +1098,25 @@ fn earlier_review_in(
     })
 }
 
+// A session the AI started belongs to the conversation that started it, so it never gets a second.
+fn ai_conversation_in(chats: &HashMap<String, Conversation>, key: &str) -> Option<String> {
+    let ai = || chats.values().filter(|c| c.stored.ai.is_some());
+    if let Some(c) = ai().find(|c| c.stored.ai.as_ref().is_some_and(|w| w.key == key)) {
+        return Some(c.stored.id.clone());
+    }
+    if !key.starts_with("session:") {
+        return None;
+    }
+    ai().filter(|c| {
+        c.stored
+            .sessions
+            .iter()
+            .any(|t| crate::agent_mode::session_key(&t.machine, &t.name) == key)
+    })
+    .max_by(|a, b| a.stored.updated.cmp(&b.stored.updated))
+    .map(|c| c.stored.id.clone())
+}
+
 fn undecided<'a>(events: &'a mut [Value], action: &str) -> Result<&'a mut Value, Refusal> {
     let a = actions::find(events, action).ok_or_else(|| missing("step"))?;
     match a["status"].as_str().unwrap_or_default() {
@@ -1077,7 +1150,7 @@ fn track(stored: &mut Stored, action: &Value) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::DispatchSettings;
     use crate::testing::FakeRunner;
@@ -1100,12 +1173,12 @@ mod tests {
         vec![shell.into(), fake_script(dir, name, shell, script)]
     }
 
-    pub(super) fn fake_claude(dir: &Path, script: &str) -> Dispatch {
+    pub(crate) fn fake_claude(dir: &Path, script: &str) -> Dispatch {
         Dispatch::new(Arc::new(FakeRunner::default()), dir.join("dispatch"))
             .with_command(fake_argv(dir, "claude", "/bin/sh", script))
     }
 
-    pub(super) async fn drain(mut rx: mpsc::Receiver<Value>) -> Vec<Value> {
+    pub(crate) async fn drain(mut rx: mpsc::Receiver<Value>) -> Vec<Value> {
         let mut all = Vec::new();
         while let Some(event) = rx.recv().await {
             all.push(event);
@@ -1177,7 +1250,7 @@ mod tests {
         id
     }
 
-    pub(super) fn start_input() -> Value {
+    pub(crate) fn start_input() -> Value {
         json!({ "machine": "hp", "folder": "app", "branch": "eng-1", "prompt": "fix it" })
     }
 
@@ -1973,5 +2046,98 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             (&json!("review"), &json!("Reads well.")),
             "its report is there, whatever it left running"
         );
+    }
+
+    #[tokio::test]
+    async fn each_piece_of_work_has_one_ai_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let work = AiWork {
+            key: "run:r1".into(),
+            title: "COM-1: Fix the login".into(),
+        };
+        let id = dispatch.ai_conversation(&work);
+        assert_eq!(dispatch.ai_conversation(&work), id);
+        assert!(dispatch.is_ai(&id));
+        assert_eq!(dispatch.get(&id).unwrap()["ai"]["key"], "run:r1");
+        assert_eq!(dispatch.list()[0]["ai"]["title"], "COM-1: Fix the login");
+        let other = dispatch.ai_conversation(&AiWork {
+            key: "run:r2".into(),
+            title: "COM-2".into(),
+        });
+        assert_ne!(other, id);
+        let again = fake_claude(dir.path(), "true");
+        assert_eq!(
+            again.ai_work(&id).unwrap().key,
+            "run:r1",
+            "the mark is saved"
+        );
+        let plain = again.open_conversation("plain");
+        assert!(!again.is_ai(&plain));
+        assert_eq!(again.get(&plain).unwrap()["ai"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_session_the_ai_started_belongs_to_its_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        let started = json!({ "machine": "hp", "name": "hp-web-2", "path": "/r/web" });
+        dispatch.record_as(
+            &id,
+            "start_session",
+            start_input(),
+            None,
+            None,
+            &Ok(started),
+            By::Ai,
+            None,
+        );
+        assert_eq!(
+            dispatch.ai_conversation_of("session:hp:hp-web-2"),
+            Some(id.clone())
+        );
+        assert_eq!(dispatch.ai_conversation_of("session:hp:hp-other"), None);
+        let session = AiWork {
+            key: "session:hp:hp-web-2".into(),
+            title: "hp-web-2 on hp".into(),
+        };
+        assert_eq!(dispatch.ai_conversation(&session), id);
+    }
+
+    #[tokio::test]
+    async fn a_plain_conversations_sessions_are_not_the_ais() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let plain = dispatch.open_conversation("plain");
+        let started = json!({ "machine": "hp", "name": "hp-web-2", "path": "/r/web" });
+        dispatch.record(
+            &plain,
+            "start_session",
+            start_input(),
+            None,
+            None,
+            &Ok(started),
+        );
+        assert_eq!(dispatch.ai_conversation_of("session:hp:hp-web-2"), None);
+    }
+
+    #[tokio::test]
+    async fn a_held_conversation_is_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        assert!(!dispatch.is_busy(&id));
+        dispatch.hold(&id, true);
+        assert!(dispatch.is_busy(&id));
+        dispatch.hold(&id, false);
+        assert!(!dispatch.is_busy(&id));
+        assert!(!dispatch.is_busy("nope"));
     }
 }
