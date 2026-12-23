@@ -332,3 +332,134 @@ async fn the_ais_start_goes_behind_the_fence_while_agents_may_merge() {
     assert!(ran(&r, "YARDBELL_FENCE="), "the AI's session starts fenced");
     assert!(r.app.fenced.has("hp", name), "{name} is marked");
 }
+
+#[tokio::test]
+async fn a_held_run_waits_for_the_person_unless_the_ai_drops_it() {
+    for (action, carded) in [("retry", true), ("drop", false)] {
+        let r = rig();
+        set_rules(&r, "allow", json!([]));
+        ai_everywhere(&r);
+        let run = ai_run(&r, WaitKind::TokenLimit);
+        let id = ai_conversation_for(&r, &format!("run:{run}"));
+        let input = json!({ "id": run, "action": action });
+        let result = dispatch_tool(&r, Some(&id), "answer_run", input).await;
+        let pending = r.app.dispatch.pending(&id).len();
+        if carded {
+            assert_eq!(text(&result), AI_PROPOSED, "{action}: {result}");
+            assert_eq!(pending, 1, "{action}");
+        } else {
+            assert_eq!(result["isError"], false, "{action}: {result}");
+            assert_eq!(pending, 0, "{action}");
+            assert_eq!(last_event(&r, &id)["status"], "auto", "{action}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_ai_cannot_change_a_human_projects_to_do_items() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    ai_everywhere(&r);
+    let yml = r._dir.path().join("yardbell.yml");
+    let mut cfg = Config::load(&yml).unwrap();
+    cfg.projects.add("hp", "/r/app");
+    cfg.projects.added.last_mut().unwrap().mode = Some(Mode::Human);
+    cfg.save(&yml).unwrap();
+    let item = r
+        .app
+        .todos
+        .add(
+            Some("hp:/r/app"),
+            "Fix the inbox",
+            "",
+            crate::todos::By::You,
+            Local::now(),
+        )
+        .unwrap();
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    for (tool, input) in [
+        (
+            "update_todo",
+            json!({ "id": item.id, "title": "Fix the outbox" }),
+        ),
+        ("delete_todo", json!({ "id": item.id })),
+    ] {
+        let result = dispatch_tool(&r, Some(&id), tool, input).await;
+        assert!(
+            text(&result).starts_with("Refused, not run: this is in a Human place"),
+            "{tool}: {result}"
+        );
+        assert!(r.app.dispatch.pending(&id).is_empty(), "{tool}");
+    }
+    assert_eq!(r.app.todos.get(item.id).unwrap().title, "Fix the inbox");
+}
+
+#[tokio::test]
+async fn the_persons_deny_binds_the_ai() {
+    let r = rig();
+    set_rules(
+        &r,
+        "allow",
+        json!([{ "action": "send_to_session", "approval": "deny" }]),
+    );
+    ai_everywhere(&r);
+    r.fake.stub("send-keys", Output::ok_with(""));
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(&r, Some(&id), "send_to_session", send()).await;
+    assert!(
+        text(&result).starts_with("Refused, not run: your Dispatch rules refuse it"),
+        "{result}"
+    );
+    assert!(!ran(&r, "send-keys"));
+    assert!(r.app.dispatch.pending(&id).is_empty());
+    let rejected = super::activity::one(&r, "step.rejected");
+    assert_eq!(
+        (rejected.who, rejected.why.as_str()),
+        (Who::Yardbell, "rule")
+    );
+}
+
+#[tokio::test]
+async fn the_ais_group_with_no_child_of_its_own_starts_nothing() {
+    let r = rig();
+    set_rules(
+        &r,
+        "allow",
+        json!([{ "action": "start_session", "machine": "hp", "approval": "deny" }]),
+    );
+    ai_everywhere(&r);
+    with_levels(&r, |am| {
+        am.machines.insert("pro".into(), Mode::Human);
+    });
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(
+        &r,
+        Some(&id),
+        "start_group",
+        json!({ "title": "Fix the inbox", "children": [
+            { "label": "Slot", "machine": "hp", "path": "/r/slots/slot2", "prompt": "fix the inbox" },
+            { "label": "Pro", "machine": "pro", "path": "/r/app", "prompt": "fix the inbox on pro" },
+        ] }),
+    )
+    .await;
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        text(&result).starts_with("Refused, not run: no child of this group is the AI's to start."),
+        "{result}"
+    );
+    assert!(r.app.dispatch.pending(&id).is_empty());
+    assert!(!ran(&r, "new-session"));
+    let mut why: Vec<(Who, String)> = super::activity::logged(&r)
+        .into_iter()
+        .filter(|e| e.what == "step.rejected")
+        .map(|e| (e.who, e.why))
+        .collect();
+    why.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(
+        why,
+        [
+            (Who::Ai, "line".to_string()),
+            (Who::Yardbell, "rule".to_string())
+        ]
+    );
+}
