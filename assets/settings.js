@@ -80,7 +80,7 @@ function clock(stamp) {
 
 const PHONE_SWITCHES = [
   "agent_waiting", "session_ended", "session_stuck", "machines", "memory", "pipeline_waiting", "pipeline_finished", "proposals", "dispatch",
-  "pull_ci_failed", "pull_conflicts", "pull_ready", "pull_merged", "deploy_steps", "pull_closed", "limit_reset",
+  "pull_ci_failed", "pull_conflicts", "pull_ready", "pull_merged", "deploy_steps", "pull_closed", "limit_reset", "ai_asks",
 ];
 
 function renderPhone(p) {

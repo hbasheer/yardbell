@@ -5,6 +5,73 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **The AI follows work in AI places.** Each session or pipeline run where the AI works gets a Dispatch
+  conversation of its own, marked **The AI's** on the web and the phone, and **Open the AI's
+  conversation** in a session's or a run's menu goes there. Yardbell wakes the AI when the work
+  waits, asks, stops, finishes or ends, when you answer it, approve or reject its card, hand it work
+  or send work back. What happens while it is busy goes in its next turn, wakes are kept over a
+  restart, a turn cut short is told again, and nothing wakes it while **Pause the AI** or the
+  emergency stop is on. A run the emergency stop ended waits for you after **Resume**.
+- **The AI takes new work in AI places.** Every 3 minutes it looks for new Linear tickets for the
+  project **Linear tickets go to**, when that project is an AI place, and new To do items of the
+  projects where it works, top first, never one you or Dispatch started. Linear tickets go first, by
+  priority and then the oldest. For each it picks a pipeline or one session in that work's project
+  and says why, or asks you. It starts only that work, only there, and never a pipeline with a step
+  that merges. The run says the AI started it, its Plan step keeps to its project, and the To do item
+  says **Started by the AI**. A ticket that moved out of its status or went to someone else before
+  the start is left, with a line on the Activity page. Work whose turn ends without a start goes back
+  under **Next for the AI**, and an item the AI started is not taken again after you put it back.
+- **Tickets from Linear in Settings.** Settings, **Agent mode** has **Tickets from Linear** under
+  **Linear tickets go to**: **Statuses** (**Todo** at first), **Team**, **Project** and **Label**,
+  and **Tickets at once**, 1 to 6 pieces of work at a time, Linear tickets and To do items together,
+  2 at first. **When the AI acts** lists taking new work under **Does at once**.
+- **Switching on starts nothing that waited.** What already waits when a place turns AI, or when the
+  statuses or filters change, is listed under **Next for the AI** on **Now**, on the web and the
+  phone, with **Start now** and **Not this one**, and on the web ticks and **Start with these**. Right
+  after you switch a place to AI on the Agent mode page, it asks whether to start what waits too.
+  Work over **Tickets at once** waits there for room, and a Linear read error shows above the rows.
+- **A place for To do items with no project yet.** When the AI works anywhere, on any machine or
+  project, it proposes a project for one such item at a time with a card on **Now**. **Approve**
+  moves it there and the AI takes it. **Reject** lets the AI ask about the next one, and so does a
+  turn that proposes no project.
+- **One ticket, one run.** A pipeline's trigger no longer starts a ticket that a run of another
+  pipeline already has, and a trigger's list of waiting tickets leaves such tickets out.
+- **An older phone app says Started by you for an item the AI started.** It draws the item, and the
+  words are right once the phone app updates.
+- **The AI acts within a fixed line.** Some steps it never takes, some wait for your tap on **Now**
+  as **The AI proposes ...**, and the rest it takes at once. Settings, **Agent mode** lists all three
+  under **When the AI acts**, and no setting or rule changes them. What your Dispatch rules deny, the
+  AI may not do either. Work in a Human place, and work you took over or typed into, is out of its
+  reach, also a session that outlives a run you took over. Taking work over closes the AI's open
+  questions about it.
+- **The AI never merges.** Not with the **Merge** button, `merge_pull`, a merge command, a merge tool
+  or a push to main, and not with **Let agents merge** on: sessions Yardbell starts in AI places keep
+  the merge fence, which refuses a push to main there too, and a session that started without it
+  stays yours whatever **Let agents merge** says. It cannot start a pipeline with a step that merges,
+  a run it drives cannot merge from its own Dispatch turns, and **Merge low-risk pull requests by
+  themselves** leaves its work for your tap.
+- **The AI asks you on Now.** **The AI asks** is the first group on **Now** on the web and the phone,
+  with what the AI found, its **Advice** and **Why**, its choices as buttons and a box for your own
+  words. Writing in its conversation answers too, and the AI goes on with your answer. The phone
+  rings for each question, with its own **The AI asks** switch under **Phone notifications**
+  (`phone_notifications.ai_asks`). While the AI asks about a session or a run, that session's
+  question, stop or stuck card and that run's card stay off **Now** and out of its count, so Now asks
+  you once, and the pull request of such a session shows no card beside the question either. They
+  come back when you answer, take the work over or switch its place to Human. A session with nothing
+  of its own waiting keeps its pull request cards. A phone app from before these questions still
+  shows the session's and the run's own cards.
+- **Finished work comes back as Ready for you.** The AI's Ready card on **Now** says what changed,
+  what was tested, what to check, the risk and what it decided on the way, with **Send back**, which
+  wakes the AI with your line, and **Take over**. Work with no Ready card yet comes as a question
+  instead. **Merge** stays your tap.
+- **The Activity log names the AI.** What the AI did, what it was refused, its questions, your answers
+  and what it handed back each have a line, and **Who** has **The AI**.
+- **A busy machine no longer shows as offline with "ssh timeout".** The machine check looked for each
+  known agent with its own `pgrep`, and for each agent's parent and terminal with its own `ps`, and
+  each one reads every process on the machine. On a shared server with 1,500 processes that added up
+  to about 9 seconds, near the check's 10 second limit. The check now lists the processes once, and
+  takes under half a second there. When ssh connects but the check still runs out of time, the machine says
+  "connected, but the check took too long".
 - **Quick changes in Settings stay saved.** Two pull request changes made one right after the other
   both stay, even while the page is slow to read them back, and so does a change made just before
   saving the **GitHub** or **GitLab** dialog. Voice settings changed one after another are saved in
@@ -25,8 +92,8 @@ and the project uses [Semantic Versioning](https://semver.org).
   and the phone, now shows while its review only waits for the session to be idle. Deleting cancels
   that review, so it is never typed later, and the confirm says so. While a review is being read, the
   trash stays hidden.
-- **The AI mark on a To do project says what the AI does today.** Its tooltip said the AI takes the
-  top open item. It does not take items from the list yet, so the tooltip now says to start them yourself.
+- **The AI mark on a To do project says what the AI does.** Its tooltip says the AI takes new items
+  from the top, never one you started.
 - **The Now page stops showing the same card again and again.** A review card keeps one name for its
   branch, so **Not now** still holds when a merge request read fails or a machine reconnects. A
   merge request stays known through a failed read for up to 30 minutes, and while a machine is down.

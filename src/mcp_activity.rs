@@ -14,7 +14,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         tool(
             "count_activity",
-            "Counts the Activity log over any time in one call, for questions such as how many pull requests merged this year or who approved the most. entries and by_kind, by_who, by_machine, by_repository and by_day count what who, kind, place, text and all hold, as in read_activity; an entry can be of several kinds. figures holds the Numbers page's figures with merged_by, approved_by, rejected_by, failed_runs, failed_merges and failed_checks; they count quiet entries too and take only the time and the place. Without from it covers the last 24 hours. It returns no words written by somebody else; unread names months that could not be read.",
+            "Counts the Activity log over any time in one call, for questions such as how many pull requests merged this year or who approved the most. entries and by_kind, by_who, by_machine, by_repository and by_day count what who, kind, place, text and all hold, as in read_activity; an entry can be of several kinds, and ai in by_who is Yardbell's AI acting in AI places. figures holds the Numbers page's figures with merged_by, approved_by, rejected_by, failed_runs, failed_merges and failed_checks; they count quiet entries too and take only the time and the place. Without from it covers the last 24 hours. It returns no words written by somebody else; unread names months that could not be read.",
             log_filters(),
             &[],
         ),

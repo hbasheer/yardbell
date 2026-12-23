@@ -1,6 +1,7 @@
 use super::{
     deploy_steps_api, detached, find_machine, followups_api, pipeline_api, ApiError, AppState,
 };
+use crate::ai::place::{of_work, Place, Seen};
 use crate::config::{Config, Machine};
 use crate::detect;
 use crate::moment::Look;
@@ -62,7 +63,7 @@ impl Waiting {
         }
     }
 
-    fn sort(&self, app: &AppState, cfg: &Config, view: &StateView) -> Sorted {
+    fn sort(&self, app: &AppState, cfg: &Config, view: &StateView, draws_asks: bool) -> Sorted {
         let now = Local::now();
         let pulls = &cfg.pull_requests;
         let works = pulls.enabled && !app.stop.is_on();
@@ -114,10 +115,30 @@ impl Waiting {
                 .map(|p| p.url.clone())
                 .collect::<Vec<_>>(),
             ended: &ended(app, cfg, now),
+            asked_by_ai: &if draws_asks {
+                self.still_the_ais(app, cfg, view)
+            } else {
+                Vec::new()
+            },
             deploy_steps: &app.deploy_steps.due(),
             day: &now::day_of(now),
         };
         app.now.sort(now::cards(&facts), &now::over(view), now)
+    }
+
+    // An ask stays open after the person takes the work or its place turns Human, and then the
+    // work's own cards are the person's to answer.
+    fn still_the_ais(&self, app: &AppState, cfg: &Config, view: &StateView) -> Vec<String> {
+        let seen = Seen {
+            cfg,
+            hands: &app.hands,
+            fenced: &app.fenced,
+            sessions: &view.sessions,
+            runs: &self.runs,
+        };
+        let mut asked = app.dispatch.asked_by_ai();
+        asked.retain(|key| of_work(&seen, key) == Place::Ai);
+        asked
     }
 }
 
@@ -166,7 +187,17 @@ fn sorted(app: &AppState) -> Result<Sorted, ApiError> {
     let cfg = app.config()?;
     let mut view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
     deploy_steps_api::with_steps(app, &mut view);
-    Ok(Waiting::read(app).sort(app, &cfg, &view))
+    Ok(Waiting::read(app).sort(app, &cfg, &view, true))
+}
+
+// Whether a card on Now would carry the AI's summary of this conversation's work.
+pub(crate) fn shows_summary_of(app: &AppState, conversation: &str) -> Result<bool, ApiError> {
+    let Sorted { shown, .. } = sorted(app)?;
+    let runs = app.pipelines.runs();
+    let its = |key: &String| app.dispatch.ai_conversation_of(key).as_deref() == Some(conversation);
+    Ok(shown
+        .iter()
+        .any(|card| crate::ai::ready::keys_of(card, &runs).iter().any(its)))
 }
 
 // An app from before deploy steps cannot draw their card, so it is told of it only when it says it
@@ -195,17 +226,26 @@ pub(super) fn count(
     view: &StateView,
     knows: &Knows,
 ) -> (usize, usize) {
-    let mut shown = Waiting::read(app).sort(app, cfg, view).shown;
+    let mut shown = Waiting::read(app).sort(app, cfg, view, true).shown;
     knows.keep(&mut shown);
     let ended = shown.iter().filter(|c| c.kind == Kind::Ended).count();
-    (shown.len() - ended, ended)
+    let asks = app.dispatch.open_asks().len();
+    (shown.len() - ended + asks, ended)
 }
 
 #[derive(Serialize)]
 struct Listed {
     cards: Vec<Card>,
+    // The AI's asks never go through Not now, and an old phone app never meets their kind.
+    asks: Vec<Card>,
+    ask: HashMap<String, Value>,
+    // What the AI said of work it handed back, by the card that shows the work.
+    summaries: HashMap<String, Value>,
     // Apart from cards, so a phone app from before them never meets a kind it cannot draw.
     ended: Vec<Card>,
+    // Beside the cards for the same reason: what the AI may take next is not a card.
+    next: Vec<crate::ai::takes::Next>,
+    next_problem: Option<String>,
     hidden: Vec<Card>,
     steps: HashMap<String, Value>,
     runs: HashMap<String, Value>,
@@ -214,8 +254,16 @@ struct Listed {
     deploy_steps: HashMap<String, deploy_steps_api::ListView>,
 }
 
+// A phone app from before the AI's asks never draws them, so it keeps the cards they stand for.
+#[derive(Deserialize)]
+struct ListQuery {
+    #[serde(default)]
+    asks: bool,
+}
+
 async fn list(
     AxState(app): AxState<Arc<AppState>>,
+    Query(query): Query<ListQuery>,
     Query(knows): Query<Knows>,
 ) -> Result<Response, ApiError> {
     let cfg = app.config()?;
@@ -225,7 +273,7 @@ async fn list(
     let Sorted {
         mut shown,
         mut hidden,
-    } = waiting.sort(&app, &cfg, &view);
+    } = waiting.sort(&app, &cfg, &view, query.asks);
     knows.keep(&mut shown);
     knows.keep(&mut hidden);
     let deploy_steps = deploy_steps_api::on_cards(&app, shown.iter_mut().chain(hidden.iter_mut()));
@@ -250,7 +298,34 @@ async fn list(
             followups.insert(card.id.clone(), group);
         }
     }
+    for card in shown.iter_mut().filter(|c| c.kind == Kind::Step) {
+        let of =
+            |(c, step): &&(String, Value)| *c == card.conversation && id_of(step) == card.about;
+        if let Some((_, step)) = waiting.steps.iter().find(of) {
+            now::asks::by_the_ai(card, step);
+        }
+    }
+    let open = app.dispatch.open_asks();
+    let asks: Vec<Card> = open
+        .iter()
+        .map(|(c, ask)| now::asks::of_ask(c, ask))
+        .collect();
+    let ask = asks
+        .iter()
+        .zip(&open)
+        .map(|(card, (_, event))| (card.id.clone(), now::asks::detail(event)))
+        .collect();
+    let all_runs = app.pipelines.runs();
+    let mut summaries = crate::ai::ready::summaries(&app.dispatch, &shown, &all_runs);
+    summaries.extend(crate::ai::ready::summaries(
+        &app.dispatch,
+        &ended,
+        &all_runs,
+    ));
     let listed = Listed {
+        asks,
+        ask,
+        summaries,
         steps: waiting
             .steps
             .into_iter()
@@ -269,6 +344,8 @@ async fn list(
         followups,
         deploy_steps,
         ended,
+        next: super::ai_takes::offered(&app, &cfg),
+        next_problem: app.taken.problem(),
         cards: shown,
         hidden,
     };

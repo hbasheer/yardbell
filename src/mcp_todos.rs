@@ -119,7 +119,7 @@ fn known(cfg: &Config, project: Option<&str>, kept: Option<&str>) -> Result<(), 
     }
 }
 
-fn ai_at(cfg: &Config, project: Option<&str>) -> bool {
+pub(crate) fn ai_at(cfg: &Config, project: Option<&str>) -> bool {
     let Some(id) = project_of(project) else {
         return false;
     };

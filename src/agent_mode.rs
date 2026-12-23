@@ -30,6 +30,54 @@ pub struct AgentMode {
     pub machines: BTreeMap<String, Mode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Takes::is_default")]
+    pub takes: Takes,
+}
+
+pub const AT_ONCE_MAX: u8 = 6;
+
+fn todo_states() -> Vec<String> {
+    vec!["Todo".to_string()]
+}
+
+fn two() -> u8 {
+    2
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Takes {
+    #[serde(default = "todo_states")]
+    pub states: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::triggers::LinearFilter::is_empty"
+    )]
+    pub filter: crate::triggers::LinearFilter,
+    #[serde(default = "two")]
+    pub at_once: u8,
+}
+
+impl Default for Takes {
+    fn default() -> Self {
+        Takes {
+            states: todo_states(),
+            filter: Default::default(),
+            at_once: two(),
+        }
+    }
+}
+
+impl Takes {
+    pub fn is_default(&self) -> bool {
+        *self == Takes::default()
+    }
+
+    pub fn in_state(&self, state: &str) -> bool {
+        let state = state.trim();
+        self.states
+            .iter()
+            .any(|s| s.trim().eq_ignore_ascii_case(state))
+    }
 }
 
 impl AgentMode {
@@ -459,13 +507,13 @@ pub fn may_decide(driver: Option<Driver>, paused: bool, stopped: bool) -> Result
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::Config;
     use crate::pipeline::record::{Run, RunState, StepState};
     use crate::state::SessionView;
 
-    fn cfg(projects: &[(&str, Mode)]) -> Config {
+    pub(crate) fn cfg(projects: &[(&str, Mode)]) -> Config {
         let mut cfg: Config =
             serde_yaml::from_str("machines:\n  - name: hp\n    local: true\n    root: /r\n")
                 .unwrap();
@@ -478,7 +526,7 @@ mod tests {
         cfg
     }
 
-    fn session(name: &str, cwd: &str) -> SessionView {
+    pub(crate) fn session(name: &str, cwd: &str) -> SessionView {
         serde_json::from_value(serde_json::json!({
             "id": format!("hp:{name}"),
             "machine": "hp",
@@ -497,7 +545,7 @@ mod tests {
         .unwrap()
     }
 
-    fn run(id: &str, state: RunState, session: &str, path: &str) -> Run {
+    pub(crate) fn run(id: &str, state: RunState, session: &str, path: &str) -> Run {
         let mut run = Run {
             id: id.into(),
             state,
@@ -516,20 +564,20 @@ mod tests {
         run
     }
 
-    fn hands() -> (tempfile::TempDir, Hands) {
+    pub(crate) fn hands() -> (tempfile::TempDir, Hands) {
         let dir = tempfile::tempdir().unwrap();
         let hands = Hands::load(dir.path().join("agent_mode.json"));
         (dir, hands)
     }
 
-    fn two_machines() -> Config {
+    pub(crate) fn two_machines() -> Config {
         serde_yaml::from_str(
             "machines:\n  - name: hp\n    local: true\n    root: /r\n  - name: mini\n    host: mini\n    root: /r\n",
         )
         .unwrap()
     }
 
-    fn with_project(cfg: &mut Config, machine: &str, path: &str, mode: Option<Mode>) {
+    pub(crate) fn with_project(cfg: &mut Config, machine: &str, path: &str, mode: Option<Mode>) {
         cfg.projects.add(machine, path);
         cfg.projects
             .set_mode(&crate::projects::id_of(machine, path), mode)

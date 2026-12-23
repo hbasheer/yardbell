@@ -55,9 +55,22 @@ pub(super) fn new_id() -> String {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum By {
     Dispatch,
+    Ai,
     You,
     Pipeline,
     Yardbell,
+}
+
+impl By {
+    pub fn word(self) -> &'static str {
+        match self {
+            By::You => "you",
+            By::Dispatch => "dispatch",
+            By::Ai => "ai",
+            By::Pipeline => "pipeline",
+            By::Yardbell => "yardbell",
+        }
+    }
 }
 
 pub fn event(
@@ -73,12 +86,7 @@ pub fn event(
         "id": new_id(),
         "tool": tool,
         "input": input,
-        "by": match by {
-            By::You => "you",
-            By::Dispatch => "dispatch",
-            By::Pipeline => "pipeline",
-            By::Yardbell => "yardbell",
-        },
+        "by": by.word(),
         "status": status,
         "at": at,
     });

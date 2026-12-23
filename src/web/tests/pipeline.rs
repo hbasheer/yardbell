@@ -1524,6 +1524,39 @@ async fn a_preview_lists_every_ticket_already_waiting() {
     );
 }
 
+#[tokio::test]
+async fn a_preview_does_not_offer_a_ticket_another_pipeline_runs() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    with_linear(&r).await;
+    let first = copy(&r, &c, IMPLEMENT).await;
+    let second = copy(&r, &c, REVIEW).await;
+    let at = "/api/pipelines/trigger-preview";
+    let asked = json!({
+        "trigger": { "kind": "linear", "assigned": false, "states": ["Todo"] },
+        "pipeline": second,
+    });
+    let (status, out) = call(&r, &c, "POST", at, Some(asked.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(out["waiting"][0]["id"], "COM-1", "{out}");
+    assert_eq!(out["waiting"].as_array().unwrap().len(), 1, "{out}");
+    let (status, out) = call(
+        &r,
+        &c,
+        "POST",
+        &format!("/api/pipelines/{first}/runs"),
+        Some(json!({ "tickets": ["COM-1"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    let (_, out) = call(&r, &c, "POST", at, Some(asked)).await;
+    assert_eq!(
+        out["waiting"],
+        json!([]),
+        "a ticket another pipeline runs does not wait here: {out}"
+    );
+}
+
 fn held(told: bool) -> Held {
     Held {
         since: "2026-11-01T10:00:00+00:00".into(),

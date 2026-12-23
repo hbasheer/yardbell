@@ -90,6 +90,31 @@ async fn dispatch_and_clients_read_the_list_with_its_projects() {
 }
 
 #[tokio::test]
+async fn the_list_says_who_last_started_an_item_after_its_run_came_back() {
+    let r = rig();
+    projects(&r);
+    let mine = mine(&r, Some(APP), "Fix the flaky login spec");
+    let now = chrono::Local::now();
+    r.app
+        .todos
+        .start_run(mine, By::You, "r1", false, now)
+        .unwrap();
+    r.app
+        .todos
+        .run_ended("r1", crate::todos::RunEnd::Dropped, now)
+        .unwrap();
+    let id = dispatch_conversation(&r).await;
+    let result = dispatch_tool(&r, Some(&id), "list_todos", json!({})).await;
+    let item = &answer(&result)["items"][0];
+    assert_eq!(
+        (&item["state"], &item["last_by"]),
+        (&json!("open"), &json!("you")),
+        "{item}"
+    );
+    assert!(item.get("started").is_none(), "{item}");
+}
+
+#[tokio::test]
 async fn dispatch_adds_changes_and_deletes_items_as_dispatch() {
     let r = rig();
     projects(&r);

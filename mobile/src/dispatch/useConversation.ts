@@ -55,6 +55,7 @@ export type ChatMeta = {
   backend?: Backend
   followUps: FollowUpGroup[]
   deploySteps: SessionCounts[]
+  ai?: boolean
 }
 
 export type CardActions = {
@@ -137,7 +138,8 @@ export function useConversation(server: PairedServer, routeId: string, onCreated
         trigger: conversation.trigger ?? null,
         backend: conversation.backend,
         followUps: conversation.followups ?? [],
-        deploySteps: conversation.deploy_steps ?? []
+        deploySteps: conversation.deploy_steps ?? [],
+        ai: Boolean(conversation.ai)
       }))
       if (hasNews(shown.current, conversation) || conversation.events.length !== eventsRef.current.length) {
         update(() => conversation.events.slice())

@@ -4,7 +4,7 @@ import type { Event } from '@/dispatch/model'
 import type { FollowUpGroup } from '@/followups/model'
 import type { Run } from '@/pipelines/model'
 
-export type Kind = 'question' | 'run' | 'step' | 'approval' | 'deploy' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup' | 'ended'
+export type Kind = 'ask' | 'question' | 'run' | 'step' | 'approval' | 'deploy' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup' | 'ended'
 
 export type Card = {
   id: string
@@ -26,8 +26,58 @@ export type Card = {
 
 export type Ended = { pipeline: string; run: string; outcome: 'done' | 'failed' | 'dropped'; step?: string; tokens: number; pull_url?: string }
 
+export type AskDetail = { about: string; found: string; advice: string; why: string }
+
+export type Handed = { changes: string; tested: string; check: string; risk: string; decided: string }
+
+export type Summary = Handed & { conversation: string; at?: string }
+
+const SUMMARY: [keyof Handed, string][] = [
+  ['changes', 'What changed'],
+  ['tested', 'Tested'],
+  ['check', 'What to check'],
+  ['risk', 'Risk'],
+  ['decided', 'Decided on the way']
+]
+
+export const summaryLines = (said?: Handed): [string, string][] =>
+  said ? SUMMARY.map(([field, label]): [string, string] => [label, said[field] ?? '']).filter(([, text]) => text) : []
+
+export type NextItem = { key: string; source: 'linear' | 'todo'; id: string; title: string; place: string; why: 'waiting' | 'limit' }
+
+const SOURCE: Record<NextItem['source'], string> = { linear: 'Linear', todo: 'To do' }
+const WHY: Record<NextItem['why'], string> = { waiting: 'Waiting from before AI mode', limit: 'Waits for room' }
+
+export const nextLine = (n: NextItem): string => [SOURCE[n.source], n.place || 'No project yet', WHY[n.why]].join(' · ')
+
+export type Given = { started: string[]; left: { why: string }[] }
+
+const MOST_GIVEN = 20
+
+// The server takes at most MOST_GIVEN keys a request, and a list may hold many more.
+export async function giveAll(keys: string[], give: (keys: string[]) => Promise<Partial<Given>>): Promise<Given> {
+  const all: Given = { started: [], left: [] }
+  for (let at = 0; at < keys.length; at += MOST_GIVEN) {
+    let r: Partial<Given>
+    try {
+      r = await give(keys.slice(at, at + MOST_GIVEN))
+    } catch (e) {
+      if (!all.started.length) throw e
+      throw new Error(`The AI takes ${all.started.length} now, but the other ${keys.length - at} were not given: ${(e as Error).message}`)
+    }
+    all.started.push(...(r.started ?? []))
+    all.left.push(...(r.left ?? []))
+  }
+  return all
+}
+
 export type Now = {
   cards: Card[]
+  next?: NextItem[]
+  next_problem?: string | null
+  asks?: Card[]
+  ask?: Record<string, AskDetail>
+  summaries?: Record<string, Summary>
   ended?: Card[]
   hidden: Card[]
   steps: Record<string, Event>
@@ -37,9 +87,10 @@ export type Now = {
   deploy_steps?: Record<string, DeployList>
 }
 
-export type Item = { card: Card; step?: Event; run?: Run; group?: FollowUpGroup; list?: DeployList }
+export type Item = { card: Card; step?: Event; run?: Run; group?: FollowUpGroup; ask?: AskDetail; summary?: Summary; list?: DeployList }
 
 export const GROUP: Record<Kind, string> = {
+  ask: 'The AI asks',
   question: 'An agent stands still',
   run: 'An agent stands still',
   step: 'To approve',
@@ -57,13 +108,16 @@ export const GROUP: Record<Kind, string> = {
 }
 
 function withData(now: Now, card: Card): Item {
+  if (card.kind === 'ask') return { card, ask: now.ask?.[card.id] }
   if (card.kind === 'step') return { card, step: now.steps[`${card.conversation}:${card.about}`] }
   if (card.kind === 'proposal') return { card, step: now.proposals[card.about] }
   if (card.kind === 'run' || card.kind === 'approval') return { card, run: now.runs[card.about] }
   if (card.kind === 'followup') return { card, group: now.followups[card.id] }
   if (card.kind === 'deploy') return { card, list: now.deploy_steps?.[card.id] }
-  return { card }
+  return { card, summary: now.summaries?.[card.id] }
 }
+
+export const withAsks = (now: Now): Now => ({ ...now, cards: [...(now.asks ?? []), ...now.cards] })
 
 export const itemsOf = (now: Now): Item[] => now.cards.map((card) => withData(now, card))
 

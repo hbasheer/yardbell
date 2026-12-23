@@ -13,7 +13,8 @@ import { ago } from '@/pipelines/model'
 import { EmptyState } from '@/settings/ui'
 import { pageOfLegacy } from '@/shell/pages'
 import { NowCard, type Acts } from './cards'
-import { arrange, GROUP, itemsOf, pairOf, settled, visible, type Acted, type Card, type Item, type Now } from './model'
+import { arrange, giveAll, GROUP, itemsOf, pairOf, settled, visible, withAsks, type Acted, type Card, type Given, type Item, type NextItem, type Now } from './model'
+import { NextForAi } from './NextForAi'
 
 const EVERY = 15_000
 // Long enough for the second half of a double click, and for a hand that was already on its way.
@@ -66,6 +67,7 @@ type Props = { state: YardbellState | null; updated: number; collapsed: boolean;
 export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
   const [items, setItems] = useState<Item[] | null>(null)
   const [hidden, setHidden] = useState<Card[]>([])
+  const [next, setNext] = useState<{ items: NextItem[]; problem?: string | null }>({ items: [] })
   const [acted, setActed] = useState<Acted>(new Map())
   const [busy, setBusy] = useState<string[]>([])
   const [problem, setProblem] = useState('')
@@ -82,12 +84,13 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
       try {
         while (again.current) {
           again.current = false
-          const listed = await api<Now>('GET', '/api/now?knows=deploy')
+          const listed = withAsks(await api<Now>('GET', '/api/now?asks=true&knows=deploy'))
           const now = { ...listed, cards: [...listed.cards, ...(listed.ended ?? [])] }
           fresh.current = itemsOf(now)
           const inUse = cardInUse()
           setItems((before) => arrange(before ?? [], fresh.current, inUse))
           setHidden(now.hidden)
+          setNext({ items: now.next ?? [], problem: now.next_problem })
           setActed((before) => settled(now.cards, before, Date.now()))
           setProblem('')
         }
@@ -117,12 +120,12 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
     busy: (card) => busy.includes(card.id),
     reload: load,
     openSession: onOpenSession,
-    decide: async (card, work) => {
+    decide: async (card, work, stays = false) => {
       setBusy((before) => [...before, card.id])
       let worked = false
       try {
         worked = (await work()) !== false
-        if (worked) leave(card)
+        if (worked && !stays) leave(card)
       } catch (e) {
         complain((e as Error).message)
       }
@@ -131,6 +134,28 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
       return worked
     }
   }
+
+  const giveNext = async (send: () => Promise<Partial<Given>>, said: (r: Partial<Given>) => string) => {
+    try {
+      const r = await send()
+      for (const left of r.left ?? []) complain(left.why)
+      const words = said(r)
+      if (words) toast(words)
+    } catch (e) {
+      complain((e as Error).message)
+    }
+    await load()
+  }
+  const startNext = (keys: string[]) =>
+    giveNext(
+      () => giveAll(keys, (some) => api<Partial<Given>>('POST', '/api/ai/next/start', { keys: some })),
+      (r) => (r.started?.length ? `The AI takes ${r.started.length === 1 ? 'it' : `these ${r.started.length}`} now.` : '')
+    )
+  const skipNext = (key: string) =>
+    giveNext(
+      () => api<Partial<Given>>('POST', '/api/ai/next/skip', { key }),
+      () => 'The AI leaves it.'
+    )
 
   const showAgain = async (card: Card) => {
     try {
@@ -265,6 +290,7 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
               </EmptyState>
             </div>
           )}
+          <NextForAi items={next.items} problem={next.problem} start={startNext} skip={skipNext} />
           {hidden.length > 0 && <Hidden cards={hidden} show={showAgain} />}
         </div>
       </div>

@@ -457,6 +457,9 @@ pub async fn serve_in(
             dir.join("ai_pause.json"),
             "the AI pause",
         )),
+        fenced: Arc::new(crate::ai::fenced::Fenced::load(dir.join("ai_fenced.json"))),
+        wakes: Arc::new(crate::ai::wake::Wakes::load(dir.join("ai_wake.json"))),
+        taken: Arc::new(crate::ai::takes::Taken::load(dir.join("ai_taken.json"))),
         journal: journal.clone(),
         automatic,
         now,
@@ -482,6 +485,7 @@ pub async fn serve_in(
     crate::web::repairs::start(app.clone());
     crate::web::reviews_api::start(app.clone());
     crate::web::stuck::start(app.clone());
+    crate::web::ai_api::start_loop(app.clone());
     crate::web::limits::start_loop(app.clone());
     crate::web::now_api::start_loop(app.clone());
     crate::web::activity_api::start_loop(app.clone());

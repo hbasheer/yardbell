@@ -14,6 +14,7 @@ import {
   House,
   ListTodo,
   LoaderCircle,
+  MessagesSquare,
   MoreHorizontal,
   PanelsTopLeft,
   Pencil,
@@ -28,7 +29,7 @@ import {
 } from 'lucide-react'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { MenuItems, type MenuEntry } from '@/components/ui/menu-items'
-import { handToAi, sessionBase, takeOver, type Driver } from '@/lib/mode'
+import { handToAi, openAiConversation, sessionBase, takeOver, type Driver } from '@/lib/mode'
 import { AiMark } from './AiMark'
 import { checkNow, copy, removeProject, renameProject, stopSession } from '@/lib/actions'
 import { askText, confirmAction } from '@/lib/confirm'
@@ -82,7 +83,11 @@ export function modeItems(s: { machine: string; tmux?: string | null; driver?: D
   if (!s.tmux || s.stale || !s.driver) return []
   const base = sessionBase(s.machine, s.tmux)
   return s.driver === 'ai'
-    ? ['separator', { label: 'Take over', icon: Hand, onSelect: () => void takeOver(base) }]
+    ? [
+        'separator',
+        { label: 'Take over', icon: Hand, onSelect: () => void takeOver(base) },
+        { label: "Open the AI's conversation", icon: MessagesSquare, onSelect: () => void openAiConversation(base) }
+      ]
     : ['separator', { label: 'Hand to the AI…', icon: Bot, onSelect: () => void handToAi(base, s.tmux!) }]
 }
 

@@ -45,6 +45,7 @@ pub fn started(run: &Run) -> Entry {
     let entry = match run.started_by.as_str() {
         "a trigger" => Entry::by(Who::Trigger, "run.started", text),
         "a webhook" => Entry::by(Who::OutsideTool, "run.started", text),
+        crate::pipeline::record::STARTED_BY_AI => Entry::by(Who::Ai, "run.started", text),
         _ => Entry::acted("run.started", text),
     };
     let title = run.subject.ticket.as_ref().map_or("", |t| t.title.as_str());

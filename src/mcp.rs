@@ -1,5 +1,7 @@
+use crate::ai::line::{judge_with, pipeline_merges, Facts, Judged};
+use crate::ai::place::{of_call, of_work_call, Place, Seen};
 use crate::config::{Approval, Config};
-use crate::dispatch::{By, ChildStart, MemoryChange, ReviewOf, Rule, Step};
+use crate::dispatch::{By, ChildStart, MemoryChange, ReviewOf, Rule, Step, Verdict};
 use crate::journal::{self, Who};
 use crate::web::{find_machine, start_session, ApiError, AppState, NewSession};
 use axum::extract::State as AxState;
@@ -441,12 +443,16 @@ pub(crate) fn tools() -> Vec<Value> {
     all.extend(crate::mcp_read::tools());
     all.extend(crate::mcp_integrations::tools());
     all.extend(crate::mcp_activity::tools());
+    all.extend(crate::mcp_ai::tools());
     all.extend(crate::mcp_deploy_steps::tools());
     all
 }
 
 fn only_for_dispatch(tool: &str) -> bool {
-    tool == "remember" || crate::mcp_integrations::owns(tool) || crate::mcp_activity::owns(tool)
+    tool == "remember"
+        || crate::mcp_integrations::owns(tool)
+        || crate::mcp_activity::owns(tool)
+        || crate::mcp_ai::owns(tool)
 }
 
 const WAIT_FOR_PROPOSALS: [&str; 11] = [
@@ -466,6 +472,7 @@ const WAIT_FOR_PROPOSALS: [&str; 11] = [
 async fn call(app: &AppState, params: &Value, caller: &Caller) -> Value {
     let work = call_tool(app, params, caller);
     match caller {
+        Caller::Dispatch(Some(c)) if app.dispatch.is_ai(c) => journal::acting(Who::Ai, work).await,
         Caller::Dispatch(_) => journal::acting(Who::Dispatch, work).await,
         Caller::Client(from) => journal::acting_for_tool(from, work).await,
     }
@@ -478,6 +485,12 @@ async fn call_tool(app: &AppState, params: &Value, caller: &Caller) -> Value {
         .cloned()
         .unwrap_or_else(|| json!({}));
     let outcome = match caller {
+        Caller::Dispatch(conversation) if crate::mcp_ai::owns(name) => {
+            crate::mcp_ai::call(app, conversation.as_deref(), name, &args).await
+        }
+        Caller::Client(_) if crate::mcp_ai::owns(name) => {
+            crate::mcp_ai::call(app, None, name, &args).await
+        }
         Caller::Client(from) if WAIT_FOR_PROPOSALS.contains(&name) => {
             client_proposal(app, from, name, args).await
         }
@@ -645,7 +658,26 @@ pipelines, runs, deploy steps, the To do list or anything in an integration. Rep
     };
     let cfg = app.config()?;
     let (tool, input, mut review) = plan(app, &cfg, name, args)?;
+    if let Some(c) = conversation.filter(|c| ai_drives_its_run(app, &cfg, c)) {
+        if crate::ai::line::merges(name, &input) {
+            let refused = journal::steps::refused_by_line(c, &tool, &input, review.as_ref());
+            app.journal.record(refused);
+            return Err(not_the_ais(
+                "only the person merges the work of a run the AI drives",
+            ));
+        }
+    }
     let step = step_of(app, name, &input);
+    if let Some(conversation) = conversation.filter(|c| app.dispatch.is_ai(c)) {
+        let call = AiCall {
+            conversation,
+            name,
+            tool,
+            input,
+            review,
+        };
+        return ai_step(app, &cfg, call, &step).await;
+    }
     let (default, rules) = (cfg.dispatch.approval, &cfg.dispatch.rules);
     let verdict = match name {
         "remember" => crate::dispatch::decide_memory(default, rules),
@@ -726,6 +758,251 @@ pipelines, runs, deploy steps, the To do list or anything in an integration. Rep
             }
             outcome.map(|value| serde_json::to_string_pretty(&value).unwrap_or_default())
         }
+    }
+}
+
+fn ai_drives_its_run(app: &AppState, cfg: &Config, conversation: &str) -> bool {
+    app.pipelines.runs().iter().any(|r| {
+        r.conversation == conversation
+            && crate::agent_mode::run_driver(cfg, &app.hands, r)
+                == Some(crate::agent_mode::Driver::Ai)
+    })
+}
+
+pub const AI_PROPOSED: &str =
+    "Not run yet: it is on a card for the person. Stop here: their decision comes as the next message.";
+
+const AI_PAUSED: &str = "The AI is paused. Stop here; nothing runs until the person resumes it.";
+
+fn not_the_ais(reason: &str) -> ApiError {
+    ApiError(
+        StatusCode::FORBIDDEN,
+        format!(
+            "Refused, not run: {reason}. This is not the AI's to do; do not reach it another way."
+        ),
+    )
+}
+
+pub(crate) fn ai_paused(app: &AppState) -> Result<(), ApiError> {
+    if app.ai_pause.is_on() {
+        return Err(ApiError(StatusCode::CONFLICT, AI_PAUSED.into()));
+    }
+    Ok(())
+}
+
+fn todo_project(app: &AppState, name: &str, input: &Value) -> Option<String> {
+    if !matches!(name, "update_todo" | "delete_todo") {
+        return None;
+    }
+    app.todos.get(input["id"].as_u64()?)?.project
+}
+
+// Tickets reach the AI only through its look, which counts them against Tickets at once and keeps
+// one run per ticket across pipelines.
+const TICKETS_ARE_TAKEN: &str = "the AI starts a ticket's run only in the conversation of work it took, and its look takes new tickets up to Tickets at once";
+
+fn names_tickets(input: &Value) -> bool {
+    input["tickets"].as_array().is_some_and(|t| !t.is_empty())
+}
+
+// A tick names only its step, so the list the step is on says whose work it is.
+fn with_list(app: &AppState, name: &str, input: &Value) -> Option<Value> {
+    if name != "tick_deploy_step" {
+        return None;
+    }
+    let (list, _) = app.deploy_steps.find(input["id"].as_str()?.trim())?;
+    let mut input = input.clone();
+    input["key"] = json!(list.key);
+    Some(input)
+}
+
+// A conversation that follows taken work starts runs and sessions only in that work's project. Its
+// other steps are placed as any AI step is, so a placement card still works while the item has no
+// project yet.
+fn ai_judged(
+    app: &AppState,
+    cfg: &Config,
+    conversation: &str,
+    verdict: &Verdict,
+    name: &str,
+    input: &Value,
+    step: &Step,
+) -> Judged {
+    let starts = matches!(name, "run_pipeline" | "start_session" | "scan_folder");
+    let home = match crate::web::ai_takes::work_of(app, conversation) {
+        Some(work) => match crate::web::ai_takes::home_of(cfg, &app.todos, &work.key) {
+            Ok(home) => Some(home),
+            Err(why) if starts => return Judged::Never(why),
+            Err(_) => None,
+        },
+        None if name == "run_pipeline" && names_tickets(input) => {
+            return Judged::Never(TICKETS_ARE_TAKEN.into())
+        }
+        None => None,
+    };
+    let listed = with_list(app, name, input);
+    let placed = listed.as_ref().unwrap_or(input);
+    let defs = match name {
+        "run_pipeline" => app.pipelines.library().list(),
+        _ => Vec::new(),
+    };
+    let item = todo_project(app, name, input);
+    let merges = defs
+        .iter()
+        .any(|d| Some(d.id.as_str()) == input["id"].as_str() && pipeline_merges(d));
+    let (place, facts) = with_seen(app, cfg, |seen| {
+        let run = match name {
+            "answer_run" => seen
+                .runs
+                .iter()
+                .find(|r| Some(r.id.as_str()) == input["id"].as_str()),
+            _ => None,
+        };
+        let facts = Facts {
+            merges,
+            ..run.map(run_facts).unwrap_or_default()
+        };
+        let place = match &home {
+            Some(home) => of_work_call(seen, &defs, home, item.as_deref(), name, placed, step),
+            None => of_call(seen, &defs, item.as_deref(), name, placed, step),
+        };
+        (place, facts)
+    });
+    judge_with(cfg, verdict, name, input, place, facts)
+}
+
+fn run_facts(run: &crate::pipeline::record::Run) -> Facts {
+    let Some(w) = run.waiting.as_ref() else {
+        return Facts::default();
+    };
+    let step = match w.step.as_str() {
+        "" => run.step.as_str(),
+        step => step,
+    };
+    Facts {
+        wait: Some(w.kind),
+        halted: w.kind == crate::pipeline::record::WaitKind::Stopped
+            && w.reason == crate::pipeline::engine::HALTED,
+        tries: run.steps.get(step).map_or(0, |st| st.runs),
+        merges: false,
+    }
+}
+
+pub(crate) fn with_seen<T>(app: &AppState, cfg: &Config, look: impl FnOnce(&Seen) -> T) -> T {
+    let view = app.state.view(cfg, app.ports.as_ref(), "");
+    let runs = app.pipelines.runs();
+    look(&Seen {
+        cfg,
+        hands: &app.hands,
+        fenced: &app.fenced,
+        sessions: &view.sessions,
+        runs: &runs,
+    })
+}
+
+struct AiCall<'a> {
+    conversation: &'a str,
+    name: &'a str,
+    tool: String,
+    input: Value,
+    review: Option<ReviewOf>,
+}
+
+// The AI's steps follow its fixed line instead of the approval setting: the person's deny still
+// binds it, and their ask and allow do not apply. A card it makes and a step it takes carry no
+// rule, since the line decided them.
+async fn ai_step(
+    app: &AppState,
+    cfg: &Config,
+    call: AiCall<'_>,
+    step: &Step,
+) -> Result<String, ApiError> {
+    ai_paused(app)?;
+    let AiCall {
+        conversation,
+        name,
+        tool,
+        input,
+        mut review,
+    } = call;
+    let (default, rules) = (cfg.dispatch.approval, &cfg.dispatch.rules);
+    let verdict = match name {
+        "remember" => crate::dispatch::decide_memory(default, rules),
+        _ => crate::dispatch::decide_step(default, rules, step),
+    };
+    let judged = ai_judged(app, cfg, conversation, &verdict, name, &input, step);
+    if let Judged::Never(reason) = judged {
+        let entry = match verdict.approval {
+            Approval::Deny => journal::steps::barred(conversation, &tool, &input, review.as_ref()),
+            _ => journal::steps::refused_by_line(conversation, &tool, &input, review.as_ref()),
+        };
+        app.journal.record(entry);
+        return Err(not_the_ais(&reason));
+    }
+    if let Some(of) = review.as_mut() {
+        pin_review(app, cfg, of).await?;
+    }
+    if name == crate::mcp_integrations::CHANGE {
+        crate::mcp_integrations::check_there(app, cfg, &input).await?;
+    }
+    if let Judged::Card(_) = judged {
+        app.dispatch
+            .propose(conversation, &tool, input, By::Ai, review, None)
+            .map_err(|e| ApiError(StatusCode::NOT_FOUND, e.message().to_string()))?;
+        return Ok(AI_PROPOSED.into());
+    }
+    if tool == "send_to_session" {
+        still_asking(app, cfg, &input)?;
+    }
+    let work = crate::web::ai_takes::work_of(app, conversation)
+        .filter(|_| matches!(name, "run_pipeline" | "start_session"));
+    let outcome = match &work {
+        Some(work) => {
+            crate::web::ai_takes::start_work(app, conversation, work, &tool, &input).await
+        }
+        None => {
+            let asks = cfg.deploy_steps.ask_agents;
+            let task = crate::followups::task(&tool, review.is_some(), input.clone(), asks);
+            perform(app, &tool, for_conversation(&tool, task, conversation)).await
+        }
+    };
+    let recorded = outcome.as_ref().map(Value::clone).map_err(|e| e.1.clone());
+    app.dispatch.record_as(
+        conversation,
+        &tool,
+        input,
+        review,
+        None,
+        &recorded,
+        By::Ai,
+        None,
+    );
+    outcome.map(|value| serde_json::to_string_pretty(&value).unwrap_or_default())
+}
+
+const MOVED_ON: &str = "Not sent: the session no longer shows the question it asked you about. \
+The person or the agent may have answered it. Read the session again before you send anything.";
+
+// The person may answer a session's question on Now while the AI is being told of it, and an
+// answer typed into a session that moved on lands as a new instruction.
+fn still_asking(app: &AppState, cfg: &Config, input: &Value) -> Result<(), ApiError> {
+    let text = |key: &str| input[key].as_str().unwrap_or_default();
+    let key = crate::agent_mode::session_key(text("machine"), text("name"));
+    let Some(asked) = app.wakes.asked(&key) else {
+        return Ok(());
+    };
+    app.wakes.answered(&key);
+    let showing = with_seen(app, cfg, |seen| {
+        seen.sessions
+            .iter()
+            .find(|s| s.machine == text("machine") && s.tmux.as_deref() == Some(text("name")))
+            .filter(|s| s.activity == crate::snapshot::Activity::Blocked)
+            .and_then(|s| app.state.screen(&s.machine, &s.id))
+            .map(|screen| crate::snapshot::still(&screen))
+    });
+    match showing {
+        Some(now) if now == asked => Ok(()),
+        _ => Err(ApiError(StatusCode::CONFLICT, MOVED_ON.into())),
     }
 }
 
@@ -838,6 +1115,16 @@ async fn dispatch_group(
     conversation: Option<&str>,
     args: Value,
 ) -> Result<String, ApiError> {
+    if let Some((c, work)) =
+        conversation.and_then(|c| Some((c, crate::web::ai_takes::work_of(app, c)?)))
+    {
+        let refused = journal::steps::refused_by_line(c, "start_group", &args, None);
+        app.journal.record(refused);
+        return Err(not_the_ais(&format!(
+            "this conversation follows {} and starts only that work, with run_pipeline or start_session",
+            crate::web::ai_takes::work_id(&work.key)
+        )));
+    }
     let cfg = app.config()?;
     let plan = crate::dispatch::plan_group(args).map_err(bad)?;
     for (i, child) in plan.children.iter().enumerate() {
@@ -853,6 +1140,11 @@ async fn dispatch_group(
                 .into(),
         ));
     };
+    let ai = app.dispatch.is_ai(conversation);
+    if ai {
+        ai_paused(app)?;
+    }
+    // Every child of the AI's group waits for the person, and one outside an AI place never starts.
     let starts: Vec<ChildStart> = plan
         .children
         .iter()
@@ -861,6 +1153,11 @@ async fn dispatch_group(
             let verdict =
                 crate::dispatch::decide_step(cfg.dispatch.approval, &cfg.dispatch.rules, &step);
             let rule = verdict.rule.cloned();
+            let place = || {
+                with_seen(app, &cfg, |seen| {
+                    of_call(seen, &[], None, "start_session", &child.input, &step)
+                })
+            };
             match verdict.approval {
                 Approval::Deny => {
                     let barred =
@@ -871,6 +1168,20 @@ async fn dispatch_group(
                         rule,
                     }
                 }
+                _ if ai && place() != Place::Ai => {
+                    let refused = journal::steps::refused_by_line(
+                        conversation,
+                        "start_session",
+                        &child.input,
+                        None,
+                    );
+                    app.journal.record(refused);
+                    ChildStart::Refuse {
+                        reason: "this is in a Human place".into(),
+                        rule: None,
+                    }
+                }
+                _ if ai => ChildStart::Ask(None),
                 Approval::Prompt => ChildStart::Ask(rule),
                 Approval::Allow => ChildStart::Run(rule),
             }
@@ -892,6 +1203,13 @@ async fn dispatch_group(
                 _ => None,
             })
             .collect();
+        if ai {
+            let why = why.join(" ");
+            return Err(not_the_ais(&format!(
+                "no child of this group is the AI's to start. {}",
+                why.trim_end_matches('.')
+            )));
+        }
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             format!(
@@ -908,7 +1226,12 @@ try again or reach the same result another way.",
         follows,
     } = app
         .dispatch
-        .open_group(conversation, &plan, &starts)
+        .open_group(
+            conversation,
+            &plan,
+            &starts,
+            if ai { By::Ai } else { By::Dispatch },
+        )
         .map_err(|e| ApiError(StatusCode::NOT_FOUND, e.message().to_string()))?;
     let mut lines = Vec::new();
     for (i, ((child, start), step)) in plan.children.iter().zip(&starts).zip(&steps).enumerate() {

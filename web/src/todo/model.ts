@@ -2,7 +2,8 @@ import { ago } from '@/pipelines/model'
 import type { Mode } from '@/lib/state'
 
 export type By = 'you' | 'dispatch'
-export type Started = { by: By; session?: string; machine?: string; run?: string; at: string }
+export type Starter = By | 'ai'
+export type Started = { by: Starter; session?: string; machine?: string; run?: string; at: string }
 export type Todo = {
   id: number
   label: string
@@ -70,4 +71,6 @@ export function doneAgo(stamp?: string) {
 
 export const runHref = (pipeline: string, run: string) => `/pipeline?p=${encodeURIComponent(pipeline)}&run=${encodeURIComponent(run)}&tab=runs`
 
-export const startedBy = (s: Started) => (s.by === 'dispatch' ? 'Started by Dispatch' : 'Started by you')
+const STARTED_BY: Record<Starter, string> = { you: 'Started by you', dispatch: 'Started by Dispatch', ai: 'Started by the AI' }
+
+export const startedBy = (s: Started) => STARTED_BY[s.by] ?? STARTED_BY.you

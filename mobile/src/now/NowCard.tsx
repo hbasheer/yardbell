@@ -1,6 +1,6 @@
-import type { ComponentType } from 'react'
-import { Linking, Pressable, Text } from 'react-native'
-import { CircleCheck, CircleQuestionMark, CircleSlash, CircleX, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, Rocket, SquareTerminal, Workflow } from 'lucide-react-native'
+import { useState, type ComponentType } from 'react'
+import { Linking, Pressable, Text, TextInput, View } from 'react-native'
+import { Bot, CircleCheck, CircleQuestionMark, CircleSlash, CircleX, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, Rocket, SquareTerminal, Workflow } from 'lucide-react-native'
 import { AddStep, DeploySteps } from '../deploy-steps/DeploySteps'
 import { pullOf, stepsLine, type DeployList } from '../deploy-steps/model'
 import { optionLabel, pullNoun, pullRef, readable, type Badge, type Tone } from '../dispatch/cards/model'
@@ -14,12 +14,14 @@ import type { PairedServer } from '../servers/store'
 import type { PullView } from '../state/types'
 import { StepCard } from '../steps/StepCard'
 import type { AgentChoice } from '../steps/StepEditor'
-import { colors, feedback, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
-import type { Card, Ended, Kind, NowList } from './model'
+import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
+import type { AskAnswer } from './api'
+import { askLines, summaryLines, summaryOf, type AskDetail, type Card, type Ended, type Kind, type NowList, type Summary } from './model'
 
 type IconProps = { size?: number; color?: string; strokeWidth?: number }
 
 const LOOK: Record<Kind, [ComponentType<IconProps>, Tone]> = {
+  ask: [Bot, 'warn'],
   question: [CircleQuestionMark, 'warn'],
   run: [Workflow, 'warn'],
   step: [Workflow, 'warn'],
@@ -47,6 +49,10 @@ export type Acts = {
   busy: (card: Card) => string | null
   problem: (card: Card) => string | null
   answer: (card: Card, key: string) => void
+  answerAsk: (card: Card, answer: AskAnswer) => Promise<boolean>
+  sendBack: (card: Card, summary: Summary) => void
+  takeOver: (card: Card) => void
+  openConversation: (conversation: string) => void
   hide: (card: Card) => void
   send: (card: Card) => void
   merge: (card: Card) => void
@@ -72,7 +78,35 @@ function riskBadge(pull?: PullView): Badge | undefined {
   return risk ? { label: risk, tone: riskTone === 'bad' ? 'error' : riskTone || 'muted' } : undefined
 }
 
-function SessionCard({ card, a }: { card: Card; a: Acts }) {
+function SummaryLines({ summary, a }: { summary?: Summary; a: Acts }) {
+  if (!summary) return null
+  return (
+    <>
+      {summaryLines(summary).map(([label, said]) => (
+        <Text key={label} style={styles.text}>
+          <Text style={styles.strong}>{`${label}: `}</Text>
+          {said}
+        </Text>
+      ))}
+      <Pressable onPress={() => a.openConversation(summary.conversation)} accessibilityRole="link" hitSlop={6} style={({ pressed }) => [styles.link, pressed && styles.pressed]}>
+        <Text style={styles.linkText}>Open the conversation</Text>
+      </Pressable>
+    </>
+  )
+}
+
+function SummaryButtons({ card, summary, a }: { card: Card; summary?: Summary; a: Acts }) {
+  if (!summary) return null
+  const doing = a.busy(card)
+  return (
+    <>
+      <CardButton label="Send back" busy={doing === 'send-back'} disabled={doing !== null} onPress={() => a.sendBack(card, summary)} />
+      {card.name ? <CardButton label="Take over" busy={doing === 'take-over'} disabled={doing !== null} onPress={() => a.takeOver(card)} /> : null}
+    </>
+  )
+}
+
+function SessionCard({ card, summary, a }: { card: Card; summary?: Summary; a: Acts }) {
   useColorScheme()
   const [Icon, tone] = LOOK[card.kind]
   const doing = a.busy(card)
@@ -98,6 +132,7 @@ function SessionCard({ card, a }: { card: Card; a: Acts }) {
         </Pressable>
       ) : null}
       {card.text ? terminal ? <ScreenBox text={readable(card.text)} /> : <Text style={styles.text}>{card.text}</Text> : null}
+      <SummaryLines summary={summary} a={a} />
       {problem ? <NoteLine text={problem} tone="error" /> : null}
       <Buttons>
         {card.choices.map((choice, at) => (
@@ -115,6 +150,7 @@ function SessionCard({ card, a }: { card: Card; a: Acts }) {
         {opens ? (
           <CardButton label="Open session" icon={SquareTerminal} primary={!main && !card.choices.length} onPress={() => a.openSession(card.machine, card.name)} />
         ) : null}
+        <SummaryButtons card={card} summary={summary} a={a} />
         {main ? <CardButton label={main[0]} primary busy={doing === 'main'} disabled={doing !== null} onPress={main[1]} /> : null}
       </Buttons>
     </CardFrame>
@@ -153,7 +189,7 @@ function RunsCard({ card, run, a }: { card: Card; run: Run; a: Acts }) {
   )
 }
 
-function EndedCard({ card, ended, a }: { card: Card; ended: Ended; a: Acts }) {
+function EndedCard({ card, ended, summary, a }: { card: Card; ended: Ended; summary?: Summary; a: Acts }) {
   useColorScheme()
   const [Icon, tone] = ENDED[ended.outcome] || LOOK.ended
   const doing = a.busy(card)
@@ -165,12 +201,66 @@ function EndedCard({ card, ended, a }: { card: Card; ended: Ended; a: Acts }) {
         <CardHead icon={Icon} tint={tone} title={card.title} where={where} whereLines={2} badge={riskBadge(card.pull)} />
       </Pressable>
       {card.text ? <Text style={styles.text}>{card.text}</Text> : null}
+      <SummaryLines summary={summary} a={a} />
       {problem ? <NoteLine text={problem} tone="error" /> : null}
       <Buttons>
         <CardButton label="Got it" busy={doing === 'hide'} disabled={doing !== null} onPress={() => a.hide(card)} />
+        <SummaryButtons card={card} summary={summary} a={a} />
         {ended.pull_url ? <CardButton label="Open pull request" onPress={() => openUrl(ended.pull_url!)} /> : null}
         <CardButton label="Open run" primary onPress={() => a.openEnded(ended)} />
       </Buttons>
+    </CardFrame>
+  )
+}
+
+function AskCard({ card, detail, a }: { card: Card; detail?: AskDetail; a: Acts }) {
+  useColorScheme()
+  const [text, setText] = useState('')
+  const doing = a.busy(card)
+  const problem = a.problem(card)
+  const send = async () => {
+    if (await a.answerAsk(card, { text: text.trim() })) setText('')
+  }
+  return (
+    <CardFrame>
+      {detail?.about ? <Text style={styles.subject}>{detail.about}</Text> : null}
+      <CardHead icon={Bot} tint="warn" title={card.title} where={ago(card.since)} titleLines={0} />
+      {askLines(detail).map(([label, said]) => (
+        <Text key={label || 'found'} style={styles.text}>
+          {label ? <Text style={styles.strong}>{`${label}: `}</Text> : null}
+          {said}
+        </Text>
+      ))}
+      {problem ? <NoteLine text={problem} tone="error" /> : null}
+      <Buttons>
+        {card.choices.map((choice, at) => (
+          <CardButton
+            key={choice.key}
+            label={choice.label}
+            whole
+            primary={at === 0}
+            busy={doing === `answer:${choice.key}`}
+            disabled={doing !== null}
+            onPress={() => void a.answerAsk(card, { key: choice.key })}
+          />
+        ))}
+      </Buttons>
+      <View style={styles.write}>
+        <TextInput
+          value={text}
+          onChangeText={setText}
+          placeholder="Or answer in your own words"
+          placeholderTextColor={colors.textMuted}
+          accessibilityLabel="Your answer"
+          multiline
+          maxLength={2000}
+          style={styles.input}
+        />
+        <Buttons>
+          <CardButton label="Send" busy={doing === 'send'} disabled={doing !== null || !text.trim()} onPress={() => void send()} />
+          <CardButton label="Open the conversation" onPress={() => a.openConversation(card.conversation)} />
+        </Buttons>
+      </View>
     </CardFrame>
   )
 }
@@ -216,6 +306,7 @@ function TitleOnly({ card }: { card: Card }) {
 }
 
 export function NowCard({ card, list, a }: { card: Card; list: NowList; a: Acts }) {
+  if (card.kind === 'ask') return <AskCard card={card} detail={list.ask?.[card.id]} a={a} />
   if (card.kind === 'step' || card.kind === 'proposal') {
     const step = card.kind === 'step' ? list.steps[`${card.conversation}:${card.about}`] : list.proposals[card.about]
     if (!step) return <TitleOnly card={card} />
@@ -233,13 +324,27 @@ export function NowCard({ card, list, a }: { card: Card; list: NowList; a: Acts 
     const steps = list.deploy_steps?.[card.id]
     return steps ? <DeployCard card={card} list={steps} a={a} /> : <TitleOnly card={card} />
   }
-  if (card.ended) return <EndedCard card={card} ended={card.ended} a={a} />
-  return <SessionCard card={card} a={a} />
+  if (card.ended) return <EndedCard card={card} ended={card.ended} summary={summaryOf(list, card)} a={a} />
+  return <SessionCard card={card} summary={summaryOf(list, card)} a={a} />
 }
 
 const styles = themedStyleSheet(() => ({
   link: { alignSelf: 'flex-start' },
   linkText: { fontSize: 13, fontWeight: '600', color: colors.accentBlue },
   text: { fontSize: typography.bodySize, lineHeight: 20, color: colors.textPrimary },
+  strong: { fontWeight: '700' },
+  subject: { fontSize: typography.metaSize, color: colors.textSecondary },
+  write: { gap: spacing.sm },
+  input: {
+    minHeight: 52,
+    maxHeight: 140,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radii.control,
+    backgroundColor: colors.bgBase,
+    color: colors.textPrimary,
+    fontSize: typography.bodySize,
+    textAlignVertical: 'top'
+  },
   pressed: { opacity: feedback.pressedOpacity }
 }))

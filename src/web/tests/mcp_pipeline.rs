@@ -326,7 +326,11 @@ async fn with_linear(r: &Rig) {
     secrets.save().unwrap();
 }
 
-fn waiting_run(r: &Rig, kind: crate::pipeline::record::WaitKind, conversation: &str) -> String {
+pub(super) fn waiting_run(
+    r: &Rig,
+    kind: crate::pipeline::record::WaitKind,
+    conversation: &str,
+) -> String {
     use crate::pipeline::record::{RunState, Subject, Waiting};
     let def = by_hand(r, IMPLEMENT);
     let mut run = r

@@ -706,7 +706,7 @@ function trail(e, state) {
   else if (e.status === "auto") parts.push(`Ran without asking ${clock(e.at)}`);
   else if (e.by === "client") parts.push(`Proposed by ${e.from} ${clock(e.at)}`);
   else if (e.by === "yardbell") parts.push(`Proposed by Yardbell when ${e.review?.pull ? pullRef(e.review.pull) : "the pull request"} got new commits ${clock(e.at)}`);
-  else parts.push(`${mine ? "You asked for this" : "Proposed by Dispatch"} ${clock(e.at)}`);
+  else parts.push(`${mine ? "You asked for this" : e.by === "ai" ? "Proposed by the AI" : "Proposed by Dispatch"} ${clock(e.at)}`);
   if (e.rule) parts.push(`Your rule: ${ruleText(e.rule)}`);
   if (e.status === "approved") parts.push(`${mine ? mineWords(e).done : "Approved"} ${clock(e.decided)}`);
   if (e.status === "edited") parts.push(`Edited and ${mine ? mineWords(e).edited : "approved"} ${clock(e.decided)}`);
@@ -824,7 +824,7 @@ function editNote(e) {
   const differs = proposed !== undefined && proposed !== (e.input.prompt ?? e.input.text ?? e.input.entry);
   return html`<div class="step-card-note">
     <p>Edited before it ran${what ? `: you changed the ${what}` : ""}.</p>
-    ${differs ? html`<details class="step-card-more"><summary>${e.by === "you" ? "What it started with" : "What Dispatch proposed"}</summary><p class="step-card-text step-card-mono">${proposed}</p></details>` : nothing}
+    ${differs ? html`<details class="step-card-more"><summary>${e.by === "you" ? "What it started with" : e.by === "ai" ? "What the AI proposed" : "What Dispatch proposed"}</summary><p class="step-card-text step-card-mono">${proposed}</p></details>` : nothing}
   </div>`;
 }
 

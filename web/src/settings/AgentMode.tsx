@@ -1,18 +1,201 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { FolderPlus } from 'lucide-react'
 import { api } from '@/pipelines/model'
-import { useYardbellState, type AiState, type Mode, type Project, type YardbellState } from '@/lib/state'
+import { useYardbellState, type AiState, type Mode, type Project, type Takes, type TakesFilter, type YardbellState } from '@/lib/state'
 import { pauseAi, resumeAi } from '@/shell/AiPause'
 import { AddProject } from '@/shell/AddProject'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/class-names'
+import { askChoice } from '@/lib/confirm'
+import { giveAll, type Given, type NextItem } from '@/now/model'
 import { Group, Row, Section, Segmented, SwitchRow, inputClass } from './ui'
 
 type Choice = Mode | 'inherit'
 
 const AI_LINE =
-  "New sessions and runs here are the AI's: they carry an AI mark, and you can take one over or hand it back. The AI does not act on them yet. When it does, it takes your To do items and, for the project they go to, your Linear tickets, runs them, answers what your instructions cover, and makes a card on Now for the rest."
+  "New sessions and runs here are the AI's: they carry an AI mark, and you can take one over or hand it back. The AI follows them: it answers what it can, asks you with a card on Now for the rest, and hands finished work back as Ready for you. It also takes new work by itself: Linear tickets for the project Linear tickets go to, and To do items of projects where it works, top first, never one you started. What waited before you switched it on starts only when you say so."
+
+type AiLine = { never: string[]; card: string[]; now: string[] }
+
+function useAiLine(): AiLine | null {
+  const [line, setLine] = useState<AiLine | null>(null)
+  useEffect(() => {
+    api<{ line: AiLine }>('GET', '/api/agent-mode').then(
+      (r) => setLine(r.line),
+      (e) => toast.error(`Could not read what the AI does: ${(e as Error).message}`)
+    )
+  }, [])
+  return line
+}
+
+function WhenTheAiActs({ line }: { line: AiLine }) {
+  const lists: [string, string[]][] = [
+    ['Never', line.never],
+    ['Asks you first', line.card],
+    ['Does at once', line.now]
+  ]
+  return (
+    <Group title="When the AI acts" description="In AI places. What your Dispatch rules deny, the AI may not do either.">
+      {lists.map(([label, items]) => (
+        <div key={label} data-ai-line={label} className="space-y-1 py-3">
+          <div className="text-[13px] font-medium">{label}</div>
+          <ul className="list-disc space-y-0.5 pl-4 text-xs leading-relaxed text-muted-foreground">
+            {items.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </Group>
+  )
+}
+
+const DEFAULT_TAKES: Takes = { states: ['Todo'], at_once: 2 }
+const AT_ONCE = [1, 2, 3, 4, 5, 6]
+
+function listed(text: string): string[] {
+  return text
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+const FILTERS: [keyof TakesFilter, string, string, string][] = [
+  ['teams', 'Team', 'team', 'Only tickets of these teams, by key or name. Empty is every team.'],
+  ['projects', 'Project', 'project', 'Only tickets in these Linear projects. Empty is any project.'],
+  ['labels', 'Label', 'label', 'Only tickets with one of these labels. Empty is any label.']
+]
+
+type SaveTakes = (takes: Takes, key: string, choice: string, said: string) => void
+
+function NamesInput({ label, names, onSave }: { label: string; names: string[]; onSave: (names: string[], input: HTMLInputElement) => void }) {
+  const shown = names.join(', ')
+  return (
+    <input
+      key={shown}
+      defaultValue={shown}
+      aria-label={label}
+      placeholder="Any"
+      spellCheck={false}
+      maxLength={400}
+      onBlur={(e) => {
+        const next = listed(e.target.value)
+        if (next.join(', ') !== shown) onSave(next, e.target)
+      }}
+      className={cn(inputClass, 'w-56')}
+    />
+  )
+}
+
+function TicketsFromLinear({ takes, atOnce, save }: { takes: Takes; atOnce: number; save: SaveTakes }) {
+  const filter = takes.filter || {}
+  return (
+    <Group title="Tickets from Linear" description="What the AI takes by itself for the project Linear tickets go to, when it is an AI place.">
+      <Row label="Assigned to" control={<span className="text-[13px] text-muted-foreground">You, the owner of the Linear key</span>} />
+      <Row
+        label="Statuses"
+        description="The AI takes a ticket in any of these. Separate them with commas."
+        control={
+          <NamesInput
+            label="Statuses"
+            names={takes.states}
+            onSave={(states, input) => {
+              if (!states.length) {
+                input.value = takes.states.join(', ')
+                toast.error('The AI needs at least one status to take tickets in.')
+                return
+              }
+              save({ ...takes, states }, 'takes', input.value, `The AI takes Linear tickets in ${states.join(', ')} now.`)
+            }}
+          />
+        }
+      />
+      {FILTERS.map(([field, label, word, description]) => (
+        <Row
+          key={field}
+          label={label}
+          description={description}
+          control={
+            <NamesInput
+              label={label}
+              names={filter[field] || []}
+              onSave={(names, input) =>
+                save(
+                  { ...takes, filter: { ...filter, [field]: names } },
+                  'takes',
+                  input.value,
+                  names.length ? `The AI takes only tickets with the ${word} ${names.join(', ')} now.` : `The AI takes tickets of any ${word} now.`
+                )
+              }
+            />
+          }
+        />
+      ))}
+      <Row
+        label="Tickets at once"
+        description="Linear tickets and To do items together"
+        control={
+          <select
+            aria-label="Tickets at once"
+            value={atOnce}
+            onChange={(e) => {
+              const n = Number(e.target.value)
+              save({ ...takes, at_once: n }, 'at_once', e.target.value, `The AI takes ${n} at once now.`)
+            }}
+            className={cn(inputClass, 'w-20')}
+          >
+            {AT_ONCE.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        }
+      />
+      <p className="py-3 text-xs leading-relaxed text-muted-foreground">
+        To move tickets in Linear as the work goes, switch on{' '}
+        <a href="/ui/settings#integrations" className="font-medium text-foreground underline underline-offset-2">
+          Move Linear tickets by itself
+        </a>{' '}
+        under Integrations.
+      </p>
+    </Group>
+  )
+}
+
+// Switching AI on starts nothing that already waits, so the person is asked, as a ticket pipeline asks.
+async function offerWaiting() {
+  let next: NextItem[]
+  try {
+    next = (await api<{ next?: NextItem[] }>('POST', '/api/ai/look', {})).next ?? []
+  } catch (e) {
+    toast.error(`Could not see what already waits: ${(e as Error).message}`)
+    return
+  }
+  const waiting = next.filter((n) => n.why === 'waiting')
+  const n = waiting.length
+  if (!n) return
+  const picked = await askChoice({
+    title: n === 1 ? '1 item is already waiting' : `${n} items are already waiting`,
+    body: `The AI takes only new ones by itself. Start ${n === 1 ? 'this one' : 'these'} now too?\n\n${waiting.map((w) => `${w.id} ${w.title}`).join('\n')}`,
+    choices: [
+      { value: 'new', label: 'Only new ones' },
+      { value: 'start', label: n === 1 ? 'Start it' : 'Start them', primary: true }
+    ]
+  })
+  if (picked !== 'start') return
+  try {
+    const r = await giveAll(
+      waiting.map((w) => w.key),
+      (keys) => api<Partial<Given>>('POST', '/api/ai/next/start', { keys })
+    )
+    for (const left of r.left) toast.error(left.why)
+    if (r.started.length) toast(`The AI takes ${r.started.length === 1 ? 'it' : `these ${r.started.length}`} now.`)
+  } catch (e) {
+    toast.error((e as Error).message)
+  }
+}
 
 function kept(n: number): string {
   if (n === 0) return ''
@@ -89,14 +272,17 @@ export function AgentModeSection() {
   const projects = state?.projects || []
   const machines = state?.machines || []
   const ai: AiState = state?.ai || { projects: 0 }
+  const line = useAiLine()
 
   async function send(key: string, choice: Choice | string, url: string, body: object, said: (n: number) => string) {
     setPending((p) => ({ ...p, [key]: choice }))
     try {
       const res = await api<{ kept?: number }>('POST', url, body)
       toast(said(res.kept || 0))
+      return true
     } catch (e) {
       toast.error((e as Error).message)
+      return false
     } finally {
       setPending((p) => {
         const next = { ...p }
@@ -107,11 +293,32 @@ export function AgentModeSection() {
   }
 
   const mode = (c: Choice): Mode | null => (c === 'inherit' ? null : c)
+  const level = async (key: string, c: Choice, url: string, body: object, said: (n: number) => string) => {
+    if ((await send(key, c, url, body, said)) && c === 'ai') await offerWaiting()
+  }
   const everywhere = (pending.everywhere as Choice) || ai.everywhere || 'human'
   const linearTo = (pending.linear as string | undefined) ?? ai.linear_to ?? ''
+  const savedTakes = ai.takes || DEFAULT_TAKES
+  const savedTakesJson = JSON.stringify(savedTakes)
+  // Every save sends the whole of takes, so a change made before the state catches up must build
+  // on the one sent just before it, or it would put the older value back. Once the state moves on
+  // it is the truth, even if Undo or another tab later brings back the value from before the save.
+  const sentTakes = useRef<{ over: string; takes: Takes } | null>(null)
+  useEffect(() => {
+    if (sentTakes.current && sentTakes.current.over !== savedTakesJson) sentTakes.current = null
+  }, [savedTakesJson])
+  const takes = sentTakes.current?.over === savedTakesJson ? sentTakes.current.takes : savedTakes
+  const atOnce = Number(pending.at_once ?? takes.at_once)
+  const saveTakes: SaveTakes = (next, key, choice, said) => {
+    const sent = { over: savedTakesJson, takes: next }
+    sentTakes.current = sent
+    void send(key, choice, '/api/agent-mode', { takes: next }, () => said).then((ok) => {
+      if (!ok && sentTakes.current === sent) sentTakes.current = null
+    })
+  }
 
   return (
-    <Section title="Agent mode" description="Where Yardbell's AI works. Today it only marks sessions; see below for what it will do.">
+    <Section title="Agent mode" description="Where Yardbell's AI works, and what it does there.">
       <div className="space-y-1.5 text-[12.5px] leading-relaxed text-muted-foreground">
         <p>
           <span className="font-medium text-foreground">Human</span> You follow each session and decide. Yardbell works as it always has.
@@ -133,7 +340,7 @@ export function AgentModeSection() {
             <Segmented<Choice>
               label="Agent mode everywhere"
               value={everywhere}
-              onChange={(c) => send('everywhere', c, '/api/agent-mode', { everywhere: c }, (n) => levelText('Everywhere', mode(c), n))}
+              onChange={(c) => void level('everywhere', c, '/api/agent-mode', { everywhere: c }, (n) => levelText('Everywhere', mode(c), n))}
               options={[
                 ['human', 'Human'],
                 ['ai', 'AI']
@@ -156,7 +363,7 @@ export function AgentModeSection() {
                 <Segmented<Choice>
                   label={`Agent mode for ${m.name}`}
                   value={value}
-                  onChange={(c) => send(`m:${m.name}`, c, '/api/agent-mode', { machines: { [m.name]: mode(c) } }, (n) => levelText(m.name, mode(c), n))}
+                  onChange={(c) => void level(`m:${m.name}`, c, '/api/agent-mode', { machines: { [m.name]: mode(c) } }, (n) => levelText(m.name, mode(c), n))}
                   options={[
                     ['human', 'Human'],
                     ['ai', 'AI'],
@@ -201,7 +408,7 @@ export function AgentModeSection() {
                   <Segmented<Choice>
                     label={`Agent mode for ${p.name}`}
                     value={value}
-                    onChange={(c) => send(`p:${p.id}`, c, '/api/projects/mode', { id: p.id, mode: mode(c) }, (n) => switchedText(p.name, mode(c), n))}
+                    onChange={(c) => void level(`p:${p.id}`, c, '/api/projects/mode', { id: p.id, mode: mode(c) }, (n) => switchedText(p.name, mode(c), n))}
                     options={[
                       ['human', 'Human'],
                       ['ai', 'AI'],
@@ -226,9 +433,11 @@ export function AgentModeSection() {
               onChange={(e) => {
                 const to = e.target.value || null
                 const name = projects.find((p) => p.id === to)?.name
-                send('linear', e.target.value, '/api/agent-mode', { linear_to: to }, () =>
+                void send('linear', e.target.value, '/api/agent-mode', { linear_to: to }, () =>
                   name ? `Linear tickets go to ${name} now.` : 'Linear tickets go to no project now.'
-                )
+                ).then((ok) => {
+                  if (ok && to) void offerWaiting()
+                })
               }}
               className={cn(inputClass, 'w-56')}
             >
@@ -242,6 +451,10 @@ export function AgentModeSection() {
           }
         />
       </Group>
+
+      <TicketsFromLinear takes={takes} atOnce={atOnce} save={saveTakes} />
+
+      {line && <WhenTheAiActs line={line} />}
 
       <Group>
         <SwitchRow

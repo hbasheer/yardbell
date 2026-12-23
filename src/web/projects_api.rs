@@ -184,6 +184,7 @@ async fn mode(
     }
     app.keep_running_yours();
     saved(&app, |cfg| cfg.projects.set_mode(&req.id, req.mode))?;
+    super::ai_takes::forget_what_left(&app);
     let kept = app.keep_running_yours();
     Ok(Json(json!({ "mode": req.mode, "kept": kept })).into_response())
 }

@@ -7,7 +7,7 @@ use crate::state::{SessionView, StateView};
 use axum::extract::{Path, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -19,7 +19,12 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/sessions/{machine}/{name}/hand-to-ai", post(hand_session))
         .route("/api/runs/{id}/take-over", post(take_run))
         .route("/api/runs/{id}/hand-to-ai", post(hand_run))
-        .route("/api/agent-mode", post(levels))
+        .route("/api/agent-mode", get(line).post(levels))
+}
+
+async fn line() -> Json<serde_json::Value> {
+    use crate::ai::line::{CARD, NEVER, NOW};
+    Json(json!({ "line": { "never": NEVER, "card": CARD, "now": NOW } }))
 }
 
 fn given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
@@ -34,6 +39,8 @@ struct LevelsReq {
     machines: std::collections::BTreeMap<String, Option<Mode>>,
     #[serde(default, deserialize_with = "given")]
     linear_to: Option<Option<String>>,
+    #[serde(default)]
+    takes: Option<agent_mode::Takes>,
 }
 
 async fn levels(
@@ -71,9 +78,14 @@ async fn levels(
             if let Some(to) = req.linear_to {
                 am.linear_to = to;
             }
+            if let Some(mut takes) = req.takes {
+                takes.states = takes.states.iter().map(|s| s.trim().to_string()).collect();
+                am.takes = takes;
+            }
             Ok(())
         })
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    super::ai_takes::forget_what_left(&app);
     app.state.touch();
     let kept = app.keep_running_yours();
     Ok(Json(json!({ "kept": kept })).into_response())
@@ -86,6 +98,7 @@ pub(super) struct AiView {
     pub everywhere: Mode,
     pub machines: std::collections::BTreeMap<String, Mode>,
     pub linear_to: Option<String>,
+    pub takes: agent_mode::Takes,
 }
 
 pub(super) fn ai_view(cfg: &Config, paused: Option<crate::stop::Stopped>) -> AiView {
@@ -107,6 +120,7 @@ pub(super) fn ai_view(cfg: &Config, paused: Option<crate::stop::Stopped>) -> AiV
         everywhere: am.everywhere,
         machines: am.machines.clone(),
         linear_to: am.linear_to.clone(),
+        takes: am.takes.clone(),
     }
 }
 
@@ -170,6 +184,16 @@ impl AppState {
         }
     }
 
+    pub(crate) fn taken_from_the_ai(&self, key: &str) {
+        self.wakes.let_go(key);
+        let Some(id) = self.dispatch.ai_conversation_of(key) else {
+            return;
+        };
+        if let Err(e) = self.dispatch.took_over(&id) {
+            tracing::warn!(error = %e.message(), work = %key, "could not close the AI's questions on work taken over");
+        }
+    }
+
     // Typing that reaches a session through Yardbell takes it from the AI; any other typing
     // cannot be seen.
     pub fn typed_in(&self, cfg: &Config, machine: &str, name: &str) {
@@ -196,6 +220,7 @@ impl AppState {
         }
         match self.hands.take_over(&key, chrono::Local::now()) {
             Ok(true) => {
+                self.taken_from_the_ai(&key);
                 self.journal.record(mode::taken(machine, name, true));
                 self.state.touch();
             }
@@ -294,11 +319,12 @@ fn noted(entry: crate::journal::Entry, run: &Option<Run>) -> crate::journal::Ent
 }
 
 fn take(app: &AppState, t: Target) -> Result<Response, ApiError> {
-    if app
+    let taken = app
         .hands
         .take_over(&t.key, chrono::Local::now())
-        .map_err(failed)?
-    {
+        .map_err(failed)?;
+    app.taken_from_the_ai(&t.key);
+    if taken {
         app.journal
             .record(noted(mode::taken(&t.machine, &t.name, false), &t.run));
         app.state.touch();
@@ -306,13 +332,30 @@ fn take(app: &AppState, t: Target) -> Result<Response, ApiError> {
     Ok(Json(json!({ "driver": Driver::You })).into_response())
 }
 
+const UNFENCED: &str =
+    "It started without the merge fence. Start it again from Yardbell to hand it to the AI.";
+
 fn hand(app: &AppState, t: Target, line: &str) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    if crate::mcp::with_seen(app, &cfg, |seen| crate::ai::place::unfenced(seen, &t.key)) {
+        return Err(ApiError(StatusCode::CONFLICT, UNFENCED.into()));
+    }
     app.hands
         .hand_to_ai(&t.key, line, chrono::Local::now())
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
     let line = app.hands.get(&t.key).map(|h| h.line).unwrap_or_default();
     app.journal
         .record(noted(mode::handed(&t.machine, &t.name, &line), &t.run));
+    let title = match &t.run {
+        Some(run) => run.subject.label(),
+        None => format!("{} on {}", t.name, t.machine),
+    };
+    let work = crate::ai::AiWork {
+        key: t.key.clone(),
+        title,
+    };
+    app.wakes
+        .push(&work, crate::ai::wake::Event::Handed { line });
     app.state.touch();
     Ok(Json(json!({ "driver": Driver::Ai })).into_response())
 }

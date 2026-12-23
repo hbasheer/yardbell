@@ -747,6 +747,7 @@ impl Dispatch {
         id: &str,
         plan: &Plan,
         starts: &[ChildStart],
+        by: actions::By,
     ) -> Result<Opened, Refusal> {
         let at = now();
         let group_id = actions::new_id();
@@ -768,14 +769,8 @@ impl Dispatch {
                 ChildStart::Ask(rule) => ("pending", rule),
                 ChildStart::Run(rule) => ("auto", rule),
             };
-            let mut step = actions::event(
-                "start_session",
-                child.input.clone(),
-                actions::By::Dispatch,
-                None,
-                status,
-                &at,
-            );
+            let mut step =
+                actions::event("start_session", child.input.clone(), by, None, status, &at);
             step["group"] = json!(group_id);
             step["label"] = json!(child.label);
             if let Some(rule) = rule {
@@ -797,11 +792,12 @@ impl Dispatch {
             "minutes": plan.minutes,
             "children": children,
             "status": "waiting",
-            "by": "dispatch",
+            "by": by.word(),
             "at": at,
         });
         // Only a group asked for in a message the person sent starts a turn of its own, so turns
-        // Yardbell starts cannot keep starting more.
+        // Yardbell starts cannot keep starting more. The AI hears its group's results when its
+        // sessions wake it, which Pause the AI and its open cards hold.
         let mut group = group;
         let follows = self.shared.edit(id, |s| {
             let chained = s
@@ -810,7 +806,7 @@ impl Dispatch {
                 .rev()
                 .find(|e| e["role"] == "user")
                 .is_some_and(|e| e["by"] == "yardbell");
-            let follows = !plan.gather.is_empty() && !chained;
+            let follows = !plan.gather.is_empty() && !chained && s.ai.is_none();
             group["follow"] = json!(follows);
             s.events.push(group.clone());
             s.events.extend(events.iter().cloned());
@@ -1033,8 +1029,10 @@ impl Dispatch {
                 .iter()
                 .find(|e| e["role"] == "group" && e["id"] == group)
                 .ok_or("no such group")?;
-            if g["follow"] != true || c.busy || actions::pending(&c.stored.events).next().is_some()
-            {
+            let held = c.busy
+                || c.stored.ai.is_some()
+                || actions::pending(&c.stored.events).next().is_some();
+            if g["follow"] != true || held {
                 return Ok(false);
             }
             (text(g, "title").to_string(), text(g, "gather").to_string())
@@ -1056,6 +1054,7 @@ so say what you did and what waits for my approval."
 mod tests {
     use super::*;
     use crate::dispatch::tests::{conversation, fake_claude};
+    use crate::dispatch::By;
     use crate::snapshot::Activity;
     use crate::state::{MachineView, SessionView};
     use std::path::Path;
@@ -1142,7 +1141,9 @@ mod tests {
                 rule: None,
             },
         ];
-        let opened = dispatch.open_group(&id, &three(), &starts).unwrap();
+        let opened = dispatch
+            .open_group(&id, &three(), &starts, By::Dispatch)
+            .unwrap();
         assert!(opened.follows);
         let group = opened.group;
         assert_eq!(opened.steps[2], None);
@@ -1201,7 +1202,9 @@ mod tests {
                 rule: None,
             },
         ];
-        let Opened { group, steps, .. } = dispatch.open_group(&id, &three(), &starts).unwrap();
+        let Opened { group, steps, .. } = dispatch
+            .open_group(&id, &three(), &starts, By::Dispatch)
+            .unwrap();
         let card = group_of(&dispatch, &id);
         assert_eq!(
             (
@@ -1523,7 +1526,12 @@ mod tests {
         let mut two = three();
         two.children.pop();
         let steps = dispatch
-            .open_group(&id, &two, &[ChildStart::Ask(None), ChildStart::Ask(None)])
+            .open_group(
+                &id,
+                &two,
+                &[ChildStart::Ask(None), ChildStart::Ask(None)],
+                By::Dispatch,
+            )
             .unwrap()
             .steps;
         dispatch.reject(&id, steps[0].as_deref().unwrap()).unwrap();
@@ -1585,7 +1593,12 @@ mod tests {
         let mut two = three();
         two.children.pop();
         let steps = dispatch
-            .open_group(&id, &two, &[ChildStart::Run(None), ChildStart::Ask(None)])
+            .open_group(
+                &id,
+                &two,
+                &[ChildStart::Run(None), ChildStart::Ask(None)],
+                By::Dispatch,
+            )
             .unwrap()
             .steps;
         drop(dispatch);
@@ -1674,7 +1687,12 @@ mod tests {
         let mut again = three();
         again.children.pop();
         let chained = dispatch
-            .open_group(&id, &again, &[ChildStart::Ask(None), ChildStart::Ask(None)])
+            .open_group(
+                &id,
+                &again,
+                &[ChildStart::Ask(None), ChildStart::Ask(None)],
+                By::Dispatch,
+            )
             .unwrap();
         assert!(
             !chained.follows,
@@ -2173,13 +2191,19 @@ mod tests {
                 rule: None,
             },
         ];
-        dispatch.open_group(&id, &three(), &starts).unwrap();
+        dispatch
+            .open_group(&id, &three(), &starts, By::Dispatch)
+            .unwrap();
         assert_eq!(*calls.lock().unwrap(), [(id.clone(), true)]);
         assert_eq!(dispatch.waiting_in(&id).unwrap().1, 2);
-        dispatch.open_group(&id, &three(), &starts).unwrap();
+        dispatch
+            .open_group(&id, &three(), &starts, By::Dispatch)
+            .unwrap();
         assert_eq!(calls.lock().unwrap()[1], (id.clone(), false));
         dispatch.opened(&id);
-        dispatch.open_group(&id, &three(), &starts).unwrap();
+        dispatch
+            .open_group(&id, &three(), &starts, By::Dispatch)
+            .unwrap();
         assert_eq!(calls.lock().unwrap()[2], (id, true));
     }
 
@@ -2201,7 +2225,9 @@ mod tests {
                 rule: None,
             },
         ];
-        dispatch.open_group(&id, &three(), &starts).unwrap();
+        dispatch
+            .open_group(&id, &three(), &starts, By::Dispatch)
+            .unwrap();
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

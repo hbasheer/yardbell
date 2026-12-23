@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { PairedServer } from '../servers/store'
-import { handToAi, pauseAi, resumeAi, takeOver } from './api'
+import { aiConversationOf, handToAi, pauseAi, resumeAi, takeOver } from './api'
 
 const server: PairedServer = { id: 'http://h:1', address: 'http://h:1', token: 'ybd_t', machine: 'hp', deviceId: '1' }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
@@ -28,6 +28,16 @@ describe('the mode calls', () => {
       { method: 'POST', path: '/sessions/hp/hp%20app/hand-to-ai', body: { line: 'keep it green' } },
       { method: 'POST', path: '/api/ai-pause', body: {} },
       { method: 'DELETE', path: '/api/ai-pause', body: undefined }
+    ])
+  })
+
+  it('finds_the_ais_conversation_of_a_session', async () => {
+    const fake = answering(json({ id: 'c1' }), json({ error: 'The AI has no conversation for this work yet.' }, 404))
+    await expect(aiConversationOf(server, 'hp', 'hp app', fake.fetchImpl)).resolves.toBe('c1')
+    await expect(aiConversationOf(server, 'hp', 'hp app', fake.fetchImpl)).rejects.toThrow('The AI has no conversation for this work yet.')
+    expect(fake.calls.map((c) => [c.method, c.path])).toEqual([
+      ['GET', '/api/ai/sessions/hp/hp%20app/conversation'],
+      ['GET', '/api/ai/sessions/hp/hp%20app/conversation']
     ])
   })
 

@@ -43,7 +43,7 @@ export function stateWord(chat: ConversationSummary, now: number = Date.now()): 
 
 export function footerOf(chat: ConversationSummary): string {
   const backend = chat.backend === 'codex' ? 'Codex' : chat.backend === 'claude' ? 'Claude' : ''
-  return [chat.trigger ? `Trigger ${chat.trigger}` : '', backend].filter(Boolean).join(' · ')
+  return [chat.ai ? "The AI's" : '', chat.trigger ? `Trigger ${chat.trigger}` : '', backend].filter(Boolean).join(' · ')
 }
 
 const newestFirst = (a: ConversationRow, b: ConversationRow) => Date.parse(b.updated) - Date.parse(a.updated)

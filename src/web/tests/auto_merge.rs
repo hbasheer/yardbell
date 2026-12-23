@@ -311,6 +311,28 @@ async fn a_refused_merge_says_why_in_dispatch() {
 }
 
 #[tokio::test]
+async fn the_ais_work_never_merges_by_itself() {
+    let r = rig();
+    set_auto(&r, true);
+    super::agent_mode::with_levels(&r, |am| am.everywhere = crate::agent_mode::Mode::Ai);
+    let mut tried = HashSet::new();
+    watch(&r, "app/inbox.rb", 12).await;
+    reviewed(&r, HEAD, "ready");
+    auto(&r, &mut tried).await;
+    assert_eq!(merges(&r), 0, "the AI's work waits for the person's tap");
+    r.app
+        .hands
+        .take_over("session:hp:hp-eng-1301", chrono::Local::now())
+        .unwrap();
+    auto(&r, &mut tried).await;
+    assert_eq!(
+        merges(&r),
+        1,
+        "work the person took over is theirs to merge"
+    );
+}
+
+#[tokio::test]
 async fn a_step_before_the_deploy_holds_the_merge_until_it_is_ticked() {
     use crate::deploy_steps::{rules::pull_key, Key, Origin, When, Work};
     let r = rig();

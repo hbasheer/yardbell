@@ -473,6 +473,7 @@ fn every_filter_keeps_what_it_names() {
             .at(when + Span::hours(3)),
     );
     r.put(Entry::by(Who::You, "settings.changed", "settings").at(when + Span::hours(4)));
+    r.put(Entry::by(Who::Ai, "ai.acted", "ai").at(when + Span::hours(5)));
 
     let who = |who| Filter {
         who: Some(who),
@@ -480,6 +481,7 @@ fn every_filter_keeps_what_it_names() {
     };
     assert_eq!(r.texts(&who(Who::Pipeline)), ["run"]);
     assert_eq!(r.texts(&who(Who::You)), ["settings", "merge"]);
+    assert_eq!(r.texts(&who(Who::Ai)), ["ai"]);
 
     let kind = |kind| Filter {
         kind: Some(kind),
@@ -488,7 +490,10 @@ fn every_filter_keeps_what_it_names() {
     assert_eq!(r.texts(&kind(Kind::Pulls)), ["merge"]);
     assert_eq!(r.texts(&kind(Kind::Runs)), ["run"]);
     assert_eq!(r.texts(&kind(Kind::Sessions)), ["step"]);
-    assert_eq!(r.texts(&kind(Kind::Decisions)), ["memory", "step", "merge"]);
+    assert_eq!(
+        r.texts(&kind(Kind::Decisions)),
+        ["ai", "memory", "step", "merge"]
+    );
     assert_eq!(r.texts(&kind(Kind::Settings)), ["settings", "memory"]);
 
     let place = |place: &str| Filter {
@@ -637,6 +642,26 @@ mod of_runs {
         let mut later = still.clone();
         later.tries += 1;
         assert!(changed(&still, &later, &Seen::Tick).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_run_the_ai_started_is_the_ais() {
+        use super::super::runs::started;
+        let by_ai = with(|run| run.started_by = crate::pipeline::record::STARTED_BY_AI.into());
+        let by_you = with(|run| run.started_by = "you".into());
+        let (ai, you) = acting(
+            Who::You,
+            in_step(async { (started(&by_ai), started(&by_you)) }),
+        )
+        .await;
+        assert_eq!(
+            (ai.who, ai.what.as_str(), ai.quiet),
+            (Who::Ai, "run.started", false)
+        );
+        assert_eq!(ai.text, "Started \"Implement my tickets\" for COM-1");
+        assert_eq!(ai.run, "r1");
+        assert_eq!((you.who, you.what.as_str()), (Who::You, "run.started"));
+        assert_eq!(started(&by_you).who, Who::Yardbell);
     }
 
     #[test]
@@ -860,6 +885,50 @@ mod of_steps {
 
     fn step(tool: &str, input: Value) -> Value {
         json!({ "tool": tool, "input": input })
+    }
+
+    #[test]
+    fn the_ai_is_its_own_who() {
+        assert_eq!(serde_json::to_value(Who::Ai).unwrap(), "ai");
+        let e: Entry = serde_json::from_value(json!({ "at": "2026-12-22T10:00:00+03:00", "who": "ai", "what": "ai.asked", "text": "x" })).unwrap();
+        assert_eq!(e.who, Who::Ai);
+        assert!(Kind::Decisions.holds(&e));
+        assert!(!Kind::Settings.holds(&e));
+    }
+
+    #[test]
+    fn the_ais_steps_say_the_ai() {
+        let send = json!({ "machine": "hp", "name": "hp-eng-1301", "text": "yes" });
+        let ran = steps::ran(
+            Who::Ai,
+            "c1",
+            &step("send_to_session", send),
+            &Ok(json!({})),
+        );
+        assert_eq!((ran.who, ran.what.as_str()), (Who::Ai, "ai.acted"));
+        assert!(ran.text.starts_with("The AI did:"), "{}", ran.text);
+        let merge = json!({ "machine": "hp", "name": "hp-eng-1301" });
+        let refused = steps::refused_by_line("c1", "merge_pull", &merge, None);
+        assert_eq!(
+            (refused.who, refused.what.as_str()),
+            (Who::Ai, "step.rejected")
+        );
+        assert!(
+            refused.text.starts_with("The AI may not"),
+            "{}",
+            refused.text
+        );
+        assert_eq!(refused.why, "line");
+        assert!(!refused.is_quiet(), "a refused merge has no other line");
+    }
+
+    #[test]
+    fn the_ais_session_steps_are_sessions_and_decisions() {
+        let send = json!({ "machine": "hp", "name": "hp-eng-1301", "text": "yes" });
+        let send = step("send_to_session", send);
+        let ran = steps::ran(Who::Ai, "c1", &send, &Ok(json!({})));
+        assert!(Kind::Sessions.holds(&ran));
+        assert!(Kind::Decisions.holds(&ran));
     }
 
     #[test]

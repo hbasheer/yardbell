@@ -1,0 +1,55 @@
+use super::{Entry, Who};
+
+pub fn asked(conversation: &str, question: &str) -> Entry {
+    Entry::by(Who::Ai, "ai.asked", "Asked you on Now")
+        .outside(question)
+        .conversation(conversation)
+}
+
+pub fn answered(conversation: &str, question: &str, answer: &str) -> Entry {
+    Entry::by(Who::You, "ai.answered", "Answered the AI's question")
+        .outside(format!("{question}\n{answer}"))
+        .conversation(conversation)
+}
+
+pub fn handed_back(conversation: &str, title: &str) -> Entry {
+    Entry::by(Who::Ai, "ai.handed_back", "Handed work back to you")
+        .outside(title)
+        .conversation(conversation)
+}
+
+pub fn sent_back(conversation: &str, line: &str) -> Entry {
+    Entry::by(Who::You, "ai.sent_back", "Sent the AI's work back")
+        .outside(line)
+        .conversation(conversation)
+}
+
+pub fn took(conversation: &str, id: &str, title: &str, place: &str, source: &str) -> Entry {
+    Entry::by(
+        Who::Ai,
+        "ai.took",
+        format!("The AI took {id} from {source}, for {place}"),
+    )
+    .outside(title)
+    .conversation(conversation)
+}
+
+pub fn left(id: &str, why: &str) -> Entry {
+    Entry::by(Who::Ai, "ai.left", format!("The AI left {id}: {why}"))
+}
+
+pub fn next_started(ids: &[String]) -> Entry {
+    Entry::by(
+        Who::You,
+        "ai.next_started",
+        format!("You gave the AI {}", ids.join(", ")),
+    )
+}
+
+pub fn next_skipped(id: &str) -> Entry {
+    Entry::by(
+        Who::You,
+        "ai.next_skipped",
+        format!("You told the AI not to take {id}"),
+    )
+}

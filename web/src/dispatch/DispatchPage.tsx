@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Activity, AlarmClock, AlertCircle, ArrowUp, ChevronRight, ExternalLink, FileText, MessageSquare, MessagesSquare, PanelRight, Plus, Search, Settings2, SquareTerminal, Trash2, Workflow, X, Zap } from 'lucide-react'
+import { Activity, AlarmClock, AlertCircle, ArrowUp, Bot, ChevronRight, ExternalLink, FileText, GitMerge, MessageSquare, MessagesSquare, PanelRight, Plus, Search, Settings2, SquareTerminal, Trash2, Workflow, X, Zap } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Hint } from '@/components/ui/tooltip'
@@ -16,6 +16,7 @@ import { deployLine, type SessionCounts } from '@/deploysteps/model'
 import { FollowUps } from '@/followups/FollowUps'
 import { newestCard, type FollowUpGroup } from '@/followups/model'
 import { openInsights } from '@/insights/Insights'
+import { summaryLines } from '@/now/model'
 import { pageOfPath } from '@/shell/pages'
 import {
   ago,
@@ -56,6 +57,54 @@ const LONG_WORDS = 900
 const conversationOfUrl = () => new URLSearchParams(location.search).get('c')
 
 // Renders one of the old pages' cards with its own code.
+function AskBlock({ e }: { e: Event }) {
+  const said = e.answer?.label || e.answer?.text
+  const lines = ([['', e.found], ['Advice', e.advice], ['Why', e.why]] as const).filter(([, text]) => text)
+  return (
+    <article data-ask={e.id} className="grid gap-2 rounded-xl border border-border bg-card px-4 py-3">
+      <header className="flex items-start gap-3">
+        <span className="grid size-[30px] shrink-0 place-items-center rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-400">
+          <Bot className="size-4" />
+        </span>
+        <div className="grid min-w-0 flex-1 gap-0.5">
+          {e.about && <span className="text-xs text-muted-foreground">{e.about}</span>}
+          <h3 className="text-[13.5px] leading-snug font-semibold wrap-anywhere">{e.question}</h3>
+        </div>
+      </header>
+      {lines.map(([label, text]) => (
+        <p key={label || 'found'} className="ml-[42px] text-[13px] leading-relaxed wrap-anywhere whitespace-pre-line max-sm:ml-0">
+          {label && <strong className="font-semibold">{label}: </strong>}
+          {text}
+        </p>
+      ))}
+      <p className={cn('ml-[42px] text-xs max-sm:ml-0', e.status === 'answered' && said ? 'text-foreground' : 'text-muted-foreground')}>
+        {e.status === 'closed' ? e.closed?.why || 'Closed' : e.status === 'answered' && said ? `You answered: ${said}` : 'Waiting for your answer on Now'}
+      </p>
+    </article>
+  )
+}
+
+function ReadyBlock({ e }: { e: Event }) {
+  const { changes, tested, check, risk, decided } = e
+  return (
+    <article data-ready className="grid gap-2 rounded-xl border border-border bg-card px-4 py-3">
+      <header className="flex items-start gap-3">
+        <span className="grid size-[30px] shrink-0 place-items-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+          <GitMerge className="size-4" />
+        </span>
+        <h3 className="min-w-0 flex-1 pt-1 text-[13.5px] leading-snug font-semibold">Handed back</h3>
+      </header>
+      {summaryLines({ changes, tested, check, risk, decided }).map(([label, text]) => (
+        <p key={label} className="ml-[42px] text-[13px] leading-relaxed wrap-anywhere whitespace-pre-line max-sm:ml-0">
+          <strong className="font-semibold">{label}: </strong>
+          {text}
+        </p>
+      ))}
+      {e.sent_back?.line && <p className="ml-[42px] text-xs text-muted-foreground max-sm:ml-0">You sent it back: {e.sent_back.line}</p>}
+    </article>
+  )
+}
+
 export function Lit({ legacy, tpl }: { legacy: Legacy; tpl: unknown }) {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -96,6 +145,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
   const [busy, setBusyState] = useState(false)
   const [, setVersion] = useState(0)
   const [trigger, setTrigger] = useState<Trigger | null>(null)
+  const [aiWork, setAiWork] = useState(false)
   const [triggerInfo, setTriggerInfo] = useState<{ triggers: { trigger: { name: string; enabled: boolean } }[] } | null>(null)
   const [progress, setProgress] = useState<Progress[]>([])
   const [followUps, setFollowUps] = useState<FollowUpGroup[]>([])
@@ -221,6 +271,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
     view.current++
     events.current = []
     setTrigger(null)
+    setAiWork(false)
     setBackend(runsOn?.runs_on || 'claude')
     loadRunsOn()
     answers.current = new Map()
@@ -244,6 +295,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       shown.current = { count: convo.events.length, updated: convo.updated }
       setBackend(convo.backend || 'claude')
       setTrigger(convo.trigger || null)
+      setAiWork(Boolean(convo.ai))
       if (convo.trigger) api('GET', '/api/triggers').then(setTriggerInfo, () => {})
       setProgress(convo.progress || [])
       setFollowUps(convo.followups || [])
@@ -598,6 +650,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
 
   const shownTasks = tasks.filter((t) => !t.hidden)
   const openConvo = conversations.find((c) => c.id === current)
+  const openAsks = events.current.filter((e) => e.role === 'ask' && e.status === 'open').length
   const agentLabel = (name: string) => runsOn?.agents?.[name]?.label || (name === 'codex' ? 'Codex' : 'Claude Code')
   const agentModel = (name: string) => {
     const m = runsOn?.agents?.[name]?.model || ''
@@ -912,7 +965,9 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
         const by =
           e.by === 'yardbell'
             ? 'Sent by Yardbell once the results were in'
-            : e.improve
+            : e.by === 'ai'
+              ? 'Sent by Yardbell to wake the AI'
+              : e.improve
               ? `Suggest a better prompt for ${e.improve.name} on ${e.improve.machine}`
               : e.task
                 ? `Saved prompt ${e.task.name} · version ${e.task.version}`
@@ -939,6 +994,10 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
             {promptActions(b)}
           </div>
         )
+      case 'ask':
+        return <AskBlock e={e} />
+      case 'ready':
+        return <ReadyBlock e={e} />
       case 'error':
         return (
           <p role="alert" className="flex items-start gap-2.5 rounded-xl border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive">
@@ -1049,6 +1108,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 px-4">
           {trigger && <AlarmClock className="size-4 text-muted-foreground" />}
+          {aiWork && <Bot data-ai-mark className="size-4 text-muted-foreground" aria-label="The AI's conversation" />}
           <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">{openConvo?.title || (current ? 'Conversation' : 'New conversation')}</h1>
           <Button size="sm" variant="ghost" className="md:hidden" onClick={newChat}>
             <Plus /> New
@@ -1097,6 +1157,11 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
           </div>
         </div>
         <ProgressStrip key={current} lines={progress} opener={opener} />
+        {aiWork && openAsks > 0 && (
+          <p role="note" data-ask-note className="mx-auto w-full max-w-3xl px-4 pb-1 text-xs text-amber-700 dark:text-amber-400">
+            {openAsks === 1 ? "What you write here answers the AI's open question." : `What you write here answers the AI's ${openAsks} open questions.`}
+          </p>
+        )}
         <Composer
           ref={composer}
           conversation={current}
@@ -1196,6 +1261,11 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
                   >
                     <span className="truncate text-[13px] font-medium">{c.title}</span>
                     <span className="flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
+                      {c.ai && (
+                        <span data-ai-mark className="inline-flex items-center gap-1">
+                          <Bot className="size-3" /> The AI's ·
+                        </span>
+                      )}
                       {pipelined.has(c.id) && <Workflow className="size-3" aria-label="A pipeline run" />}
                       {c.trigger && <AlarmClock className="size-3" aria-label={`Started by the trigger ${c.trigger}`} />}
                       {c.busy ? (

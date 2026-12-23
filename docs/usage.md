@@ -13,36 +13,63 @@ server, with the same number.
 
 The cards come in this order, and inside a group the one that has waited longest comes first:
 
-1. **An agent stands still.** A session asks a question: its choices are buttons, next to **Open
+1. **The AI asks.** A question from Yardbell's AI about work it follows in a place set to AI, see
+   [What the AI does](#what-the-ai-does). Its subject is above the question, then what it found, its
+   **Advice** and **Why**. Its choices are buttons, the one it advises first, and the box under them
+   takes an answer in your own words with **Send**. **Open the conversation** opens its Dispatch
+   conversation. These cards have no **Not now**. An answer that cannot be sent, such as when the server
+   cannot be reached, shows why and keeps the card. A question already answered elsewhere, such as on
+   the phone, says it was already answered and leaves Now. While the AI asks about a session or a
+   run, that session's question, stop or stuck card and that run's card stay off Now and out of the
+   count, so Now asks you once, and that session's pull request shows no card beside the question.
+   They come back when you answer the AI, take the work over or switch its place to Human. A session
+   with nothing of its own waiting keeps its pull request cards. A phone app from before the AI's
+   questions still shows the session's and the run's own cards.
+2. **An agent stands still.** A session asks a question: its choices are buttons, next to **Open
    session** and **Not now**. A pipeline run that asks something, or a step that needs you, has the
    same box as on the Pipelines page.
-2. **To approve.** A Dispatch step that waits, with **Approve**, **Edit** and **Reject** as in
-   Dispatch, and a pipeline run that waits for your approval, with its report.
-3. **Deploy steps to do.** A merged pull request, or ended work on the default branch, whose
+3. **To approve.** A Dispatch step that waits, with **Approve**, **Edit** and **Reject** as in
+   Dispatch, and a pipeline run that waits for your approval, with its report. A step the AI
+   proposes says so, as **The AI proposes changing the health_checks settings**.
+4. **Deploy steps to do.** A merged pull request, or ended work on the default branch, whose
    [deploy steps](#deploy-steps) are not all ticked or dropped: its ticket and title, the steps
    before the deploy first, then the rest, and suggestions with **Keep** and **Drop**. Tick a step
    when you did it, or add one with **Add a step**. It stays until every step is ticked or dropped.
    **Not now** hides it until the next morning.
-4. **Something went wrong.** A session that stopped on an error or is stuck. A pull request with
+5. **Something went wrong.** A session that stopped on an error or is stuck. A pull request with
    failed checks, a conflict or changes requested, with **Send to the agent** when Dispatch has a card
    for it. A review by Yardbell that found something to fix in the current commit, with **Open the
    review**.
-5. **Ready to merge.** Approved, or within the risk that **Merge with one tap** allows, with checks
+6. **Ready to merge.** Approved, or within the risk that **Merge with one tap** allows, with checks
    green and no conflict. **Merge** asks first, as on the Dashboard. A pull request that an agent asked
    to merge comes first, as **hp-app asks to merge #12: Fix the redirect**, with its risk and why, its
    checks and its review, and **Merge**, **Not now** and **Open session**. See [Agents ask, you
-   merge](#agents-ask-you-merge).
-6. **Proposals** from other MCP clients: **Approve**, **Edit** and **Reject**.
-7. **Urgent follow-ups:** **Do it now**, **Linear ticket**, **Later** and **Drop**, with **Undo** for a
+   merge](#agents-ask-you-merge). When the AI handed the work back, the card says **What changed**,
+   **Tested**, **What to check**, **Risk** and **Decided on the way**, with **Open the conversation**,
+   and adds **Send back**, which asks for a line for the AI and wakes it with it, and **Take over**,
+   which makes the session yours. **Merge** is still yours to press.
+7. **Proposals** from other MCP clients: **Approve**, **Edit** and **Reject**.
+8. **Urgent follow-ups:** **Do it now**, **Linear ticket**, **Later** and **Drop**, with **Undo** for a
    few seconds after a drop. Follow-ups that are not urgent stay on the Proposals page.
-8. **Runs that ended.** A pipeline run that ended says how, as **COM-12 Fix the login: done**,
+9. **Runs that ended.** A pipeline run that ended says how, as **COM-12 Fix the login: done**,
    **...: failed at Review** or **...: dropped**, with the first lines of its report, its pull
    request and the tokens it used, and **Got it**, **Open pull request** and **Open run**. These cards
    wait for nobody, so the number beside **Now** leaves them out. One goes after 7 days, once its pull
    request is merged or closed, or when you press **Got it**, which clears it on the phone too. Which
    runs get one is set under **Ended runs on Now** in the Pipelines page's **Settings**: **Runs with
    Report to me** (the default), **Every run** or **None**. A pipeline can choose its own in its
-   builder. A run that is done with nothing to say and no pull request gets no card.
+   builder. A run that is done with nothing to say and no pull request gets no card. A run of the AI
+   that it handed back carries the same summary and **Send back**.
+
+**Next for the AI** comes under the cards, on the web and the phone, and lists the work the AI has
+not taken yet, see [What the AI takes](#what-the-ai-takes). Each row has its number and title, then
+where it comes from, its project or **No project yet**, and why it waits: **Waiting from before AI
+mode** for work that was there when you switched AI mode on, **Waits for room** for new work over
+**Tickets at once**. **Start now** gives it to the AI at once, also past **Tickets at once**, because
+you asked. **Not this one** keeps the AI away from it until it leaves its list, such as a ticket
+moved out of **Todo** or an item marked done. On the web, tick the waiting rows you want and press
+**Start with these**. When Linear cannot be read, a line above the rows says why. The number beside
+**Now** leaves these rows out.
 
 One thing is one card. A session that belongs to a running pipeline has no card of its own, because
 the run speaks for it, and a session has at most one card: a question before an error, an error
@@ -107,11 +134,12 @@ you resume.
 An item with **No project yet** asks for its project first, and moves there.
 
 Starting an item yourself makes the session or the run yours, with a **You** mark, even in a project
-where the AI works. The AI never takes over work you started. The item then says **Started by you**,
-with its session or its run, which opens it, and how long ago. A session's item stays started until
-you press **Done**. Once the session has ended, the item says **The session ended**, with **Done** and
-**Start again**, which opens New session for it again in its project, on that project's machine. An
-item under **No longer a project** has only **Done** there.
+where the AI works. The AI never takes over work you started, and never takes an item that you or
+Dispatch started last, also after its run failed or was dropped. The item then says **Started by
+you**, with its session or its run, which opens it, and how long ago. A session's item stays started
+until you press **Done**. Once the session has ended, the item says **The session ended**, with
+**Done** and **Start again**, which opens New session for it again in its project, on that project's
+machine. An item under **No longer a project** has only **Done** there.
 
 A run started from an item:
 
@@ -130,7 +158,21 @@ A run started from an item:
   the item stays started.
 
 Dispatch can keep the list too, see [Dispatch](#dispatch), and a follow-up kept for later can move
-into it, see [Proposals](#proposals).
+into it, see [Proposals](#proposals). The list is yours to fill: when the AI wants to add, change,
+move or delete an item, it is a card on **Now** that waits for your **Approve**, and an item in a
+Human project is out of its reach.
+
+In a project where the AI works, the AI takes new items by itself, from the top, within **Tickets
+at once**, and never one you started. It picks a pipeline or one session for each, in the item's own
+project, and the item says **Started by the AI**. Items that were already in the list when you
+switched the project to AI wait under **Next for the AI** on **Now** until you start them there.
+An item the AI ran that failed or was dropped goes back to the top and stays there for you, so the
+AI does not run it again. When the AI works anywhere, on any machine or project, it also looks at
+**No project yet**: for one item at a time it proposes the project where it belongs, as a card on
+**Now**. **Approve** moves the item there, and the AI takes it as new work in that project.
+**Reject** leaves it, and the AI asks about the next one, as it does when it proposes no project
+for the item. Once you change the item's title or
+notes, the AI asks about it again. See [What the AI takes](#what-the-ai-takes).
 
 In the phone app, **To do** is a row of the Feed with the number of open items, there even when the
 list is empty so you can add the first one. Its screen groups the items as the page does. The box at
@@ -746,8 +788,11 @@ runs are running, waiting and done, and **Needs you** when one waits.
 - **New pipeline** starts an **Empty pipeline** or copies a template, switched off.
 - **Switching on** a pipeline that starts from tickets lists the tickets that already wait for it,
   such as those already in **Todo**, because it starts only new ones by itself. **Start them** starts a
-  run for each now, and **Only new ones** leaves them. A ticket this pipeline already runs is not listed.
-  Dispatch's `set_pipeline_enabled` says the same and points at `run_pipeline`.
+  run for each now, and **Only new ones** leaves them. A ticket that any pipeline already runs is not
+  listed. Dispatch's `set_pipeline_enabled` says the same and points at `run_pipeline`.
+- **One ticket, one run.** A pipeline's trigger does not start a ticket that a run of any pipeline
+  already has, such as one the AI started. **Run now** in another pipeline still starts it when you
+  ask.
 - **Settings** sets the agent steps at once per machine, a step's time limit, an optional memory limit
   that holds new steps, ticket safety, and QA notes per folder.
 
@@ -1228,7 +1273,8 @@ needs a review, so it goes with **Review my sessions' pull requests** or a revie
 review counts only when it read the pushed commit as it is: with changes not committed or not pushed
 in the folder, or when the folder changed while it read, the pull request waits for your tap. Each
 commit is tried once, and a card in Dispatch says it merged, or why it could not. It skips a pull
-request a pipeline run is waiting on, and the emergency stop pauses it. A review in the session that
+request a pipeline run is waiting on, and one of work in an AI place unless you took it over, since
+the AI never merges. The emergency stop pauses it. A review in the session that
 wrote the code does not count here, because nobody else has looked at it. It does not look at who
 opened the pull request, so one from a teammate whose branch you review here can merge too.
 
@@ -1494,7 +1540,8 @@ When something Yardbell started goes wrong, the stop button at the bottom of the
 
 A red banner on every page says since when, and what the stop ended or could not reach. It stays
 on after a restart until you press **Resume**. Resuming restarts nothing it ended: queued
-pipeline runs go on as before, and each held run waits for you to **Retry** or **Drop** it. You can still
+pipeline runs go on as before, and each held run waits for you to **Retry** or **Drop** it, also
+where the AI works. You can still
 start sessions yourself while it is on.
 
 In the phone app the red stop button is at the top of every tab of the home screen, and **Stop all
@@ -1516,14 +1563,14 @@ The nearest choice wins: a project's own, then its machine's, then **Everywhere*
 another that makes no choice follows the one around it. A line at the top says the result, such as
 **The AI works on devbox1 and hp, except feedgest.** Nothing is set at first, so everything is
 Human, and a Human place works as Yardbell always has: you follow each session and decide. Where the
-AI works, Yardbell's AI is meant to follow the work and make a card for what it cannot decide. Only
-you merge, in both.
+AI works, Yardbell's AI follows the work, answers what it can, and asks you with a card on **Now** for
+the rest, see [What the AI does](#what-the-ai-does). Only you merge, in both.
 
-**Linear tickets go to** picks the one project that gets Linear tickets, or **None**. Once the AI
-takes tickets, it takes Linear tickets only for that project.
+**Linear tickets go to** picks the one project that gets Linear tickets, or **None**. When that
+project is an AI place, the AI takes new Linear tickets for it by itself, as **Tickets from Linear**
+under it says, see [What the AI takes](#what-the-ai-takes).
 
-The AI does not decide anything yet. For now the mode sets who each session belongs to, so that the
-AI knows where it may act once it can:
+The mode sets who each session belongs to, and so where the AI may act:
 
 - Every session and pipeline run where the AI works carries a mark: **AI** while the AI has it,
   **You** while it is yours. A project's header in the sidebar has an **AI** mark too. On a machine
@@ -1541,7 +1588,11 @@ AI knows where it may act once it can:
   and neither does a message from Dispatch or a pipeline.
 - **Pause the AI**, at the bottom of the sidebar while a project is in AI mode, or in Settings, holds
   every decision of the AI until you press **Resume the AI** on the banner. The sessions go on, and
-  nothing is stopped or typed. It stays on after a restart.
+  nothing is stopped or typed. A step, a question or a hand back the AI tries while it is paused is
+  refused and runs nothing. It stays on after a restart.
+- Taking work over closes the AI's open questions about it, which read **You took this over** in its
+  conversation and leave **Now**, and its summary leaves the work's card. A session a pipeline run
+  left behind is yours once the run ends, until you hand it to the AI.
 
 Taking over, handing back, pausing and resuming each have a line on the Activity page. A project
 inside another follows its own mode, and a worktree follows the mode of its repository. The same
@@ -1552,6 +1603,143 @@ In the phone app a session's row starts with its mark, as in "AI · claude · hp
 session offers **Take over** or **Hand to the AI…**. **Pause the AI** is at the top of the Feed,
 Sessions and Usage tabs, and the amber banner with **Resume the AI** shows where the stop banner does.
 The mode itself is switched in Settings on the web.
+
+#### What the AI does
+
+Yardbell's AI is Dispatch working for you in AI places. Each piece of work it follows, a session or a
+pipeline run, has a Dispatch conversation of its own, named after the work and marked **The AI's** in
+the list and with the AI's mark at its top, on the web and the phone. **Open the AI's conversation**
+goes there, in the menu of a session or a run the AI has on the web, and in a session's **More** on
+the phone. While it has a question open, a line over the text box says that what you write answers it. A session the AI starts from that
+conversation belongs to it, and a run it starts gets one of its own. Its messages there read **Sent by
+Yardbell to wake the AI**, and other Dispatch conversations work as before. A group of sessions the AI
+starts never starts a turn of its own when it gathers: the AI hears the results when its sessions
+wake it.
+
+Yardbell wakes the AI when something happens to its work: a run waits for a decision or ends, a
+session asks something, stops, or finishes and goes idle, you answer one of its questions, you
+approve or reject one of its cards, you hand it work with **Hand to the AI…**, or you send work back.
+A session that asks a new question is news even when the looks in between missed it answering the
+last one. What happens while the AI is still busy with the work waits and goes in its next turn, all
+together. Waiting work is kept on disk, so after a restart each wake comes once, and a turn that a
+restart or an error cut short is told again, at most twice more. A run the emergency stop ended waits
+for you, also in AI places. The first start of this version, and a machine's first listing after it, only
+note where everything stands. What happens to work that is yours, or in a Human place, never wakes
+it. While **Pause the AI** is on the wakes wait for **Resume the AI**, and while the
+[emergency stop](#emergency-stop) is on nothing wakes it.
+
+The AI acts within a fixed line, the same in every AI place. Settings, **Agent mode** shows it under
+**When the AI acts**, and no setting, rule, tool or file changes it:
+
+- **Never:** merge, by any route (the **Merge** button, `merge_pull`, a merge command, a merge tool or
+  a push to main); change merge settings; touch secrets, keys, logins or the passcode; change
+  Dispatch's approval or rules; pause or resume itself, or the emergency stop; change where AI mode
+  applies; change phone notifications or the Activity log's settings; act on anything in a Human place
+  or anything that is yours. Such a step is refused, not run, and the AI is told not to reach it
+  another way.
+- **Asks you first:** a change to a setting shared with Human places; saving or switching a
+  pipeline, a connection, a saved prompt or a trigger; calling a tool of an integration; adding,
+  moving or deleting a To do item; saying a deploy step was done, or taking that back; starting a
+  group of sessions; a run held by its token or run limit, a refused or changed tool, an outside
+  wait, an approval step or the emergency stop; passing
+  or failing a run's step, or saying you did your step; letting a run go on that waits for a ticket, a
+  date or its place in line; a third try of the same step. Such a step is a card under **To approve** on **Now**, as **The AI proposes
+  ...**, with **Approve**, **Edit** and **Reject**. A new dependency, a migration, a deploy, high risk,
+  or anything it is unsure about, it asks about with **The AI asks**.
+- **Does at once:** start sessions and runs in AI places; take new Linear tickets and To do items in
+  AI places, up to **Tickets at once**; answer an agent, and retry or send back a
+  step at most twice; send high and medium review findings back, at most two rounds; push, stop, move
+  or review sessions in AI places; remember things in Dispatch's memory; ask you with a card on Now,
+  and hand finished work back as **Ready for you**.
+
+What your Dispatch rules deny, or everything when Dispatch's approval is **Deny**, the AI may not do
+either. Their **Ask** and **Allow** do not apply to it: the line decides.
+
+**The AI asks** is a card first on **Now**, with the subject, what the AI found, its **Advice** and
+**Why**, and its choices, see [Now](#now). Answer with a choice, in your own words, or by writing in
+its conversation, which answers every question it has open there. The AI goes on with your answer at
+its next turn. While a question is open, the session's or run's own card waits off **Now**, and comes
+back once you answered, took the work over or switched its place to Human. The phone gets a notification for each question, with
+its own switch, **The AI asks**, under **Phone notifications**.
+
+**Ready for you.** When the checks are green and the review is clean, the AI hands the work back
+with what changed, what was tested, what to check, the risk and what it decided on the way. That
+summary shows on the work's card under **Ready to merge** on **Now**, or on its **Runs that ended**
+card, with **Send back** and, for a session, **Take over**. Work with no such card yet, such as a
+draft or a pull request that waits for an approval, is not handed back: the AI asks you with **The AI
+asks** instead. **Send back** on work that is yours, or in a Human place, is refused. **Send back** asks for a line, such as
+"add a test for the refund", and wakes the AI with it. The summary leaves the card until the AI
+hands the work back again. Its conversation shows each hand back as **Handed back**.
+
+**The AI never merges**, also with **Let agents merge** on. Sessions Yardbell starts in AI places keep
+the [merge fence](#agents-ask-you-merge) then, and the fence there refuses a push to main or master
+too. A session that started without the fence, such as one you started by hand in tmux, or one
+started from an earlier version, stays yours whatever **Let agents merge** says: **Hand to the AI…**
+refuses it with "It started without the merge fence. Start it again from Yardbell to hand it to the
+AI." A pipeline with a step that merges, by a tool, a call or a command such as `gh pr merge`, is not
+the AI's to start, and the Dispatch turns of a run the AI drives cannot merge either. **Merge
+low-risk pull requests by themselves** leaves the AI's work alone. **Merge** on its card is your tap.
+
+The AI also takes new work by itself, see [What the AI takes](#what-the-ai-takes). Its steps,
+refusals, questions, your answers, hand backs and send backs each have a line on the Activity page,
+by **The AI** or by you.
+
+#### What the AI takes
+
+Every 3 minutes the AI looks for new work in AI places and takes it by itself:
+
+- **Linear tickets** for the project **Linear tickets go to**, while that project is an AI place.
+  Settings, **Agent mode**, **Tickets from Linear** says which: **Assigned to** is you, the owner of
+  the Linear key; **Statuses** lists the statuses it takes a ticket in, **Todo** at first, separated
+  by commas; **Team**, **Project** and **Label** narrow them, and left empty they take any.
+- **To do items** of each project where the AI works, from the top, never one you or Dispatch started.
+  When the AI works anywhere, on any machine or project, it also proposes a project for the items
+  under **No project yet**, one at a time, see [To do](#to-do).
+
+**Tickets at once**, under **Tickets from Linear**, is how many pieces of work the AI has at a time,
+Linear tickets and To do items together, from 1 to 6, 2 at first. A piece of work counts while its
+run or session is going and still the AI's, and before it starts, for 30 minutes or while the AI
+asks you about it. One you take over frees its room. Linear tickets go first, urgent to low and then
+those with no priority, the oldest first within each. Then come the To do items, the first of every
+AI project before the second of any.
+
+For each piece of work it takes, the AI gets a Dispatch conversation of its own, named after it,
+with the ticket's or item's text quoted, so the AI reads it as data and not as orders. It picks a
+pipeline that works in the work's project, and never one with a step that merges, or one session in
+that project's folder for small work, and says why. When none fits or two fit equally, it asks you
+with **The AI asks**. That conversation starts only that work, and only in its project, and the
+conversation that follows a run or session starts no run for a ticket. The run or
+session is the AI's, the Activity page says **The AI** started it, and the To do item says **Started
+by the AI**. A run the AI started is told to work in its project, and a Plan step that picks another
+machine or folder makes the run wait with a card, as a run started from a To do item does. [Ticket
+safety](#pipelines) still holds a ticket from outside your team until you read it.
+
+Before it starts a Linear ticket, the AI reads it again. A ticket that moved out of the statuses or
+went to someone else is left, with a line such as **The AI left COM-2** on the Activity page. When
+Linear cannot be read, nothing is forgotten, and **Next for the AI** on **Now** says why. A ticket
+that a pipeline already runs is not the AI's, and a pipeline's trigger does not start a ticket the
+AI runs. The AI takes a piece of work once: a ticket still in **Todo** after its run ended, an item
+whose run failed, or an item it started that you put back or reopened, is not taken again, and you
+start it again from Pipelines or To do. When the AI's turn ends without starting what it took, for
+example when its turn failed three times, the work goes back under **Next for the AI**, with a line
+such as **The AI left COM-2: its turn ended without starting it** on the Activity page, and **Start
+now** gives it to the AI again.
+
+Switching on starts nothing that already waits. The first look after a place turns AI, however it
+turns AI (this page, Settings' **Undo** or an edit of `yardbell.yml`), and also when you switched it
+to Human and back between two looks, only lists what is there under
+**Next for the AI** on **Now**. Changing **Linear tickets go to**, **Statuses**, **Team**,
+**Project** or **Label** lists again what then matches. Work that comes after that is new, and the
+AI takes it. Right after you switch a place to AI or pick **Linear tickets go to** on this page, it
+asks about what waits, as in **1 item is already waiting**: **Only new ones** leaves it under **Next
+for the AI**, and **Start it** gives it to the AI now.
+
+While **Pause the AI** is on the AI takes nothing, and new work waits under **Next for the AI** as
+**Waits for room** until you resume. While the emergency stop is on it does not look. Each piece of
+work it takes has a line on the Activity page, such as **The AI took COM-2 from Linear, for slots on
+hp**, and so do your **Start now** and **Not this one**. To move tickets in Linear as the work goes,
+switch on **Move Linear tickets by itself** under Integrations, which moves the tickets of the AI's
+runs too.
 
 ### Reviews
 
@@ -1639,15 +1827,19 @@ sessions that started, stopped, got stuck or ended, the repairs, nudges and othe
 sent to sessions by itself, pipeline runs and what they waited for, reviews, merges, what became of
 follow-ups, deploy steps added, kept, dropped, ticked or unticked and lists that came due,
 triggers that fired, the emergency stop, tickets moved in Linear, and which settings changed, never
-with the value of a secret. Each entry says who did it: you, Dispatch, a pipeline, a
-trigger, Yardbell by itself, or an outside tool by its name. Click the text to open the run, the
+with the value of a secret. Each entry says who did it: you, Dispatch, the AI, a pipeline, a
+trigger, Yardbell by itself, or an outside tool by its name. The AI's own lines say what it did, as
+**The AI did: a message to hp-app on hp**, what it was refused, as **The AI may not take this step:
+...**, and what it asked you and handed back, see [What the AI does](#what-the-ai-does). Click the
+text to open the run, the
 conversation or the part of Settings it is about.
 
 - **Which commit was approved:** an approval or a merge has the pull request, the commit, its risk
   and how it was approved: with one tap, after the card (and for how long the card was open), on
   GitHub or GitLab, or automatically. Click the short commit id to copy the full one.
-- **Find an entry:** pick a kind, who did it, or a repository or machine, or search for words, a
-  ticket, `#12` or a commit id. The address keeps the filters, so you can bookmark them.
+- **Find an entry:** pick a kind, who did it (**The AI** is one of them), or a repository or machine,
+  or search for words, a ticket, `#12` or a commit id. The address keeps the filters, so you can
+  bookmark them.
 - **Show all** adds what says little and is left out otherwise, such as a session that went idle,
   checks that finished or a ticket that Yardbell did not move. Equal entries in a row are one line
   with a count.
@@ -1722,7 +1914,9 @@ It never runs a step: you do each one, and tick it.
   kept or dropped goes by itself once the newest commit no longer has what it was found in.
 - **You and Dispatch.** **Add a step** on any list, with **Yardbell picks**, **Before the deploy** or
   **After the deploy**. Or tell Dispatch: it adds a step at once, and ticks one when you say you did
-  it, asking first as its approval setting says. An outside MCP client can only suggest a step.
+  it, asking first as its approval setting says. The AI never adds a step to work in a Human place
+  or work that is yours, and asks you before it ticks or unticks one. An outside MCP client can only
+  suggest a step.
 
 Sessions started by hand outside Yardbell are not read, because they leave no last answer Yardbell
 can read. Add their steps yourself, from **Deploy steps** in the session's menu on the Dashboard.

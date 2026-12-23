@@ -1,6 +1,7 @@
 pub mod about;
 pub mod agent_mode;
 pub mod agents;
+pub mod ai;
 pub mod auth;
 pub mod automatic;
 pub mod awake;
@@ -28,6 +29,7 @@ pub mod linear_states;
 pub mod local_server;
 pub mod mcp;
 pub mod mcp_activity;
+pub mod mcp_ai;
 pub mod mcp_change;
 pub mod mcp_client;
 pub mod mcp_deploy_steps;

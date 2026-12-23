@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { StateView } from '../state/types'
 import {
+  askAnswer,
   backendNote,
   catchesUp,
   dockOf,
@@ -9,6 +10,7 @@ import {
   isOlder,
   liveLookup,
   mergeStreamed,
+  openAskNote,
   pendingSteps,
   promptSave,
   proposedPrompt,
@@ -151,9 +153,25 @@ describe('sentEvent and captions', () => {
 
   it('captions messages that came from Yardbell, a saved prompt or a prompt suggestion', () => {
     expect(userCaption({ role: 'user', text: '', by: 'yardbell' })).toBe('Sent by Yardbell once the results were in')
+    expect(userCaption({ role: 'user', text: 'x', by: 'ai' })).toBe('Sent by Yardbell to wake the AI')
     expect(userCaption({ role: 'user', text: '', task: { name: 'Fix', version: 3 } })).toBe('Saved prompt Fix · version 3')
     expect(userCaption({ role: 'user', text: '', improve: { machine: 'hp', name: 'app-1' } })).toBe('Suggest a better prompt for app-1 on hp')
     expect(userCaption({ role: 'user', text: 'plain' })).toBe('')
+  })
+
+  it('shows what the person answered the AI, or that the answer waits on Now', () => {
+    const ask = { role: 'ask' as const, id: 'a1', about: 'docker stack', question: 'Migrate?', choices: [{ key: 'yes', label: 'Yes' }], status: 'open' as const }
+    expect(askAnswer(ask)).toBe('Waiting for your answer on Now')
+    expect(askAnswer({ ...ask, status: 'answered', answer: { key: 'yes', label: 'Yes' } })).toBe('You answered: Yes')
+    expect(askAnswer({ ...ask, status: 'answered', answer: { text: 'Use slot 2' } })).toBe('You answered: Use slot 2')
+    expect(askAnswer({ ...ask, status: 'closed', closed: { why: 'You took this over' } })).toBe('You took this over')
+  })
+
+  it('says writing answers the AI while it has a question open', () => {
+    const ask = (status: string) => ({ role: 'ask', status })
+    expect(openAskNote([ask('answered'), { role: 'user' }])).toBe('')
+    expect(openAskNote([ask('open'), ask('closed')])).toBe("What you write here answers the AI's open question.")
+    expect(openAskNote([ask('open'), ask('open')])).toBe("What you write here answers the AI's 2 open questions.")
   })
 })
 
