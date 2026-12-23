@@ -5,6 +5,9 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **The AI keeps your answers when its turns fail.** After three failed turns in a row, for example at
+  a usage limit, it keeps everything it was told and tries again after 5 minutes, then twice as long
+  each time up to an hour, and the Activity page says it could not go on.
 - **The AI follows work in AI places.** Each session or pipeline run where the AI works gets a Dispatch
   conversation of its own, marked **The AI's** on the web and the phone, and **Open the AI's
   conversation** in a session's or a run's menu goes there. Yardbell wakes the AI when the work
@@ -58,8 +61,9 @@ and the project uses [Semantic Versioning](https://semver.org).
   questions about it.
 - **The AI never merges.** Not with the **Merge** button, `merge_pull`, a merge command, a merge tool
   or a push to main, and not with **Let agents merge** on: sessions Yardbell starts in AI places keep
-  the merge fence, which refuses a push to main there too, and a session that started without it
-  stays yours whatever **Let agents merge** says. It cannot start a pipeline with a step that merges,
+  the merge fence, which refuses a push to main there too, and a session that started without it,
+  or with a fence that let pushes to main through, stays yours whatever **Let agents merge** says. A
+  Dispatch conversation that asks to merge a session the AI drives waits for your tap. It cannot start a pipeline with a step that merges,
   a run it drives cannot merge from its own Dispatch turns, and **Merge low-risk pull requests by
   themselves** leaves its work for your tap.
 - **The AI asks you on Now.** **The AI asks** is the first group on **Now** on the web and the phone,
