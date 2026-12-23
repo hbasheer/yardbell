@@ -479,6 +479,7 @@ impl Dispatch {
         let who = match by {
             By::You => Who::You,
             By::Dispatch => Who::Dispatch,
+            By::Ai => Who::Ai,
             By::Pipeline => Who::Pipeline,
             By::Yardbell => Who::Yardbell,
         };

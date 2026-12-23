@@ -1,7 +1,7 @@
 import { dispatchHref } from '../dispatch/listModel'
 import { pipelineHref, pipelinesHref, runHref } from '../pipelines/screenModel'
 
-export type Who = 'you' | 'dispatch' | 'pipeline' | 'trigger' | 'yardbell' | 'outside tool'
+export type Who = 'you' | 'dispatch' | 'ai' | 'pipeline' | 'trigger' | 'yardbell' | 'outside tool'
 export type Risk = 'low' | 'medium' | 'high'
 export type How = 'one_tap' | 'card' | 'forge' | 'automatic'
 export type PullNote = { forge: string; number: number; url: string; title?: string; repo?: string }
@@ -51,6 +51,7 @@ export const NO_FILTER: Filter = { who: '', kind: '', place: '', text: '', all: 
 export const WHO: [Who, string][] = [
   ['you', 'You'],
   ['dispatch', 'Dispatch'],
+  ['ai', 'The AI'],
   ['pipeline', 'Pipelines'],
   ['trigger', 'Triggers'],
   ['yardbell', 'Yardbell'],
@@ -87,6 +88,7 @@ const FORGES: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab' }
 const ACTED: Record<Who, string> = {
   you: 'You',
   dispatch: 'Dispatch',
+  ai: 'The AI',
   pipeline: 'Pipeline',
   trigger: 'Trigger',
   yardbell: 'Yardbell',

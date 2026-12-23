@@ -40,7 +40,7 @@ export type ActionEvent = {
   tool: string
   input: Record<string, unknown>
   status: StepStatus
-  by?: 'dispatch' | 'you' | 'pipeline' | 'yardbell' | 'client'
+  by?: 'dispatch' | 'ai' | 'you' | 'pipeline' | 'yardbell' | 'client'
   from?: string
   why?: string
   at?: string

@@ -1,6 +1,6 @@
 import { pullStatus, ready, type PullInfo } from '@/dashboard/model'
 
-export type Who = 'you' | 'dispatch' | 'pipeline' | 'trigger' | 'yardbell' | 'outside tool'
+export type Who = 'you' | 'dispatch' | 'ai' | 'pipeline' | 'trigger' | 'yardbell' | 'outside tool'
 export type PullNote = { forge: string; number: number; url: string; title?: string; repo?: string }
 export type Entry = {
   id: string
@@ -69,6 +69,7 @@ export type Deleted = { ok: boolean; entries: number; months: number; unread: st
 export const WHO: [Who, string][] = [
   ['you', 'You'],
   ['dispatch', 'Dispatch'],
+  ['ai', 'The AI'],
   ['pipeline', 'Pipelines'],
   ['trigger', 'Triggers'],
   ['yardbell', 'Yardbell'],
@@ -122,7 +123,7 @@ export function whenOf(at: string, now = new Date()): string {
   return day === dayOf(now.toISOString()) ? timeOf(at) : `${new Date(at).toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${timeOf(at)}`
 }
 
-const ACTED: Record<Who, string> = { you: 'You', dispatch: 'Dispatch', pipeline: 'Pipeline', trigger: 'Trigger', yardbell: 'Yardbell', 'outside tool': 'Outside tool' }
+const ACTED: Record<Who, string> = { you: 'You', dispatch: 'Dispatch', ai: 'The AI', pipeline: 'Pipeline', trigger: 'Trigger', yardbell: 'Yardbell', 'outside tool': 'Outside tool' }
 export const actor = (e: Entry) => (e.who === 'outside tool' && e.from ? e.from : ACTED[e.who] || e.who)
 
 const readFor = (seconds: number) => (seconds < 60 ? `read for ${seconds} s` : `read for ${Math.round(seconds / 60)} min`)

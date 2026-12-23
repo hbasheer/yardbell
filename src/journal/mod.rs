@@ -55,6 +55,8 @@ pub enum Who {
     You,
     #[serde(rename = "dispatch")]
     Dispatch,
+    #[serde(rename = "ai")]
+    Ai,
     #[serde(rename = "pipeline")]
     Pipeline,
     #[serde(rename = "trigger")]

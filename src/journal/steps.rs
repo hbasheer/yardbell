@@ -103,6 +103,7 @@ pub fn ran(who: Who, conversation: &str, step: &Value, outcome: &Result<Value, S
     let itself = by_yardbell(step).filter(|_| who == Who::Yardbell);
     let (what, words) = match who {
         Who::Pipeline => ("step.approved", "Step of a run:"),
+        Who::Ai => ("ai.acted", "The AI did:"),
         _ => itself.unwrap_or(("step.approved", "Allowed by your rules:")),
     };
     let entry = line(who, what, words, conversation, step);
@@ -134,6 +135,23 @@ pub fn barred(conversation: &str, tool: &str, input: &Value, review: Option<&Rev
         &step,
     )
     .why("rule")
+}
+
+pub fn refused_by_line(
+    conversation: &str,
+    tool: &str,
+    input: &Value,
+    review: Option<&ReviewOf>,
+) -> Entry {
+    let step = json!({ "tool": tool, "input": input, "review": review });
+    line(
+        Who::Ai,
+        "step.rejected",
+        "The AI may not take this step:",
+        conversation,
+        &step,
+    )
+    .why("line")
 }
 
 pub fn reviewed(conversation: &str, review: &Value) -> Entry {

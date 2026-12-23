@@ -53,6 +53,7 @@ pub(super) fn new_id() -> String {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum By {
     Dispatch,
+    Ai,
     You,
     Pipeline,
     Yardbell,
@@ -74,6 +75,7 @@ pub fn event(
         "by": match by {
             By::You => "you",
             By::Dispatch => "dispatch",
+            By::Ai => "ai",
             By::Pipeline => "pipeline",
             By::Yardbell => "yardbell",
         },

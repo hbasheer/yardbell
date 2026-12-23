@@ -19,6 +19,7 @@ import {
   shippedText,
   targetOf,
   withOlder,
+  WHO,
   type Entry,
   type LogPage,
   type Merged,
@@ -57,6 +58,11 @@ describe('what a line of the log says', () => {
   it('names the outside tool and the forge', () => {
     expect(details(entry('1', { who: 'outside tool', from: 'codex' }))).toBe('codex')
     expect(details(entry('1', { who: 'outside tool', how: 'forge', pull: { ...pull, repo: undefined } }))).toBe('Outside tool · approved on GitLab')
+  })
+
+  it('names the AI', () => {
+    expect(WHO).toContainEqual(['ai', 'The AI'])
+    expect(details(entry('1', { who: 'ai' }))).toBe('The AI')
   })
 })
 

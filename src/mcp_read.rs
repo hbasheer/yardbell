@@ -763,7 +763,7 @@ pub(crate) fn log_filters() -> Value {
     json!({
         "from": { "type": "string", "description": "Only since this time, such as 2026-12-19T18:00 or 2026-12-19" },
         "to": { "type": "string", "description": "Only before this time" },
-        "who": { "type": "string", "enum": ["you", "dispatch", "pipeline", "trigger", "yardbell", "outside tool"], "description": "Who did it; you is the user" },
+        "who": { "type": "string", "enum": ["you", "dispatch", "ai", "pipeline", "trigger", "yardbell", "outside tool"], "description": "Who did it; you is the user, and ai is Yardbell's AI acting in AI places" },
         "kind": { "type": "string", "enum": ["pulls", "runs", "sessions", "decisions", "settings"] },
         "place": { "type": "string", "description": "Only this machine, repository or folder" },
         "text": { "type": "string", "description": "Only entries with all of these words, or a commit id" },

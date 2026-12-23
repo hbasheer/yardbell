@@ -5,9 +5,10 @@ use chrono::{DateTime, Local};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-const EVERYONE: [Who; 6] = [
+const EVERYONE: [Who; 7] = [
     Who::You,
     Who::Dispatch,
+    Who::Ai,
     Who::Pipeline,
     Who::Trigger,
     Who::Yardbell,
