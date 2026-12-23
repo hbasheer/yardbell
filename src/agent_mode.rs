@@ -30,6 +30,54 @@ pub struct AgentMode {
     pub machines: BTreeMap<String, Mode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Takes::is_default")]
+    pub takes: Takes,
+}
+
+pub const AT_ONCE_MAX: u8 = 6;
+
+fn todo_states() -> Vec<String> {
+    vec!["Todo".to_string()]
+}
+
+fn two() -> u8 {
+    2
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Takes {
+    #[serde(default = "todo_states")]
+    pub states: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::triggers::LinearFilter::is_empty"
+    )]
+    pub filter: crate::triggers::LinearFilter,
+    #[serde(default = "two")]
+    pub at_once: u8,
+}
+
+impl Default for Takes {
+    fn default() -> Self {
+        Takes {
+            states: todo_states(),
+            filter: Default::default(),
+            at_once: two(),
+        }
+    }
+}
+
+impl Takes {
+    pub fn is_default(&self) -> bool {
+        *self == Takes::default()
+    }
+
+    pub fn in_state(&self, state: &str) -> bool {
+        let state = state.trim();
+        self.states
+            .iter()
+            .any(|s| s.trim().eq_ignore_ascii_case(state))
+    }
 }
 
 impl AgentMode {

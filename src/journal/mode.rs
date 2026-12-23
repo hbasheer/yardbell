@@ -37,7 +37,7 @@ fn set(text: String) -> Entry {
     Entry::by(Who::You, "mode.set", text)
 }
 
-fn project_name(cfg: &Config, id: &str) -> String {
+pub(crate) fn project_name(cfg: &Config, id: &str) -> String {
     cfg.projects.get(id).map_or_else(
         || id.to_string(),
         |a| match a.name.as_str() {
@@ -84,6 +84,13 @@ pub fn levels_changed(old: &Config, new: &Config) -> Vec<Entry> {
             Some(id) => format!("Linear tickets go to {}", project_name(new, id)),
             None => "Linear tickets go to no project".to_string(),
         }));
+    }
+    if was.takes != now.takes {
+        lines.push(set(format!(
+            "The AI takes Linear tickets in {}, {} at once",
+            now.takes.states.join(", "),
+            now.takes.at_once
+        )));
     }
     lines
 }

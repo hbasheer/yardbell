@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { FolderPlus } from 'lucide-react'
 import { api } from '@/pipelines/model'
-import { useYardbellState, type AiState, type Mode, type Project, type YardbellState } from '@/lib/state'
+import { useYardbellState, type AiState, type Mode, type Project, type Takes, type TakesFilter, type YardbellState } from '@/lib/state'
 import { pauseAi, resumeAi } from '@/shell/AiPause'
 import { AddProject } from '@/shell/AddProject'
 import { Button } from '@/components/ui/button'
@@ -45,6 +45,119 @@ function WhenTheAiActs({ line }: { line: AiLine }) {
           </ul>
         </div>
       ))}
+    </Group>
+  )
+}
+
+const DEFAULT_TAKES: Takes = { states: ['Todo'], at_once: 2 }
+const AT_ONCE = [1, 2, 3, 4, 5, 6]
+
+function listed(text: string): string[] {
+  return text
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+const FILTERS: [keyof TakesFilter, string, string, string][] = [
+  ['teams', 'Team', 'team', 'Only tickets of these teams, by key or name. Empty is every team.'],
+  ['projects', 'Project', 'project', 'Only tickets in these Linear projects. Empty is any project.'],
+  ['labels', 'Label', 'label', 'Only tickets with one of these labels. Empty is any label.']
+]
+
+type SaveTakes = (takes: Takes, key: string, choice: string, said: string) => void
+
+function NamesInput({ label, names, onSave }: { label: string; names: string[]; onSave: (names: string[], input: HTMLInputElement) => void }) {
+  const shown = names.join(', ')
+  return (
+    <input
+      key={shown}
+      defaultValue={shown}
+      aria-label={label}
+      placeholder="Any"
+      spellCheck={false}
+      maxLength={400}
+      onBlur={(e) => {
+        const next = listed(e.target.value)
+        if (next.join(', ') !== shown) onSave(next, e.target)
+      }}
+      className={cn(inputClass, 'w-56')}
+    />
+  )
+}
+
+function TicketsFromLinear({ takes, atOnce, save }: { takes: Takes; atOnce: number; save: SaveTakes }) {
+  const filter = takes.filter || {}
+  return (
+    <Group title="Tickets from Linear" description="What the AI takes by itself for the project Linear tickets go to, when it is an AI place.">
+      <Row label="Assigned to" control={<span className="text-[13px] text-muted-foreground">You, the owner of the Linear key</span>} />
+      <Row
+        label="Statuses"
+        description="The AI takes a ticket in any of these. Separate them with commas."
+        control={
+          <NamesInput
+            label="Statuses"
+            names={takes.states}
+            onSave={(states, input) => {
+              if (!states.length) {
+                input.value = takes.states.join(', ')
+                toast.error('The AI needs at least one status to take tickets in.')
+                return
+              }
+              save({ ...takes, states }, 'takes', input.value, `The AI takes Linear tickets in ${states.join(', ')} now.`)
+            }}
+          />
+        }
+      />
+      {FILTERS.map(([field, label, word, description]) => (
+        <Row
+          key={field}
+          label={label}
+          description={description}
+          control={
+            <NamesInput
+              label={label}
+              names={filter[field] || []}
+              onSave={(names, input) =>
+                save(
+                  { ...takes, filter: { ...filter, [field]: names } },
+                  'takes',
+                  input.value,
+                  names.length ? `The AI takes only tickets with the ${word} ${names.join(', ')} now.` : `The AI takes tickets of any ${word} now.`
+                )
+              }
+            />
+          }
+        />
+      ))}
+      <Row
+        label="Tickets at once"
+        description="Linear tickets and To do items together"
+        control={
+          <select
+            aria-label="Tickets at once"
+            value={atOnce}
+            onChange={(e) => {
+              const n = Number(e.target.value)
+              save({ ...takes, at_once: n }, 'at_once', e.target.value, `The AI takes ${n} at once now.`)
+            }}
+            className={cn(inputClass, 'w-20')}
+          >
+            {AT_ONCE.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        }
+      />
+      <p className="py-3 text-xs leading-relaxed text-muted-foreground">
+        To move tickets in Linear as the work goes, switch on{' '}
+        <a href="/ui/settings#integrations" className="font-medium text-foreground underline underline-offset-2">
+          Move Linear tickets by itself
+        </a>{' '}
+        under Integrations.
+      </p>
     </Group>
   )
 }
@@ -131,8 +244,10 @@ export function AgentModeSection() {
     try {
       const res = await api<{ kept?: number }>('POST', url, body)
       toast(said(res.kept || 0))
+      return true
     } catch (e) {
       toast.error((e as Error).message)
+      return false
     } finally {
       setPending((p) => {
         const next = { ...p }
@@ -145,6 +260,19 @@ export function AgentModeSection() {
   const mode = (c: Choice): Mode | null => (c === 'inherit' ? null : c)
   const everywhere = (pending.everywhere as Choice) || ai.everywhere || 'human'
   const linearTo = (pending.linear as string | undefined) ?? ai.linear_to ?? ''
+  const savedTakes = ai.takes || DEFAULT_TAKES
+  // Every save sends the whole of takes, so a change made before the state catches up must build
+  // on the one sent just before it, or it would put the older value back.
+  const sentTakes = useRef<{ over: string; takes: Takes } | null>(null)
+  const takes = sentTakes.current?.over === JSON.stringify(savedTakes) ? sentTakes.current.takes : savedTakes
+  const atOnce = Number(pending.at_once ?? takes.at_once)
+  const saveTakes: SaveTakes = (next, key, choice, said) => {
+    const sent = { over: JSON.stringify(savedTakes), takes: next }
+    sentTakes.current = sent
+    void send(key, choice, '/api/agent-mode', { takes: next }, () => said).then((ok) => {
+      if (!ok && sentTakes.current === sent) sentTakes.current = null
+    })
+  }
 
   return (
     <Section title="Agent mode" description="Where Yardbell's AI works, and what it does there.">
@@ -278,6 +406,8 @@ export function AgentModeSection() {
           }
         />
       </Group>
+
+      <TicketsFromLinear takes={takes} atOnce={atOnce} save={saveTakes} />
 
       {line && <WhenTheAiActs line={line} />}
 

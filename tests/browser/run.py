@@ -7453,6 +7453,35 @@ class Suite:
             self.reset_agent_mode()
         self.check_errors("Agent mode levels")
 
+    def test_agent_mode_saves_what_the_ai_takes(self):
+        b = self.b
+        self.api("POST", "/api/agent-mode", {"takes": {}})
+        b.goto(self.url("/ui/settings#agent-mode"))
+        statuses = 'input[aria-label="Statuses"]'
+        select = "document.querySelector('select[aria-label=\"Tickets at once\"]')"
+        saved = lambda check: f"(async () => (await (await fetch('/state')).json()).ai.takes{check})()"
+        try:
+            b.wait(f"document.querySelector({json.dumps(statuses)})?.value === 'Todo'", "Statuses with Todo")
+            b.wait("document.body.innerText.includes('You, the owner of the Linear key')", "who the tickets are assigned to")
+            b.wait("document.body.innerText.includes('Linear tickets and To do items together')", "what Tickets at once counts")
+            b.wait("document.querySelector('a[href=\"/ui/settings#integrations\"]')?.textContent === 'Move Linear tickets by itself'", "the link to Move Linear tickets by itself")
+            b.click(statuses)
+            b.key("a", "Control")
+            b.type("Todo, Ready")
+            b.key("Tab")
+            # This window never has the focus, so leaving a field sends no event by itself.
+            b.js(f"document.querySelector({json.dumps(statuses)}).dispatchEvent(new FocusEvent('focusout', {{ bubbles: true }}))")
+            b.wait(saved(".states.join(',') === 'Todo,Ready'"), "the statuses saved")
+            b.js(f"(() => {{ const s = {select}; s.value = '3'; s.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()")
+            b.wait(saved(".at_once === 3"), "Tickets at once saved")
+            takes = self.api("GET", "/state")["ai"]["takes"]
+            if takes != {"states": ["Todo", "Ready"], "at_once": 3}:
+                raise Failure(f"the state holds {takes}")
+            b.wait(f"{select}.value === '3'", "the select shows 3")
+        finally:
+            self.api("POST", "/api/agent-mode", {"takes": {}})
+        self.check_errors("What the AI takes")
+
     def test_agent_mode_summary_says_what_the_server_does(self):
         b = self.b
         self.reset_projects()

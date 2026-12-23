@@ -107,6 +107,7 @@ async fn dispatch_reads_the_modes() {
         json!({ "id": "hp:/r/web", "mode": "ai" }),
     )
     .await;
+    post(&r, "/api/agent-mode", json!({ "takes": { "at_once": 3 } })).await;
     mcp_on(&r);
     let result = tool_call(&r, "read_settings", json!({ "area": "agent_mode" })).await;
     assert_eq!(result["isError"], false, "{result}");
@@ -123,6 +124,8 @@ async fn dispatch_reads_the_modes() {
     assert_eq!(value["everywhere"], "human");
     assert_eq!(value["machines"], json!({}));
     assert!(value["linear_to"].is_null());
+    assert_eq!(value["takes"]["at_once"], 3);
+    assert_eq!(value["takes"]["states"], json!(["Todo"]));
     assert_eq!(value["paused"], false);
     assert_eq!(
         value["change_in"],
@@ -576,6 +579,38 @@ async fn linear_tickets_go_to_one_project() {
         .agent_mode
         .linear_to
         .is_none());
+}
+
+#[tokio::test]
+async fn the_agent_mode_page_saves_what_the_ai_takes() {
+    let r = rig();
+    assert_eq!(
+        state(&r).await["ai"]["takes"],
+        json!({ "states": ["Todo"], "at_once": 2 })
+    );
+    let takes =
+        json!({ "states": ["Todo", "Ready"], "filter": { "teams": ["COM"] }, "at_once": 3 });
+    let (status, body) = post(&r, "/api/agent-mode", json!({ "takes": takes })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(state(&r).await["ai"]["takes"], takes);
+    let all = super::activity::logged(&r);
+    let set: Vec<&str> = all
+        .iter()
+        .filter(|e| e.what == "mode.set")
+        .map(|e| e.text.as_str())
+        .collect();
+    assert_eq!(
+        set,
+        ["The AI takes Linear tickets in Todo, Ready, 3 at once"],
+        "{all:?}"
+    );
+    let saved = std::fs::read_to_string(yml(&r)).unwrap();
+    let (status, _) = post(&r, "/api/agent-mode", json!({ "takes": { "at_once": 9 } })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(std::fs::read_to_string(yml(&r)).unwrap(), saved);
+    let (status, _) = post(&r, "/api/agent-mode", json!({ "takes": {} })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!std::fs::read_to_string(yml(&r)).unwrap().contains("takes"));
 }
 
 #[tokio::test]

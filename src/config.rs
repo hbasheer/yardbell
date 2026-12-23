@@ -1041,6 +1041,26 @@ impl Config {
                 ));
             }
         }
+        let takes = &self.agent_mode.takes;
+        if !(1..=crate::agent_mode::AT_ONCE_MAX).contains(&takes.at_once) {
+            return invalid(format!(
+                "agent_mode.takes.at_once is 1 to {}",
+                crate::agent_mode::AT_ONCE_MAX
+            ));
+        }
+        if takes.states.is_empty() {
+            return invalid("agent_mode.takes.states needs at least one status".into());
+        }
+        if takes.states.len() > 10
+            || takes
+                .states
+                .iter()
+                .any(|s| !(1..=40).contains(&s.trim().chars().count()))
+        {
+            return invalid(
+                "agent_mode.takes.states: each status is 1 to 40 characters, at most 10".into(),
+            );
+        }
         let name_re = Regex::new("^[a-z0-9-]+$").expect("static regex");
         let mut names = HashSet::new();
         let mut prefixes = HashSet::new();
@@ -1512,6 +1532,58 @@ mod tests {
         let cfg = load_str(&old).unwrap();
         assert_eq!(cfg.projects.added[0].mode, None);
         assert!(!serde_yaml::to_string(&cfg).unwrap().contains("mode:"));
+    }
+
+    #[test]
+    fn what_the_ai_takes_has_defaults_and_limits() {
+        let cfg = load_str(BASE).unwrap();
+        assert_eq!(cfg.agent_mode.takes, crate::agent_mode::Takes::default());
+        assert_eq!(cfg.agent_mode.takes.states, ["Todo"]);
+        assert_eq!(cfg.agent_mode.takes.at_once, 2);
+        assert!(cfg.agent_mode.takes.in_state(" todo "));
+        assert!(!cfg.agent_mode.takes.in_state("In Progress"));
+        let saved = serde_yaml::to_string(&cfg.agent_mode).unwrap();
+        assert!(!saved.contains("takes"), "{saved}");
+        let long = "x".repeat(41);
+        let many = ["\"s\""; 11].join(", ");
+        for (yaml, says) in [
+            (
+                "agent_mode:\n  takes:\n    at_once: 7\n".to_string(),
+                "at_once is 1 to 6",
+            ),
+            (
+                "agent_mode:\n  takes:\n    at_once: 0\n".to_string(),
+                "at_once is 1 to 6",
+            ),
+            (
+                "agent_mode:\n  takes:\n    states: []\n".to_string(),
+                "needs at least one status",
+            ),
+            (
+                format!("agent_mode:\n  takes:\n    states: [\"{long}\"]\n"),
+                "each status is 1 to 40 characters, at most 10",
+            ),
+            (
+                "agent_mode:\n  takes:\n    states: [\" \"]\n".to_string(),
+                "each status is 1 to 40 characters, at most 10",
+            ),
+            (
+                format!("agent_mode:\n  takes:\n    states: [{many}]\n"),
+                "each status is 1 to 40 characters, at most 10",
+            ),
+        ] {
+            let err = load_str(&format!("{BASE}{yaml}")).unwrap_err().to_string();
+            assert!(err.contains(says), "{err}");
+        }
+        let cfg = load_str(&format!(
+            "{BASE}agent_mode:\n  takes:\n    states: [Todo, Ready]\n    filter:\n      teams: [COM]\n    at_once: 3\n"
+        ))
+        .unwrap();
+        assert_eq!(cfg.agent_mode.takes.states, ["Todo", "Ready"]);
+        assert_eq!(cfg.agent_mode.takes.filter.teams, ["COM"]);
+        assert_eq!(cfg.agent_mode.takes.at_once, 3);
+        let saved = serde_yaml::to_string(&cfg.agent_mode).unwrap();
+        assert!(saved.contains("takes"), "{saved}");
     }
 
     #[test]

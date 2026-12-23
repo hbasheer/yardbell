@@ -415,6 +415,7 @@ async fn settings(app: &AppState, area: &str) -> Result<Value, ApiError> {
             "everywhere": cfg.agent_mode.everywhere,
             "machines": cfg.agent_mode.machines,
             "linear_to": cfg.agent_mode.linear_to,
+            "takes": cfg.agent_mode.takes,
             "paused": app.ai_pause.is_on(),
             "change_in": "Settings, Agent mode. Only the person changes it.",
         }),
