@@ -45,8 +45,9 @@ and the project uses [Semantic Versioning](https://semver.org).
   the AI you will not answer that subject there. It goes on without it or hands the work back, and
   does not ask it again.
 - **Answers the AI remembers in Settings.** Change an answer's words or where it applies, or delete
-  it with the trash icon so the AI asks you again. On the Activity page, a remembered answer has
-  **Undo**, which puts back what was there before unless you edited it since, and **Edit**.
+  it with the trash icon so the AI asks you again. On the Activity page, a remembered answer and a
+  Stop asking about this have **Undo**, which puts back what was there before unless you edited it
+  since, and **Edit**.
 - **An older phone app says Started by you for an item the AI started.** It draws the item, and the
   words are right once the phone app updates.
 - **The AI acts within a fixed line.** Some steps it never takes, some wait for your tap on **Now**

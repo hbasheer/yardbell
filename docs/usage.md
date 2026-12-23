@@ -32,7 +32,8 @@ The cards come in this order, and inside a group the one that has waited longest
    it uses your answer instead and the Activity log says so, as **The AI used your answer on docker
    stack from 22 Dec instead of asking**. It asks again only when acting on the earlier answer would
    change what is built, and then the card shows **You answered this on 22 Dec: ...** and why it asks
-   again. Your new answer replaces the earlier one. When two tickets ask the same subject in the same
+   again. Your new answer replaces the earlier one and is kept where that one was, or nearer when the
+   AI asks about a smaller place. When two tickets ask the same subject in the same
    place, they share one card and one answer settles both. **Stop asking about this** under the
    choices tells the AI you will not answer: it goes on without it or hands the work back, and it
    does not ask that subject there again until you delete it under [Answers the AI
@@ -1878,6 +1879,9 @@ A line such as **The AI will remember your answer on docker stack for slots on h
 the earlier answer it replaced; the row then says **Undone**. After you changed the answer in Settings,
 **Undo** changes nothing and says **You edited it since. Delete it in Settings if you want it
 gone.** **Edit** opens the answer in Settings, [Answers the AI remembers](#answers-the-ai-remembers).
+A line such as **You asked the AI not to ask about docker stack for slots on hp** has the same two
+buttons. There **Undo** lets the AI ask about it again, or puts back the answer you gave before you
+tapped **Stop asking about this**.
 The phone app shows these lines without the buttons.
 
 - **Which commit was approved:** an approval or a merge has the pull request, the commit, its risk
