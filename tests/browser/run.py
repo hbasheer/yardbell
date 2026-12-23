@@ -12832,7 +12832,7 @@ class Suite:
             const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
             window.fetch = async (url, init) => {
               const path = String(url);
-              if (path === '/api/now') return reply(window.__now);
+              if (path.split('?')[0] === '/api/now') return reply(window.__now);
               if (init?.method === 'POST') {
                 window.__sent.push([path, JSON.parse(init.body || 'null')]);
                 const once = window.__refuseOnce;
@@ -12852,7 +12852,7 @@ class Suite:
         })(%s)""" % json.dumps({"cards": cards, "hidden": [], "steps": {}, "runs": {}, "proposals": {}, "followups": {}, **more}))
 
     def now_run(self, id):
-        got = self.api("GET", "/api/now")
+        got = self.api("GET", "/api/now?asks=true")
         return {"cards": [c for c in got["cards"] if c["id"] == f"run:{id}"], "runs": {id: got["runs"][id]}}
 
     def keep_run_a_asking(self):
@@ -12860,7 +12860,7 @@ class Suite:
           const real = window.fetch;
           window.fetch = async (url, init) => {
             const got = await real(url, init);
-            if (String(url) !== '/api/now' || !got.ok) return got;
+            if (String(url).split('?')[0] !== '/api/now' || !got.ok) return got;
             const list = await got.json();
             if (!list.cards.some((c) => c.id === 'run:run-a')) {
               list.cards = [...asking.cards, ...list.cards];
@@ -12878,8 +12878,8 @@ class Suite:
     def test_now_lists_what_waits(self):
         b = self.b
         self.now_page()
-        b.wait("(async () => (await (await fetch('/api/now')).json()).cards.length === document.querySelectorAll('[data-now]').length)()", "a card for each thing that waits")
-        cards = self.api("GET", "/api/now")["cards"]
+        b.wait("(async () => (await (await fetch('/api/now?asks=true')).json()).cards.length === document.querySelectorAll('[data-now]').length)()", "a card for each thing that waits")
+        cards = self.api("GET", "/api/now?asks=true")["cards"]
         if self.now_ids() != [c["id"] for c in cards]:
             raise Failure(f"the page shows {self.now_ids()}, not {[c['id'] for c in cards]}")
         heads = b.js("[...document.querySelectorAll('[data-now-page] h2')].map((x) => x.childNodes[0].textContent.trim())")
@@ -12984,7 +12984,7 @@ class Suite:
         b = self.b
         self.now_page()
         self.keep_run_a_asking()
-        b.js("(async () => { window.__real = await (await fetch('/api/now')).json(); return true })()")
+        b.js("(async () => { window.__real = await (await fetch('/api/now?asks=true')).json(); return true })()")
         question = self.now_made("question", "hp:hp-now-typing", "typing asks a question", text="Do you want to proceed?", machine=MACHINE,
                                  name="hp-now-typing", choices=[{"key": "1", "label": "Yes"}, {"key": "2", "label": "No"}])
         hand = """((cards) => {

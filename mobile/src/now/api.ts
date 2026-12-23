@@ -7,7 +7,7 @@ const MERGE_MS = 60_000
 const client = (server: PairedServer, fetchImpl?: typeof fetch) => new ApiClient(server, fetchImpl)
 
 export async function listNow(server: PairedServer): Promise<NowList> {
-  return withEnded(withAsks(await client(server).get<NowList>('/api/now')))
+  return withEnded(withAsks(await client(server).get<NowList>('/api/now?asks=true')))
 }
 
 export function answerQuestion(server: PairedServer, card: Card, key: string): Promise<unknown> {

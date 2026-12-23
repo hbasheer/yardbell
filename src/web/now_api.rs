@@ -7,7 +7,7 @@ use crate::now::{self, kept::Sorted, Card, Facts, Kind, Stuck};
 use crate::pipeline::{self, record::Run};
 use crate::snapshot::{Activity, Session};
 use crate::state::{SessionView, StateView};
-use axum::extract::State as AxState;
+use axum::extract::{Query, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -61,7 +61,7 @@ impl Waiting {
         }
     }
 
-    fn sort(&self, app: &AppState, cfg: &Config, view: &StateView) -> Sorted {
+    fn sort(&self, app: &AppState, cfg: &Config, view: &StateView, draws_asks: bool) -> Sorted {
         let now = Local::now();
         let pulls = &cfg.pull_requests;
         let works = pulls.enabled && !app.stop.is_on();
@@ -108,7 +108,11 @@ impl Waiting {
             owned: &sessions().filter_map(owned).collect::<Vec<_>>(),
             merges_alone: works && pulls.auto_merge_low,
             ended: &ended(app, cfg, now),
-            asked_by_ai: &self.still_the_ais(app, cfg, view),
+            asked_by_ai: &if draws_asks {
+                self.still_the_ais(app, cfg, view)
+            } else {
+                Vec::new()
+            },
         };
         app.now.sort(now::cards(&facts), &now::over(view), now)
     }
@@ -173,7 +177,7 @@ fn unmoved(app: &AppState, key: &str, now: DateTime<Local>) -> String {
 fn sorted(app: &AppState) -> Result<Sorted, ApiError> {
     let cfg = app.config()?;
     let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
-    Ok(Waiting::read(app).sort(app, &cfg, &view))
+    Ok(Waiting::read(app).sort(app, &cfg, &view, true))
 }
 
 // Whether a card on Now would carry the AI's summary of this conversation's work.
@@ -187,7 +191,7 @@ pub(crate) fn shows_summary_of(app: &AppState, conversation: &str) -> Result<boo
 }
 
 pub(super) fn count(app: &AppState, cfg: &Config, view: &StateView) -> (usize, usize) {
-    let shown = Waiting::read(app).sort(app, cfg, view).shown;
+    let shown = Waiting::read(app).sort(app, cfg, view, true).shown;
     let ended = shown.iter().filter(|c| c.kind == Kind::Ended).count();
     let asks = app.dispatch.open_asks().len();
     (shown.len() - ended + asks, ended)
@@ -210,11 +214,21 @@ struct Listed {
     followups: HashMap<String, followups_api::Group>,
 }
 
-async fn list(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+// A phone app from before the AI's asks never draws them, so it keeps the cards they stand for.
+#[derive(Deserialize)]
+struct ListQuery {
+    #[serde(default)]
+    asks: bool,
+}
+
+async fn list(
+    AxState(app): AxState<Arc<AppState>>,
+    Query(query): Query<ListQuery>,
+) -> Result<Response, ApiError> {
     let cfg = app.config()?;
     let view = app.state.view(&cfg, app.ports.as_ref(), "localhost");
     let waiting = Waiting::read(&app);
-    let Sorted { shown, hidden } = waiting.sort(&app, &cfg, &view);
+    let Sorted { shown, hidden } = waiting.sort(&app, &cfg, &view, query.asks);
     let (ended, mut shown): (Vec<Card>, Vec<Card>) =
         shown.into_iter().partition(|c| c.kind == Kind::Ended);
     let about = |kinds: &[Kind]| -> HashSet<String> {

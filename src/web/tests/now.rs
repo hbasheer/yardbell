@@ -48,7 +48,11 @@ fn looks(r: &Rig, screen: &str) {
 }
 
 async fn now(r: &Rig, c: &str) -> Value {
-    let (status, listed) = get_json(r, "/api/now".into(), c.into()).await;
+    read_now(r, c, "/api/now?asks=true").await
+}
+
+async fn read_now(r: &Rig, c: &str, path: &str) -> Value {
+    let (status, listed) = get_json(r, path.into(), c.into()).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
     listed
 }
@@ -303,6 +307,11 @@ async fn a_session_the_ai_asks_about_shows_only_the_ask_until_it_is_answered() {
     assert_eq!(listed["asks"].as_array().unwrap().len(), 1, "{listed}");
     assert!(listed["hidden"].as_array().unwrap().is_empty(), "{listed}");
     assert_eq!(count(&r, &c).await, 1);
+    assert_eq!(
+        kinds(&read_now(&r, &c, "/api/now").await),
+        ["question"],
+        "a phone app from before the AI's questions still shows the session's own"
+    );
     let (status, body) = step_post(&r, &c, &asked(&r), json!({ "key": "yes" })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(kinds(&now(&r, &c).await), ["question"]);
