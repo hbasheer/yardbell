@@ -28,7 +28,13 @@ export type Card = {
 
 export type Ended = { pipeline: string; run: string; outcome: 'done' | 'failed' | 'dropped'; step?: string; tokens: number; pull_url?: string }
 
-export type AskDetail = { about: string; found: string; advice: string; why: string }
+export type AskDetail = { about: string; found: string; advice: string; why: string; remember_for?: string; earlier?: { answer: string; dismissed: boolean; day: string }; again?: string }
+
+export const askNotes = (detail: AskDetail): string[] => [
+  ...(detail.earlier ? [`You answered this on ${detail.earlier.day}: ${detail.earlier.answer}`] : []),
+  ...(detail.again ? [`The AI asks again because: ${detail.again}`] : []),
+  detail.remember_for ? `Your answer is remembered for ${detail.remember_for}.` : 'Your answer is used once.'
+]
 
 export type Handed = { changes: string; tested: string; check: string; risk: string; decided: string }
 

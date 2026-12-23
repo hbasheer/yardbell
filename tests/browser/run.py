@@ -13454,6 +13454,142 @@ class Suite:
             raise Failure(f"the page sent {b.js('window.__sent')}")
         self.check_errors("the AI asking on the Now page")
 
+    def test_now_ai_ask_says_what_is_remembered_and_stops_asking(self):
+        b = self.b
+        ask = {"id": "ask:c1:k1", "kind": "ask", "state": "k1", "title": "Which docker stack for this work?", "text": "", "machine": "", "name": "",
+               "since": "2026-12-23T09:00:00+00:00", "can_hide": False, "choices": [{"key": "slot2", "label": "Slot 2 stack"}, {"key": "own", "label": "Its own stack"}],
+               "conversation": "c1", "about": "k1"}
+        detail = {"about": "docker stack", "found": "", "advice": "", "why": "", "remember_for": "slots on hp",
+                  "earlier": {"answer": "Slot 2 stack", "dismissed": False, "day": "22 Dec"}, "again": "The ticket now needs Postgres 17"}
+        self.now_page()
+        self.hand_now([], asks=[ask], ask={"ask:c1:k1": detail})
+        card = self.now_card("ask:c1:k1")
+        b.wait(self.shown(card), "the AI's question")
+        for want in ("You answered this on 22 Dec: Slot 2 stack", "The AI asks again because: The ticket now needs Postgres 17", "Your answer is remembered for slots on hp."):
+            b.wait(f"{self.shown(card)}?.innerText.includes({json.dumps(want)})", want)
+        self.now_press(card, "Stop asking about this")
+        b.wait(f"!{self.shown(card)}", "the stopped card gone")
+        if b.js("window.__sent.at(-1)") != ["/api/ai/asks/c1/k1/dismiss", {}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        self.check_errors("stopping the AI asking on the Now page")
+
+    def hand_answers(self, listed):
+        self.b.js("""((listed) => {
+          window.__answers = listed;
+          window.__sent = window.__sent || [];
+          const real = window.fetch;
+          const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+          window.fetch = async (url, init) => {
+            const path = String(url).split('?')[0];
+            if (!path.startsWith('/api/ai/answers')) return real(url, init);
+            const method = init?.method || 'GET';
+            if (method === 'GET') return reply(window.__answers);
+            window.__sent.push([method, path, init.body ? JSON.parse(init.body) : null]);
+            const once = window.__refuseOnce;
+            window.__refuseOnce = null;
+            if (once) return reply(once, 409);
+            return reply(path.endsWith('/undo') ? { restored: null } : { ok: true });
+          };
+        })(%s)""" % json.dumps(listed))
+
+    def hand_log(self, entries):
+        self.b.js("""((page) => {
+          const real = window.fetch;
+          window.fetch = async (url, init) =>
+            String(url).split('?')[0] === '/api/activity' ? new Response(JSON.stringify(page), { headers: { 'Content-Type': 'application/json' } }) : real(url, init);
+        })(%s)""" % json.dumps({"entries": entries, "cursor": None, "delete_number": 0}))
+
+    # The stubs are put in before the page that reads them opens, so it is opened without a reload.
+    def go_inside(self, path):
+        self.b.js(f"history.pushState(null, '', {json.dumps(path)}); window.dispatchEvent(new PopStateEvent('popstate'))")
+
+    def test_settings_lists_remembered_answers_and_edits_them(self):
+        b = self.b
+        answer = {"id": "a1", "about": "docker stack", "scope": {"level": "project", "machine": "hp", "path": "/r/slots"}, "question": "Which docker stack for this work?",
+                  "answer": "Slot 2 stack", "conversation": "c1", "ask": "k1", "at": "2026-12-22T10:00:00+03:00", "where": "slots on hp", "day": "22 Dec"}
+        scopes = [{"scope": {"level": "everywhere"}, "words": "everywhere"}, {"scope": answer["scope"], "words": "slots on hp"}]
+        box = "[data-answer='a1']"
+        b.goto(self.url("/ui/activity"))
+        b.wait("document.querySelector('nav[aria-label=Activity]')", "the Activity page")
+        self.hand_answers({"answers": [answer], "scopes": scopes, "problem": None})
+        self.go_inside("/ui/settings#ai-answers")
+        for want in ("docker stack", "Slot 2 stack", "For slots on hp", "Remembered from your answer on 22 Dec"):
+            b.wait(f"document.querySelector({json.dumps(box)})?.innerText.includes({json.dumps(want)})", want)
+        trash = f"{box} button[aria-label='Delete the answer on docker stack']"
+        if not b.js(f"!!document.querySelector({json.dumps(trash)})?.closest('header') && document.querySelector({json.dumps(trash)}).innerText.trim() === ''"):
+            raise Failure("the delete is not an icon in the card's header")
+        self.press_named(box, "Edit")
+        area = f"{box} textarea[aria-label='Answer on docker stack']"
+        b.wait(f"document.querySelector({json.dumps(area)})", "the answer's editor")
+        b.js(f"""(() => {{ const t = document.querySelector({json.dumps(area)});
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'Its own stack');
+          t.dispatchEvent(new Event('input', {{ bubbles: true }}));
+          const s = document.querySelector({json.dumps(box + " select[aria-label='Where it applies']")});
+          s.value = [...s.options].find((o) => o.textContent === 'everywhere').value;
+          s.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()""")
+        self.press_named(box, "Save")
+        b.wait("window.__sent.length === 1", "the edit sent")
+        if b.js("window.__sent.at(-1)") != ["PUT", "/api/ai/answers/a1", {"answer": "Its own stack", "scope": {"level": "everywhere"}}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        b.wait(f"!document.querySelector({json.dumps(area)})", "the editor closed after Save")
+        b.click(trash)
+        b.wait("window.__sent.length === 2", "the delete sent")
+        if b.js("window.__sent.at(-1)") != ["DELETE", "/api/ai/answers/a1", None]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        self.go_inside("/ui/activity")
+        self.go_inside("/ui/settings?answer=a1#ai-answers")
+        b.wait(f"document.querySelector({json.dumps(area)})", "the answer's editor opened from the address")
+        self.check_errors("remembered answers in Settings")
+
+    def test_activity_undoes_a_remembered_answer(self):
+        b = self.b
+        line = {"id": "e1", "at": "2026-12-22T10:00:00+03:00", "who": "ai", "what": "ai.remembered", "text": "The AI will remember your answer on docker stack for slots on hp",
+                "outside": "Slot 2 stack", "conversation": "c1", "answer": "a1", "count": 1, "since": "2026-12-22T10:00:00+03:00"}
+        row = 'li[data-what="ai.remembered"]'
+        b.goto(self.url("/ui/now"))
+        b.wait("document.querySelector('[data-now]')", "the Now page")
+        self.hand_answers({"answers": [], "scopes": [], "problem": None})
+        self.hand_log([line])
+        self.go_inside("/ui/activity?tab=log&by=day")
+        b.wait(f"document.querySelector({json.dumps(row)})", "the remembered answer's line")
+        icon = b.js(f"[...document.querySelector({json.dumps(row)}).querySelector('svg').classList].find((c) => c.startsWith('lucide-'))")
+        if icon == "lucide-triangle-alert":
+            raise Failure("the remembered answer's line has no icon of its own")
+        edit = b.js(f"document.querySelector({json.dumps(row + ' a[data-edit-answer]')})?.getAttribute('href')")
+        if not (edit or "").endswith("/settings?answer=a1#ai-answers"):
+            raise Failure(f"Edit goes to {edit!r}")
+        refused = "You edited it since. Delete it in Settings if you want it gone."
+        b.js(f"window.__refuseOnce = {json.dumps({'error': refused})}")
+        self.press_named(row, "Undo")
+        b.wait(f"document.querySelector({json.dumps(row)}).innerText.includes({json.dumps(refused)})", "the refusal")
+        self.press_named(row, "Undo")
+        b.wait("window.__sent.length === 2", "the second undo sent")
+        if b.js("window.__sent.at(-1)") != ["POST", "/api/ai/answers/a1/undo", {}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        b.wait(f"document.querySelector({json.dumps(row)}).innerText.includes('Undone')", "Undone")
+        self.check_errors("undoing a remembered answer in the Activity log")
+
+    def test_activity_undoes_a_stop_asking(self):
+        b = self.b
+        line = {"id": "e1", "at": "2026-12-22T10:00:00+03:00", "who": "you", "what": "ai.dismissed", "text": "You asked the AI not to ask about docker stack for slots on hp",
+                "conversation": "c1", "answer": "a7", "count": 1, "since": "2026-12-22T10:00:00+03:00"}
+        row = 'li[data-what="ai.dismissed"]'
+        b.goto(self.url("/ui/now"))
+        b.wait("document.querySelector('[data-now]')", "the Now page")
+        self.hand_answers({"answers": [], "scopes": [], "problem": None})
+        self.hand_log([line])
+        self.go_inside("/ui/activity?tab=log&by=day")
+        b.wait(f"document.querySelector({json.dumps(row)})", "the stop asking line")
+        edit = b.js(f"document.querySelector({json.dumps(row + ' a[data-edit-answer]')})?.getAttribute('href')")
+        if not (edit or "").endswith("/settings?answer=a7#ai-answers"):
+            raise Failure(f"Edit goes to {edit!r}")
+        self.press_named(row, "Undo")
+        b.wait("window.__sent.length === 1", "the undo sent")
+        if b.js("window.__sent.at(-1)") != ["POST", "/api/ai/answers/a7/undo", {}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        b.wait(f"document.querySelector({json.dumps(row)}).innerText.includes('Undone')", "Undone")
+        self.check_errors("undoing a stop asking in the Activity log")
+
     def test_now_lists_next_for_the_ai(self):
         b = self.b
         def row(key, source, id, title, place, why):

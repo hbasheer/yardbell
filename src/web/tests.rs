@@ -262,6 +262,9 @@ fn rig() -> Rig {
         taken: Arc::new(crate::ai::takes::Taken::load(
             dir.path().join("ai_taken.json"),
         )),
+        answers: Arc::new(crate::ai::answers::Answers::load(
+            dir.path().join("ai_answers.json"),
+        )),
         journal: journal.clone(),
         automatic: Arc::new(crate::automatic::Automatic::load(
             dir.path().join("automatic.json"),

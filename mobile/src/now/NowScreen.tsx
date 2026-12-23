@@ -30,7 +30,7 @@ import { LoadErrorState, StateView } from '@/ui/StateView'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '@/ui/theme'
 import { useAppActive } from '@/ui/useAppActive'
 import { useKeyboardHeight } from '@/ui/useKeyboardHeight'
-import { answerAsk, answerQuestion, hideCard, listNow, mergePull, sendBack, showCard, skipNext, startNext } from './api'
+import { answerAsk, answerQuestion, dismissAsk, hideCard, listNow, mergePull, sendBack, showCard, skipNext, startNext } from './api'
 import { mergeConfirm, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, type Acted, type Card, type NextItem, type NowList, type Risky, type Summary } from './model'
 import { NextList } from './NextList'
 import { NowCard, type Acts } from './NowCard'
@@ -220,6 +220,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
     problem: (card) => problems[card.id] ?? null,
     answer: (card, key) => void decide(card, `answer:${key}`, () => answerQuestion(server, card, key)),
     answerAsk: (card, answer) => decide(card, 'key' in answer ? `answer:${answer.key}` : 'send', () => answerAsk(server, card.conversation, card.about, answer)),
+    dismissAsk: (card) => void decide(card, 'dismiss', () => dismissAsk(server, card.conversation, card.about)),
     openConversation: (conversation) => router.push(dispatchHref(server.id, conversation) as never),
     sendBack: (card, summary) => setSending({ card, summary }),
     takeOver: (card) =>

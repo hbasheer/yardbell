@@ -120,11 +120,12 @@ export function userCaption(event: UserEvent): string {
 export function askAnswer(event: AskEvent): string {
   const said = event.answer?.label || event.answer?.text
   if (event.status === 'closed') return event.closed?.why || 'Closed'
+  if (event.status === 'dismissed') return 'You asked not to be asked about this.'
   return event.status === 'answered' && said ? `You answered: ${said}` : 'Waiting for your answer on Now'
 }
 
 export function openAskNote(events: readonly { role: string; status?: string }[]): string {
-  const open = events.filter((e) => e.role === 'ask' && e.status === 'open').length
+  const open = events.filter((e) => e.role === 'ask' && (e.status === 'open' || e.status === 'joined')).length
   if (!open) return ''
   return open === 1 ? "What you write here answers the AI's open question." : `What you write here answers the AI's ${open} open questions.`
 }

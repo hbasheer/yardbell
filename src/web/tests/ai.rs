@@ -2,6 +2,7 @@ use super::agent_mode::{with_levels, with_projects, SLOT};
 use super::mcp_pipeline::waiting_run;
 use super::*;
 use crate::agent_mode::Mode;
+use crate::ai::answers::{self, Scope};
 use crate::ai::wake::Event;
 use crate::journal::Who;
 use crate::mcp::AI_PROPOSED;
@@ -750,7 +751,9 @@ async fn the_ai_asking_rings_the_phone_once() {
     assert_eq!(rung(), 1);
     let (status, body) = save_phone(&r, &c, json!({ "ai_asks": false })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let again = dispatch_tool(&r, Some(&id), "ask_person", docker_ask()).await;
+    let mut other = docker_ask();
+    other["about"] = json!("refunds migration");
+    let again = dispatch_tool(&r, Some(&id), "ask_person", other).await;
     assert_eq!(again["isError"], false, "{again}");
     assert_eq!(rung(), 1);
     assert_eq!(r.app.dispatch.open_asks_in(&id), 2);
@@ -1337,4 +1340,665 @@ async fn a_session_or_run_leads_to_the_ais_conversation() {
         of_run.as_str(),
         "a session of a run leads to the run's"
     );
+}
+
+fn stack_ask(about: &str) -> serde_json::Value {
+    json!({ "about": about, "question": "Which docker stack for this work?",
+            "choices": [{ "key": "slot2", "label": "Slot 2 stack" }, { "key": "own", "label": "Its own stack" }] })
+}
+
+fn slots() -> Scope {
+    Scope::Project {
+        machine: "hp".into(),
+        path: "/r/slots".into(),
+    }
+}
+
+fn asks_on_now(listed: &serde_json::Value) -> usize {
+    listed["asks"].as_array().unwrap().len()
+}
+
+#[tokio::test]
+async fn a_second_ticket_gets_the_first_answer_instead_of_a_card() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let kept = r
+        .app
+        .answers
+        .remember(answers::sample("docker stack", slots(), "Slot 2 stack"))
+        .unwrap();
+    let run = ai_run(&r, WaitKind::Asking);
+    let id = ai_conversation_for(&r, &format!("run:{run}"));
+    let said = text(&dispatch_tool(&r, Some(&id), "ask_person", stack_ask("Docker  Stack?")).await);
+    assert!(
+        said.starts_with(&format!(
+            "Not asked: the person answered this on 22 Dec [{}]: Slot 2 stack",
+            kept.id
+        )),
+        "{said}"
+    );
+    assert_eq!(asks_on_now(&now(&r, &c).await), 0);
+    let used = super::activity::logged(&r)
+        .into_iter()
+        .find(|e| e.what == "ai.used_answer")
+        .unwrap();
+    assert_eq!(
+        (used.who, used.answer.as_str(), used.conversation.as_str()),
+        (Who::Ai, kept.id.as_str(), id.as_str())
+    );
+    assert_eq!(used.outside, "Slot 2 stack");
+}
+
+#[tokio::test]
+async fn two_tickets_asking_the_same_get_one_card() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let first = ai_conversation_for(&r, SESSION_KEY);
+    let second = ai_conversation_for(&r, &format!("run:{}", ai_run(&r, WaitKind::Asking)));
+    dispatch_tool(&r, Some(&first), "ask_person", stack_ask("docker stack")).await;
+    let said =
+        text(&dispatch_tool(&r, Some(&second), "ask_person", stack_ask("docker stack")).await);
+    assert!(
+        said.starts_with(&format!(
+            "Not asked again: the person is already asked about docker stack for {SESSION_KEY}"
+        )),
+        "{said}"
+    );
+    assert_eq!(asks_on_now(&now(&r, &c).await), 1);
+    assert_eq!(r.app.dispatch.open_asks_in(&second), 1);
+    let joined = super::activity::logged(&r)
+        .into_iter()
+        .find(|e| e.what == "ai.joined")
+        .unwrap();
+    assert_eq!(
+        (joined.who, joined.conversation.as_str()),
+        (Who::Ai, second.as_str())
+    );
+}
+
+#[tokio::test]
+async fn asking_again_shows_the_earlier_answer() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    r.app
+        .answers
+        .remember(answers::sample("docker stack", slots(), "Slot 2 stack"))
+        .unwrap();
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let mut ask = stack_ask("docker stack");
+    ask["again"] = json!("The ticket now needs Postgres 17");
+    let said = text(&dispatch_tool(&r, Some(&id), "ask_person", ask).await);
+    assert!(said.starts_with("Asked."), "{said}");
+    let listed = now(&r, &c).await;
+    assert_eq!(asks_on_now(&listed), 1);
+    let detail = &listed["ask"][listed["asks"][0]["id"].as_str().unwrap()];
+    assert_eq!(detail["earlier"]["answer"], "Slot 2 stack", "{listed}");
+    assert_eq!(detail["earlier"]["day"], "22 Dec");
+    assert_eq!(detail["again"], "The ticket now needs Postgres 17");
+}
+
+#[tokio::test]
+async fn an_answer_asked_again_for_a_wider_place_replaces_the_earlier_one() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let earlier = r
+        .app
+        .answers
+        .remember(answers::sample("docker stack", slots(), "Slot 2 stack"))
+        .unwrap();
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let mut ask = stack_ask("docker stack");
+    ask["again"] = json!("The ticket now needs Postgres 17");
+    ask["scope"] = json!("everywhere");
+    dispatch_tool(&r, Some(&id), "ask_person", ask).await;
+    let card = now(&r, &c).await["asks"][0].clone();
+    let at = format!("/api/ai/asks/{id}/{}", card["about"].as_str().unwrap());
+    let (status, body) = step_post(&r, &c, &at, json!({ "key": "own" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let in_slots = answers::Where {
+        machine: "hp".into(),
+        path: "/r/slots/x".into(),
+    };
+    let found = r.app.answers.find("docker stack", Some(&in_slots)).unwrap();
+    assert_eq!(found.answer, "Its own stack");
+    assert_eq!(r.app.answers.list().len(), 1);
+    assert_eq!(found.replaced.unwrap().id, earlier.id);
+}
+
+#[tokio::test]
+async fn a_dismissed_subject_is_not_asked_again() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let mut stopped = answers::sample("docker stack", slots(), "");
+    stopped.dismissed = true;
+    let kept = r.app.answers.remember(stopped).unwrap();
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let mut again = stack_ask("docker stack");
+    again["again"] = json!("The ticket now needs Postgres 17");
+    for ask in [stack_ask("docker stack"), again] {
+        let said = text(&dispatch_tool(&r, Some(&id), "ask_person", ask).await);
+        assert!(
+            said.starts_with(&format!(
+                "Not asked: the person asked not to be asked about docker stack on 22 Dec [{}]",
+                kept.id
+            )),
+            "{said}"
+        );
+    }
+    assert_eq!(asks_on_now(&now(&r, &c).await), 0);
+    let line = super::activity::logged(&r)
+        .into_iter()
+        .find(|e| e.what == "ai.not_asked")
+        .unwrap();
+    assert_eq!(
+        (line.who, line.answer.as_str()),
+        (Who::Ai, kept.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn an_answer_for_a_project_is_not_used_where_the_place_is_unknown() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    r.app
+        .answers
+        .remember(answers::sample("docker stack", slots(), "Slot 2 stack"))
+        .unwrap();
+    let id = ai_conversation_for(&r, "session:hp:gone");
+    let said = text(&dispatch_tool(&r, Some(&id), "ask_person", stack_ask("docker stack")).await);
+    assert!(said.starts_with("Asked."), "{said}");
+    assert_eq!(asks_on_now(&now(&r, &c).await), 1);
+}
+
+#[tokio::test]
+async fn a_taken_ticket_s_answer_holds_for_its_project() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    with_levels(&r, |m| m.linear_to = Some("hp:/r/slots".into()));
+    let c = cookie(&r.app).await;
+    r.app
+        .answers
+        .remember(answers::sample("docker stack", slots(), "Slot 2 stack"))
+        .unwrap();
+    let taken = r.app.dispatch.ai_conversation(&crate::ai::AiWork {
+        key: "ticket:COM-1".into(),
+        title: "COM-1: Fix login".into(),
+    });
+    let said =
+        text(&dispatch_tool(&r, Some(&taken), "ask_person", stack_ask("docker stack")).await);
+    assert!(
+        said.starts_with("Not asked: the person answered this on 22 Dec"),
+        "{said}"
+    );
+    assert_eq!(asks_on_now(&now(&r, &c).await), 0);
+    let gone = ai_conversation_for(&r, "ticket:todo:9");
+    let said = text(&dispatch_tool(&r, Some(&gone), "ask_person", stack_ask("docker stack")).await);
+    assert!(said.starts_with("Asked."), "{said}");
+    assert_eq!(asks_on_now(&now(&r, &c).await), 1);
+}
+
+#[tokio::test]
+async fn the_ai_reads_the_answers_for_its_work() {
+    let r = rig();
+    with_projects(&r, &["/r/slots", "/r/app"]);
+    ai_everywhere(&r);
+    let kept = r
+        .app
+        .answers
+        .remember(answers::sample("docker stack", slots(), "Slot 2 stack"))
+        .unwrap();
+    let app = Scope::Project {
+        machine: "hp".into(),
+        path: "/r/app".into(),
+    };
+    r.app
+        .answers
+        .remember(answers::sample("docker stack", app, "App stack"))
+        .unwrap();
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let said = text(&dispatch_tool(&r, Some(&id), "read_answers", json!({})).await);
+    assert!(
+        said.contains(&format!(
+            "[{}] docker stack (slots on hp, 22 Dec): Slot 2 stack",
+            kept.id
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("App stack"), "{said}");
+    let plain = text(
+        &dispatch_tool(
+            &r,
+            None,
+            "read_answers",
+            json!({ "about": "Docker stack?" }),
+        )
+        .await,
+    );
+    assert!(
+        plain.contains("App stack") && plain.contains("Slot 2 stack"),
+        "{plain}"
+    );
+    let other =
+        text(&dispatch_tool(&r, None, "read_answers", json!({ "about": "migrations" })).await);
+    assert_eq!(other, "No answers are remembered for this work yet.");
+    mcp_on(&r);
+    let outside = tool_call(&r, "read_answers", json!({})).await;
+    assert_eq!(outside["isError"], true, "{outside}");
+    assert_eq!(text(&outside), "Only Dispatch reads remembered answers");
+}
+
+async fn ask_first(r: &Rig, c: &str) -> (String, serde_json::Value) {
+    let id = ai_conversation_for(r, SESSION_KEY);
+    dispatch_tool(r, Some(&id), "ask_person", stack_ask("docker stack")).await;
+    let listed = now(r, c).await;
+    (id, listed["asks"][0].clone())
+}
+
+fn stack_answered() -> Event {
+    Event::Answered {
+        question: "Which docker stack for this work?".into(),
+        answer: "Slot 2 stack".into(),
+    }
+}
+
+#[tokio::test]
+async fn an_answer_is_remembered_at_once_with_an_activity_line() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let (id, card) = ask_first(&r, &c).await;
+    let at = format!("/api/ai/asks/{id}/{}", card["about"].as_str().unwrap());
+    let (status, body) = step_post(&r, &c, &at, json!({ "key": "slot2" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let kept = &r.app.answers.list()[0];
+    assert_eq!(
+        (
+            kept.key.as_str(),
+            kept.answer.as_str(),
+            kept.choice.as_deref()
+        ),
+        ("docker stack", "Slot 2 stack", Some("slot2"))
+    );
+    assert_eq!(kept.scope, slots());
+    assert_eq!(kept.conversation, id);
+    let line = super::activity::logged(&r)
+        .into_iter()
+        .find(|e| e.what == "ai.remembered")
+        .unwrap();
+    assert_eq!(line.who, Who::Ai);
+    assert_eq!(line.answer, kept.id);
+    assert_eq!(
+        line.text,
+        "The AI will remember your answer on docker stack for slots on hp"
+    );
+}
+
+#[tokio::test]
+async fn stop_asking_keeps_the_subject_off_now() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let (id, card) = ask_first(&r, &c).await;
+    let at = format!(
+        "/api/ai/asks/{id}/{}/dismiss",
+        card["about"].as_str().unwrap()
+    );
+    let (status, body) = step_post(&r, &c, &at, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        step_post(&r, &c, &at, json!({})).await.0,
+        StatusCode::CONFLICT
+    );
+    assert!(r.app.answers.list()[0].dismissed);
+    assert_eq!(
+        r.app.wakes.queued(SESSION_KEY),
+        vec![Event::Dismissed {
+            question: "Which docker stack for this work?".into()
+        }]
+    );
+    let line = super::activity::logged(&r)
+        .into_iter()
+        .find(|e| e.what == "ai.dismissed")
+        .unwrap();
+    assert_eq!(
+        (line.who, line.text.as_str()),
+        (
+            Who::You,
+            "You asked the AI not to ask about docker stack for slots on hp"
+        )
+    );
+    let again = ai_conversation_for(&r, &format!("run:{}", ai_run(&r, WaitKind::Asking)));
+    dispatch_tool(&r, Some(&again), "ask_person", stack_ask("docker stack")).await;
+    assert_eq!(asks_on_now(&now(&r, &c).await), 0);
+    let unknown = format!("/api/ai/asks/{id}/k9/dismiss");
+    assert_eq!(
+        step_post(&r, &c, &unknown, json!({})).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn the_card_says_where_the_answer_is_remembered() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let (_, card) = ask_first(&r, &c).await;
+    let listed = now(&r, &c).await;
+    let card_id = card["id"].as_str().unwrap();
+    assert_eq!(listed["ask"][card_id]["remember_for"], "slots on hp");
+
+    let r = rig();
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let (_, card) = ask_first(&r, &c).await;
+    let listed = now(&r, &c).await;
+    let card_id = card["id"].as_str().unwrap();
+    assert_eq!(listed["ask"][card_id]["remember_for"], "hp");
+}
+
+#[tokio::test]
+async fn a_written_answer_is_remembered_as_written() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let (id, card) = ask_first(&r, &c).await;
+    let at = format!("/api/ai/asks/{id}/{}", card["about"].as_str().unwrap());
+    let written = json!({ "text": "Use the slot 2 stack" });
+    assert_eq!(step_post(&r, &c, &at, written).await.0, StatusCode::OK);
+    let kept = &r.app.answers.list()[0];
+    assert_eq!(
+        (kept.answer.as_str(), kept.choice.as_deref()),
+        ("Use the slot 2 stack", None)
+    );
+}
+
+#[tokio::test]
+async fn the_joined_ticket_wakes_with_the_answer() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let (id, card) = ask_first(&r, &c).await;
+    let run = ai_run(&r, WaitKind::Asking);
+    let second = ai_conversation_for(&r, &format!("run:{run}"));
+    dispatch_tool(&r, Some(&second), "ask_person", stack_ask("docker stack")).await;
+    assert_eq!(r.app.dispatch.open_asks_in(&second), 1);
+    let at = format!("/api/ai/asks/{id}/{}", card["about"].as_str().unwrap());
+    assert_eq!(
+        step_post(&r, &c, &at, json!({ "key": "slot2" })).await.0,
+        StatusCode::OK
+    );
+    assert!(r
+        .app
+        .wakes
+        .queued(&format!("run:{run}"))
+        .contains(&stack_answered()));
+    assert_eq!(r.app.dispatch.open_asks_in(&second), 0);
+    assert_eq!(r.app.answers.list().len(), 1);
+}
+
+#[tokio::test]
+async fn a_full_store_still_answers_and_says_it_did_not_remember() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    for n in 0..answers::KEPT {
+        let about = format!("s{n}");
+        r.app
+            .answers
+            .remember(answers::sample(&about, Scope::Everywhere, "x"))
+            .unwrap();
+    }
+    let (id, card) = ask_first(&r, &c).await;
+    let at = format!("/api/ai/asks/{id}/{}", card["about"].as_str().unwrap());
+    assert_eq!(
+        step_post(&r, &c, &at, json!({ "key": "slot2" })).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(r.app.wakes.queued(SESSION_KEY), vec![stack_answered()]);
+    let line = super::activity::logged(&r)
+        .into_iter()
+        .find(|e| e.what == "ai.not_remembered")
+        .unwrap();
+    assert!(
+        line.text
+            .starts_with("Your answer on docker stack was used once and not remembered: "),
+        "{}",
+        line.text
+    );
+    assert!(
+        line.text
+            .ends_with("Delete some in Settings, Answers the AI remembers."),
+        "{}",
+        line.text
+    );
+    assert_eq!(r.app.answers.list().len(), answers::KEPT);
+}
+
+async fn call(
+    r: &Rig,
+    c: &str,
+    method: &str,
+    url: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let req = Request::builder()
+        .method(method)
+        .uri(url)
+        .header(header::COOKIE, c)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let (status, _, text) = super::send(&r.app, req).await;
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn undo_after_an_edit_changes_nothing() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let kept = r
+        .app
+        .answers
+        .remember(answers::sample(
+            "docker stack",
+            Scope::Everywhere,
+            "Slot 2 stack",
+        ))
+        .unwrap();
+    let edit = json!({ "answer": "Its own stack", "scope": { "level": "everywhere" } });
+    assert_eq!(
+        call(&r, &c, "PUT", &format!("/api/ai/answers/{}", kept.id), edit)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (status, body) = call(
+        &r,
+        &c,
+        "POST",
+        &format!("/api/ai/answers/{}/undo", kept.id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"],
+        "You edited it since. Delete it in Settings if you want it gone."
+    );
+    assert_eq!(r.app.answers.list()[0].answer, "Its own stack");
+}
+
+#[tokio::test]
+async fn settings_lists_edits_and_deletes_remembered_answers() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    let c = cookie(&r.app).await;
+    let kept = r
+        .app
+        .answers
+        .remember(answers::sample("docker stack", slots(), "Slot 2 stack"))
+        .unwrap();
+    let (status, listed) = call(&r, &c, "GET", "/api/ai/answers", json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["answers"][0]["where"], "slots on hp");
+    assert_eq!(listed["answers"][0]["day"], "22 Dec");
+    assert_eq!(listed["answers"][0]["id"], kept.id.as_str());
+    assert!(listed["problem"].is_null());
+    assert!(listed["scopes"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({ "scope": { "level": "everywhere" }, "words": "everywhere" })));
+    let at = format!("/api/ai/answers/{}", kept.id);
+    let empty = json!({ "answer": "", "scope": { "level": "everywhere" } });
+    assert_eq!(
+        call(&r, &c, "PUT", &at, empty).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let edit =
+        json!({ "answer": "Its own stack", "scope": { "level": "machine", "machine": "hp" } });
+    let (status, edited) = call(&r, &c, "PUT", &at, edit).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (edited["answer"].as_str(), edited["where"].as_str()),
+        (Some("Its own stack"), Some("hp"))
+    );
+    assert_eq!(
+        call(&r, &c, "DELETE", &at, json!(null)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&r, &c, "DELETE", &at, json!(null)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(r.app.answers.list().is_empty());
+    let log = super::activity::logged(&r);
+    for what in ["ai.answer_edited", "ai.forgot"] {
+        let line = log.iter().find(|e| e.what == what).unwrap();
+        assert_eq!(
+            (line.who, line.answer.as_str()),
+            (Who::You, kept.id.as_str())
+        );
+    }
+    let edited = log.iter().find(|e| e.what == "ai.answer_edited").unwrap();
+    assert_eq!(
+        edited.text,
+        "You changed the remembered answer on docker stack for hp"
+    );
+    let forgot = log.iter().find(|e| e.what == "ai.forgot").unwrap();
+    assert_eq!(
+        forgot.text,
+        "You deleted the remembered answer on docker stack"
+    );
+}
+
+#[tokio::test]
+async fn undo_puts_back_the_answer_it_replaced() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    r.app
+        .answers
+        .remember(answers::sample(
+            "docker stack",
+            Scope::Everywhere,
+            "Slot 2 stack",
+        ))
+        .unwrap();
+    let newer = r
+        .app
+        .answers
+        .remember(answers::sample(
+            "docker stack",
+            Scope::Everywhere,
+            "Its own stack",
+        ))
+        .unwrap();
+    let (status, body) = call(
+        &r,
+        &c,
+        "POST",
+        &format!("/api/ai/answers/{}/undo", newer.id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["restored"]["answer"], "Slot 2 stack");
+    assert_eq!(r.app.answers.list()[0].answer, "Slot 2 stack");
+    let forgot = super::activity::logged(&r)
+        .into_iter()
+        .find(|e| e.what == "ai.forgot")
+        .unwrap();
+    assert_eq!(
+        forgot.text,
+        "You undid the remembered answer on docker stack, and the earlier answer is back"
+    );
+    assert_eq!(forgot.answer, newer.id);
+    assert_eq!(
+        call(
+            &r,
+            &c,
+            "POST",
+            &format!("/api/ai/answers/{}/undo", newer.id),
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn an_edit_onto_a_subject_already_answered_there_is_refused() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    let c = cookie(&r.app).await;
+    r.app
+        .answers
+        .remember(answers::sample(
+            "docker stack",
+            Scope::Everywhere,
+            "Slot 2 stack",
+        ))
+        .unwrap();
+    let project = r
+        .app
+        .answers
+        .remember(answers::sample("docker stack", slots(), "Its own stack"))
+        .unwrap();
+    let edit = json!({ "answer": "Its own stack", "scope": { "level": "everywhere" } });
+    let (status, body) = call(
+        &r,
+        &c,
+        "PUT",
+        &format!("/api/ai/answers/{}", project.id),
+        edit,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"],
+        "You already have an answer on docker stack for everywhere"
+    );
+    assert_eq!(r.app.answers.get(&project.id).unwrap().scope, slots());
 }
