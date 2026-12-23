@@ -49,6 +49,7 @@ impl Kind {
             }
             Kind::Decisions => {
                 starts(&["step.", "stop.", "followup.", "mode.", "todo.", "ai."])
+                    || starts(&["deploy_step.", "deploy_steps."])
                     || is(&[
                         "pull.approved",
                         "run.approved",

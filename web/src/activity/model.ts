@@ -1,4 +1,5 @@
 import { pullStatus, ready, type PullInfo } from '@/dashboard/model'
+import type { ShippedSteps } from '@/deploysteps/model'
 
 export type Who = 'you' | 'dispatch' | 'ai' | 'pipeline' | 'trigger' | 'yardbell' | 'outside tool'
 export type PullNote = { forge: string; number: number; url: string; title?: string; repo?: string }
@@ -51,7 +52,7 @@ export type Opened = { pull: PullInfo; machine: string; branch: string; ticket: 
 export type LeftPull = { pull: PullNote; machine: string; branch: string; ticket: string; seen: string }
 export type Without = { machine: string; branch: string; ticket: string; session: string; why?: string }
 export type OpenPulls = { pulls: Opened[]; left: LeftPull[]; without: Without[]; enabled: boolean }
-export type Merged = PullNote & { merged: string; says?: string; release?: string; release_url?: string }
+export type Merged = PullNote & { merged: string; says?: string; release?: string; release_url?: string; deploy_steps?: ShippedSteps }
 export type Shipped = { pulls: Merged[]; older?: string | null; delete_number: number }
 export type Share = { label: string; count: number }
 export type Numbers = {
@@ -248,7 +249,13 @@ function shippedLine(p: Merged): string {
   return `- ${sentences.join('. ')} ${p.url}`
 }
 
-const repoLines = (pulls: Merged[]) => byRepo(pulls).flatMap(([repo, of]) => [repo, ...of.map(shippedLine)])
+function stepLines(p: Merged): string[] {
+  const open = p.deploy_steps?.open || []
+  const before = open.filter((s) => s.when === 'before').map((s) => `  - Before the deploy: ${s.text}`)
+  return [...before, ...open.filter((s) => s.when !== 'before').map((s) => `  - After the deploy: ${s.text}`)]
+}
+
+const repoLines = (pulls: Merged[]) => byRepo(pulls).flatMap(([repo, of]) => [repo, ...of.flatMap((p) => [shippedLine(p), ...stepLines(p)])])
 
 // Plain text for a standup message. It names dates, because it is read on another day.
 export function shippedText(pulls: Merged[], now = new Date()): string {

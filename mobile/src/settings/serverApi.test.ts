@@ -42,6 +42,7 @@ const phone: PhoneSettings = {
   pull_conflicts: true,
   pull_ready: true,
   pull_merged: false,
+  deploy_steps: true,
   pull_closed: false,
   limit_reset: true
 }

@@ -1,9 +1,10 @@
-use super::merged::{compare_path, holds};
+use super::merged::{commits_in, compare_path, holds, owner_and_name, COMMITS_QUERY};
 use super::risk::Changes;
 use super::{
     BaseChecks, Check, Ci, Fetched, Forge, Mergeable, Note, Pull, Unsettled, UnsettledCheck,
 };
 use crate::config::{Machine, MergeMethod};
+use crate::deploy_steps::find::{self, Commit};
 use crate::pipeline::record::PrRef;
 use crate::shell::{quote, Duration, Output, Runner};
 use crate::ssh::Ssh;
@@ -82,24 +83,61 @@ pub fn merge_error(out: &Output, machine: &str) -> String {
 const FILES_MAX: usize = 3000;
 const FILES_TIMEOUT: Duration = Duration::from_secs(60);
 
+const FILES_JQ: &str = ".[] | {filename, previous_filename, additions, deletions, patch}";
+
 pub fn files_command(number: u64) -> String {
     format!(
-        "gh api --paginate 'repos/{{owner}}/{{repo}}/pulls/{number}/files?per_page=100' --jq '.[] | [.filename, (.additions + .deletions)], (select(.previous_filename) | [.previous_filename, 0]) | @tsv'"
+        "gh api --paginate 'repos/{{owner}}/{{repo}}/pulls/{number}/files?per_page=100' --jq '{FILES_JQ}'"
     )
 }
 
-pub fn parse_files(tsv: &str) -> Changes {
-    let files: Vec<(String, u32)> = tsv
-        .lines()
-        .filter_map(|l| {
-            let (path, lines) = l.rsplit_once('\t')?;
-            Some((path.to_string(), lines.trim().parse().unwrap_or(0)))
-        })
-        .collect();
-    Changes {
-        hidden: files.len() >= FILES_MAX,
-        files,
+pub fn files_at_command(pr: &PrRef) -> Result<String, String> {
+    let (owner, name) = owner_and_name(pr)?;
+    let path = format!(
+        "repos/{owner}/{name}/pulls/{}/files?per_page=100",
+        pr.number
+    );
+    Ok(format!(
+        "{} --paginate {} --jq '{FILES_JQ}'",
+        api_command(&pr.host),
+        quote(&path)
+    ))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ChangedFile {
+    filename: String,
+    previous_filename: Option<String>,
+    #[serde(default)]
+    additions: u32,
+    #[serde(default)]
+    deletions: u32,
+    // GitHub leaves it out for a file too large to show.
+    patch: Option<String>,
+}
+
+impl ChangedFile {
+    pub(super) fn add_to(self, changes: &mut Changes) {
+        if let Some(patch) = &self.patch {
+            changes.facts.extend(find::facts(&self.filename, patch));
+        }
+        let lines = self.additions.saturating_add(self.deletions);
+        changes.add(self.filename, self.previous_filename, lines);
     }
+}
+
+// gh prints one file per line, all pages after each other.
+pub fn parse_files(printed: &str) -> Result<Changes, String> {
+    let mut changes = Changes::default();
+    let mut count = 0;
+    for file in serde_json::Deserializer::from_str(printed).into_iter::<ChangedFile>() {
+        let file =
+            file.map_err(|_| "gh printed a list of files Yardbell cannot read".to_string())?;
+        file.add_to(&mut changes);
+        count += 1;
+    }
+    changes.hidden = count >= FILES_MAX;
+    Ok(changes)
 }
 
 pub fn view_command(branch: &str) -> String {
@@ -135,6 +173,28 @@ pub fn query_command(host: &str, query: &str, with: &Value) -> String {
 
 pub fn compare_command(host: &str, path: &str) -> String {
     format!("{} {} --jq .status", api_command(host), quote(path))
+}
+
+fn files_of(out: &Output, m: &Machine) -> Result<Changes, String> {
+    if out.ok() {
+        return parse_files(&out.stdout);
+    }
+    if out.status == Some(NO_GH) {
+        return Err(super::no_gh(&m.name));
+    }
+    if out.timed_out {
+        return Err(format!(
+            "gh did not list the changed files in time on {}",
+            m.name
+        ));
+    }
+    let said = out
+        .stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("no reason given");
+    Err(format!("gh could not list the changed files: {said}"))
 }
 
 fn refused(out: &Output, m: &Machine) -> String {
@@ -196,25 +256,32 @@ impl Forge for GitHub {
             let out = self
                 .gh(m, path, &files_command(number), FILES_TIMEOUT)
                 .await;
-            if out.ok() {
-                return Ok(parse_files(&out.stdout));
-            }
-            if out.status == Some(NO_GH) {
-                return Err(super::no_gh(&m.name));
-            }
-            if out.timed_out {
-                return Err(format!(
-                    "gh did not list the changed files in time on {}",
-                    m.name
-                ));
-            }
-            let said = out
-                .stderr
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .unwrap_or("no reason given");
-            Err(format!("gh could not list the changed files: {said}"))
+            files_of(&out, m)
+        })
+    }
+
+    fn changes_at<'a>(
+        &'a self,
+        m: &'a Machine,
+        pr: &'a PrRef,
+    ) -> BoxFuture<'a, Result<Changes, String>> {
+        Box::pin(async move {
+            let command = files_at_command(pr)?;
+            let out = self.gh(m, ANYWHERE, &command, FILES_TIMEOUT).await;
+            files_of(&out, m)
+        })
+    }
+
+    fn commits_at<'a>(
+        &'a self,
+        m: &'a Machine,
+        pr: &'a PrRef,
+    ) -> BoxFuture<'a, Result<Vec<Commit>, String>> {
+        Box::pin(async move {
+            let (owner, name) = owner_and_name(pr)?;
+            let with = serde_json::json!({ "owner": owner, "name": name, "number": pr.number });
+            let answer = self.query(m, &pr.host, COMMITS_QUERY, with).await?;
+            commits_in(&answer, pr)
         })
     }
 

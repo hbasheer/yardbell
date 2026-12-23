@@ -167,6 +167,15 @@ describe('sections', () => {
       ['Runs that ended', ['e']]
     ])
   })
+
+  it('puts deploy steps right after To approve', () => {
+    const cards = [card('s', 'step'), card('d', 'deploy'), card('p', 'pull')]
+    expect(sectionsOf(cards).map((s) => [s.title, s.cards.map((c) => c.id)])).toEqual([
+      ['To approve', ['s']],
+      ['Deploy steps to do', ['d']],
+      ['Something went wrong', ['p']]
+    ])
+  })
 })
 
 describe('merging', () => {
@@ -178,6 +187,16 @@ describe('merging', () => {
       message:
         'Add the button. It merges into main on GitHub, the way Settings says, and only if nothing was pushed to the pull request since this page showed it. The branch is kept.'
     })
+  })
+
+  it('names the steps before the deploy and counts the ones after', () => {
+    const named = mergeConfirm({ ...pull, deploy_before: ['add MAIL_API_KEY to production', 'turn on the export flag.'], deploy_after: 2 })
+    expect(named.message).toBe(
+      'Add the button. It merges into main on GitHub, the way Settings says, and only if nothing was pushed to the pull request since this page showed it. The branch is kept. Before the deploy: add MAIL_API_KEY to production; turn on the export flag. After the deploy: 2 steps.'
+    )
+    expect(mergeConfirm({ ...pull, deploy_after: 1 }).message.endsWith('The branch is kept. After the deploy: 1 step.')).toBe(true)
+    expect(mergeConfirm({ ...pull, deploy_after: 0 })).toEqual(mergeConfirm(pull))
+    expect(mergeConfirm({ ...pull, deploy_before: [] })).toEqual(mergeConfirm(pull))
   })
 
   it('says that the tap approves a low-risk one that nobody approved', () => {

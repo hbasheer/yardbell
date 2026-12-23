@@ -1,11 +1,12 @@
 use super::github::{
     actions_url, base_ref, excerpt, parse_base, parse_resolved, parse_review_comments, parse_view,
-    review_comments_query, with_workflow, BASE_QUERY, RESOLVED_QUERY,
+    review_comments_query, with_workflow, ChangedFile, BASE_QUERY, RESOLVED_QUERY,
 };
-use super::merged::{compare_path, holds};
+use super::merged::{commits_in, compare_path, holds, owner_and_name, COMMITS_QUERY};
 use super::risk::{self, Changes};
 use super::{BaseChecks, Check, Fetched, Forge, Note, Pull, Remotes};
 use crate::config::{GithubVia, Machine, MergeMethod, PullRequests};
+use crate::deploy_steps::find::Commit;
 use crate::pipeline::record::PrRef;
 use crate::secrets::Secrets;
 use futures::future::BoxFuture;
@@ -223,6 +224,30 @@ impl GitHubApi {
         ))
     }
 
+    async fn files(&self, owner: &str, name: &str, number: u64) -> Result<Changes, String> {
+        let mut changes = Changes::default();
+        for page in 1..=risk::PAGES {
+            let list: Vec<ChangedFile> = self
+                .rest(&format!(
+                    "/repos/{owner}/{name}/pulls/{number}/files?per_page={}&page={page}",
+                    risk::PER_PAGE
+                ))
+                .await?
+                .json()
+                .await
+                .map_err(|_| "GitHub sent a list of files Yardbell cannot read".to_string())?;
+            let full = list.len() >= risk::PER_PAGE;
+            for file in list {
+                file.add_to(&mut changes);
+            }
+            if !full {
+                return Ok(changes);
+            }
+        }
+        changes.hidden = true;
+        Ok(changes)
+    }
+
     async fn job_of_run(&self, owner: &str, name: &str, run: &str) -> Option<String> {
         let jobs: Value = self
             .rest(&format!(
@@ -274,38 +299,34 @@ impl Forge for GitHubApi {
         number: u64,
     ) -> BoxFuture<'a, Result<Changes, String>> {
         Box::pin(async move {
-            #[derive(serde::Deserialize)]
-            struct File {
-                filename: String,
-                previous_filename: Option<String>,
-                #[serde(default)]
-                additions: u32,
-                #[serde(default)]
-                deletions: u32,
-            }
             let (owner, name) = self.repo_of(m, path, branch).await?;
-            let mut changes = Changes::default();
-            for page in 1..=risk::PAGES {
-                let list: Vec<File> = self
-                    .rest(&format!(
-                        "/repos/{owner}/{name}/pulls/{number}/files?per_page={}&page={page}",
-                        risk::PER_PAGE
-                    ))
-                    .await?
-                    .json()
-                    .await
-                    .map_err(|_| "GitHub sent a list of files Yardbell cannot read".to_string())?;
-                let full = list.len() >= risk::PER_PAGE;
-                for f in list {
-                    let lines = f.additions.saturating_add(f.deletions);
-                    changes.add(f.filename, f.previous_filename, lines);
-                }
-                if !full {
-                    return Ok(changes);
-                }
-            }
-            changes.hidden = true;
-            Ok(changes)
+            self.files(&owner, &name, number).await
+        })
+    }
+
+    fn changes_at<'a>(
+        &'a self,
+        _m: &'a Machine,
+        pr: &'a PrRef,
+    ) -> BoxFuture<'a, Result<Changes, String>> {
+        Box::pin(async move {
+            only_here(&pr.host)?;
+            let (owner, name) = owner_and_name(pr)?;
+            self.files(&owner, &name, pr.number).await
+        })
+    }
+
+    fn commits_at<'a>(
+        &'a self,
+        _m: &'a Machine,
+        pr: &'a PrRef,
+    ) -> BoxFuture<'a, Result<Vec<Commit>, String>> {
+        Box::pin(async move {
+            only_here(&pr.host)?;
+            let (owner, name) = owner_and_name(pr)?;
+            let with = json!({ "owner": owner, "name": name, "number": pr.number });
+            let answer = self.graphql(COMMITS_QUERY, with).await?;
+            commits_in(&answer, pr)
         })
     }
 
@@ -574,6 +595,22 @@ impl Forge for GitHubEither {
         number: u64,
     ) -> BoxFuture<'a, Result<Changes, String>> {
         self.current().changes(m, path, branch, number)
+    }
+
+    fn changes_at<'a>(
+        &'a self,
+        m: &'a Machine,
+        pr: &'a PrRef,
+    ) -> BoxFuture<'a, Result<Changes, String>> {
+        self.current().changes_at(m, pr)
+    }
+
+    fn commits_at<'a>(
+        &'a self,
+        m: &'a Machine,
+        pr: &'a PrRef,
+    ) -> BoxFuture<'a, Result<Vec<Commit>, String>> {
+        self.current().commits_at(m, pr)
     }
 
     fn failure_log<'a>(

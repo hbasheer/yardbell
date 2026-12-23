@@ -7,6 +7,8 @@ import { Linking, Pressable, RefreshControl, ScrollView, Text, View, type HostIn
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { NoticeBanner } from '../changes/NoticeBanner'
 import { Markdown } from '../markdown'
+import { StepsLine } from '../deploy-steps/DeploySteps'
+import { stepsLine } from '../deploy-steps/model'
 import { dispatchHref } from '../dispatch/listModel'
 import { FollowUps } from '../followups/FollowUps'
 import { sessionHref } from '../home/presentation'
@@ -142,6 +144,7 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
   const paused = r && d ? pauseBox(r, d) : null
   const noticed = r?.card?.followups
   const followUps = noticed ? <FollowUps server={server} group={noticed} reload={() => query.refetch()} /> : null
+  const deploySteps = r?.card?.deploy_steps
 
   let confirm: Confirm | null = null
   if (asking && r) confirm = asking.kind === 'drop' ? dropConfirm(r) : asking.kind === 'delete' ? deleteRunConfirm(r) : stopSessionConfirm(asking.terminal)
@@ -192,6 +195,7 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
             <RunCard card={r.card} followUps={followUps} />
           </View>
         ) : null}
+        {deploySteps ? <StepsLine server={server} list={deploySteps.list} text={stepsLine(deploySteps)} onChange={() => query.refetch()} /> : null}
         {r.state === 'queued' && r.held ? <HeldBox run={r} busy={busy} act={act} /> : null}
         {r.report && reportFolds(r) ? (
           <Folded title="Report">

@@ -31,6 +31,22 @@ fn described(step: &Value) -> (String, String) {
                 entry.unwrap_or_default().to_string(),
             )
         }
+        "add_deploy_step" => (
+            format!("adding a deploy step to {}", text(input, "on")),
+            text(input, "text").to_string(),
+        ),
+        "tick_deploy_step" => (
+            format!(
+                "{} a deploy step of {}",
+                if input["done"] == false {
+                    "unticking"
+                } else {
+                    "ticking"
+                },
+                text(input, "on")
+            ),
+            text(input, "text").to_string(),
+        ),
         _ => {
             let task = text(input, "prompt").lines().find(|l| !l.trim().is_empty());
             let mut ran = step.clone();

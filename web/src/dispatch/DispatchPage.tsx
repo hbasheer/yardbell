@@ -11,6 +11,8 @@ import type { YardbellState } from '@/lib/state'
 import { Composer, type Attached, type ComposerHandle } from './Composer'
 import { loadLegacy, type Legacy } from './legacy'
 import { ProgressBar, ProgressLine, ProgressStrip, STANDINGS } from './Progress'
+import { DeployLine } from '@/deploysteps/DeploySteps'
+import { deployLine, type SessionCounts } from '@/deploysteps/model'
 import { FollowUps } from '@/followups/FollowUps'
 import { newestCard, type FollowUpGroup } from '@/followups/model'
 import { openInsights } from '@/insights/Insights'
@@ -147,6 +149,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
   const [triggerInfo, setTriggerInfo] = useState<{ triggers: { trigger: { name: string; enabled: boolean } }[] } | null>(null)
   const [progress, setProgress] = useState<Progress[]>([])
   const [followUps, setFollowUps] = useState<FollowUpGroup[]>([])
+  const [deploySteps, setDeploySteps] = useState<SessionCounts[]>([])
   const followUpsRef = useRef(followUps)
   followUpsRef.current = followUps
   const [backend, setBackend] = useState('claude')
@@ -230,6 +233,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       if (!convo || currentRef.current !== id) return
       setProgress(convo.progress || [])
       setFollowUps(convo.followups || [])
+      setDeploySteps(convo.deploy_steps || [])
       if (answering || busyRef.current) return
       const grew = convo.events.length > shown.current.count
       if (convo.updated !== shown.current.updated || grew) {
@@ -277,6 +281,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
     setBusy(false)
     setProgress([])
     setFollowUps([])
+    setDeploySteps([])
     shown.current = { count: 0, updated: '' }
     draw()
     if (!id) {
@@ -294,6 +299,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       if (convo.trigger) api('GET', '/api/triggers').then(setTriggerInfo, () => {})
       setProgress(convo.progress || [])
       setFollowUps(convo.followups || [])
+      setDeploySteps(convo.deploy_steps || [])
       setBusy(convo.busy)
       draw()
       requestAnimationFrame(scrollDown)
@@ -700,6 +706,9 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
   const sessionCard = (e: Event, index: number, earlier: Event[] = []) => {
     const line = progress.find((l) => !l.run && lineKey(l) === sessionKey(e as any))
     const noticed = followUps.find((g) => newestCard(events.current, g) === index)
+    const same = (x: Record<string, unknown>) => x.machine === e.machine && x.name === e.name
+    const newest = events.current.reduce((at, x, i) => (x.role === 'session' && same(x) ? i : at), -1)
+    const steps = newest === index ? deploySteps.find(same) : undefined
     const asks = e.state === 'blocked' && !e.answer && (!line || ['blocked', 'offline'].includes(line.state))
     const standing = e.answer && line?.state === 'blocked' ? undefined : line
     const st = standing
@@ -803,6 +812,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
               <FollowUps group={noticed} reload={() => catchUp(false)} />
             </div>
           )}
+          {steps && <DeployLine list={steps.list} text={deployLine(steps)} />}
           <Earlier updates={earlier} />
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border/60 px-4 py-3">

@@ -1,3 +1,4 @@
+import type { ShippedSteps } from '../deploy-steps/model'
 import { dispatchHref } from '../dispatch/listModel'
 import { pipelineHref, pipelinesHref, runHref } from '../pipelines/screenModel'
 
@@ -30,7 +31,7 @@ export type Entry = {
 export type Problem = { since: string; why: string; waiting: number; lost: number }
 export type LogPage = { entries: Entry[]; cursor?: string | null; unread?: string[]; problem?: Problem | null; delete_number: number }
 export type Places = { machines: string[]; repositories: string[] }
-export type Merged = PullNote & { merged: string; says?: string; release?: string }
+export type Merged = PullNote & { merged: string; says?: string; release?: string; deploy_steps?: ShippedSteps }
 export type Shipped = { pulls: Merged[]; older?: string | null; delete_number: number }
 export type Month = { month: string; bytes: number; unread: boolean }
 export type Months = { months: Month[]; before: string[] }
@@ -205,7 +206,13 @@ function shippedLine(pull: Merged): string {
   return `- ${sentences.join('. ')} ${pull.url}`
 }
 
-const repoLines = (pulls: readonly Merged[]) => byRepo(pulls).flatMap(([repo, of]) => [repo, ...of.map(shippedLine)])
+function stepLines(pull: Merged): string[] {
+  const open = pull.deploy_steps?.open ?? []
+  const before = open.filter((s) => s.when === 'before').map((s) => `  - Before the deploy: ${s.text}`)
+  return [...before, ...open.filter((s) => s.when !== 'before').map((s) => `  - After the deploy: ${s.text}`)]
+}
+
+const repoLines = (pulls: readonly Merged[]) => byRepo(pulls).flatMap(([repo, of]) => [repo, ...of.flatMap((pull) => [shippedLine(pull), ...stepLines(pull)])])
 
 // Plain text for a standup message. It names dates, because it is read on another day.
 export function shippedText(pulls: readonly Merged[], now: Date): string {

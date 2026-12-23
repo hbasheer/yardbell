@@ -66,6 +66,15 @@ and the project uses [Semantic Versioning](https://semver.org).
   instead. **Merge** stays your tap.
 - **The Activity log names the AI.** What the AI did, what it was refused, its questions, your answers
   and what it handed back each have a line, and **Who** has **The AI**.
+- **A busy machine no longer shows as offline with "ssh timeout".** The machine check looked for each
+  known agent with its own `pgrep`, and for each agent's parent and terminal with its own `ps`, and
+  each one reads every process on the machine. On a shared server with 1,500 processes that added up
+  to about 9 seconds, near the check's 10 second limit. The check now lists the processes once, and
+  takes under half a second there. When ssh connects but the check still runs out of time, the machine says
+  "connected, but the check took too long".
+
+## [0.11.124] - 2026-12-23
+
 - **Edit a To do item on the phone.** Tap the title of an open or started item to change its words
   and its project, then **Save**. An item under **No longer a project** has **Move to…**, and
   **Put back** in the **Done** fold opens a done item again.
@@ -81,6 +90,17 @@ and the project uses [Semantic Versioning](https://semver.org).
   Sessions on one branch share one review card, the reader a review starts from the Reviews page gets
   no cards of its own, and **Open the review** puts the card away until a new review finishes. Review
   cards hidden before this update show once more.
+- **Deploy steps.** Each pull or merge request keeps the steps production needs before or after its
+  deploy, such as a task to run once or an ENV key to add, and Yardbell asks about them from the
+  merge until each one is ticked or dropped. Agents that Yardbell starts end with their steps,
+  Yardbell suggests more from the commits and the change, and you or Dispatch add your own. A merged
+  pull request with steps to do gets a card on **Now** and a phone notification, the merge question
+  names the steps before the deploy, and merging by itself waits for them. The **Deploy steps** tab
+  on the Activity page shows every list by ticket. Values are taken out of a step before it is
+  saved. Sessions started by hand outside Yardbell are not read. **Settings, Deploy steps** has
+  **Ask agents for deploy steps** and **Suggest steps from commits and changes**, and **Settings,
+  Notifications** has **Deploy steps to do**, all on; in `yardbell.yml` they are `deploy_steps` and
+  `phone_notifications.deploy_steps`.
 
 ## [0.11.123] - 2026-12-23
 

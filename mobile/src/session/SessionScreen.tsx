@@ -612,6 +612,7 @@ function Session({ server, machine, name }: { server: PairedServer; machine: str
       <PullDownMenu visible={menuOpen} anchorRef={moreRef} groups={menuGroups} onClose={() => setMenuOpen(false)} />
       <DetailsSheet
         visible={detailsOpen}
+        server={server}
         session={session}
         serverAddress={server.address}
         onOpenFailed={report('Could not open the pull request')}

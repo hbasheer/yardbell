@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 const ID_LEN: usize = 8;
 const TOLD_MAX: usize = 2000;
-const CHANGING: [&str; 24] = [
+const CHANGING: [&str; 26] = [
     "save_connector",
     "start_session",
     "send_to_session",
@@ -29,6 +29,8 @@ const CHANGING: [&str; 24] = [
     "update_todo",
     "delete_todo",
     "call_tool",
+    "add_deploy_step",
+    "tick_deploy_step",
 ];
 
 pub fn changes_something(tool: &str) -> bool {
@@ -159,6 +161,9 @@ pub fn interrupted(events: &mut [Value]) {
                 text(&e["input"], "server")
             ),
             "review_session" => "Check the Reviews page to see whether it ran.".to_string(),
+            "add_deploy_step" | "tick_deploy_step" => {
+                "Check the Deploy steps tab of Activity to see whether it ran.".to_string()
+            }
             _ => "Check the session list to see whether it ran.".to_string(),
         };
         e["result"] = json!({
@@ -302,6 +307,21 @@ fn what(action: &Value) -> String {
             "calling {} on {}",
             text(input, "tool"),
             text(input, "server")
+        ),
+        "add_deploy_step" => format!(
+            "adding the deploy step {} to {}",
+            quoted(text(input, "text")),
+            text(input, "on")
+        ),
+        "tick_deploy_step" => format!(
+            "{} the deploy step {} of {}",
+            if input["done"] == false {
+                "unticking"
+            } else {
+                "ticking"
+            },
+            quoted(text(input, "text")),
+            text(input, "on")
         ),
         other => other.to_string(),
     }
@@ -894,6 +914,39 @@ mod tests {
         let told = untold(&mut [approved_call(&Ok(json!({ "answer": long })))]);
         assert_eq!(told[0].matches('é').count(), 2000);
         assert!(told[0].contains("3000 more characters"), "{}", told[0]);
+    }
+
+    #[test]
+    fn deploy_steps_are_told_in_words() {
+        let step = |tool: &str, input: Value| {
+            let mut e = event(tool, input, By::Dispatch, None, "rejected", "t0");
+            e["decided"] = json!("t1");
+            e
+        };
+        let tick = |done: bool| json!({ "id": "abcd1234", "done": done, "text": "Run rake users:backfill", "on": "ENG-12" });
+        let mut events = vec![
+            step(
+                "add_deploy_step",
+                json!({ "text": "Set MAIL_API_KEY in production", "on": "ENG-12" }),
+            ),
+            step("tick_deploy_step", tick(true)),
+            step("tick_deploy_step", tick(false)),
+        ];
+        assert_eq!(
+            untold(&mut events),
+            [
+                "You proposed adding the deploy step \"Set MAIL_API_KEY in production\" to ENG-12. I rejected it.",
+                "You proposed ticking the deploy step \"Run rake users:backfill\" of ENG-12. I rejected it.",
+                "You proposed unticking the deploy step \"Run rake users:backfill\" of ENG-12. I rejected it.",
+            ]
+        );
+        let mut events = vec![step("tick_deploy_step", tick(true))];
+        events[0]["status"] = json!("approved");
+        interrupted(&mut events);
+        assert_eq!(
+            events[0]["result"]["text"],
+            "Yardbell restarted before this finished. Check the Deploy steps tab of Activity to see whether it ran."
+        );
     }
 
     #[test]

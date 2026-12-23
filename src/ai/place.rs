@@ -3,6 +3,7 @@ use crate::agent_mode::{
     key_for, mode_at, run_driver, session_driver, session_key, Driver, Hands, Mode,
 };
 use crate::config::Config;
+use crate::deploy_steps::Key;
 use crate::dispatch::Step;
 use crate::pipeline::definition::{Definition, MachineChoice, StepKind};
 use crate::pipeline::record::Run;
@@ -245,6 +246,63 @@ fn of_todo(cfg: &Config, item: Option<&str>, tool: &str, input: &Value) -> Place
     }
 }
 
+fn holds(key: &Key, s: &SessionView) -> bool {
+    match key {
+        Key::Pull { url } => s
+            .pull
+            .as_ref()
+            .is_some_and(|p| crate::deploy_steps::rules::pull_key(&p.url).as_ref() == Some(url)),
+        Key::Session { .. } => crate::deploy_steps::capture::session_key(s) == *key,
+        Key::Run { .. } => false,
+        Key::Ticket { id } => s.ticket.eq_ignore_ascii_case(id),
+    }
+}
+
+fn run_holds(key: &Key, run: &Run) -> bool {
+    match key {
+        Key::Pull { url } => run
+            .pull_url()
+            .is_some_and(|u| crate::deploy_steps::rules::pull_key(u).as_ref() == Some(url)),
+        Key::Session { .. } => false,
+        Key::Run { id } => run.id == *id,
+        Key::Ticket { id } => run
+            .subject
+            .ticket
+            .as_ref()
+            .is_some_and(|t| t.id.eq_ignore_ascii_case(id)),
+    }
+}
+
+// A deploy step belongs to the work its list is for. A tick can lift a hold on its merge, so a list
+// no session or run still has is the person's. A ticket nobody works on yet has no place.
+fn of_list(seen: &Seen, key: Option<Key>) -> Place {
+    let Some(key) = key else {
+        return Place::Human;
+    };
+    let sessions = seen
+        .sessions
+        .iter()
+        .filter(|s| holds(&key, s))
+        .filter_map(|s| Some(of_session(seen, &s.machine, s.tmux.as_deref()?)));
+    let runs = seen
+        .runs
+        .iter()
+        .filter(|r| r.state.active() && run_holds(&key, r))
+        .map(|r| of_run(seen, &r.id));
+    let places: Vec<Place> = sessions.chain(runs).collect();
+    if places.contains(&Place::Human) {
+        Place::Human
+    } else if places.contains(&Place::Yours) {
+        Place::Yours
+    } else if places.contains(&Place::Ai) {
+        Place::Ai
+    } else if matches!(key, Key::Ticket { .. }) {
+        Place::Nowhere
+    } else {
+        Place::Human
+    }
+}
+
 // Where work stands that is still going on; work that is over has no place.
 pub fn of_work(seen: &Seen, key: &str) -> Place {
     if let Some((machine, name)) = key
@@ -319,6 +377,9 @@ pub fn of_call(
         "answer_run" => of_run(seen, text("id")),
         "run_pipeline" => of_pipeline(seen.cfg, defs, input),
         "add_todo" | "update_todo" | "delete_todo" => of_todo(seen.cfg, item, tool, input),
+        "add_deploy_step" | "tick_deploy_step" => {
+            of_list(seen, serde_json::from_value(input["key"].clone()).ok())
+        }
         _ => Place::Nowhere,
     }
 }
@@ -835,5 +896,44 @@ mod tests {
             Place::Ai,
             "other tools are placed as before"
         );
+    }
+
+    #[test]
+    fn a_deploy_step_lands_where_its_work_is() {
+        let mut w = world();
+        let pull = |url: &str| crate::pulls::PullView {
+            url: url.into(),
+            state: "open".into(),
+            ..crate::pulls::PullView::default()
+        };
+        w.sessions[0].pull = Some(pull("https://github.com/acme/app/pull/12"));
+        w.sessions[1].pull = Some(pull("https://github.com/acme/web/pull/3"));
+        w.sessions[1].ticket = "ENG-7".into();
+        let on = |w: &World, tool: &str, key: Value| w.call(&[], None, tool, json!({ "key": key }));
+        let pull_key = |url: &str| json!({ "kind": "pull", "url": url });
+        let ai = pull_key("https://github.com/acme/app/pull/12");
+        let human = pull_key("https://github.com/acme/web/pull/3");
+        assert_eq!(on(&w, "tick_deploy_step", ai.clone()), Place::Ai);
+        assert_eq!(on(&w, "tick_deploy_step", human.clone()), Place::Human);
+        assert_eq!(on(&w, "add_deploy_step", human), Place::Human);
+        let gone = pull_key("https://github.com/acme/app/pull/99");
+        assert_eq!(on(&w, "tick_deploy_step", gone), Place::Human);
+        assert_eq!(on(&w, "tick_deploy_step", Value::Null), Place::Human);
+        let branch = |machine: &str, path: &str| json!({ "kind": "session", "machine": machine, "path": path, "branch": "main" });
+        assert_eq!(
+            on(&w, "add_deploy_step", branch("hp", "/r/slots/slot2")),
+            Place::Ai
+        );
+        assert_eq!(
+            on(&w, "add_deploy_step", branch("mini", "/r/web")),
+            Place::Human
+        );
+        let ticket = |id: &str| json!({ "kind": "ticket", "id": id });
+        assert_eq!(on(&w, "add_deploy_step", ticket("ENG-7")), Place::Human);
+        assert_eq!(on(&w, "add_deploy_step", ticket("ENG-8")), Place::Nowhere);
+        w.hands
+            .take_over("session:hp:hp-eng-1301", Local::now())
+            .unwrap();
+        assert_eq!(on(&w, "tick_deploy_step", ai), Place::Yours);
     }
 }

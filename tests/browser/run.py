@@ -75,6 +75,7 @@ NEW_TASK = "Standup notes"
 PIPE_CHAT = "browserpipeline1"
 COMMAND_CHAT = "browsercommands1"
 RUNS_CHAT = "browserpiperuns1"
+DEPLOY_CHAT = "browserdeploys01"
 INTEGRATION_CHAT = "browserintegrat1"
 PROPOSAL_CHAT = "browserproposal1"
 NOW_CHAT = "browsernowpage01"
@@ -580,6 +581,21 @@ def run_steps_chat():
     ])
 
 
+def deploy_steps_chat():
+    def step(id, tool, input, **more):
+        return {"role": "action", "id": id, "tool": tool, "by": "dispatch", "status": "pending",
+                "at": "2026-01-01T10:00:00+00:00", "input": input, **more}
+    return conversation(DEPLOY_CHAT, "Deploy steps of ENG-12", [
+        {"role": "user", "text": "Add the mail key to ENG-12, and I ran the backfill"},
+        step("dplstp01", "add_deploy_step", {"text": "Set MAIL_API_KEY in production", "when": "before",
+                                             "key": {"kind": "ticket", "id": "ENG-12"}, "work": {"ticket": "ENG-12"},
+                                             "on": "ENG-12"},
+             rule={"action": "add_deploy_step", "machine": "any", "approval": "prompt"}),
+        step("dplstp02", "tick_deploy_step", {"id": "zzzz9999", "done": True, "text": "Run rake users:backfill",
+                                              "on": "ENG-12"}),
+    ])
+
+
 def integration_chat():
     def read(name, input, text):
         return [{"role": "tool", "name": name, "input": input},
@@ -940,8 +956,8 @@ class Yardbell:
                 f"if [ \"$1 $2\" = \"pr merge\" ]; then\necho \"$*\" >> {self.merges}\nexit 0\nfi\n"
                 # The files of a pull request: #12 changes a migration, the ready #34 only code.
                 "if [ \"$1\" = api ]; then\ncase \"$3\" in\n"
-                "*/pulls/12/files*) printf 'db/migrate/1_fix_login.rb\\t20\\napp/login.rb\\t8\\n'; exit 0 ;;\n"
-                "*/pulls/34/files*) printf 'app/merge.rb\\t12\\n'; exit 0 ;;\n"
+                "*/pulls/12/files*) printf '%s\\n' '{\"filename\":\"db/migrate/1_fix_login.rb\",\"additions\":20}' '{\"filename\":\"app/login.rb\",\"additions\":8}'; exit 0 ;;\n"
+                "*/pulls/34/files*) printf '%s\\n' '{\"filename\":\"app/merge.rb\",\"additions\":12}'; exit 0 ;;\n"
                 "esac\nfi\n"
                 "exit 1\n"
             )
@@ -1162,7 +1178,7 @@ cookie_key: {base64.b64encode(os.urandom(64)).decode()}
         }])
         for chat in (short, long, review, review_again, review_ask, pull, merge_request, limit, merged, scan, group_chat(self.root), results_chat(self.root), memory_chat(), insight, progress_chat(repo),
                      settings_chat(SETTINGS_CHAT, "setstep1", 7), settings_chat(SETTINGS_EDIT_CHAT, "setstep2", 9), task_chat(),
-                     review_card_chat(), run_steps_chat(), integration_chat(),
+                     review_card_chat(), run_steps_chat(), deploy_steps_chat(), integration_chat(),
                      proposed_pipeline(PROPOSAL_CHAT, (("propstp1", "Built in the builder"),
                                                        ("propstp2", "Broken in the builder"))),
                      review_change_chat(), command_card_chat(), now_chat()):
@@ -7679,39 +7695,52 @@ class Suite:
         app = os.path.join(self.y.root, "demo-app")
         self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
         self.api("POST", "/api/projects/mode", {"id": f"{MACHINE}:{app}", "mode": "ai"})
-        name = "hp-demo-app-mode"
-        self.y.tmux("new", "-d", "-s", name, "-c", app, self.y.shell)
-        driver = f"(async () => (await (await fetch('/state')).json()).sessions.find((s) => s.tmux === {json.dumps(name)})?.driver)()"
-        chip = f"[...document.querySelectorAll('[data-driver]')].find((x) => x.closest('[data-id]')?.dataset.id === {json.dumps(MACHINE + ':' + name)})"
-        def pick(label):
-            b.js(f"document.querySelector('[aria-label=\"More for {name}\"]').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }})); 0")
+        name = self.api("POST", "/sessions", {"machine": MACHINE, "path": app, "wait": True})["name"]
+        by_hand = "hp-demo-app-by-hand"
+        self.y.tmux("new", "-d", "-s", by_hand, "-c", app, self.y.shell)
+        driver = lambda of: f"(async () => (await (await fetch('/state')).json()).sessions.find((s) => s.tmux === {json.dumps(of)})?.driver)()"
+        chip = lambda of: f"[...document.querySelectorAll('[data-driver]')].find((x) => x.closest('[data-id]')?.dataset.id === {json.dumps(MACHINE + ':' + of)})"
+        toast = "[...document.querySelectorAll('[data-sonner-toast]')].map((x) => x.textContent).join(' ')"
+        def pick(of, label):
+            b.js(f"document.querySelector('[aria-label=\"More for {of}\"]').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }})); 0")
             b.wait(f"[...document.querySelectorAll('[role=menuitem]')].some((x) => x.textContent.trim() === {json.dumps(label)})", f"{label} in the menu")
             b.js(f"[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.trim() === {json.dumps(label)}).click()")
+        def hand(of, line):
+            pick(of, "Hand to the AI…")
+            b.wait("document.querySelector('[role=dialog]')?.innerText.includes('A line for the AI, if you want.')", "the dialog")
+            b.js(f"""(() => {{ const i = document.querySelector('[role=dialog] input');
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, {json.dumps(line)});
+              i.dispatchEvent(new Event('input', {{ bubbles: true }})); }})()""")
+            self.press_named("[role=dialog]", "Hand to the AI")
         try:
             self.api("POST", "/refresh")
-            b.wait(f"{driver}.then((d) => d === 'ai')", "the new session as the AI's", timeout=15)
+            b.wait(f"{driver(name)}.then((d) => d === 'ai')", "the new session as the AI's", timeout=15)
+            b.wait(f"{driver(by_hand)}.then((d) => d === 'ai')", "the session started by hand as the AI's", timeout=15)
             b.goto(self.url("/ui/dashboard"))
-            b.wait(f"{chip}?.textContent === 'AI'", "the AI mark on the row", timeout=15)
-            pick("Take over")
-            b.wait(f"{chip}?.textContent === 'You'", "the You mark after Take over", timeout=15)
+            b.wait(f"{chip(name)}?.textContent === 'AI'", "the AI mark on the row", timeout=15)
+            pick(name, "Take over")
+            b.wait(f"{chip(name)}?.textContent === 'You'", "the You mark after Take over", timeout=15)
             said = [e["text"] for e in self.api("GET", "/api/activity?kind=decisions")["entries"]]
             if f"Took over {name}" not in said:
                 raise Failure(f"the Activity page does not say it: {said}")
-            pick("Hand to the AI…")
-            b.wait("document.querySelector('[role=dialog]')?.innerText.includes('A line for the AI, if you want.')", "the dialog")
-            b.js("""(() => { const i = document.querySelector('[role=dialog] input');
-              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'keep the tests green');
-              i.dispatchEvent(new Event('input', { bubbles: true })); })()""")
-            self.press_named("[role=dialog]", "Hand to the AI")
-            b.wait(f"{chip}?.textContent === 'AI' && {chip}.title.includes('Your line: keep the tests green')", "the AI mark with the line", timeout=15)
+            hand(name, "keep the tests green")
+            b.wait(f"{chip(name)}?.textContent === 'AI' && {chip(name)}.title.includes('Your line: keep the tests green')", "the AI mark with the line", timeout=15)
+            pick(by_hand, "Take over")
+            b.wait(f"{chip(by_hand)}?.textContent === 'You'", "the You mark on the session started by hand", timeout=15)
+            hand(by_hand, "take this one too")
+            b.wait(f"{toast}.includes('It started without the merge fence. Start it again from Yardbell to hand it to the AI.')", "the refusal of a session started by hand", timeout=15)
+            b.pump(1)
+            if b.js(f"{chip(by_hand)}?.textContent") != "You" or b.js(f"{driver(by_hand)}") != "you":
+                raise Failure("a session started outside Yardbell went to the AI")
             b.goto(self.url(f"/term/{MACHINE}/{name}"))
             b.wait("typeof term === 'object' && term.element && socket?.readyState === 1", "the terminal to open", timeout=15)
             b.click("#term")
             b.type("echo mine")
             b.key("Enter")
-            b.wait(f"{driver}.then((d) => d === 'you')", "typing to take it over", timeout=15)
+            b.wait(f"{driver(name)}.then((d) => d === 'you')", "typing to take it over", timeout=15)
         finally:
-            self.y.tmux("kill-session", "-t", f"={name}")
+            for session in (name, by_hand):
+                self.y.tmux("kill-session", "-t", f"={session}")
             self.reset_projects()
             self.api("POST", "/refresh")
         self.check_errors("taking over and handing to the AI")
@@ -9714,6 +9743,28 @@ class Suite:
         b.wait("document.querySelector('[aria-label=\"Drop COM-1284 Login redirect\"].failed .step-card-outcome')?.textContent.includes('has already ended')", "the drop refused, on the card")
         self.check_errors("the run cards")
 
+    def test_dispatch_deploy_step_card(self):
+        b = self.b
+        b.goto(self.url(f"/dispatch?c={DEPLOY_CHAT}"))
+        b.wait("document.querySelectorAll('#dispatch-log .step-card.pending').length === 2", "both deploy step cards")
+        seen = b.js("""[...document.querySelectorAll('#dispatch-log .step-card')].map((c) => ({
+          title: c.querySelector('.step-card-title strong').textContent,
+          where: c.querySelector('.step-card-where').textContent,
+          trail: c.querySelector('.step-card-trail').textContent,
+        }))""")
+        titles = [(c["title"], c["where"]) for c in seen]
+        if titles != [("Add a deploy step", "ENG-12 · Set MAIL_API_KEY in production"),
+                      ("Tick a deploy step", "ENG-12 · Run rake users:backfill")]:
+            raise Failure(f"the cards are headed {titles}")
+        if "Your rule: add deploy steps" not in seen[0]["trail"]:
+            raise Failure(f"the add card's trail says {seen[0]['trail']!r}")
+        self.check_errors("the deploy step cards")
+        b.click('[aria-label="Add a deploy step"] .step-card-actions .btn.danger')
+        b.wait("document.querySelector('[aria-label=\"Add a deploy step\"].rejected')", "the add card rejected")
+        b.click('[aria-label="Tick a deploy step"] .step-card-actions .btn.primary')
+        b.wait("document.querySelector('[aria-label=\"Tick a deploy step\"].failed .step-card-outcome')?.textContent.includes('This deploy step is not there any more')", "the tick of a gone step refused, on the card")
+        self.check_errors("the deploy step cards")
+
     def integration_cards(self):
         return self.b.js("""[...document.querySelectorAll('.step-card')].map((c) => ({
           title: c.querySelector('.step-card-title strong').textContent,
@@ -10191,6 +10242,107 @@ class Suite:
         b.click("#phone-form [name=pipeline_finished]")
         b.click("#phone-form [name=proposals]")
         b.click("#phone-form button[type=submit]")
+
+    def test_settings_deploy_steps_section_on_both_pages(self):
+        b = self.b
+        about = "Steps production needs that the code cannot do, such as a task to run once after the deploy or an ENV value to add before it. Each pull request keeps its own list, and Yardbell asks about it from the merge until every step is ticked or dropped. A session started by hand outside Yardbell is not read, so add its steps yourself."
+        ask = "Ask agents for deploy steps"
+        suggest = "Suggest steps from commits and changes"
+
+        def config():
+            with open(self.y.config) as f:
+                return f.read()
+
+        def is_on(label, want):
+            return f"document.querySelector('[aria-label=\"{label}\"]')?.getAttribute('aria-checked') === '{want}'"
+
+        try:
+            # A goto that changes only the #fragment keeps the old page, and an earlier save's undo bar with it.
+            b.goto("about:blank")
+            b.goto(self.url("/settings#deploy-steps"))
+            b.wait("document.querySelector('#deploy-steps-form [name=suggest]')?.checked === true", "suggestions on from the start")
+            b.wait("document.querySelector('#deploy-steps-form [name=ask_agents]').checked === true", "asking agents on from the start")
+            listed = b.js("[...document.querySelectorAll('.settings-nav a')].map((a) => a.textContent.trim())")
+            if listed[listed.index("Worktree setup") + 1:][:1] != ["Deploy steps"]:
+                raise Failure(f"the classic section list is {listed}")
+            if about not in b.js("document.getElementById('deploy-steps').innerText"):
+                raise Failure("the classic section does not say what deploy steps are")
+            b.click("#deploy-steps-form [name=suggest]")
+            b.wait("!document.getElementById('undo-bar').hidden && document.getElementById('undo-text').textContent === 'Deploy steps updated.'", "the classic save")
+            if "\ndeploy_steps:\n  suggest: false\n" not in config():
+                raise Failure(f"yardbell.yml does not hold the switch:\n{config()}")
+
+            b.goto(self.url("/ui/settings#deploy-steps"))
+            b.wait(is_on(suggest, "false"), "suggestions off in the new Settings too")
+            b.wait(is_on(ask, "true"), "asking agents still on")
+            agents = b.js("""(() => {
+              const groups = [...document.querySelectorAll('nav[aria-label="Settings sections"] > div')];
+              const agents = groups.find((g) => g.querySelector('p')?.textContent === 'Agents');
+              return [...agents.querySelectorAll('button')].map((x) => x.textContent);
+            })()""")
+            if agents[agents.index("Worktree setup") + 1:][:1] != ["Deploy steps"]:
+                raise Failure(f"Agents lists {agents}")
+            if about not in b.js("document.querySelector('main').innerText"):
+                raise Failure("the new section does not say what deploy steps are")
+            b.js(f"document.querySelector('[aria-label=\"{suggest}\"]').click()")
+            b.wait("[...document.querySelectorAll('[role=status]')].some((x) => x.textContent.includes('Deploy steps updated.'))", "the saved note")
+            b.wait(is_on(suggest, "true"), "suggestions on again")
+            if re.search(r"^deploy_steps:", config(), re.M):
+                raise Failure(f"yardbell.yml keeps a section of defaults:\n{config()}")
+        finally:
+            self.api("POST", "/api/settings/deploy-steps", {"ask_agents": True, "suggest": True})
+        self.check_errors("the Deploy steps settings")
+
+    def test_settings_phone_switches_for_deploy_steps_and_dispatch(self):
+        b = self.b
+        dispatch = "Dispatch steps waiting for you, and automatic reviews that need you"
+        steps = "Deploy steps to do"
+
+        def saved(field, want):
+            b.wait(f"(async () => JSON.stringify((await (await fetch('/api/settings')).json()).{field}) === {json.dumps(json.dumps(want))})()", f"{field} saved as {want}")
+
+        def is_on(label, want):
+            return f"document.querySelector('[aria-label=\"{label}\"]')?.getAttribute('aria-checked') === '{want}'"
+
+        def after(labels, label):
+            return labels[labels.index(label) + 1:][:1]
+
+        save = "[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Save').click()"
+        try:
+            b.goto(self.url("/settings#phone"))
+            b.wait("document.querySelector('#phone-form [name=deploy_steps]')?.checked === true", "Deploy steps to do on from the start")
+            b.wait("document.querySelector('#phone-form [name=dispatch]').checked === true", "the Dispatch switch on from the start")
+            labels = b.js("[...document.querySelectorAll('#phone-form .set-label')].map((x) => x.textContent)")
+            if after(labels, "Proposals from MCP clients") != [dispatch] or after(labels, "Merged") != [steps]:
+                raise Failure(f"the classic phone switches are {labels}")
+            b.click("#phone-form [name=dispatch]")
+            b.click("#phone-form button[type=submit]")
+            saved("phone.dispatch", False)
+            saved("phone.deploy_steps", True)
+
+            b.goto(self.url("/ui/settings#phone"))
+            b.wait(is_on(dispatch, "false"), "the Dispatch switch off in the new Settings too")
+            b.wait(is_on(steps, "true"), "Deploy steps to do on")
+            labels = b.js("[...document.querySelectorAll('main [role=switch]')].map((x) => x.getAttribute('aria-label'))")
+            if after(labels, "Merged") != [steps]:
+                raise Failure(f"the new phone switches are {labels}")
+            b.js(f"document.querySelector('[aria-label=\"{steps}\"]').click()")
+            b.wait(is_on(steps, "false"), "Deploy steps to do off")
+            b.js(save)
+            saved("phone.deploy_steps", False)
+            saved("phone.dispatch", False)
+
+            b.goto(self.url("/settings#phone"))
+            b.wait("document.querySelector('#phone-form [name=deploy_steps]')?.checked === false", "Deploy steps to do off on the classic page")
+            b.click("#phone-form [name=dispatch]")
+            b.click("#phone-form button[type=submit]")
+            saved("phone.dispatch", True)
+            saved("phone.deploy_steps", False)
+        finally:
+            phone = self.api("GET", "/api/settings")["phone"]
+            phone.pop("app_connected", None)
+            self.api("POST", "/api/settings/phone", {**phone, "dispatch": True, "deploy_steps": True})
+        self.check_errors("the phone switches for deploy steps and Dispatch")
 
     # The page's own /api/runs is answered with terminals, since which runs have a live session
     # depends on what earlier tests did to the seeded runs.
@@ -12842,6 +12994,46 @@ class Suite:
         b.wait("!document.getElementById('pl-step')", "a second click closing the step")
         self.check_errors("a step with a live session")
 
+    def test_deploy_steps_lines_on_dispatch_and_run_cards(self):
+        b = self.b
+        shown = self.deploy_list([self.deploy_step("s1", "Add MAIL_API_KEY to production", when="before"), self.deploy_step("s2", "Run the backfill"),
+                                 self.deploy_step("s3", "Turn on bulk_export", status="suggested")])
+        name = "hp-demo-app-closed"
+        b.goto(self.url(f"/ui/dispatch?c={PROGRESS_CHAT}"))
+        b.wait(f"document.querySelector('[data-session=\"{MACHINE}/{name}\"]')", "the session's cards")
+        b.js("""((steps) => {
+          const real = window.fetch;
+          window.fetch = async (url, init) => {
+            const got = await real(url, init);
+            if (!String(url).startsWith('/dispatch/conversations/%s') || !got.ok) return got;
+            return new Response(JSON.stringify({ ...(await got.json()), deploy_steps: steps }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          };
+        })(%s)""" % (PROGRESS_CHAT, json.dumps([{"machine": MACHINE, "name": name, "list": "l1", "open": 2, "before": 1, "suggested": 1, "done": 0}])))
+        self.hand_deploy_lists([shown])
+        line = "[data-session] button[data-deploy-line]"
+        b.wait(f"document.querySelector('{line}')?.textContent === 'Deploy steps: 2 (1 before the deploy), 1 suggested'", "the line on the session's card", timeout=20)
+        if b.js(f"document.querySelectorAll('{line}').length") != 1:
+            raise Failure("more than the newest card of the session shows its deploy steps")
+        b.click(line)
+        b.wait("document.querySelectorAll('[role=dialog] li[data-step]').length === 3", "the list the line opens")
+        b.key("Escape")
+        b.wait("!document.querySelector('[role=dialog]')", "the list closed")
+
+        card = {"open": False, "says_check": False, "check": [], "changes": [], "tested": [], "left": [],
+                "deploy_steps": {"list": "l1", "open": 0, "before": 0, "suggested": 2, "done": 1}}
+        b.goto(self.url("/ui/pipeline?p=review&run=run-c"))
+        b.wait("document.querySelector('#pl-card')", "the run's card")
+        self.with_run("run-c", {"card": card})
+        self.hand_deploy_lists([shown])
+        line = "#pl-card button[data-deploy-line]"
+        b.wait(f"document.querySelector('{line}')?.textContent === 'Deploy steps: 2 suggested'", "the line on the run's card", timeout=20)
+        b.click(line)
+        b.wait("document.querySelectorAll('[role=dialog] li[data-step]').length === 3", "the list the run's line opens")
+        b.key("Escape")
+        self.with_run("run-c", {"card": {**card, "deploy_steps": {"list": "l1", "open": 0, "before": 0, "suggested": 0, "done": 3}}})
+        b.wait(f"document.querySelector('#pl-card') && !document.querySelector('{line}')", "no line once nothing waits", timeout=20)
+        self.check_errors("deploy step lines on the cards")
+
     def test_a_run_in_progress_cannot_be_deleted(self):
         b = self.b
         b.goto(self.url("/pipeline?p=review&run=run-a"))
@@ -12901,8 +13093,9 @@ class Suite:
         if b.js("document.querySelector(\"button[aria-label='Remove Browser test phone']\")"):
             raise Failure("the removed phone is still listed")
 
-    NOW_GROUPS = ["An agent stands still", "To approve", "Something went wrong", "Ready to merge", "Proposals", "Urgent follow-ups", "Runs that ended"]
-    NOW_GROUP = {"question": 0, "run": 0, "step": 1, "approval": 1, "stopped": 2, "stuck": 2, "pull": 2, "review": 2, "merge": 3, "ready": 3, "proposal": 4, "followup": 5, "ended": 6}
+    NOW_GROUPS = ["An agent stands still", "To approve", "Deploy steps to do", "Something went wrong", "Ready to merge", "Proposals", "Urgent follow-ups", "Runs that ended"]
+    NOW_GROUP = {"question": 0, "run": 0, "step": 1, "approval": 1, "deploy": 2, "stopped": 3, "stuck": 3, "pull": 3, "review": 3, "merge": 4, "ready": 4, "proposal": 5,
+                 "followup": 6, "ended": 7}
 
     def now_card(self, id):
         return f'[data-now="{id}"]'
@@ -12971,8 +13164,8 @@ class Suite:
             const real = window.fetch;
             const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
             window.fetch = async (url, init) => {
-              const path = String(url);
-              if (path.split('?')[0] === '/api/now') return reply(window.__now);
+              const path = String(url).split('?')[0];
+              if (path === '/api/now') return reply(window.__now);
               if (init?.method === 'POST') {
                 window.__sent.push([path, JSON.parse(init.body || 'null')]);
                 const once = window.__refuseOnce;
@@ -12989,10 +13182,10 @@ class Suite:
             };
           }
           document.dispatchEvent(new Event('visibilitychange'));
-        })(%s)""" % json.dumps({"cards": cards, "hidden": [], "steps": {}, "runs": {}, "proposals": {}, "followups": {}, **more}))
+        })(%s)""" % json.dumps({"cards": cards, "hidden": [], "steps": {}, "runs": {}, "proposals": {}, "followups": {}, "deploy_steps": {}, **more}))
 
     def now_run(self, id):
-        got = self.api("GET", "/api/now?asks=true")
+        got = self.api("GET", "/api/now?asks=true&knows=deploy")
         return {"cards": [c for c in got["cards"] if c["id"] == f"run:{id}"], "runs": {id: got["runs"][id]}}
 
     def keep_run_a_asking(self):
@@ -13018,8 +13211,8 @@ class Suite:
     def test_now_lists_what_waits(self):
         b = self.b
         self.now_page()
-        b.wait("(async () => (await (await fetch('/api/now?asks=true')).json()).cards.length === document.querySelectorAll('[data-now]').length)()", "a card for each thing that waits")
-        cards = self.api("GET", "/api/now?asks=true")["cards"]
+        b.wait("(async () => (await (await fetch('/api/now?asks=true&knows=deploy')).json()).cards.length === document.querySelectorAll('[data-now]').length)()", "a card for each thing that waits")
+        cards = self.api("GET", "/api/now?asks=true&knows=deploy")["cards"]
         if self.now_ids() != [c["id"] for c in cards]:
             raise Failure(f"the page shows {self.now_ids()}, not {[c['id'] for c in cards]}")
         heads = b.js("[...document.querySelectorAll('[data-now-page] h2')].map((x) => x.childNodes[0].textContent.trim())")
@@ -13124,7 +13317,7 @@ class Suite:
         b = self.b
         self.now_page()
         self.keep_run_a_asking()
-        b.js("(async () => { window.__real = await (await fetch('/api/now?asks=true')).json(); return true })()")
+        b.js("(async () => { window.__real = await (await fetch('/api/now?asks=true&knows=deploy')).json(); return true })()")
         question = self.now_made("question", "hp:hp-now-typing", "typing asks a question", text="Do you want to proceed?", machine=MACHINE,
                                  name="hp-now-typing", choices=[{"key": "1", "label": "Yes"}, {"key": "2", "label": "No"}])
         hand = """((cards) => {
@@ -13724,6 +13917,261 @@ class Suite:
             b.js("localStorage.removeItem('yardbell.side')" if rail is None else f"localStorage.setItem('yardbell.side', {json.dumps(rail)})")
             b.viewport(1280, 800)
         self.check_errors("the Now page on a phone")
+
+    DEPLOY_PULL = "https://git.example.com/team/app/-/merge_requests/7"
+
+    def deploy_step(self, id, text, when="after", status="open", **more):
+        return {"id": id, "text": text, "command": "", "when": when, "acts_on": "", "from": {"kind": "you"}, "status": status, "was": None, "kept": False,
+                "unlisted": False, "masked": False, "head": "", "added": ago_stamp(30), "changed": ago_stamp(30), "ticked": "", **more}
+
+    def deploy_list(self, steps, id="l1"):
+        count = lambda *of: len([s for s in steps if s["status"] in of])
+        before = len([s for s in steps if s["status"] == "open" and s["when"] == "before"])
+        return {"id": id, "key": {"kind": "pull", "url": self.DEPLOY_PULL},
+                "work": {"ticket": "ENG-12", "title": "Send the invoices", "repo": "team/app", "branch": "eng-12-invoices", "on_default": False},
+                "session_ended": "", "merged": ago_stamp(20), "closed": "", "alerted": ago_stamp(20), "live_alerted": "", "changed": ago_stamp(20), "steps": steps,
+                "stage": "due", "stage_label": "due", "open": count("open"), "before": before, "suggested": count("suggested"), "done": count("done"), "all": count("open", "done")}
+
+    def hand_deploy_lists(self, lists):
+        self.b.js("""((lists) => {
+          window.__lists = lists;
+          if (window.__listsReal) return;
+          window.__posted = [];
+          const real = window.__listsReal = window.fetch;
+          const reply = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          window.fetch = async (url, init) => {
+            const path = String(url);
+            if (!path.startsWith('/api/deploy-steps/')) return real(url, init);
+            if (init?.method === 'POST') {
+              window.__posted.push([path, JSON.parse(init.body)]);
+              return reply({ list: window.__lists[0] });
+            }
+            return reply(window.__lists.find((l) => path === `/api/deploy-steps/${l.id}`));
+          };
+        })(%s)""" % json.dumps(lists))
+
+    def drop_deploy_steps(self, ids):
+        for id in ids:
+            try:
+                self.api("POST", "/api/deploy-steps/drop", {"id": id})
+            except Failure:
+                pass
+
+    def deploy_rows(self, box):
+        return self.b.js(f"[...document.querySelectorAll({json.dumps(box + ' li[data-step]')})].map((x) => x.dataset.step)")
+
+    def step_buttons(self, box, step):
+        return self.buttons(f'{box} li[data-step="{step}"]')
+
+    def test_merge_question_names_deploy_steps(self):
+        b = self.b
+        steps = {"deploy_before": ["add MAIL_API_KEY to production", "turn on the export flag."], "deploy_after": 1}
+        ending = "The branch is kept. Before the deploy: add MAIL_API_KEY to production; turn on the export flag. After the deploy: 1 step."
+        pull = {"forge": "github", "number": 7, "url": "https://github.com/acme/app/pull/7", "title": "Send the invoices", "state": "open", "draft": False,
+                "review": "approved", "ci": "passing", "failed": [], "head": "a1", "base": "main", "mergeable": "clean", "risk": None}
+        for page in ("/", "/workspace"):
+            b.goto(self.url(page))
+            b.wait("window.YardbellPull", f"the pull request helpers on {page}")
+            said = b.js(f"((p, steps) => [{{ ...p, ...steps }}, {{ ...p, deploy_after: 2 }}, p].map((x) => window.YardbellPull.mergeText(x).body))({json.dumps(pull)}, {json.dumps(steps)})")
+            if not said[0].endswith(ending):
+                raise Failure(f"the merge question on {page} says {said[0]!r}")
+            if not said[1].endswith("The branch is kept. After the deploy: 2 steps.") or "deploy" in said[2]:
+                raise Failure(f"the merge question on {page} says {said[1:]}")
+
+        ready = self.now_made("ready", pull["url"], "#7 Send the invoices", text="Approved, checks passed", machine=MACHINE, name="hp-ready", pull={**pull, **steps})
+        asked = self.asked_merge()
+        asked["pull"].update(steps)
+        self.now_page()
+        self.hand_now([ready, asked])
+        for card in (ready, asked):
+            box = self.now_card(card["id"])
+            b.wait(self.shown(box), f"the {card['kind']} card")
+            self.now_press(box, "Merge")
+            question = "document.querySelector('[role=dialog]')?.innerText || ''"
+            b.wait(f"{question}.includes('Merge #')", f"the question before merging the {card['kind']} card")
+            if ending not in b.js(question):
+                raise Failure(f"the {card['kind']} card asks:\n{b.js(question)}")
+            self.press_named("[role=dialog]", "Cancel")
+            b.wait("!document.querySelector('[role=dialog]')", "the question closed")
+        if b.js("window.__sent.length"):
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        self.check_errors("the merge question with deploy steps")
+
+    def test_now_deploy_steps_card(self):
+        b = self.b
+        step = self.deploy_step
+        steps = [
+            step("s1", "Run `bin/rails users:backfill` once", command="bin/rails users:backfill", **{"from": {"kind": "session", "machine": MACHINE, "name": "hp-app"}}),
+            step("s3", "Turn on bulk_export", status="suggested", unlisted=True, **{"from": {"kind": "change", "file": "app/export.rb", "line": 12}}),
+            step("s2", "Add MAIL_API_KEY to production", when="before", masked=True),
+            step("s4", "Set ERRORS_DSN in production", when="before", status="suggested", **{"from": {"kind": "commit", "sha": "abc1234"}}),
+            step("s5", "Restart the workers", status="done", ticked=ago_stamp(5)),
+        ]
+        many = self.deploy_list([step(f"m{n}", f"Step number {n}") for n in range(10)], id="l2")
+        asks = self.now_made("question", "hp:hp-asks", "hp-asks asks a question", machine=MACHINE, name="hp-asks")
+        card = {**self.now_made("deploy", "l1", "ENG-12 Send the invoices", state="2026-12-22:s1,s2,s3,s4,s5"), "about": "l1"}
+        long = {**self.now_made("deploy", "l2", "ENG-12 Send the invoices", state="2026-12-22:m"), "about": "l2"}
+        cards = [asks, card, long]
+        self.now_page()
+        self.hand_now(cards, deploy_steps={card["id"]: self.deploy_list(steps), long["id"]: many})
+        box, more = self.now_card(card["id"]), self.now_card(long["id"])
+        b.wait(f"{self.shown(box)}?.querySelector('li[data-step]')", "the deploy steps card")
+        group = b.js(f"{self.shown(box)}.parentElement.querySelector('h2')?.childNodes[0].textContent.trim()")
+        if group != "Deploy steps to do":
+            raise Failure(f"the card is under {group!r}")
+        if self.deploy_rows(box) != ["s2", "s1", "s4", "s3"]:
+            raise Failure(f"the rows are {self.deploy_rows(box)}")
+        for id, want in (("s2", ["Drop"]), ("s1", ["Copy", "Drop"]), ("s4", ["Keep", "Drop"]), ("s3", ["Keep", "Drop"])):
+            if self.step_buttons(box, id) != want:
+                raise Failure(f"{id} offers {self.step_buttons(box, id)}, not {want}")
+        boxes = b.js(f"[...{self.shown(box)}.querySelectorAll('li[data-step]')].map((x) => Boolean(x.querySelector('input[type=checkbox]')))")
+        if boxes != [True, True, False, False]:
+            raise Failure(f"the tick boxes are {boxes}")
+        row = lambda id: f'{box} li[data-step="{id}"]'
+        for id, want in (("s2", "Before the deploy"), ("s2", "(a value was taken out)"), ("s2", "added by you"), ("s1", f"from hp-app on {MACHINE}"),
+                         ("s4", "Before the deploy"), ("s4", "from commit abc1234"), ("s3", "(no longer listed)"), ("s3", "from app/export.rb:12")):
+            if want not in self.said(row(id)):
+                raise Failure(f"{id} does not say {want!r}: {self.said(row(id))}")
+        if "Before the deploy" in self.said(row("s1")):
+            raise Failure("a step after the deploy is marked as before it")
+        if b.js(f"{self.shown(box)}.querySelector('button[data-done-steps]')?.textContent.trim()") != "Done 1":
+            raise Failure("the done step is not behind Done 1")
+
+        b.pump(0.6)
+        b.js(f"{self.shown(row('s2') + ' input[type=checkbox]')}.click()")
+        b.wait("window.__sent.some(([path]) => path === '/api/deploy-steps/tick')", "the tick sent")
+        b.pump(1)
+        if not b.js(self.shown(box)):
+            raise Failure("a tick took the card away")
+
+        if self.deploy_rows(more) != [f"m{n}" for n in range(5)] or b.js(f"{self.shown(more)}.querySelector('button[data-more]')?.textContent.trim()") != "and 5 more":
+            raise Failure(f"ten steps show {self.deploy_rows(more)}")
+        b.js(f"{self.shown(more)}.querySelector('button[data-more]').click()")
+        b.wait(f"{self.shown(more)}.querySelectorAll('li[data-step]').length === 10", "all ten steps")
+
+        order = self.now_ids()
+        b.click(f"{box} input[aria-label=Step]")
+        b.type("Warm the cache")
+        self.now_press(box, "Add a step")
+        b.wait("window.__sent.some(([path]) => path === '/api/deploy-steps/add')", "the step added")
+        b.pump(1)
+        if self.now_ids() != order:
+            raise Failure(f"the cards moved from {order} to {self.now_ids()}")
+
+        not_now = b.js(f"[...{self.shown(box)}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Not now')?.title")
+        if not_now != "Hides this until tomorrow morning":
+            raise Failure(f"Not now says {not_now!r}")
+        self.now_press(box, "Not now")
+        b.wait(f"!{self.shown(box)}", "the hidden card gone")
+        want = [["/api/deploy-steps/tick", {"id": "s2", "done": True}], ["/api/deploy-steps/add", {"list": "l1", "text": "Warm the cache"}],
+                ["/api/now/hide", {"id": card["id"], "state": card["state"]}]]
+        if b.js("window.__sent") != want:
+            raise Failure(f"the page sent {b.js('window.__sent')}, not {want}")
+        self.check_errors("deploy steps on the Now page")
+
+    def test_shipped_says_the_deploy_steps(self):
+        b = self.b
+        pull = {"forge": "gitlab", "number": 7, "url": self.DEPLOY_PULL, "title": "Send the invoices", "repo": "team/app", "merged": ago_stamp(60),
+                "deploy_steps": {"list": "l1", "done": 1, "all": 3, "suggested": 0,
+                                 "open": [{"text": "run the backfill", "when": "after"}, {"text": "add MAIL_API_KEY to production", "when": "before"}]}}
+        shown = self.deploy_list([self.deploy_step("s1", "add MAIL_API_KEY to production", when="before"), self.deploy_step("s2", "run the backfill"),
+                                 self.deploy_step("s3", "restart the workers", status="done")])
+        b.goto(self.url("/ui/activity"))
+        b.wait("document.querySelector('nav[aria-label=Activity]')", "the Activity page")
+        b.js("""((shipped) => {
+          const real = window.fetch;
+          window.fetch = async (url, init) => String(url).startsWith('/api/activity/shipped')
+            ? new Response(JSON.stringify(shipped), { status: 200, headers: { 'Content-Type': 'application/json' } })
+            : real(url, init);
+        })(%s)""" % json.dumps({"pulls": [pull], "older": None, "delete_number": 0}))
+        self.hand_deploy_lists([shown])
+        self.press_named("nav[aria-label=Activity]", "Shipped")
+        row = '[data-pull="!7"]'
+        b.wait(f"document.querySelector('{row} button[data-deploy-line]')?.textContent === 'Deploy steps: 1 of 3 done'", "the steps under the merged pull request")
+        b.click(f"{row} button[data-deploy-line]")
+        b.wait("document.querySelectorAll('[role=dialog] li[data-step]').length === 2", "the list the line opens")
+        b.key("Escape")
+        b.wait("!document.querySelector('[role=dialog]')", "the list closed")
+        b.js("window.__copied = []; navigator.clipboard.writeText = async (t) => { window.__copied.push(t); }; true")
+        b.click("[aria-label='Copy the last 7 days']")
+        b.wait("window.__copied.length === 1", "the copied text")
+        want = f"- !7 Send the invoices {self.DEPLOY_PULL}\n  - Before the deploy: add MAIL_API_KEY to production\n  - After the deploy: run the backfill"
+        if want not in b.js("window.__copied[0]"):
+            raise Failure(f"the copied text reads {b.js('window.__copied[0]')!r}")
+        self.check_errors("deploy steps on the Shipped tab")
+
+    def test_web_dashboard_deploy_steps(self):
+        b = self.b
+        self.pull_session()
+        b.goto(self.url("/ui/dashboard?view=machines"))
+        b.wait(f"(async () => (await (await fetch('/state')).json()).sessions.find((s) => s.tmux === {json.dumps(PULL_SESSION)})?.pull?.number === 12)()",
+               "the session's pull request", timeout=45)
+        at = {"machine": MACHINE, "name": PULL_SESSION}
+        added = []
+        try:
+            for text, when in (("set MAIL_API_KEY=mail_abc123 in production", "before"), ("Run `bin/rails users:backfill` once", "after")):
+                added += self.api("POST", "/api/deploy-steps/add", {**at, "text": text, "when": when})["list"]["steps"]
+            before, after = (next(s["id"] for s in added if s["when"] == w) for w in ("before", "after"))
+            row = f'[data-id="{MACHINE}:{PULL_SESSION}"]'
+            mark = f"{row} button[data-deploy-mark]"
+            b.goto(self.url("/ui/dashboard?view=board"))
+            b.wait(f"document.querySelector('{mark}')?.textContent === '2 deploy steps'", "the mark on the board card", timeout=20)
+            b.click(f"{row} button[aria-label^='Open ']")
+            b.wait("document.querySelector('[role=dialog] button[data-deploy-mark]')?.textContent === '2 deploy steps'", "the mark in the Preview dialog")
+            b.key("Escape")
+            b.wait("!document.querySelector('[role=dialog]')", "the Preview closed")
+
+            b.goto(self.url("/ui/dashboard?view=machines"))
+            b.wait(f"document.querySelector('{mark}')?.textContent === '2 deploy steps'", "the mark on the row", timeout=20)
+            b.click(mark)
+            dialog = "[role=dialog]"
+            b.wait(f"document.querySelectorAll('{dialog} li[data-step]').length === 2", "the two steps in the list")
+            text = self.said(dialog)
+            for want in ("Before the deploy", "set MAIL_API_KEY in production (a value was taken out)", "added by you", "bin/rails users:backfill"):
+                if want not in text:
+                    raise Failure(f"the list does not say {want!r}: {text}")
+            if "mail_abc123" in text:
+                raise Failure(f"the list shows the value: {text}")
+            b.click(f'{dialog} li[data-step="{after}"] input[type=checkbox]')
+            b.wait(f"document.querySelector('{mark}')?.textContent === '1 deploy step'", "one step left after the tick", timeout=20)
+            b.wait(f"document.querySelector('{dialog} button[data-done-steps]')?.textContent.trim() === 'Done 1'", "the ticked step under Done")
+            self.press_named(f'{dialog} li[data-step="{before}"]', "Drop")
+            b.wait(f"!document.querySelector('{mark}')", "no mark once nothing waits", timeout=20)
+            undo = "[...document.querySelectorAll('[data-sonner-toast]')].find((x) => x.textContent.includes('Dropped'))?.querySelector('button')"
+            b.wait(undo, "a way to take it back")
+            b.js(f"{undo}.click()")
+            b.wait(f"document.querySelector('{mark}')?.textContent === '1 deploy step'", "the dropped step back", timeout=20)
+        finally:
+            self.drop_deploy_steps({s["id"] for s in added})
+        self.check_errors("deploy steps on the web dashboard")
+
+    def test_activity_deploy_steps_tab(self):
+        b = self.b
+        b.goto(self.url("/ui/activity?tab=deploy-steps"))
+        b.wait("document.querySelector('main input[aria-label=Ticket]')", "the Deploy steps tab")
+        if b.js("document.querySelector('[aria-label=\"Export the log\"]')"):
+            raise Failure("the Deploy steps tab offers to export the log")
+        section = 'main section[data-ticket="OPS-77"]'
+        try:
+            b.click("main input[aria-label=Ticket]")
+            b.type("ops-77")
+            b.click("main input[aria-label=Step]")
+            b.type("Turn on the ops export")
+            self.press_named("main", "Add a step")
+            b.wait(f"document.querySelector('{section} span[data-stage]')?.textContent === 'working'", "the ticket's list, still working")
+            if "Turn on the ops export" not in self.said(f"{section} li[data-step]"):
+                raise Failure(f"the list reads {self.said(section)}")
+            b.click(f"{section} li[data-step] input[type=checkbox]")
+            b.wait(f"!document.querySelector('{section}')", "the ticked list gone from what waits")
+            b.js("document.querySelector('main button[data-done-lists]').click()")
+            done = "main [data-done] li[data-step] input[type=checkbox]"
+            b.wait(f"[...document.querySelectorAll('{done}')].some((x) => x.checked && x.closest('li').textContent.includes('Turn on the ops export'))", "the ticked step under Done")
+            b.js(f"[...document.querySelectorAll('{done}')].find((x) => x.closest('li').textContent.includes('Turn on the ops export')).click()")
+            b.wait(f"document.querySelector('{section} li[data-step] input[type=checkbox]')?.checked === false", "the unticked step back")
+        finally:
+            self.drop_deploy_steps(b.js("""fetch('/api/deploy-steps').then((r) => r.json())
+              .then((tab) => tab.tickets.filter((t) => t.ticket === 'OPS-77').flatMap((t) => t.lists.flatMap((l) => l.steps.map((s) => s.id))))"""))
+        self.check_errors("the Deploy steps tab")
 
     def check_errors(self, where):
         if self.b.errors:

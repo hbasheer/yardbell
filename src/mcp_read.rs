@@ -195,6 +195,7 @@ async fn answer(app: &AppState, name: &str, args: &Value) -> Option<Result<Value
         "list_diagrams" => Some(diagrams(app).await),
         "read_diagram" => Some(diagram(app, args).await),
         "list_pulls" => Some(Ok(pulls(app, args["machine"].as_str().unwrap_or_default()))),
+        "deploy_steps" => Some(crate::mcp_deploy_steps::listed(app, args).await),
         "list_todos" => Some(crate::web::todos_api::listed(app)),
         "read_usage" => Some(
             app.config()

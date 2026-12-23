@@ -695,7 +695,8 @@ async fn starting(
             Ok(json!({ "runs": [{ "id": run.id, "subject": run.subject.label() }] }))
         }
         "start_session" => {
-            let task = crate::followups::task(tool, false, input.clone());
+            let asks = cfg.deploy_steps.ask_agents;
+            let task = crate::followups::task(tool, false, input.clone(), asks);
             let asked = crate::mcp::for_conversation(tool, task, conversation);
             let req: super::NewSession = serde_json::from_value(asked)
                 .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;

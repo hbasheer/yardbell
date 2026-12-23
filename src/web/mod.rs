@@ -101,6 +101,7 @@ pub struct AppState {
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
     pub reviews: Arc<crate::reviews::Reviews>,
+    pub deploy_steps: Arc<crate::deploy_steps::DeploySteps>,
     pub todos: Arc<crate::todos::Todos>,
     tasks: std::sync::Mutex<HashMap<(String, String), String>>,
     installed: std::sync::Mutex<HashMap<String, (Instant, Vec<String>)>>,
@@ -145,6 +146,7 @@ pub struct Services {
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
     pub reviews: Arc<crate::reviews::Reviews>,
+    pub deploy_steps: Arc<crate::deploy_steps::DeploySteps>,
     pub todos: Arc<crate::todos::Todos>,
     pub refresh: Refresh,
     pub releases: crate::about::Fetch,
@@ -215,6 +217,7 @@ impl AppState {
             automatic,
             now,
             reviews,
+            deploy_steps,
             todos,
             refresh,
             releases,
@@ -265,6 +268,7 @@ impl AppState {
             automatic,
             now,
             reviews,
+            deploy_steps,
             todos,
             tasks: std::sync::Mutex::new(HashMap::new()),
             installed: std::sync::Mutex::new(HashMap::new()),
@@ -898,6 +902,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(ai_takes::routes())
         .merge(files_api::routes())
         .merge(activity_api::routes())
+        .merge(deploy_steps_api::routes())
         .merge(term_api::routes())
         .layer(middleware::from_fn(for_the_person))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -1111,12 +1116,14 @@ fn is_zero(n: &usize) -> bool {
 
 async fn state_json(
     AxState(app): AxState<Arc<AppState>>,
+    axum::extract::Query(knows): axum::extract::Query<now_api::Knows>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let cfg = app.config()?;
     let mut view = app
         .state
         .view(&cfg, app.ports.as_ref(), &page_host(&headers));
+    deploy_steps_api::with_steps(&app, &mut view);
     view.mesh = Some(app.host_mesh.check(&cfg).await);
     view.server = Some(server_view(&cfg));
     let noticed = followups_api::counts(&app, &view);
@@ -1126,8 +1133,9 @@ async fn state_json(
     view.reviews_waiting = reviews_api::waiting_for_person(&app);
     with_reviews(&app, &mut view);
     let lines = agent_mode_api::with_drivers(&app, &cfg, &mut view);
-    let (now, now_ended) = now_api::count(&app, &cfg, &view);
+    let (now, now_ended) = now_api::count(&app, &cfg, &view, &knows);
     let projects = projects_api::group(&cfg, &view);
+    let deploy_steps = deploy_steps_api::of_sessions(&app, &view);
     let reply = StateReply {
         view,
         problems: app.state.problems(),
@@ -1143,6 +1151,7 @@ async fn state_json(
     let mut reply = serde_json::to_value(reply)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     name_finished(&app, &mut reply);
+    deploy_steps_api::on_sessions(&mut reply, &deploy_steps);
     agent_mode_api::with_lines(&mut reply, &lines);
     Ok(([(BUILD_HEADER, page_build())], Json(reply)).into_response())
 }
@@ -1669,6 +1678,11 @@ async fn dispatch_get(
     found["followups"] = json!(followups_api::on_cards(&app, &view, |from| {
         matches!(from, Source::Session { conversation, .. } if conversation == id)
     }));
+    found["deploy_steps"] = json!(deploy_steps_api::of_conversation(
+        &app,
+        &view,
+        &found["sessions"]
+    ));
     Ok(Json(found).into_response())
 }
 
@@ -1985,7 +1999,8 @@ async fn decide_step(
             {
                 input["read_only"] = json!(true);
             }
-            let input = app.dispatch.run_input(id, action, input);
+            let asks = app.config()?.deploy_steps.ask_agents;
+            let input = app.dispatch.run_input(id, action, input, asks);
             let input = crate::mcp::for_conversation(&tool, input, id);
             let (app, id, action) = (app.clone(), id.to_string(), action.to_string());
             detached(async move {
@@ -2385,6 +2400,8 @@ pub struct NewSession {
     wait: bool,
     #[serde(default)]
     name_tag: String,
+    #[serde(skip)]
+    asks_deploy_steps: bool,
     #[serde(default)]
     todo: Option<u64>,
 }
@@ -2421,8 +2438,9 @@ pub(crate) fn label_of(path: &str) -> String {
 
 async fn new_session(
     AxState(app): AxState<Arc<AppState>>,
-    Json(req): Json<NewSession>,
+    Json(mut req): Json<NewSession>,
 ) -> Result<Response, ApiError> {
+    req.asks_deploy_steps = !req.read_only && app.config()?.deploy_steps.ask_agents;
     let (machine, wait, todo) = (req.machine.clone(), req.wait, req.todo);
     let _starting = todo
         .map(|id| app.todos.hold(id))
@@ -2532,6 +2550,7 @@ pub async fn start_session(app: &AppState, req: NewSession) -> Result<Value, Api
         (task, Some(note)) => format!("{task}\n\n{note}"),
         (task, None) => task.to_string(),
     };
+    let prompt = crate::deploy_steps::parse::asked(&prompt, req.asks_deploy_steps);
     let resuming = req.resume || !req.resume_id.is_empty();
     let start = match (req.resume_id.as_str(), req.resume, prompt.as_str()) {
         ("", true, _) => Start::Resume,
@@ -3244,6 +3263,7 @@ pub(crate) mod ai_takes;
 pub mod auto_merge;
 mod changes_api;
 mod connectors_api;
+pub(crate) mod deploy_steps_api;
 pub(crate) mod diagrams_api;
 mod files_api;
 mod followups_api;

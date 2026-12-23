@@ -30,6 +30,7 @@ export type PhoneSettings = {
   pull_conflicts: boolean
   pull_ready: boolean
   pull_merged: boolean
+  deploy_steps: boolean
   pull_closed: boolean
   limit_reset: boolean
 }

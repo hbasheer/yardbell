@@ -185,6 +185,73 @@ async fn the_ai_cannot_add_to_its_own_to_do_list() {
     assert!(r.app.todos.list().is_empty());
 }
 
+fn a_step_before_the_merge(r: &Rig) -> String {
+    use crate::deploy_steps::{Key, Origin, When, Work};
+    let pull = Key::Pull {
+        url: "https://github.com/acme/app/pull/12".into(),
+    };
+    let added = r.app.deploy_steps.add(
+        &pull,
+        &Work::default(),
+        "Set MAIL_API_KEY in production",
+        Some(When::Before),
+        &Origin::You,
+        Local::now(),
+    );
+    added.unwrap().id
+}
+
+fn still_open(r: &Rig, step: &str) {
+    let (_, kept) = r.app.deploy_steps.find(step).unwrap();
+    assert_eq!(kept.status, crate::deploy_steps::Status::Open);
+    assert!(r
+        .app
+        .deploy_steps
+        .holds_merge("https://github.com/acme/app/pull/12"));
+}
+
+#[tokio::test]
+async fn the_ai_never_ticks_a_deploy_step_in_a_human_place() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    ready_pull(&r);
+    let step = a_step_before_the_merge(&r);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(&r, Some(&id), "tick_deploy_step", json!({ "id": step })).await;
+    assert!(
+        text(&result).starts_with("Refused, not run: this is in a Human place"),
+        "{result}"
+    );
+    assert!(r.app.dispatch.pending(&id).is_empty());
+    still_open(&r, &step);
+    let added = dispatch_tool(
+        &r,
+        Some(&id),
+        "add_deploy_step",
+        json!({ "machine": "hp", "name": SLOT, "text": "Run rake users:backfill" }),
+    )
+    .await;
+    assert!(text(&added).starts_with("Refused, not run"), "{added}");
+    let (list, _) = r.app.deploy_steps.find(&step).unwrap();
+    assert_eq!(list.steps.len(), 1, "{list:?}");
+}
+
+#[tokio::test]
+async fn the_ai_asks_before_ticking_a_deploy_step_of_its_own_work() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    ai_everywhere(&r);
+    ready_pull(&r);
+    let step = a_step_before_the_merge(&r);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(&r, Some(&id), "tick_deploy_step", json!({ "id": step })).await;
+    assert_eq!(text(&result), AI_PROPOSED, "{result}");
+    let pending = r.app.dispatch.pending(&id);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(r.app.dispatch.step(&id, &pending[0]).unwrap()["by"], "ai");
+    still_open(&r, &step);
+}
+
 #[tokio::test]
 async fn the_ais_group_waits_for_the_person() {
     let r = rig();
@@ -938,7 +1005,7 @@ async fn the_agent_mode_page_shows_the_ais_line() {
     assert_eq!(line["never"], json!(crate::ai::line::NEVER));
     assert_eq!(line["card"], json!(crate::ai::line::CARD));
     assert_eq!(line["now"], json!(crate::ai::line::NOW));
-    assert_eq!(line["card"].as_array().unwrap().len(), 10);
+    assert_eq!(line["card"].as_array().unwrap().len(), 11);
     assert_eq!(line["now"].as_array().unwrap().len(), 7);
     assert!(
         line["now"].as_array().unwrap().iter().any(|l| l.as_str()

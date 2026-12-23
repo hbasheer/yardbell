@@ -35,9 +35,13 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
         };
         let clean = crate::dispatch::review_mark_for(&marks, &t.machine, &t.path, &t.branch)
             .is_some_and(|m| m.state == "ready" && m.findings == 0 && m.read == p.head);
+        let owned = app.pipelines.owns_pull(&p.url, &t.machine, &t.path);
+        let unread = pulls.steps_unread(&cfg, &p.url, &p.head);
         if !clean
             || !alone(p)
-            || app.pipelines.owns_pull(&p.url, &t.machine, &t.path)
+            || owned
+            || held_by_steps(app, p)
+            || unread
             || the_ais(app, &cfg, &state, &t)
         {
             continue;
@@ -63,8 +67,15 @@ pub async fn round(app: &Arc<AppState>, pulls: &Pulls, tried: &mut HashSet<(Stri
                 },
             )
             .await;
-        if let Err(why) = &merged {
-            tracing::warn!(machine = %t.machine, branch = %t.branch, "{} did not merge by itself: {why}", p.url);
+        match &merged {
+            Ok(pull) => {
+                if let Err(e) = app.deploy_steps.merged(&pull.url, "", chrono::Local::now()) {
+                    tracing::warn!("{}", e.message());
+                }
+            }
+            Err(why) => {
+                tracing::warn!(machine = %t.machine, branch = %t.branch, "{} did not merge by itself: {why}", p.url);
+            }
         }
         let entry = match &merged {
             Ok(pull) => lines::merged(pull, How::Automatic),
@@ -98,6 +109,10 @@ fn the_ais(
         })
         .any(|s| session_driver(cfg, &app.hands, s, &runs) == Some(Driver::You));
     !yours
+}
+
+pub fn held_by_steps(app: &AppState, p: &PullView) -> bool {
+    app.deploy_steps.holds_merge(&p.url)
 }
 
 fn alone(p: &PullView) -> bool {

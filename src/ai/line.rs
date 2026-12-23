@@ -18,11 +18,12 @@ pub const NEVER: [&str; 8] = [
     "Act on anything in a Human place, or anything that is yours",
 ];
 
-pub const CARD: [&str; 10] = [
+pub const CARD: [&str; 11] = [
     "A change to a setting shared with Human places",
     "Saving or switching a pipeline, a connection, a saved prompt or a trigger",
     "Calling a tool of an integration",
     "Adding, moving or deleting a To do item",
+    "Saying a deploy step was done, or taking that back",
     "Starting a group of sessions",
     "A run held by its token or run limit, a refused or changed tool, an outside wait, an approval step or the emergency stop",
     "Passing or failing a run's step, or saying you did your step",
@@ -133,6 +134,7 @@ fn card(tool: &str, input: &Value, facts: Facts) -> Option<&'static str> {
             Some("the To do list is the person's to fill")
         }
         "call_tool" => Some("it reaches outside Yardbell"),
+        "tick_deploy_step" => Some("only the person knows a deploy step was done"),
         "start_group" => Some("a group of sessions starts with the person"),
         "answer_run" => {
             let action = input["action"].as_str().unwrap_or_default();
@@ -557,6 +559,41 @@ mod tests {
             ),
             Judged::Now
         );
+    }
+
+    #[test]
+    fn a_deploy_step_is_ticked_by_the_person_and_only_in_ai_places() {
+        let cfg = cfg_ai();
+        let tick = json!({ "id": "s1", "done": true });
+        let add = json!({ "text": "Set MAIL_API_KEY in production", "when": "before" });
+        let at =
+            |tool: &str, input: &Value, place| judge(&cfg, &allowed(), tool, input, place, None);
+        assert!(matches!(
+            at("tick_deploy_step", &tick, Place::Ai),
+            Judged::Card(_)
+        ));
+        assert!(matches!(
+            at("tick_deploy_step", &tick, Place::Nowhere),
+            Judged::Card(_)
+        ));
+        assert_eq!(at("add_deploy_step", &add, Place::Ai), Judged::Now);
+        for tool in ["tick_deploy_step", "add_deploy_step"] {
+            let input = if tool == "add_deploy_step" {
+                &add
+            } else {
+                &tick
+            };
+            assert_eq!(
+                at(tool, input, Place::Human),
+                Judged::Never("this is in a Human place".into()),
+                "{tool}"
+            );
+            assert_eq!(
+                at(tool, input, Place::Yours),
+                Judged::Never("this is the person's".into()),
+                "{tool}"
+            );
+        }
     }
 
     #[test]

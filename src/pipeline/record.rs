@@ -148,6 +148,9 @@ pub struct Sections {
     pub left: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub followups: Vec<String>,
+    // None when the agent did not say, an empty list when it said there are none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deploy_steps: Option<Vec<String>>,
 }
 
 impl Sections {

@@ -963,6 +963,27 @@ mod of_steps {
         assert_eq!((e.who, e.session.as_str()), (Who::You, "hp-new"));
     }
 
+    #[tokio::test]
+    async fn a_deploy_step_line_quotes_the_step() {
+        let tick = step(
+            "tick_deploy_step",
+            json!({ "id": "abcd1234", "done": true, "text": "Run rake users:backfill", "on": "ENG-12" }),
+        );
+        let e = acting(Who::You, async { steps::approved("c1", &tick) }).await;
+        assert_eq!(e.text, "Approved ticking a deploy step of ENG-12");
+        assert_eq!(e.outside, "Run rake users:backfill");
+        let add = step(
+            "add_deploy_step",
+            json!({ "text": "Set MAIL_API_KEY in production", "on": "ENG-12" }),
+        );
+        let e = steps::ran(Who::Dispatch, "c1", &add, &Ok(Value::Null));
+        assert_eq!(
+            e.text,
+            "Allowed by your rules: adding a deploy step to ENG-12"
+        );
+        assert_eq!(e.outside, "Set MAIL_API_KEY in production");
+    }
+
     #[test]
     fn a_finished_review_names_the_commit_it_read() {
         let review = json!({
