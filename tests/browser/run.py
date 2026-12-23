@@ -10101,6 +10101,8 @@ class Suite:
             return f"document.querySelector('[aria-label=\"{label}\"]')?.getAttribute('aria-checked') === '{want}'"
 
         try:
+            # A goto that changes only the #fragment keeps the old page, and an earlier save's undo bar with it.
+            b.goto("about:blank")
             b.goto(self.url("/settings#deploy-steps"))
             b.wait("document.querySelector('#deploy-steps-form [name=suggest]')?.checked === true", "suggestions on from the start")
             b.wait("document.querySelector('#deploy-steps-form [name=ask_agents]').checked === true", "asking agents on from the start")
@@ -10129,7 +10131,7 @@ class Suite:
             b.js(f"document.querySelector('[aria-label=\"{suggest}\"]').click()")
             b.wait("[...document.querySelectorAll('[role=status]')].some((x) => x.textContent.includes('Deploy steps updated.'))", "the saved note")
             b.wait(is_on(suggest, "true"), "suggestions on again")
-            if "deploy_steps" in config():
+            if re.search(r"^deploy_steps:", config(), re.M):
                 raise Failure(f"yardbell.yml keeps a section of defaults:\n{config()}")
         finally:
             self.api("POST", "/api/settings/deploy-steps", {"ask_agents": True, "suggest": True})
@@ -12836,6 +12838,46 @@ class Suite:
         b.wait("!document.getElementById('pl-step')", "a second click closing the step")
         self.check_errors("a step with a live session")
 
+    def test_deploy_steps_lines_on_dispatch_and_run_cards(self):
+        b = self.b
+        shown = self.deploy_list([self.deploy_step("s1", "Add MAIL_API_KEY to production", when="before"), self.deploy_step("s2", "Run the backfill"),
+                                 self.deploy_step("s3", "Turn on bulk_export", status="suggested")])
+        name = "hp-demo-app-closed"
+        b.goto(self.url(f"/ui/dispatch?c={PROGRESS_CHAT}"))
+        b.wait(f"document.querySelector('[data-session=\"{MACHINE}/{name}\"]')", "the session's cards")
+        b.js("""((steps) => {
+          const real = window.fetch;
+          window.fetch = async (url, init) => {
+            const got = await real(url, init);
+            if (!String(url).startsWith('/dispatch/conversations/%s') || !got.ok) return got;
+            return new Response(JSON.stringify({ ...(await got.json()), deploy_steps: steps }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          };
+        })(%s)""" % (PROGRESS_CHAT, json.dumps([{"machine": MACHINE, "name": name, "list": "l1", "open": 2, "before": 1, "suggested": 1, "done": 0}])))
+        self.hand_deploy_lists([shown])
+        line = "[data-session] button[data-deploy-line]"
+        b.wait(f"document.querySelector('{line}')?.textContent === 'Deploy steps: 2 (1 before the deploy), 1 suggested'", "the line on the session's card", timeout=20)
+        if b.js(f"document.querySelectorAll('{line}').length") != 1:
+            raise Failure("more than the newest card of the session shows its deploy steps")
+        b.click(line)
+        b.wait("document.querySelectorAll('[role=dialog] li[data-step]').length === 3", "the list the line opens")
+        b.key("Escape")
+        b.wait("!document.querySelector('[role=dialog]')", "the list closed")
+
+        card = {"open": False, "says_check": False, "check": [], "changes": [], "tested": [], "left": [],
+                "deploy_steps": {"list": "l1", "open": 0, "before": 0, "suggested": 2, "done": 1}}
+        b.goto(self.url("/ui/pipeline?p=review&run=run-c"))
+        b.wait("document.querySelector('#pl-card')", "the run's card")
+        self.with_run("run-c", {"card": card})
+        self.hand_deploy_lists([shown])
+        line = "#pl-card button[data-deploy-line]"
+        b.wait(f"document.querySelector('{line}')?.textContent === 'Deploy steps: 2 suggested'", "the line on the run's card", timeout=20)
+        b.click(line)
+        b.wait("document.querySelectorAll('[role=dialog] li[data-step]').length === 3", "the list the run's line opens")
+        b.key("Escape")
+        self.with_run("run-c", {"card": {**card, "deploy_steps": {"list": "l1", "open": 0, "before": 0, "suggested": 0, "done": 3}}})
+        b.wait(f"document.querySelector('#pl-card') && !document.querySelector('{line}')", "no line once nothing waits", timeout=20)
+        self.check_errors("deploy step lines on the cards")
+
     def test_a_run_in_progress_cannot_be_deleted(self):
         b = self.b
         b.goto(self.url("/pipeline?p=review&run=run-a"))
@@ -13609,46 +13651,6 @@ class Suite:
         if b.js("window.__sent") != want:
             raise Failure(f"the page sent {b.js('window.__sent')}, not {want}")
         self.check_errors("deploy steps on the Now page")
-
-    def test_deploy_steps_lines_on_dispatch_and_run_cards(self):
-        b = self.b
-        shown = self.deploy_list([self.deploy_step("s1", "Add MAIL_API_KEY to production", when="before"), self.deploy_step("s2", "Run the backfill"),
-                                 self.deploy_step("s3", "Turn on bulk_export", status="suggested")])
-        name = "hp-demo-app-closed"
-        b.goto(self.url(f"/ui/dispatch?c={PROGRESS_CHAT}"))
-        b.wait(f"document.querySelector('[data-session=\"{MACHINE}/{name}\"]')", "the session's cards")
-        b.js("""((steps) => {
-          const real = window.fetch;
-          window.fetch = async (url, init) => {
-            const got = await real(url, init);
-            if (!String(url).startsWith('/dispatch/conversations/%s') || !got.ok) return got;
-            return new Response(JSON.stringify({ ...(await got.json()), deploy_steps: steps }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-          };
-        })(%s)""" % (PROGRESS_CHAT, json.dumps([{"machine": MACHINE, "name": name, "list": "l1", "open": 2, "before": 1, "suggested": 1, "done": 0}])))
-        self.hand_deploy_lists([shown])
-        line = "[data-session] button[data-deploy-line]"
-        b.wait(f"document.querySelector('{line}')?.textContent === 'Deploy steps: 2 (1 before the deploy), 1 suggested'", "the line on the session's card", timeout=20)
-        if b.js(f"document.querySelectorAll('{line}').length") != 1:
-            raise Failure("more than the newest card of the session shows its deploy steps")
-        b.click(line)
-        b.wait("document.querySelectorAll('[role=dialog] li[data-step]').length === 3", "the list the line opens")
-        b.key("Escape")
-        b.wait("!document.querySelector('[role=dialog]')", "the list closed")
-
-        card = {"open": False, "says_check": False, "check": [], "changes": [], "tested": [], "left": [],
-                "deploy_steps": {"list": "l1", "open": 0, "before": 0, "suggested": 2, "done": 1}}
-        b.goto(self.url("/ui/pipeline?p=review&run=run-c"))
-        b.wait("document.querySelector('#pl-card')", "the run's card")
-        self.with_run("run-c", {"card": card})
-        self.hand_deploy_lists([shown])
-        line = "#pl-card button[data-deploy-line]"
-        b.wait(f"document.querySelector('{line}')?.textContent === 'Deploy steps: 2 suggested'", "the line on the run's card", timeout=20)
-        b.click(line)
-        b.wait("document.querySelectorAll('[role=dialog] li[data-step]').length === 3", "the list the run's line opens")
-        b.key("Escape")
-        self.with_run("run-c", {"card": {**card, "deploy_steps": {"list": "l1", "open": 0, "before": 0, "suggested": 0, "done": 3}}})
-        b.wait(f"document.querySelector('#pl-card') && !document.querySelector('{line}')", "no line once nothing waits", timeout=20)
-        self.check_errors("deploy step lines on the cards")
 
     def test_shipped_says_the_deploy_steps(self):
         b = self.b
