@@ -14,7 +14,7 @@ import { Group, Row, Section, Segmented, SwitchRow, inputClass } from './ui'
 type Choice = Mode | 'inherit'
 
 const AI_LINE =
-  "New sessions and runs here are the AI's: they carry an AI mark, and you can take one over or hand it back. The AI follows them: it answers what it can, asks you with a card on Now for the rest, and hands finished work back as Ready for you. It does not take To do items or Linear tickets yet."
+  "New sessions and runs here are the AI's: they carry an AI mark, and you can take one over or hand it back. The AI follows them: it answers what it can, asks you with a card on Now for the rest, and hands finished work back as Ready for you. It also takes new work by itself: Linear tickets for the project Linear tickets go to, and To do items of projects where it works, top first, never one you started. What waited before you switched it on starts only when you say so."
 
 type AiLine = { never: string[]; card: string[]; now: string[] }
 

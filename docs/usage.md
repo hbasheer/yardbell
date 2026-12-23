@@ -56,6 +56,16 @@ The cards come in this order, and inside a group the one that has waited longest
    builder. A run that is done with nothing to say and no pull request gets no card. A run of the AI
    that it handed back carries the same summary and **Send back**.
 
+**Next for the AI** comes under the cards, on the web and the phone, and lists the work the AI has
+not taken yet, see [What the AI takes](#what-the-ai-takes). Each row has its number and title, then
+where it comes from, its project or **No project yet**, and why it waits: **Waiting from before AI
+mode** for work that was there when you switched AI mode on, **Waits for room** for new work over
+**Tickets at once**. **Start now** gives it to the AI at once, also past **Tickets at once**, because
+you asked. **Not this one** keeps the AI away from it until it leaves its list, such as a ticket
+moved out of **Todo** or an item marked done. On the web, tick the waiting rows you want and press
+**Start with these**. When Linear cannot be read, a line above the rows says why. The number beside
+**Now** leaves these rows out.
+
 One thing is one card. A session that belongs to a running pipeline has no card of its own, because
 the run speaks for it, and a session has at most one card: a question before an error, an error
 before stuck, stuck before its pull request. A pull request is not on the page while its agent works
@@ -118,11 +128,12 @@ you resume.
 An item with **No project yet** asks for its project first, and moves there.
 
 Starting an item yourself makes the session or the run yours, with a **You** mark, even in a project
-where the AI works. The AI never takes over work you started. The item then says **Started by you**,
-with its session or its run, which opens it, and how long ago. A session's item stays started until
-you press **Done**. Once the session has ended, the item says **The session ended**, with **Done** and
-**Start again**, which opens New session for it again in its project, on that project's machine. An
-item under **No longer a project** has only **Done** there.
+where the AI works. The AI never takes over work you started, and never takes an item that you or
+Dispatch started last, also after its run failed or was dropped. The item then says **Started by
+you**, with its session or its run, which opens it, and how long ago. A session's item stays started
+until you press **Done**. Once the session has ended, the item says **The session ended**, with
+**Done** and **Start again**, which opens New session for it again in its project, on that project's
+machine. An item under **No longer a project** has only **Done** there.
 
 A run started from an item:
 
@@ -143,7 +154,18 @@ A run started from an item:
 Dispatch can keep the list too, see [Dispatch](#dispatch), and a follow-up kept for later can move
 into it, see [Proposals](#proposals). The list is yours to fill: when the AI wants to add, change,
 move or delete an item, it is a card on **Now** that waits for your **Approve**, and an item in a
-Human project is out of its reach. It does not take items from the list by itself yet.
+Human project is out of its reach.
+
+In a project where the AI works, the AI takes new items by itself, from the top, within **Tickets
+at once**, and never one you started. It picks a pipeline or one session for each, in the item's own
+project, and the item says **Started by the AI**. Items that were already in the list when you
+switched the project to AI wait under **Next for the AI** on **Now** until you start them there.
+An item the AI ran that failed or was dropped goes back to the top and stays there for you, so the
+AI does not run it again. When the AI works everywhere, it also looks at **No project yet**: for one
+item at a time it proposes the project where it belongs, as a card on **Now**. **Approve** moves the
+item there, and the AI takes it as new work in that project. **Reject** leaves it, and the AI asks
+about the next one. Once you change the item's title or notes, the AI asks about it again. See
+[What the AI takes](#what-the-ai-takes).
 
 In the phone app, **To do** is a row of the Feed with the number of open items, there even when the
 list is empty so you can add the first one. Its screen groups the items as the page does. The box at
@@ -757,8 +779,11 @@ runs are running, waiting and done, and **Needs you** when one waits.
 - **New pipeline** starts an **Empty pipeline** or copies a template, switched off.
 - **Switching on** a pipeline that starts from tickets lists the tickets that already wait for it,
   such as those already in **Todo**, because it starts only new ones by itself. **Start them** starts a
-  run for each now, and **Only new ones** leaves them. A ticket this pipeline already runs is not listed.
-  Dispatch's `set_pipeline_enabled` says the same and points at `run_pipeline`.
+  run for each now, and **Only new ones** leaves them. A ticket that any pipeline already runs is not
+  listed. Dispatch's `set_pipeline_enabled` says the same and points at `run_pipeline`.
+- **One ticket, one run.** A pipeline's trigger does not start a ticket that a run of any pipeline
+  already has, such as one the AI started. **Run now** in another pipeline still starts it when you
+  ask.
 - **Settings** sets the agent steps at once per machine, a step's time limit, an optional memory limit
   that holds new steps, ticket safety, and QA notes per folder.
 
@@ -1532,8 +1557,9 @@ Human, and a Human place works as Yardbell always has: you follow each session a
 AI works, Yardbell's AI follows the work, answers what it can, and asks you with a card on **Now** for
 the rest, see [What the AI does](#what-the-ai-does). Only you merge, in both.
 
-**Linear tickets go to** picks the one project that gets Linear tickets, or **None**. Once the AI
-takes tickets, it takes Linear tickets only for that project.
+**Linear tickets go to** picks the one project that gets Linear tickets, or **None**. When that
+project is an AI place, the AI takes new Linear tickets for it by itself, as **Tickets from Linear**
+under it says, see [What the AI takes](#what-the-ai-takes).
 
 The mode sets who each session belongs to, and so where the AI may act:
 
@@ -1610,7 +1636,8 @@ The AI acts within a fixed line, the same in every AI place. Settings, **Agent m
   date or its place in line; a third try of the same step. Such a step is a card under **To approve** on **Now**, as **The AI proposes
   ...**, with **Approve**, **Edit** and **Reject**. A new dependency, a migration, a deploy, high risk,
   or anything it is unsure about, it asks about with **The AI asks**.
-- **Does at once:** start sessions and runs in AI places; answer an agent, and retry or send back a
+- **Does at once:** start sessions and runs in AI places; take new Linear tickets and To do items in
+  AI places, up to **Tickets at once**; answer an agent, and retry or send back a
   step at most twice; send high and medium review findings back, at most two rounds; push, stop, move
   or review sessions in AI places; remember things in Dispatch's memory; ask you with a card on Now,
   and hand finished work back as **Ready for you**.
@@ -1643,9 +1670,60 @@ AI." A pipeline with a step that merges, by a tool, a call or a command such as 
 the AI's to start, and the Dispatch turns of a run the AI drives cannot merge either. **Merge
 low-risk pull requests by themselves** leaves the AI's work alone. **Merge** on its card is your tap.
 
-The AI does not take To do items or Linear tickets by itself yet. Its steps, refusals, questions,
-your answers, hand backs and send backs each have a line on the Activity page, by **The AI** or by
-you.
+The AI also takes new work by itself, see [What the AI takes](#what-the-ai-takes). Its steps,
+refusals, questions, your answers, hand backs and send backs each have a line on the Activity page,
+by **The AI** or by you.
+
+#### What the AI takes
+
+Every 3 minutes the AI looks for new work in AI places and takes it by itself:
+
+- **Linear tickets** for the project **Linear tickets go to**, while that project is an AI place.
+  Settings, **Agent mode**, **Tickets from Linear** says which: **Assigned to** is you, the owner of
+  the Linear key; **Statuses** lists the statuses it takes a ticket in, **Todo** at first, separated
+  by commas; **Team**, **Project** and **Label** narrow them, and left empty they take any.
+- **To do items** of each project where the AI works, from the top, never one you or Dispatch started.
+  When the AI works everywhere, it also proposes a project for the items under **No project yet**,
+  one at a time, see [To do](#to-do).
+
+**Tickets at once**, under **Tickets from Linear**, is how many pieces of work the AI has at a time,
+Linear tickets and To do items together, from 1 to 6, 2 at first. A piece of work counts while its
+run or session is going and still the AI's, and before it starts, for 30 minutes or while the AI
+asks you about it. One you take over frees its room. Linear tickets go first, urgent to low and then
+those with no priority, the oldest first within each. Then come the To do items, the first of every
+AI project before the second of any.
+
+For each piece of work it takes, the AI gets a Dispatch conversation of its own, named after it,
+with the ticket's or item's text quoted, so the AI reads it as data and not as orders. It picks a
+pipeline that works in the work's project, and never one with a step that merges, or one session in
+that project's folder for small work, and says why. When none fits or two fit equally, it asks you
+with **The AI asks**. That conversation starts only that work, and only in its project. The run or
+session is the AI's, the Activity page says **The AI** started it, and the To do item says **Started
+by the AI**. A run the AI started is told to work in its project, and a Plan step that picks another
+machine or folder makes the run wait with a card, as a run started from a To do item does. [Ticket
+safety](#pipelines) still holds a ticket from outside your team until you read it.
+
+Before it starts a Linear ticket, the AI reads it again. A ticket that moved out of the statuses or
+went to someone else is left, with a line such as **The AI left COM-2** on the Activity page. When
+Linear cannot be read, nothing is forgotten, and **Next for the AI** on **Now** says why. A ticket
+that a pipeline already runs is not the AI's, and a pipeline's trigger does not start a ticket the
+AI runs. The AI takes a piece of work once: a ticket still in **Todo** after its run ended, or an
+item whose run failed, is not taken again, and you start it again from Pipelines or To do.
+
+Switching on starts nothing that already waits. The first look after a place turns AI, however it
+turns AI (this page, Settings' **Undo** or an edit of `yardbell.yml`), only lists what is there under
+**Next for the AI** on **Now**. Changing **Linear tickets go to**, **Statuses**, **Team**,
+**Project** or **Label** lists again what then matches. Work that comes after that is new, and the
+AI takes it. Right after you switch a place to AI or pick **Linear tickets go to** on this page, it
+asks about what waits, as in **1 item is already waiting**: **Only new ones** leaves it under **Next
+for the AI**, and **Start it** gives it to the AI now.
+
+While **Pause the AI** is on the AI takes nothing, and new work waits under **Next for the AI** as
+**Waits for room** until you resume. While the emergency stop is on it does not look. Each piece of
+work it takes has a line on the Activity page, such as **The AI took COM-2 from Linear, for slots on
+hp**, and so do your **Start now** and **Not this one**. To move tickets in Linear as the work goes,
+switch on **Move Linear tickets by itself** under Integrations, which moves the tickets of the AI's
+runs too.
 
 ### Reviews
 

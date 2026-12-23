@@ -5781,7 +5781,7 @@ class Suite:
             if heads != ["No project yet", "demo-api · hp Human", "demo-app · hp AI"]:
                 raise Failure(f"the headings are {heads}")
             marks = b.js("[...document.querySelectorAll('[data-todo-group] h2 span[title]')].map((m) => [m.textContent, m.title])")
-            if marks != [["Human", "You decide here. Nothing starts without you."], ["AI", "The AI works here. It does not take items from this list yet, so start them yourself."]]:
+            if marks != [["Human", "You decide here. Nothing starts without you."], ["AI", "The AI works here. It takes new items from the top, never one you started."]]:
                 raise Failure(f"the project marks explain {marks}")
             if self.todo_titles("none") != ["Clean up old cron jobs"]:
                 raise Failure(f"No project yet holds {self.todo_titles('none')}")
@@ -7444,9 +7444,9 @@ class Suite:
             if "agent_mode:" not in config or "everywhere: ai" not in config:
                 raise Failure(f"yardbell.yml does not hold the levels:\n{config}")
             text = "document.body.innerText"
-            for line in ["You follow each session and decide. Yardbell works as it always has.", "The AI follows them", "When the AI acts", "Asks you first", "Does at once", "In both, only you merge."]:
+            for line in ["You follow each session and decide. Yardbell works as it always has.", "The AI follows them", "When the AI acts", "Asks you first", "Does at once", "Takes new Linear tickets and To do items in AI places, up to Tickets at once", "It also takes new work by itself", "What waited before you switched it on starts only when you say so.", "In both, only you merge."]:
                 b.wait(f"{text}.includes({json.dumps(line)})", f"the page says: {line}")
-            for gone in ["The AI does not act on them yet.", "Today it only marks sessions"]:
+            for gone in ["The AI does not act on them yet.", "Today it only marks sessions", "It does not take To do items or Linear tickets yet."]:
                 if b.js(f"{text}.includes({json.dumps(gone)})"):
                     raise Failure(f"the page still says: {gone}")
         finally:
