@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useIsFocused, useRouter } from 'expo-router'
-import { ArrowUp, Check, ChevronLeft, FolderGit2, ListTodo, RotateCcw, SquareTerminal } from 'lucide-react-native'
+import { ArrowUp, Check, ChevronLeft, FolderGit2, FolderInput, ListTodo, RotateCcw, SquareTerminal, Undo2 } from 'lucide-react-native'
 import { useState } from 'react'
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -17,8 +17,23 @@ import { NavBarButton } from '../ui/NavBarButton'
 import { LoadErrorState, StateView } from '../ui/StateView'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { useAppActive } from '../ui/useAppActive'
-import { addTodo, deleteTodo, doneTodo, moveTodo, readTodos } from './api'
-import { actionsOf, draftProblem, grouped, lineOf, markWord, split, startPreset, type Group, type Heading, type Todo } from './model'
+import { addTodo, deleteTodo, doneTodo, editTodo, moveTodo, readTodos, reopenTodo } from './api'
+import {
+  actionsOf,
+  draftProblem,
+  editable,
+  editRequest,
+  grouped,
+  joined,
+  lineOf,
+  markWord,
+  projectChoices,
+  split,
+  startPreset,
+  type Group,
+  type Heading,
+  type Todo
+} from './model'
 
 const REFRESH_MS = 4000
 
@@ -79,7 +94,7 @@ export function TodoScreen({ server, multipleServers }: { server: PairedServer; 
         {groups.length === 0 ? (
           <StateView icon={ListTodo} title="Nothing to do yet" message="Add what you want done, in a project or with no project yet. Start it as a session when you are ready." />
         ) : (
-          groups.map((group) => <Section key={group.key} group={group} server={server} reload={list.refetch} onStart={start} />)
+          groups.map((group) => <Section key={group.key} group={group} projects={projects} server={server} reload={list.refetch} onStart={start} />)
         )}
       </TabScroll>
     )
@@ -172,9 +187,11 @@ function AddBox({ server, projects, reload }: { server: PairedServer; projects: 
   )
 }
 
-function Section({ group, server, reload, onStart }: { group: Group; server: PairedServer; reload: () => Promise<unknown>; onStart: (todo: Todo) => void }) {
+type ItemProps = { projects: Heading[]; server: PairedServer; reload: () => Promise<unknown>; onStart: (todo: Todo) => void }
+
+function Section({ group, ...rest }: ItemProps & { group: Group }) {
   useColorScheme()
-  const item = (todo: Todo) => <Item key={todo.id} todo={todo} server={server} reload={reload} onStart={onStart} />
+  const item = (todo: Todo) => <Item key={todo.id} todo={todo} {...rest} />
   return (
     <View style={styles.section}>
       <View style={styles.heading}>
@@ -198,9 +215,10 @@ function Section({ group, server, reload, onStart }: { group: Group; server: Pai
   )
 }
 
-function Item({ todo, server, reload, onStart }: { todo: Todo; server: PairedServer; reload: () => Promise<unknown>; onStart: (todo: Todo) => void }) {
+function Item({ todo, projects, server, reload, onStart }: ItemProps & { todo: Todo }) {
   useColorScheme()
   const router = useRouter()
+  const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
@@ -224,21 +242,30 @@ function Item({ todo, server, reload, onStart }: { todo: Todo; server: PairedSer
   }
   const openSession = () =>
     s?.machine && s.session && router.push(`/session/${encodeURIComponent(server.id)}/${encodeURIComponent(s.machine)}/${encodeURIComponent(s.session)}` as never)
+  if (editing) return <Editor todo={todo} projects={projects} server={server} reload={reload} onClose={() => setEditing(false)} />
   return (
     <View style={styles.item}>
       <View style={styles.itemHead}>
         <View style={styles.main}>
-          <View style={styles.titleRow}>
-            <Text style={[styles.title, todo.state === 'done' && styles.titleDone]} numberOfLines={3}>
-              {todo.title}
-            </Text>
-            <Text style={styles.number}>{todo.label}</Text>
-          </View>
-          {todo.notes ? (
-            <Text style={styles.notes} numberOfLines={4}>
-              {todo.notes}
-            </Text>
-          ) : null}
+          <Pressable
+            onPress={() => setEditing(true)}
+            disabled={!editable(todo) || busy}
+            accessibilityRole={editable(todo) ? 'button' : undefined}
+            accessibilityLabel={editable(todo) ? `Edit ${todo.label}, ${todo.title}` : undefined}
+            style={({ pressed }) => [styles.words, pressed && styles.pressed]}
+          >
+            <View style={styles.titleRow}>
+              <Text style={[styles.title, todo.state === 'done' && styles.titleDone]} numberOfLines={3}>
+                {todo.title}
+              </Text>
+              <Text style={styles.number}>{todo.label}</Text>
+            </View>
+            {todo.notes ? (
+              <Text style={styles.notes} numberOfLines={4}>
+                {todo.notes}
+              </Text>
+            ) : null}
+          </Pressable>
           {todo.gone && todo.project ? <Text style={styles.line}>{`Was in ${todo.project}`}</Text> : null}
           {line ? <Text style={[styles.line, todo.note && todo.state === 'open' && styles.lineWarn]}>{line}</Text> : null}
         </View>
@@ -254,6 +281,10 @@ function Item({ todo, server, reload, onStart }: { todo: Todo; server: PairedSer
             <CardButton label="Done" icon={Check} busy={busy} disabled={busy} onPress={() => void act(() => doneTodo(server, todo.id), `Could not finish ${todo.label}`)} />
           ) : null}
           {actions.includes('again') ? <CardButton label="Start again" icon={RotateCcw} primary disabled={busy} onPress={() => onStart(todo)} /> : null}
+          {actions.includes('move') ? <CardButton label="Move to…" icon={FolderInput} disabled={busy} onPress={() => setEditing(true)} /> : null}
+          {actions.includes('back') ? (
+            <CardButton label="Put back" icon={Undo2} busy={busy} disabled={busy} onPress={() => void act(() => reopenTodo(server, todo.id), `Could not put back ${todo.label}`)} />
+          ) : null}
         </Buttons>
       ) : null}
       {problem ? <NoteLine text={problem} tone="error" /> : null}
@@ -270,12 +301,80 @@ function Item({ todo, server, reload, onStart }: { todo: Todo; server: PairedSer
   )
 }
 
+function Editor({ todo, projects, server, reload, onClose }: { todo: Todo; projects: Heading[]; server: PairedServer; reload: () => Promise<unknown>; onClose: () => void }) {
+  useColorScheme()
+  const [opened] = useState(() => ({ text: joined(todo), project: todo.project ?? null }))
+  const [text, setText] = useState(opened.text)
+  const [project, setProject] = useState<string | null>(opened.project)
+  const [picking, setPicking] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState('')
+  const blocked = draftProblem(text)
+  const choices = projectChoices(projects, todo.project)
+  const chosen = choices.find((c) => c.id === project)
+  const save = async () => {
+    if (blocked || busy) return
+    setBusy(true)
+    setProblem('')
+    try {
+      await editTodo(server, editRequest(todo, text, project, opened))
+    } catch (error) {
+      if (!routeIfSignedOut(error, server.id)) setProblem(`Could not save ${todo.label}: ${messageOf(error)}`)
+      setBusy(false)
+      return
+    }
+    await reload().catch(() => {})
+    onClose()
+  }
+  return (
+    <View style={styles.item}>
+      <TextInput
+        value={text}
+        onChangeText={setText}
+        multiline
+        autoFocus
+        placeholder="The first line is the title."
+        placeholderTextColor={colors.textMuted}
+        selectionColor={colors.accentBlue}
+        accessibilityLabel={`Edit ${todo.label}`}
+        editable={!busy}
+        style={[styles.input, styles.editInput]}
+      />
+      <Pressable
+        onPress={() => setPicking(true)}
+        disabled={busy}
+        accessibilityRole="button"
+        accessibilityLabel={`Project of ${todo.label}, ${chosen?.label ?? 'No project yet'}`}
+        style={({ pressed }) => [styles.where, pressed && styles.pressed]}
+      >
+        <FolderGit2 size={14} color={colors.textSecondary} strokeWidth={2} />
+        <Text style={styles.whereText} numberOfLines={1}>
+          {chosen?.id ? `In ${chosen.label}${chosen.machine ? ` · ${chosen.machine}` : ''}` : 'No project yet'}
+        </Text>
+      </Pressable>
+      <Buttons>
+        <CardButton label="Cancel" disabled={busy} onPress={onClose} />
+        <CardButton label="Save" icon={Check} primary busy={busy} disabled={Boolean(blocked) || busy} onPress={() => void save()} />
+      </Buttons>
+      {text.trim() && blocked ? <NoteLine text={blocked} tone="warn" /> : null}
+      {problem ? <NoteLine text={problem} tone="error" /> : null}
+      <ActionSheet
+        visible={picking}
+        title={`Project for ${todo.label}`}
+        actions={choices.map((c) => ({ label: c.label, status: c.machine, checked: project === c.id, onPress: () => setProject(c.id) }))}
+        onClose={() => setPicking(false)}
+      />
+    </View>
+  )
+}
+
 const styles = themedStyleSheet(() => ({
   screen: { flex: 1, backgroundColor: colors.bgBase },
   fill: { flex: 1 },
   pressed: { opacity: feedback.pressedOpacity },
   add: { gap: spacing.sm, marginBottom: spacing.md },
   compose: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm },
+  editInput: { flex: 0, alignSelf: 'stretch' },
   input: {
     flex: 1,
     minHeight: 48,
@@ -301,6 +400,7 @@ const styles = themedStyleSheet(() => ({
   item: { gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
   itemHead: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
   main: { flex: 1, minWidth: 0, gap: 2 },
+  words: { gap: 2 },
   titleRow: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm },
   title: { flexShrink: 1, fontSize: 15, lineHeight: 20, fontWeight: '600', color: colors.textPrimary },
   titleDone: { color: colors.textSecondary, textDecorationLine: 'line-through' },

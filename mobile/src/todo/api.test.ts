@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { addTodo, deleteTodo, doneTodo, editTodo, moveTodo, readTodos } from './api'
+import { addTodo, deleteTodo, doneTodo, editTodo, moveTodo, readTodos, reopenTodo } from './api'
 
 const server = { id: 's', address: 'http://hp:4000', token: 't', machine: 'hp', deviceId: '1' }
 const answer = (status: number, body: string) => {
@@ -33,6 +33,16 @@ describe('todos', () => {
       ['http://hp:4000/api/todos/edit', '{"id":3,"title":"Fix it","notes":"","project":"hp:/p/app"}'],
       ['http://hp:4000/api/todos/done', '{"id":3}'],
       ['http://hp:4000/api/todos/delete', '{"id":3}']
+    ])
+  })
+
+  it('edits an item into no project, and puts a done one back', async () => {
+    const { called, fetched } = answer(200, '{"item":{"id":3}}')
+    await editTodo(server, { id: 3, title: 'Fix it', notes: 'Soon', project: null }, fetched)
+    await reopenTodo(server, 3, fetched)
+    expect(called.mock.calls.map(([url, init]) => [url, init.body])).toEqual([
+      ['http://hp:4000/api/todos/edit', '{"id":3,"title":"Fix it","notes":"Soon","project":null}'],
+      ['http://hp:4000/api/todos/reopen', '{"id":3}']
     ])
   })
 

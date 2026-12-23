@@ -132,8 +132,10 @@ the top adds an item, first line the title, with its send button, in the project
 in none. **Start a session** opens the phone's New session with the item's task, after asking for a
 project when it has none, and **Start again** does the same once its session ended. **Done** finishes
 an item into the **Done** fold, and the trash icon deletes it after you confirm. A started item has
-**Session**, which opens its session. Pipelines are started from the computer, and items are edited,
-moved and put back there too.
+**Session**, which opens its session. Tapping the title of an item that is not done opens it for
+editing, first line the title and the rest notes, with its project to pick under it, then **Save** or
+**Cancel**. An item under **No longer a project** has **Move to…**, which opens the same editor, and
+**Put back** in the **Done** fold opens a done item again. Pipelines are started from the computer.
 
 ### Dashboard
 
