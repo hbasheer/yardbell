@@ -1444,6 +1444,36 @@ async fn asking_again_shows_the_earlier_answer() {
 }
 
 #[tokio::test]
+async fn an_answer_asked_again_for_a_wider_place_replaces_the_earlier_one() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let earlier = r
+        .app
+        .answers
+        .remember(answers::sample("docker stack", slots(), "Slot 2 stack"))
+        .unwrap();
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let mut ask = stack_ask("docker stack");
+    ask["again"] = json!("The ticket now needs Postgres 17");
+    ask["scope"] = json!("everywhere");
+    dispatch_tool(&r, Some(&id), "ask_person", ask).await;
+    let card = now(&r, &c).await["asks"][0].clone();
+    let at = format!("/api/ai/asks/{id}/{}", card["about"].as_str().unwrap());
+    let (status, body) = step_post(&r, &c, &at, json!({ "key": "own" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let in_slots = answers::Where {
+        machine: "hp".into(),
+        path: "/r/slots/x".into(),
+    };
+    let found = r.app.answers.find("docker stack", Some(&in_slots)).unwrap();
+    assert_eq!(found.answer, "Its own stack");
+    assert_eq!(r.app.answers.list().len(), 1);
+    assert_eq!(found.replaced.unwrap().id, earlier.id);
+}
+
+#[tokio::test]
 async fn a_dismissed_subject_is_not_asked_again() {
     let r = rig();
     with_projects(&r, &["/r/slots"]);

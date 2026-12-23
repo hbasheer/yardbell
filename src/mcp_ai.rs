@@ -1,4 +1,4 @@
-use crate::ai::answers::{day, fold, scope_for, where_of, Remembered, Where};
+use crate::ai::answers::{day, fold, nearer, scope_for, where_of, Remembered, Where};
 use crate::ai::Ask;
 use crate::config::Config;
 use crate::dispatch::Asked;
@@ -147,6 +147,7 @@ fn ask_person(
         }
         _ => {}
     }
+    let scope = nearer(scope, found.as_ref());
     let asked = match app
         .dispatch
         .ask_person(id, &ask, scope.as_ref(), found.as_ref())

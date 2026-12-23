@@ -4,6 +4,7 @@ use crate::pipeline::record::Run;
 use crate::projects::{holds, owner, place};
 use crate::state::SessionView;
 use chrono::{DateTime, Local};
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -184,20 +185,30 @@ pub fn scopes(cfg: &Config) -> Vec<(Scope, String)> {
         .collect()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+// Asked again, the answer has to land where the earlier one is or nearer, or find keeps the earlier one.
+pub fn nearer(asked: Option<Scope>, earlier: Option<&Remembered>) -> Option<Scope> {
+    match (asked, earlier) {
+        (Some(asked), Some(r)) if asked.distance() > r.scope.distance() => Some(r.scope.clone()),
+        (None, Some(r)) => Some(r.scope.clone()),
+        (asked, _) => asked,
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept {
-    next: u64,
     answers: Vec<Remembered>,
 }
 
-impl Default for Kept {
-    fn default() -> Kept {
-        Kept {
-            next: 1,
-            answers: Vec::new(),
-        }
-    }
+// Activity lines keep an answer's id after the file is gone, so a counter that restarts would hand
+// an old line's Undo to a new answer.
+fn new_id() -> String {
+    let tail: String = rand::thread_rng()
+        .sample_iter(&rand::distributions::Alphanumeric)
+        .take(12)
+        .map(|b| char::from(b).to_ascii_lowercase())
+        .collect();
+    format!("a{tail}")
 }
 
 pub struct Answers {
@@ -305,8 +316,7 @@ impl Answers {
                 }
                 None => None,
             };
-            r.id = format!("a{}", kept.next);
-            kept.next += 1;
+            r.id = new_id();
             kept.answers.push(r.clone());
             Ok(r)
         })
@@ -583,14 +593,29 @@ mod tests {
         let kept = answers
             .remember(sample("docker stack", Scope::Everywhere, "Slot 2 stack"))
             .unwrap();
-        assert_eq!(kept.id, "a1");
         let again = Answers::load(dir.path().join("ai_answers.json"));
         assert_eq!(again.list()[0].answer, "Slot 2 stack");
+        assert_eq!(again.list()[0].id, kept.id);
         assert_eq!(again.problem(), None);
         let next = again
             .remember(sample("migrations", Scope::Everywhere, "No"))
             .unwrap();
-        assert_eq!(next.id, "a2");
+        assert_ne!(next.id, kept.id);
+    }
+
+    #[test]
+    fn an_id_is_not_given_again_after_the_file_is_removed() {
+        let (dir, answers) = store();
+        let file = dir.path().join("ai_answers.json");
+        let old = answers
+            .remember(sample("docker stack", Scope::Everywhere, "Slot 2 stack"))
+            .unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let fresh = Answers::load(file);
+        let new = fresh
+            .remember(sample("migrations", Scope::Everywhere, "No"))
+            .unwrap();
+        assert_ne!(new.id, old.id);
     }
 
     #[test]
