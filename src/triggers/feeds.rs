@@ -16,10 +16,11 @@ const LIMIT: usize = 100;
 pub(crate) const LINEAR_QUERY: &str =
     "query { viewer { assignedIssues(first: 100, orderBy: updatedAt, \
 filter: { state: { type: { nin: [\"completed\", \"canceled\"] } } }) { nodes { id identifier \
-title url priority state { name } } } } }";
+title url priority createdAt state { name } } } } }";
 
 const LINEAR_WHERE: &str = "query($filter: IssueFilter) { viewer { assignedIssues(first: 100, \
-orderBy: updatedAt, filter: $filter) { nodes { id identifier title url priority state { name } } } } }";
+orderBy: updatedAt, filter: $filter) { nodes { id identifier title url priority createdAt \
+state { name } } } } }";
 
 // Several names in one list mean any of them; different lists must all match.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +87,7 @@ pub struct Ticket {
     pub repo: String,
     // Linear's own: 1 is urgent, 4 is low, and 0 is none.
     pub priority: u8,
+    pub created: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -220,6 +222,8 @@ struct LinearIssue {
     state: Option<Named>,
     #[serde(default)]
     priority: Option<f64>,
+    #[serde(default, rename = "createdAt")]
+    created: String,
 }
 
 pub fn parse_linear(body: &str) -> Result<Vec<Ticket>, String> {
@@ -251,6 +255,7 @@ pub fn parse_linear(body: &str) -> Result<Vec<Ticket>, String> {
             state: i.state.map(|s| s.name).unwrap_or_default(),
             repo: String::new(),
             priority: i.priority.unwrap_or_default() as u8,
+            created: i.created,
         })
         .collect())
 }
@@ -381,6 +386,7 @@ mod tests {
                 state: "Todo".into(),
                 repo: String::new(),
                 priority: 2,
+                ..Default::default()
             }
         );
         assert_eq!(tickets[1].priority, 0, "Linear did not say");
@@ -404,6 +410,19 @@ mod tests {
             .await
             .unwrap_err()
             .starts_with("Linear did not answer"));
+    }
+
+    #[test]
+    fn parse_linear_reads_when_a_ticket_was_made() {
+        assert!(LINEAR_QUERY.contains("createdAt") && LINEAR_WHERE.contains("createdAt"));
+        let body = json!({ "data": { "viewer": { "assignedIssues": { "nodes": [
+            { "id": "u-1", "identifier": "COM-1", "title": "Fix login", "url": "u", "createdAt": "2026-12-01T09:00:00.000Z", "state": { "name": "Todo" } },
+            { "id": "u-2", "identifier": "COM-2", "title": "Docs", "url": "u", "state": { "name": "Todo" } }
+        ] } } } })
+        .to_string();
+        let read = parse_linear(&body).unwrap();
+        assert_eq!(read[0].created, "2026-12-01T09:00:00.000Z");
+        assert_eq!(read[1].created, "");
     }
 
     #[test]

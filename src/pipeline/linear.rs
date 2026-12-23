@@ -18,6 +18,8 @@ pub struct Ticket {
     pub state: String,
     #[serde(default)]
     pub priority: u8,
+    #[serde(default)]
+    pub created: String,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -271,6 +273,7 @@ impl Linear {
                 url: t.url,
                 state: t.state,
                 priority: t.priority,
+                created: t.created,
             })
             .collect())
     }
