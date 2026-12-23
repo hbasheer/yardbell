@@ -580,9 +580,9 @@ async fn run_turn(
             // A step that changes something, and an ask of the AI, is recorded by the MCP server
             // as an event of its own.
             if matches!(event["role"].as_str(), Some("tool" | "tool_result"))
-                && event["name"]
-                    .as_str()
-                    .is_some_and(|n| actions::changes_something(n) || crate::mcp_ai::owns(n))
+                && event["name"].as_str().is_some_and(|n| {
+                    actions::changes_something(n) || crate::mcp_ai::RECORDS.contains(&n)
+                })
             {
                 continue;
             }

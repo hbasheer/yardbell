@@ -1,4 +1,5 @@
 use super::{Entry, Who};
+use crate::ai::answers::{day, Remembered};
 
 pub fn asked(conversation: &str, question: &str) -> Entry {
     Entry::by(Who::Ai, "ai.asked", "Asked you on Now")
@@ -52,4 +53,42 @@ pub fn next_skipped(id: &str) -> Entry {
         "ai.next_skipped",
         format!("You told the AI not to take {id}"),
     )
+}
+
+pub fn used_answer(conversation: &str, r: &Remembered) -> Entry {
+    Entry::by(
+        Who::Ai,
+        "ai.used_answer",
+        format!(
+            "The AI used your answer on {} from {} instead of asking",
+            r.about,
+            day(&r.at)
+        ),
+    )
+    .outside(&r.answer)
+    .conversation(conversation)
+    .answer(&r.id)
+}
+
+pub fn not_asked(conversation: &str, r: &Remembered) -> Entry {
+    Entry::by(
+        Who::Ai,
+        "ai.not_asked",
+        format!(
+            "The AI did not ask about {}: you asked it not to on {}",
+            r.about,
+            day(&r.at)
+        ),
+    )
+    .conversation(conversation)
+    .answer(&r.id)
+}
+
+pub fn joined(conversation: &str, about: &str, title: &str) -> Entry {
+    Entry::by(
+        Who::Ai,
+        "ai.joined",
+        format!("The AI waits for your answer on {about}, already asked for {title}"),
+    )
+    .conversation(conversation)
 }

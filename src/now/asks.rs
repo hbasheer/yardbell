@@ -21,12 +21,23 @@ pub fn of_ask(conversation: &str, ask: &Value) -> Card {
 }
 
 pub fn detail(ask: &Value) -> Value {
-    json!({
+    let mut detail = json!({
         "about": text(ask, "about"),
         "found": text(ask, "found"),
         "advice": text(ask, "advice"),
         "why": text(ask, "why"),
-    })
+    });
+    if let Some(earlier) = ask.get("earlier").filter(|e| e.is_object()) {
+        detail["earlier"] = json!({
+            "answer": text(earlier, "answer"),
+            "dismissed": earlier["dismissed"].as_bool().unwrap_or_default(),
+            "day": text(earlier, "day"),
+        });
+    }
+    if let Some(again) = ask["again"].as_str().filter(|a| !a.is_empty()) {
+        detail["again"] = json!(again);
+    }
+    detail
 }
 
 pub fn by_the_ai(card: &mut Card, step: &Value) {
