@@ -131,7 +131,7 @@ window and `Ctrl+Q` quits.
 
 Yardbell can tell your phone when an agent is waiting for you, a session ends, a machine goes down
 or comes back, a machine's memory reaches 95%, a pipeline run needs you or finishes, a proposal
-waits, or something happens to a session's pull or merge request. No browser tab or desktop app has to be open.
+waits, the AI asks you something, or something happens to a session's pull or merge request. No browser tab or desktop app has to be open.
 
 The Android app does it with nothing to set up. While it is signed in to a server, it keeps a
 connection to it in the background and shows its notifications. Android asks once whether Yardbell
@@ -167,6 +167,9 @@ they arrive within a couple of minutes, and each has its own switch:
 **Session stuck, or no result:** a session that Dispatch started stopped moving and a nudge did not
 help, or its agent was gone before it answered. Once each, see
 [Sessions that get stuck](usage.md#sessions-that-get-stuck).
+
+**The AI asks:** Yardbell's AI asks you something with a card on Now, once for each question, see
+[What the AI does](usage.md#what-the-ai-does).
 
 **Usage limit reset:** an agent stopped at a usage limit that printed when it resets, such as
 `resets 3pm`, is told about once that time passes, in the machine's own time zone, and once per stop.

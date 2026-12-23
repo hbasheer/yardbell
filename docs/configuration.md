@@ -183,8 +183,8 @@ machine lists which ones it finds.
 ### `phone_notifications` (optional)
 
 Which notifications the Yardbell app for Android shows: an agent waiting for you, a session ended or
-stuck, a machine down or back, a machine's memory at 95%, pipelines, proposals, and what happens to your
-sessions' pull and merge requests. The app gets them over its own connection
+stuck, a machine down or back, a machine's memory at 95%, pipelines, proposals, a question from the AI,
+and what happens to your sessions' pull and merge requests. The app gets them over its own connection
 to the server, so there is nothing to set up. The **Phone notifications** section of the Settings
 page edits these switches.
 
@@ -199,6 +199,7 @@ phone_notifications:
   pipeline_waiting: true
   pipeline_finished: true
   proposals: true
+  ai_asks: true
   pull_ci_failed: true
   pull_conflicts: true
   pull_ready: true
@@ -221,6 +222,7 @@ Every key is optional. The values above are the defaults. Older configs may stil
 | `pipeline_waiting` | `true` | Notify when a pipeline run waits for you. |
 | `pipeline_finished` | `true` | Notify with the first line of a pipeline run's report. |
 | `proposals` | `true` | Notify when a proposal waits in the Proposals inbox. |
+| `ai_asks` | `true` | Notify when Yardbell's AI asks you something with a card on Now, see [What the AI does](usage.md#what-the-ai-does). **The AI asks** in Settings. A phone app from before this switch leaves it as it is when it saves. |
 | `pull_ci_failed` | `true` | Notify when CI fails on a session's pull or merge request, once per commit. |
 | `pull_conflicts` | `true` | Notify when a session's pull or merge request gets merge conflicts with its base branch. |
 | `pull_ready` | `true` | Notify when it is approved or within the risk `tap_merges_up_to` allows, green and free of conflicts. |
