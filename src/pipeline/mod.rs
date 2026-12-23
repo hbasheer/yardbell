@@ -412,7 +412,7 @@ impl Pipelines {
         let mut started = Vec::new();
         let mut refused = Vec::new();
         for subject in subjects {
-            match self.begin(&def, subject, None, by) {
+            match self.begin(&def, subject, None, by, false) {
                 Ok(run) => started.push(run),
                 Err(e) => refused.push(e),
             }
@@ -430,7 +430,22 @@ impl Pipelines {
         place: record::Place,
         by: &str,
     ) -> Result<Run, String> {
-        self.begin(&self.definition(pipeline)?, subject, Some(place), by)
+        self.begin(&self.definition(pipeline)?, subject, Some(place), by, false)
+    }
+
+    // Triggers and the AI start alone; the person may still run one ticket in two pipelines.
+    pub fn start_alone(
+        &self,
+        pipeline: &str,
+        subject: Subject,
+        place: Option<record::Place>,
+        by: &str,
+    ) -> Result<Run, String> {
+        self.begin(&self.definition(pipeline)?, subject, place, by, true)
+    }
+
+    pub fn running(&self, key: &str) -> Option<Run> {
+        self.store.running(key)
     }
 
     fn definition(&self, pipeline: &str) -> Result<definition::Definition, String> {
@@ -445,9 +460,15 @@ impl Pipelines {
         subject: Subject,
         place: Option<record::Place>,
         by: &str,
+        alone: bool,
     ) -> Result<Run, String> {
         let now = chrono::Local::now();
-        let mut run = self.store.add(def, subject, by, &now.to_rfc3339())?;
+        let at = now.to_rfc3339();
+        let mut run = if alone {
+            self.store.add_alone(def, subject, by, &at)?
+        } else {
+            self.store.add(def, subject, by, &at)?
+        };
         if let Some(place) = place {
             run.place = place;
         }
@@ -829,7 +850,7 @@ impl Pipelines {
                     Vec::new()
                 });
             for (pipeline, subject) in found {
-                if let Err(e) = self.start(&pipeline, vec![subject], "a trigger") {
+                if let Err(e) = self.start_alone(&pipeline, subject, None, "a trigger") {
                     tracing::debug!(error = %e, "a trigger found an item already in a run");
                 }
             }

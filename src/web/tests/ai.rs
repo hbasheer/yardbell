@@ -1006,7 +1006,14 @@ async fn the_agent_mode_page_shows_the_ais_line() {
     assert_eq!(line["card"], json!(crate::ai::line::CARD));
     assert_eq!(line["now"], json!(crate::ai::line::NOW));
     assert_eq!(line["card"].as_array().unwrap().len(), 11);
-    assert_eq!(line["now"].as_array().unwrap().len(), 6);
+    assert_eq!(line["now"].as_array().unwrap().len(), 7);
+    assert!(
+        line["now"].as_array().unwrap().iter().any(|l| l.as_str()
+            == Some(
+                "Takes new Linear tickets and To do items in AI places, up to Tickets at once"
+            )),
+        "{body}"
+    );
 }
 
 fn shows(r: &Rig, activity: crate::snapshot::Activity, screen: &str) {

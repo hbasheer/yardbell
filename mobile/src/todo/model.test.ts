@@ -92,6 +92,7 @@ describe('an item', () => {
     expect(lineOf(started, NOW)).toBe('Started by you · session hp/app-2 · 2 h')
     const run = todo({ state: 'started', started: { by: 'dispatch', run: 'r-7', at: '2026-12-22T11:55:00Z' } })
     expect(lineOf(run, NOW)).toBe('Started by Dispatch · run r-7 · 5 min')
+    expect(lineOf({ ...run, started: { by: 'ai', run: 'r1', at: '2026-12-22T11:55:00Z' } }, NOW)).toMatch(/^Started by the AI · run r1/)
   })
 
   it('says the session ended, why a run came back, or that Dispatch added it', () => {

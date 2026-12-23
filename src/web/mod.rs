@@ -96,6 +96,7 @@ pub struct AppState {
     pub ai_pause: Arc<crate::stop::Stop>,
     pub fenced: Arc<crate::ai::fenced::Fenced>,
     pub wakes: Arc<crate::ai::wake::Wakes>,
+    pub taken: Arc<crate::ai::takes::Taken>,
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
@@ -140,6 +141,7 @@ pub struct Services {
     pub ai_pause: Arc<crate::stop::Stop>,
     pub fenced: Arc<crate::ai::fenced::Fenced>,
     pub wakes: Arc<crate::ai::wake::Wakes>,
+    pub taken: Arc<crate::ai::takes::Taken>,
     pub journal: Journal,
     pub automatic: Arc<crate::automatic::Automatic>,
     pub now: Arc<crate::now::kept::Kept>,
@@ -210,6 +212,7 @@ impl AppState {
             ai_pause,
             fenced,
             wakes,
+            taken,
             journal,
             automatic,
             now,
@@ -260,6 +263,7 @@ impl AppState {
             ai_pause,
             fenced,
             wakes,
+            taken,
             journal,
             automatic,
             now,
@@ -895,6 +899,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(agent_mode_api::routes())
         .merge(ai_pause_api::routes())
         .merge(ai_api::routes())
+        .merge(ai_takes::routes())
         .merge(files_api::routes())
         .merge(activity_api::routes())
         .merge(deploy_steps_api::routes())
@@ -1890,11 +1895,18 @@ pub(super) async fn detached<T: Send + 'static>(
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
-// The AI stops at a card and waits for the person, so their decision is what wakes it.
+// The AI stops at a card and waits for the person, so their decision is what wakes it. A project
+// the person declines for an item with none frees the AI to propose one for the next item.
 fn tell_the_ai(app: &AppState, id: &str, step: &Value, decision: &str) {
     let Some(work) = app.dispatch.ai_work(id) else {
         return;
     };
+    if decision == "rejected"
+        && step["tool"] == "update_todo"
+        && work.key.starts_with("ticket:todo:")
+    {
+        app.taken.declined(&work.key, chrono::Local::now());
+    }
     let event = crate::ai::wake::Event::Decided {
         step: crate::dispatch::step_subject(step),
         decision: decision.into(),
@@ -3247,6 +3259,7 @@ pub(crate) mod activity_api;
 mod agent_mode_api;
 pub(crate) mod ai_api;
 mod ai_pause_api;
+pub(crate) mod ai_takes;
 pub mod auto_merge;
 mod changes_api;
 mod connectors_api;

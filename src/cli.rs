@@ -456,6 +456,7 @@ pub async fn serve_in(
         )),
         fenced: Arc::new(crate::ai::fenced::Fenced::load(dir.join("ai_fenced.json"))),
         wakes: Arc::new(crate::ai::wake::Wakes::load(dir.join("ai_wake.json"))),
+        taken: Arc::new(crate::ai::takes::Taken::load(dir.join("ai_taken.json"))),
         journal: journal.clone(),
         automatic,
         now,

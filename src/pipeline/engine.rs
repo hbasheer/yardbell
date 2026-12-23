@@ -1202,8 +1202,12 @@ pub fn step(mut run: Run, seen: Seen, cfg: &Cfg, now: DateTime<Local>) -> (Run, 
         {
             let home = run.home().cloned().unwrap_or_default();
             let ticket = run.subject.ticket.as_ref().map_or("", |t| t.id.as_str());
+            let held = match run.held_by_ai() {
+                true => format!("the AI started {ticket} in"),
+                false => format!("{ticket} is a To do item of"),
+            };
             let reason = format!(
-                "{} picked {} on {}, but {ticket} is a To do item of {} on {}",
+                "{} picked {} on {}, but {held} {} on {}",
                 name_of(&run, &id),
                 plan.folder,
                 plan.machine,
@@ -3146,6 +3150,55 @@ pub(crate) mod tests {
             (run.step.as_str(), run.place.folder.as_str()),
             ("implement", "acme/app"),
             "only a To do run keeps its place"
+        );
+    }
+
+    fn an_ai_run() -> Run {
+        let mut run = run_of("Implement my tickets");
+        run.subject.ticket = Some(TicketRef {
+            item_id: "u-1".into(),
+            id: "COM-1".into(),
+            title: "Fix login".into(),
+            ..Default::default()
+        });
+        run.started_by = crate::pipeline::record::STARTED_BY_AI.into();
+        run.place = a_to_do_run().place;
+        run
+    }
+
+    #[test]
+    fn a_run_the_ai_started_plans_only_where_it_was_started() {
+        let away = Plan {
+            machine: "devbox".into(),
+            folder: "slot2".into(),
+            ..plan()
+        };
+        let (run, _) = start(an_ai_run(), at(0));
+        let (run, _) = step(run, Seen::Planned(Ok(away.clone())), &cfg(), at(1));
+        let (kind, _, reason) = waiting(&run);
+        assert_eq!(kind, WaitKind::Stopped);
+        assert_eq!(
+            reason,
+            "Plan picked slot2 on devbox, but the AI started COM-1 in slot2 on hp"
+        );
+        assert_eq!(run.place, an_ai_run().place);
+
+        let at_home = Plan {
+            folder: "slot2".into(),
+            ..plan()
+        };
+        let (run, _) = start(an_ai_run(), at(0));
+        let (run, _) = step(run, Seen::Planned(Ok(at_home)), &cfg(), at(1));
+        assert_eq!(run.step, "implement");
+        assert_eq!(run.place.path, "/r/slots/slot2");
+
+        let mut yours = an_ai_run();
+        yours.started_by = "you".into();
+        let (run, _) = start(yours, at(0));
+        let (run, _) = step(run, Seen::Planned(Ok(away)), &cfg(), at(1));
+        assert_eq!(
+            run.place.machine, "devbox",
+            "a run you started plans where it likes, as today"
         );
     }
 

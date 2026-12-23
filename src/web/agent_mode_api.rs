@@ -39,6 +39,8 @@ struct LevelsReq {
     machines: std::collections::BTreeMap<String, Option<Mode>>,
     #[serde(default, deserialize_with = "given")]
     linear_to: Option<Option<String>>,
+    #[serde(default)]
+    takes: Option<agent_mode::Takes>,
 }
 
 async fn levels(
@@ -76,9 +78,14 @@ async fn levels(
             if let Some(to) = req.linear_to {
                 am.linear_to = to;
             }
+            if let Some(mut takes) = req.takes {
+                takes.states = takes.states.iter().map(|s| s.trim().to_string()).collect();
+                am.takes = takes;
+            }
             Ok(())
         })
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    super::ai_takes::forget_what_left(&app);
     app.state.touch();
     let kept = app.keep_running_yours();
     Ok(Json(json!({ "kept": kept })).into_response())
@@ -91,6 +98,7 @@ pub(super) struct AiView {
     pub everywhere: Mode,
     pub machines: std::collections::BTreeMap<String, Mode>,
     pub linear_to: Option<String>,
+    pub takes: agent_mode::Takes,
 }
 
 pub(super) fn ai_view(cfg: &Config, paused: Option<crate::stop::Stopped>) -> AiView {
@@ -112,6 +120,7 @@ pub(super) fn ai_view(cfg: &Config, paused: Option<crate::stop::Stopped>) -> AiV
         everywhere: am.everywhere,
         machines: am.machines.clone(),
         linear_to: am.linear_to.clone(),
+        takes: am.takes.clone(),
     }
 }
 

@@ -644,6 +644,26 @@ mod of_runs {
         assert!(changed(&still, &later, &Seen::Tick).is_empty());
     }
 
+    #[tokio::test]
+    async fn a_run_the_ai_started_is_the_ais() {
+        use super::super::runs::started;
+        let by_ai = with(|run| run.started_by = crate::pipeline::record::STARTED_BY_AI.into());
+        let by_you = with(|run| run.started_by = "you".into());
+        let (ai, you) = acting(
+            Who::You,
+            in_step(async { (started(&by_ai), started(&by_you)) }),
+        )
+        .await;
+        assert_eq!(
+            (ai.who, ai.what.as_str(), ai.quiet),
+            (Who::Ai, "run.started", false)
+        );
+        assert_eq!(ai.text, "Started \"Implement my tickets\" for COM-1");
+        assert_eq!(ai.run, "r1");
+        assert_eq!((you.who, you.what.as_str()), (Who::You, "run.started"));
+        assert_eq!(started(&by_you).who, Who::Yardbell);
+    }
+
     #[test]
     fn what_the_stop_does_to_a_run_is_told_by_the_stop() {
         assert!(only(&run(), &waits(WaitKind::Stopped), Seen::Halted).quiet);

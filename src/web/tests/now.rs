@@ -685,3 +685,25 @@ async fn an_ended_run_is_told_but_does_not_wait_and_got_it_clears_it() {
     let state = get_json(&r, "/state".into(), c.clone()).await.1;
     assert_eq!(state["now_ended"], json!(null), "none is left out");
 }
+
+#[tokio::test]
+async fn next_rides_beside_the_cards_not_in_them() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    super::ai_takes::waiting_item(&r).await;
+    let listed = now(&r, &c).await;
+    assert_eq!(listed["next"][0]["why"], "waiting");
+    assert_eq!(listed["next"][0]["id"], "TODO-1");
+    assert_eq!(listed["next"][0]["source"], "todo");
+    assert_eq!(listed["next_problem"], Value::Null);
+    assert!(listed["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["id"] != "TODO-1" && c["kind"] != "next"));
+    let old = read_now(&r, &c, "/api/now").await;
+    assert_eq!(
+        old["next"][0]["id"], "TODO-1",
+        "a list beside the cards needs no new kind"
+    );
+}

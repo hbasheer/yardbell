@@ -34,8 +34,17 @@ export type Handed = { changes: string; tested: string; check: string; risk: str
 
 export type Summary = Handed & { conversation: string; at?: string }
 
+export type NextItem = { key: string; source: 'linear' | 'todo'; id: string; title: string; place: string; why: 'waiting' | 'limit' }
+
+const SOURCE: Record<NextItem['source'], string> = { linear: 'Linear', todo: 'To do' }
+const WHY: Record<NextItem['why'], string> = { waiting: 'Waiting from before AI mode', limit: 'Waits for room' }
+
+export const nextLine = (n: NextItem): string => [SOURCE[n.source], n.place || 'No project yet', WHY[n.why]].join(' · ')
+
 export type NowList = {
   cards: Card[]
+  next?: NextItem[]
+  next_problem?: string | null
   asks?: Card[]
   ask?: Record<string, AskDetail>
   summaries?: Record<string, Summary>

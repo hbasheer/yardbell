@@ -408,7 +408,7 @@ function Section({
           {h && <span className="font-normal text-muted-foreground"> · {h.machine}</span>}
         </span>
         <span className="flex-1" />
-        {h && (h.mode === 'ai' ? <AiMark driver="ai" title="The AI works here. It does not take items from this list yet, so start them yourself." /> : <HumanMark />)}
+        {h && (h.mode === 'ai' ? <AiMark driver="ai" title="The AI works here. It takes new items from the top, never one you started." /> : <HumanMark />)}
       </h2>
       {group.open.length > 0 ? (
         <ul

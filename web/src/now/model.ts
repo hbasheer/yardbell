@@ -43,8 +43,38 @@ const SUMMARY: [keyof Handed, string][] = [
 export const summaryLines = (said?: Handed): [string, string][] =>
   said ? SUMMARY.map(([field, label]): [string, string] => [label, said[field] ?? '']).filter(([, text]) => text) : []
 
+export type NextItem = { key: string; source: 'linear' | 'todo'; id: string; title: string; place: string; why: 'waiting' | 'limit' }
+
+const SOURCE: Record<NextItem['source'], string> = { linear: 'Linear', todo: 'To do' }
+const WHY: Record<NextItem['why'], string> = { waiting: 'Waiting from before AI mode', limit: 'Waits for room' }
+
+export const nextLine = (n: NextItem): string => [SOURCE[n.source], n.place || 'No project yet', WHY[n.why]].join(' · ')
+
+export type Given = { started: string[]; left: { why: string }[] }
+
+const MOST_GIVEN = 20
+
+// The server takes at most MOST_GIVEN keys a request, and a list may hold many more.
+export async function giveAll(keys: string[], give: (keys: string[]) => Promise<Partial<Given>>): Promise<Given> {
+  const all: Given = { started: [], left: [] }
+  for (let at = 0; at < keys.length; at += MOST_GIVEN) {
+    let r: Partial<Given>
+    try {
+      r = await give(keys.slice(at, at + MOST_GIVEN))
+    } catch (e) {
+      if (!all.started.length) throw e
+      throw new Error(`The AI takes ${all.started.length} now, but the other ${keys.length - at} were not given: ${(e as Error).message}`)
+    }
+    all.started.push(...(r.started ?? []))
+    all.left.push(...(r.left ?? []))
+  }
+  return all
+}
+
 export type Now = {
   cards: Card[]
+  next?: NextItem[]
+  next_problem?: string | null
   asks?: Card[]
   ask?: Record<string, AskDetail>
   summaries?: Record<string, Summary>

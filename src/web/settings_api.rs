@@ -822,6 +822,7 @@ async fn logout_all(
 
 async fn undo(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
     app.settings.undo().map_err(bad)?;
+    super::ai_takes::forget_what_left(&app);
     Ok(Json(json!({ "ok": true })).into_response())
 }
 

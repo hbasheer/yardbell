@@ -30,8 +30,9 @@ import { LoadErrorState, StateView } from '@/ui/StateView'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '@/ui/theme'
 import { useAppActive } from '@/ui/useAppActive'
 import { useKeyboardHeight } from '@/ui/useKeyboardHeight'
-import { answerAsk, answerQuestion, hideCard, listNow, mergePull, sendBack, showCard } from './api'
-import { mergeConfirm, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, type Acted, type Card, type NowList, type Risky, type Summary } from './model'
+import { answerAsk, answerQuestion, hideCard, listNow, mergePull, sendBack, showCard, skipNext, startNext } from './api'
+import { mergeConfirm, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, type Acted, type Card, type NextItem, type NowList, type Risky, type Summary } from './model'
+import { NextList } from './NextList'
 import { NowCard, type Acts } from './NowCard'
 
 const REFRESH_MS = 5000
@@ -129,6 +130,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
   const [sending, setSending] = useState<{ card: Card; summary: Summary } | null>(null)
   const [dropped, setDropped] = useState<Dropped | null>(null)
   const [refreshing, setRefreshing] = useState(false)
+  const [giving, setGiving] = useState<string | null>(null)
   const latest = useRef(0)
   const held = useRef<NowList | null>(null)
   const typingNow = useRef(typing)
@@ -314,6 +316,24 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
     await load()
   }
 
+  const give = async (item: NextItem, skip: boolean) => {
+    setGiving(item.key)
+    try {
+      if (skip) {
+        await skipNext(server, item.key)
+        setNotice({ kind: 'info', text: `The AI leaves ${item.id}.` })
+      } else {
+        const given = await startNext(server, [item.key])
+        const left = given.left?.[0]
+        setNotice(left ? { kind: 'error', text: left.why } : { kind: 'info', text: `The AI takes ${item.id} now.` })
+      }
+    } catch (error) {
+      if (!routeIfSignedOut(error, server.id)) setNotice({ kind: 'error', text: messageOf(error) })
+    }
+    setGiving(null)
+    await load()
+  }
+
   const pull = async () => {
     setRefreshing(true)
     await load()
@@ -392,6 +412,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
               <StateView icon={Check} title="Nothing waits for you" message="Questions from your agents, steps to approve and pull requests that need you show up here." />
             </View>
           ) : null}
+          <NextList items={list.next ?? []} problem={list.next_problem} busy={giving} onStart={(item) => void give(item, false)} onSkip={(item) => void give(item, true)} />
           {list.hidden.length ? <Hidden cards={list.hidden} onShow={(card) => void showAgain(card)} /> : null}
         </ScrollView>
       )}

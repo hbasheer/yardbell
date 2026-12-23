@@ -32,8 +32,9 @@ pub const CARD: [&str; 11] = [
     "A new dependency, a migration, a deploy, high risk, or anything it is unsure about",
 ];
 
-pub const NOW: [&str; 6] = [
+pub const NOW: [&str; 7] = [
     "Start sessions and runs in AI places",
+    "Takes new Linear tickets and To do items in AI places, up to Tickets at once",
     "Answer an agent, and retry or send back a step at most twice",
     "Send high and medium review findings back, at most two rounds",
     "Push, stop, move or review sessions in AI places",

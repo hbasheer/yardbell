@@ -5797,7 +5797,7 @@ class Suite:
             if heads != ["No project yet", "demo-api · hp Human", "demo-app · hp AI"]:
                 raise Failure(f"the headings are {heads}")
             marks = b.js("[...document.querySelectorAll('[data-todo-group] h2 span[title]')].map((m) => [m.textContent, m.title])")
-            if marks != [["Human", "You decide here. Nothing starts without you."], ["AI", "The AI works here. It does not take items from this list yet, so start them yourself."]]:
+            if marks != [["Human", "You decide here. Nothing starts without you."], ["AI", "The AI works here. It takes new items from the top, never one you started."]]:
                 raise Failure(f"the project marks explain {marks}")
             if self.todo_titles("none") != ["Clean up old cron jobs"]:
                 raise Failure(f"No project yet holds {self.todo_titles('none')}")
@@ -7460,14 +7460,154 @@ class Suite:
             if "agent_mode:" not in config or "everywhere: ai" not in config:
                 raise Failure(f"yardbell.yml does not hold the levels:\n{config}")
             text = "document.body.innerText"
-            for line in ["You follow each session and decide. Yardbell works as it always has.", "The AI follows them", "When the AI acts", "Asks you first", "Does at once", "In both, only you merge."]:
+            for line in ["You follow each session and decide. Yardbell works as it always has.", "The AI follows them", "When the AI acts", "Asks you first", "Does at once", "Takes new Linear tickets and To do items in AI places, up to Tickets at once", "It also takes new work by itself", "What waited before you switched it on starts only when you say so.", "In both, only you merge."]:
                 b.wait(f"{text}.includes({json.dumps(line)})", f"the page says: {line}")
-            for gone in ["The AI does not act on them yet.", "Today it only marks sessions"]:
+            for gone in ["The AI does not act on them yet.", "Today it only marks sessions", "It does not take To do items or Linear tickets yet."]:
                 if b.js(f"{text}.includes({json.dumps(gone)})"):
                     raise Failure(f"the page still says: {gone}")
         finally:
             self.reset_agent_mode()
         self.check_errors("Agent mode levels")
+
+    def test_agent_mode_saves_what_the_ai_takes(self):
+        b = self.b
+        self.api("POST", "/api/agent-mode", {"takes": {}})
+        b.goto(self.url("/ui/settings#agent-mode"))
+        statuses = 'input[aria-label="Statuses"]'
+        select = "document.querySelector('select[aria-label=\"Tickets at once\"]')"
+        saved = lambda check: f"(async () => (await (await fetch('/state')).json()).ai.takes{check})()"
+        try:
+            b.wait(f"document.querySelector({json.dumps(statuses)})?.value === 'Todo'", "Statuses with Todo")
+            b.wait("document.body.innerText.includes('You, the owner of the Linear key')", "who the tickets are assigned to")
+            b.wait("document.body.innerText.includes('Linear tickets and To do items together')", "what Tickets at once counts")
+            b.wait("document.querySelector('a[href=\"/ui/settings#integrations\"]')?.textContent === 'Move Linear tickets by itself'", "the link to Move Linear tickets by itself")
+            b.click(statuses)
+            b.key("a", "Control")
+            b.type("Todo, Ready")
+            b.key("Tab")
+            # This window never has the focus, so leaving a field sends no event by itself.
+            b.js(f"document.querySelector({json.dumps(statuses)}).dispatchEvent(new FocusEvent('focusout', {{ bubbles: true }}))")
+            b.wait(saved(".states.join(',') === 'Todo,Ready'"), "the statuses saved")
+            b.js(f"(() => {{ const s = {select}; s.value = '3'; s.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()")
+            b.wait(saved(".at_once === 3"), "Tickets at once saved")
+            takes = self.api("GET", "/state")["ai"]["takes"]
+            if takes != {"states": ["Todo", "Ready"], "at_once": 3}:
+                raise Failure(f"the state holds {takes}")
+            b.wait(f"{select}.value === '3'", "the select shows 3")
+        finally:
+            self.api("POST", "/api/agent-mode", {"takes": {}})
+        self.check_errors("What the AI takes")
+
+    def test_agent_mode_takes_follow_a_change_made_elsewhere(self):
+        b = self.b
+        self.reset_projects()
+        self.api("POST", "/api/agent-mode", {"takes": {}})
+        folder = os.path.join(self.y.root, "takes-proj")
+        os.makedirs(folder, exist_ok=True)
+        b.goto(self.url("/ui/settings#agent-mode"))
+        select = "document.querySelector('select[aria-label=\"Tickets at once\"]')"
+        saved = lambda check: f"(async () => (await (await fetch('/state')).json()).ai.takes{check})()"
+        try:
+            b.wait(f"document.querySelector('[aria-label=\"Agent mode for {MACHINE}\"]') && {select}?.value === '2'", "the state loaded with 2 at once")
+            b.js(f"(() => {{ const s = {select}; s.value = '3'; s.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()")
+            b.wait(saved(".at_once === 3"), "Tickets at once saved")
+            # A later change the page shows proves its state holds the save before the takes change back.
+            self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+            b.wait("document.querySelector('[aria-label=\"Agent mode for takes-proj\"]')", "the page caught up with the save")
+            self.api("POST", "/api/agent-mode", {"takes": {}})
+            b.wait(f"{select}.value === '2'", "the select back at 2 after a change made elsewhere")
+        finally:
+            self.api("POST", "/api/agent-mode", {"takes": {}})
+            self.reset_projects()
+        self.check_errors("What the AI takes follows changes")
+
+    def test_switching_on_ai_offers_what_already_waits(self):
+        b = self.b
+        self.reset_projects()
+        self.reset_agent_mode()
+        folder = os.path.join(self.y.root, "ai-waits")
+        os.makedirs(folder, exist_ok=True)
+        pid = f"{MACHINE}:{folder}"
+        self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+        item = self.api("POST", "/api/todos/add", {"project": pid, "title": "Tidy the waiting list"})["item"]
+        label = "Agent mode for ai-waits"
+        radio = lambda word: f"[...document.querySelectorAll('[aria-label=\"{label}\"] [role=radio]')].find((x) => x.textContent === '{word}')"
+        dialog = "document.querySelector('[role=dialog]')"
+        try:
+            b.goto(self.url("/ui/settings#agent-mode"))
+            b.wait(radio("AI"), "the project's modes")
+            b.js("""(() => {
+              window.__sent = [];
+              const real = window.fetch;
+              window.fetch = (url, init) => {
+                if (init?.method === 'POST') window.__sent.push(String(url));
+                return real(url, init);
+              };
+            })()""")
+            b.js(f"{radio('AI')}.click()")
+            b.wait(f"{dialog}?.textContent.includes('1 item is already waiting')", "the question about what waits")
+            said = b.js(f"{dialog}.textContent")
+            for words in ("The AI takes only new ones by itself. Start this one now too?", f"TODO-{item['id']} Tidy the waiting list", "Only new ones", "Start it"):
+                if words not in said:
+                    raise Failure(f"the question does not say {words!r}: {said}")
+            b.js(f"[...{dialog}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Only new ones').click()")
+            b.wait(f"!{dialog}", "the question answered")
+            if "/api/ai/next/start" in b.js("window.__sent"):
+                raise Failure(f"Only new ones gave the AI what waits: {b.js('window.__sent')}")
+            nxt = self.api("GET", "/api/now")["next"]
+            if [n["title"] for n in nxt] != ["Tidy the waiting list"]:
+                raise Failure(f"Next for the AI holds {nxt}")
+        finally:
+            self.api("POST", "/api/projects/mode", {"id": pid, "mode": "human"})
+            self.api("POST", "/api/todos/delete", {"id": item["id"]})
+            self.reset_projects()
+        self.check_errors("the question after switching AI on")
+
+    def test_switching_on_ai_starts_more_than_twenty_waiting(self):
+        b = self.b
+        self.reset_projects()
+        self.reset_agent_mode()
+        folder = os.path.join(self.y.root, "ai-many")
+        os.makedirs(folder, exist_ok=True)
+        pid = f"{MACHINE}:{folder}"
+        self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+        items = [self.api("POST", "/api/todos/add", {"project": pid, "title": f"Waiting item {n}"})["item"] for n in range(25)]
+        label = "Agent mode for ai-many"
+        radio = lambda word: f"[...document.querySelectorAll('[aria-label=\"{label}\"] [role=radio]')].find((x) => x.textContent === '{word}')"
+        dialog = "document.querySelector('[role=dialog]')"
+        toast = "[...document.querySelectorAll('[data-sonner-toast]')].map((x) => x.textContent).join(' ')"
+        try:
+            b.goto(self.url("/ui/settings#agent-mode"))
+            b.wait(radio("AI"), "the project's modes")
+            b.js("""(() => {
+              window.__given = [];
+              const real = window.fetch;
+              window.fetch = (url, init) => {
+                if (String(url).endsWith('/api/ai/next/start')) {
+                  const keys = JSON.parse(init.body).keys;
+                  window.__given.push(keys);
+                  if (keys.length > 20) return Promise.resolve(new Response('Give the AI 1 to 20 pieces of work at a time', { status: 400 }));
+                  return Promise.resolve(new Response(JSON.stringify({ started: keys, left: [] })));
+                }
+                return real(url, init);
+              };
+            })()""")
+            b.js(f"{radio('AI')}.click()")
+            b.wait(f"{dialog}?.textContent.includes('25 items are already waiting')", "the question about what waits")
+            b.js(f"[...{dialog}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Start them').click()")
+            b.wait(f"{toast}.includes('The AI takes these 25 now.')", "all 25 given to the AI", timeout=10)
+            sizes = b.js("window.__given.map((keys) => keys.length)")
+            if sizes != [20, 5]:
+                raise Failure(f"the page gave the AI batches of {sizes}")
+            given = [k for keys in b.js("window.__given") for k in keys]
+            if sorted(given) != sorted(f"ticket:todo:{i['id']}" for i in items):
+                raise Failure(f"the page gave the AI {given}")
+        finally:
+            self.api("POST", "/api/projects/mode", {"id": pid, "mode": "human"})
+            for item in items:
+                self.api("POST", "/api/todos/delete", {"id": item["id"]})
+            self.reset_projects()
+        self.check_errors("starting more than twenty waiting items")
 
     def test_agent_mode_summary_says_what_the_server_does(self):
         b = self.b
@@ -13313,6 +13453,48 @@ class Suite:
         if b.js("window.__sent.at(-1)") != ["/api/ai/asks/c1/a1", {"key": "yes"}]:
             raise Failure(f"the page sent {b.js('window.__sent')}")
         self.check_errors("the AI asking on the Now page")
+
+    def test_now_lists_next_for_the_ai(self):
+        b = self.b
+        def row(key, source, id, title, place, why):
+            return {"key": key, "source": source, "id": id, "title": title, "place": place, "why": why}
+        rows = [row("ticket:COM-1", "linear", "COM-1", "Fix login", "slots on hp", "waiting"),
+                row("ticket:todo:3", "todo", "TODO-3", "Clean up the logs", "slots on hp", "waiting"),
+                row("ticket:todo:4", "todo", "TODO-4", "Fix the inbox", "", "limit")]
+        lines = ["Linear · slots on hp · Waiting from before AI mode", "To do · slots on hp · Waiting from before AI mode", "To do · No project yet · Waits for room"]
+        box = "[data-next-for-ai]"
+        self.now_page()
+        self.hand_now([], next=rows)
+        b.wait(f"document.querySelectorAll('{box} [data-next]').length === 3", "three rows under Next for the AI")
+        heading = b.js(f"document.querySelector('{box} h2').childNodes[0].textContent.trim()")
+        if heading != "Next for the AI":
+            raise Failure(f"the list is headed {heading!r}")
+        said = b.js(f"[...document.querySelectorAll('{box} [data-next]')].map((r) => r.innerText)")
+        for text, line, want in zip(said, lines, rows):
+            if line not in text or f"{want['id']} {want['title']}" not in text:
+                raise Failure(f"the row says {text!r}, not {line!r}")
+        ticks = b.js(f"[...document.querySelectorAll('{box} [data-next]')].map((r) => !!r.querySelector('input[type=checkbox]'))")
+        if ticks != [True, True, False]:
+            raise Failure(f"the ticks are {ticks}: only waiting rows have one")
+        for one in rows:
+            offered = self.buttons(f'[data-next="{one["key"]}"]')
+            if offered != ["Start now", "Not this one"]:
+                raise Failure(f"{one['id']} offers {offered}")
+        start = f"[...document.querySelectorAll('{box} button')].find((x) => x.textContent.trim() === 'Start with these')"
+        if not b.js(f"{start}.disabled"):
+            raise Failure("Start with these can be pressed with nothing ticked")
+        b.js("document.querySelector('[data-next=\"ticket:COM-1\"] input[type=checkbox]').click()")
+        b.wait(f"!{start}.disabled", "Start with these once a row is ticked")
+        b.js(f"{start}.click()")
+        b.wait("window.__sent.at(-1)?.[0] === '/api/ai/next/start'", "the ticked one given to the AI")
+        if b.js("window.__sent.at(-1)") != ["/api/ai/next/start", {"keys": ["ticket:COM-1"]}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        b.wait(f"![...document.querySelectorAll('{box} button')].some((x) => x.disabled && x.textContent.trim() === 'Not this one')", "the rows free again")
+        self.now_press('[data-next="ticket:todo:3"]', "Not this one")
+        b.wait("window.__sent.at(-1)?.[0] === '/api/ai/next/skip'", "the AI told not to take it")
+        if b.js("window.__sent.at(-1)") != ["/api/ai/next/skip", {"key": "ticket:todo:3"}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        self.check_errors("Next for the AI on the Now page")
 
     def test_now_takes_a_written_answer_to_the_ai(self):
         b = self.b

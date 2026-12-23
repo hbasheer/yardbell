@@ -243,6 +243,9 @@ struct Listed {
     summaries: HashMap<String, Value>,
     // Apart from cards, so a phone app from before them never meets a kind it cannot draw.
     ended: Vec<Card>,
+    // Beside the cards for the same reason: what the AI may take next is not a card.
+    next: Vec<crate::ai::takes::Next>,
+    next_problem: Option<String>,
     hidden: Vec<Card>,
     steps: HashMap<String, Value>,
     runs: HashMap<String, Value>,
@@ -341,6 +344,8 @@ async fn list(
         followups,
         deploy_steps,
         ended,
+        next: super::ai_takes::offered(&app, &cfg),
+        next_problem: app.taken.problem(),
         cards: shown,
         hidden,
     };

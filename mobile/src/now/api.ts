@@ -25,6 +25,16 @@ export function sendBack(server: PairedServer, conversation: string, line: strin
   return client(server, fetched).post(`/api/ai/work/${encodeURIComponent(conversation)}/send-back`, { line })
 }
 
+export type Given = { started?: string[]; left?: { key: string; id: string; why: string }[] }
+
+export function startNext(server: PairedServer, keys: string[], fetched?: typeof fetch): Promise<Given> {
+  return client(server, fetched).post<Given>('/api/ai/next/start', { keys })
+}
+
+export function skipNext(server: PairedServer, key: string, fetched?: typeof fetch): Promise<unknown> {
+  return client(server, fetched).post('/api/ai/next/skip', { key })
+}
+
 export function hideCard(server: PairedServer, card: Card): Promise<unknown> {
   return client(server).post('/api/now/hide', { id: card.id, state: card.state })
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { answerAsk, listNow, sendBack } from './api'
+import { answerAsk, listNow, sendBack, skipNext, startNext } from './api'
 
 const server = { id: 's', address: 'http://hp:4000', token: 't', machine: 'hp', deviceId: '1' }
 const m1 = { id: 'http://m1:4000', address: 'http://m1:4000', token: 'ybd_t', machine: 'm1', deviceId: '1' }
@@ -41,6 +41,25 @@ describe('the AI hands work back', () => {
     expect(url).toBe('http://hp:4000/api/ai/work/c1/send-back')
     expect(init.method).toBe('POST')
     expect(JSON.parse(String(init.body))).toEqual({ line: 'Add a test' })
+  })
+})
+
+describe('next for the AI', () => {
+  it('gives the AI what you ticked', async () => {
+    const { called, fetched } = answer(200, '{"started":["ticket:COM-1"]}')
+    await startNext(server, ['ticket:COM-1'], fetched)
+    const [url, init] = called.mock.calls[0]
+    expect(url).toBe('http://hp:4000/api/ai/next/start')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ keys: ['ticket:COM-1'] })
+  })
+
+  it('tells the AI not to take one', async () => {
+    const { called, fetched } = answer(200, '{"ok":true}')
+    await skipNext(server, 'ticket:todo:3', fetched)
+    const [url, init] = called.mock.calls[0]
+    expect(url).toBe('http://hp:4000/api/ai/next/skip')
+    expect(JSON.parse(String(init.body))).toEqual({ key: 'ticket:todo:3' })
   })
 })
 

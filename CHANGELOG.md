@@ -11,8 +11,33 @@ and the project uses [Semantic Versioning](https://semver.org).
   waits, asks, stops, finishes or ends, when you answer it, approve or reject its card, hand it work
   or send work back. What happens while it is busy goes in its next turn, wakes are kept over a
   restart, a turn cut short is told again, and nothing wakes it while **Pause the AI** or the
-  emergency stop is on. A run the emergency stop ended waits for you after **Resume**. It does not
-  take To do items or Linear tickets yet.
+  emergency stop is on. A run the emergency stop ended waits for you after **Resume**.
+- **The AI takes new work in AI places.** Every 3 minutes it looks for new Linear tickets for the
+  project **Linear tickets go to**, when that project is an AI place, and new To do items of the
+  projects where it works, top first, never one you or Dispatch started. Linear tickets go first, by
+  priority and then the oldest. For each it picks a pipeline or one session in that work's project
+  and says why, or asks you. It starts only that work, only there, and never a pipeline with a step
+  that merges. The run says the AI started it, its Plan step keeps to its project, and the To do item
+  says **Started by the AI**. A ticket that moved out of its status or went to someone else before
+  the start is left, with a line on the Activity page. Work whose turn ends without a start goes back
+  under **Next for the AI**, and an item the AI started is not taken again after you put it back.
+- **Tickets from Linear in Settings.** Settings, **Agent mode** has **Tickets from Linear** under
+  **Linear tickets go to**: **Statuses** (**Todo** at first), **Team**, **Project** and **Label**,
+  and **Tickets at once**, 1 to 6 pieces of work at a time, Linear tickets and To do items together,
+  2 at first. **When the AI acts** lists taking new work under **Does at once**.
+- **Switching on starts nothing that waited.** What already waits when a place turns AI, or when the
+  statuses or filters change, is listed under **Next for the AI** on **Now**, on the web and the
+  phone, with **Start now** and **Not this one**, and on the web ticks and **Start with these**. Right
+  after you switch a place to AI on the Agent mode page, it asks whether to start what waits too.
+  Work over **Tickets at once** waits there for room, and a Linear read error shows above the rows.
+- **A place for To do items with no project yet.** When the AI works anywhere, on any machine or
+  project, it proposes a project for one such item at a time with a card on **Now**. **Approve**
+  moves it there and the AI takes it. **Reject** lets the AI ask about the next one, and so does a
+  turn that proposes no project.
+- **One ticket, one run.** A pipeline's trigger no longer starts a ticket that a run of another
+  pipeline already has, and a trigger's list of waiting tickets leaves such tickets out.
+- **An older phone app says Started by you for an item the AI started.** It draws the item, and the
+  words are right once the phone app updates.
 - **The AI acts within a fixed line.** Some steps it never takes, some wait for your tap on **Now**
   as **The AI proposes ...**, and the rest it takes at once. Settings, **Agent mode** lists all three
   under **When the AI acts**, and no setting or rule changes them. What your Dispatch rules deny, the
@@ -57,8 +82,8 @@ and the project uses [Semantic Versioning](https://semver.org).
   and the phone, now shows while its review only waits for the session to be idle. Deleting cancels
   that review, so it is never typed later, and the confirm says so. While a review is being read, the
   trash stays hidden.
-- **The AI mark on a To do project says what the AI does today.** Its tooltip said the AI takes the
-  top open item. It does not take items from the list yet, so the tooltip now says to start them yourself.
+- **The AI mark on a To do project says what the AI does.** Its tooltip says the AI takes new items
+  from the top, never one you started.
 - **The Now page stops showing the same card again and again.** A review card keeps one name for its
   branch, so **Not now** still holds when a merge request read fails or a machine reconnects. A
   merge request stays known through a failed read for up to 30 minutes, and while a machine is down.
