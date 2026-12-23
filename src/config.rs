@@ -578,6 +578,8 @@ pub struct DeploySteps {
     pub ask_agents: bool,
     #[serde(skip_serializing_if = "is_on")]
     pub suggest: bool,
+    #[serde(skip_serializing_if = "is_on")]
+    pub migrations: bool,
 }
 
 impl Default for DeploySteps {
@@ -585,6 +587,7 @@ impl Default for DeploySteps {
         DeploySteps {
             ask_agents: true,
             suggest: true,
+            migrations: true,
         }
     }
 }
@@ -2195,7 +2198,8 @@ mod tests {
             cfg.deploy_steps,
             DeploySteps {
                 ask_agents: true,
-                suggest: true
+                suggest: true,
+                migrations: true
             }
         );
         assert!(cfg.deploy_steps.is_default());
@@ -2208,7 +2212,8 @@ mod tests {
             some.deploy_steps,
             DeploySteps {
                 ask_agents: true,
-                suggest: false
+                suggest: false,
+                migrations: true
             }
         );
         let saved = serde_yaml::to_string(&some).unwrap();
@@ -2217,6 +2222,16 @@ mod tests {
             "{saved}"
         );
         assert!(!saved.contains("ask_agents"), "{saved}");
+        assert!(!saved.contains("migrations"), "{saved}");
+
+        let off = load_str(&format!("{BASE}deploy_steps:\n  migrations: false\n")).unwrap();
+        assert!(!off.deploy_steps.migrations);
+        assert!(off.deploy_steps.suggest);
+        let saved = serde_yaml::to_string(&off).unwrap();
+        assert!(
+            saved.contains("deploy_steps:\n  migrations: false\n"),
+            "{saved}"
+        );
     }
 
     #[test]

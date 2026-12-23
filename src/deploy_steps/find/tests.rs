@@ -38,7 +38,7 @@ fn commit_sentences_that_name_the_deploy_are_suggestions() {
             "Reindex\n\nOnce deployed, run `bin/rails runner 'Inbox.reindex! all'` by hand. Then rest.",
         ),
     ];
-    let got = found(&[], &commits);
+    let got = found(&[], &commits, true);
     assert_eq!(
         said(&got),
         [
@@ -126,7 +126,7 @@ fn an_added_comment_or_doc_line_that_names_the_deploy_is_a_suggestion() {
             },
         ]
     );
-    let got = found(&all, &[]);
+    let got = found(&all, &[], true);
     assert_eq!(
         said(&got),
         [
@@ -180,7 +180,7 @@ fn a_new_env_key_is_set_in_production_before_the_deploy() {
         added: false,
         what: What::Env("OLD_MAILER_KEY".into()),
     }));
-    let got = found(&all, &[]);
+    let got = found(&all, &[], true);
     assert_eq!(
         said(&got),
         [
@@ -214,7 +214,7 @@ fn a_flag_checked_or_no_longer_checked_is_turned_on_or_removed() {
     ]);
     let mut all = facts("app/controllers/inbox_controller.rb", &controller);
     all.extend(facts("app/models/inbox.rb", &model));
-    let got = found(&all, &[]);
+    let got = found(&all, &[], true);
     assert_eq!(
         said(&got),
         [
@@ -302,7 +302,7 @@ fn a_new_one_off_rake_task_is_run_after_the_deploy() {
     );
     all.extend(facts("Rakefile", &rakefile));
     all.extend(facts("lib/tasks/orders.rake", &old));
-    let got = found(&all, &[]);
+    let got = found(&all, &[], true);
     assert_eq!(
         said(&got),
         [
@@ -337,6 +337,7 @@ fn every_phrase_in_any_case_names_the_deploy() {
             let got = found(
                 &facts("web/src/bell.ts", &line),
                 &[commit("abc1234", &message)],
+                true,
             );
             let bell = format!("Ring the bell {words}.");
             let it = format!("Ring it {words}.");
@@ -347,6 +348,121 @@ fn every_phrase_in_any_case_names_the_deploy() {
     let none = found(
         &facts("app/a.rb", quiet),
         &[commit("abc1234", "Deploy\n\nShip it, then deploy again.")],
+        true,
     );
     assert_eq!(none, []);
+}
+
+const RAILS: &str = "Run the new migrations with `bin/rails db:migrate`";
+const OTHER: &str = "Run the new database migrations";
+
+fn new_file() -> String {
+    patch(&[
+        "@@ -0,0 +1,3 @@",
+        "+class AddRegion < ActiveRecord::Migration[8.0]",
+        "+end",
+    ])
+}
+
+fn of(files: &[&str]) -> Vec<Fact> {
+    files.iter().flat_map(|f| facts(f, &new_file())).collect()
+}
+
+#[test]
+fn a_new_rails_migration_is_run_before_the_deploy() {
+    let all = of(&[
+        "db/migrate/20261223101500_add_region_to_accounts.rb",
+        "db/migrate/20261223101600_index_accounts_on_region.rb",
+    ]);
+    let got = found(&all, &[], true);
+    assert_eq!(said(&got), [(RAILS, When::Before)]);
+    assert_eq!(
+        got[0].from,
+        change("db/migrate/20261223101500_add_region_to_accounts.rb", 1)
+    );
+    for path in [
+        "db/queue_migrate/1_x.rb",
+        "engines/billing/db/migrate/1_x.rb",
+        "DB/Migrate/1_x.rb",
+    ] {
+        let got = found(&of(&[path]), &[], true);
+        assert_eq!(said(&got), [(RAILS, When::Before)], "{path}");
+    }
+}
+
+#[test]
+fn a_new_migration_elsewhere_is_named_without_a_command() {
+    for path in [
+        "db/clickhouse/20261223_events.sql",
+        "priv/repo/migrations/1_x.exs",
+        "migrations/0003_x.sql",
+        "app/migrations/0002_x.py",
+        "prisma/migrations/20261223_x/migration.sql",
+    ] {
+        let got = found(&of(&[path]), &[], true);
+        assert_eq!(said(&got), [(OTHER, When::Before)], "{path}");
+    }
+    let both = of(&["db/migrate/1_x.rb", "db/clickhouse/1_x.sql"]);
+    assert_eq!(
+        said(&found(&both, &[], true)),
+        [(RAILS, When::Before), (OTHER, When::Before)]
+    );
+}
+
+#[test]
+fn only_a_new_migration_file_counts() {
+    let edited = patch(&[
+        "@@ -3,2 +3,3 @@",
+        "   def change",
+        "+    add_index :accounts, :region",
+        "   end",
+    ]);
+    let deleted = patch(&["@@ -1,2 +0,0 @@", "-class X", "-end"]);
+    let mut all = facts("db/migrate/1_x.rb", &edited);
+    all.extend(facts("db/migrate/2_y.rb", &deleted));
+    all.extend(of(&[
+        "db/schema.rb",
+        "db/structure.sql",
+        "app/migrations/__init__.py",
+        "migrations/README.md",
+        "app/models/migrations_helper.rb",
+        "db/migrate_helper.rb",
+        "spec/db/migrate/1_x.rb",
+    ]));
+    assert_eq!(said(&found(&all, &[], true)), []);
+}
+
+#[test]
+fn the_migrations_switch_leaves_out_migrations_and_nothing_else() {
+    let env = patch(&[
+        "@@ -1,1 +1,2 @@",
+        " x = 1",
+        "+key = ENV.fetch(\"MAIL_API_KEY\")",
+    ]);
+    let mut all = of(&["db/migrate/1_x.rb"]);
+    all.extend(facts("app/mailer.rb", &env));
+    assert_eq!(
+        said(&found(&all, &[], false)),
+        [("Set MAIL_API_KEY in production", When::Before)]
+    );
+}
+
+#[test]
+fn an_agent_that_lists_the_migrate_task_names_the_same_step() {
+    assert!(rules::same_step(
+        RAILS,
+        "run `bin/rails db:migrate` once deployed"
+    ));
+}
+
+#[test]
+fn a_migration_named_like_a_test_still_counts() {
+    let got = found(
+        &of(&["db/migrate/20261223_add_variant_to_ab_test.rb"]),
+        &[],
+        true,
+    );
+    assert_eq!(said(&got), [(RAILS, When::Before)]);
+    let got = found(&of(&["app/migrations/0003_add_test.py"]), &[], true);
+    assert_eq!(said(&got), [(OTHER, When::Before)]);
 }

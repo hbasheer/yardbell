@@ -96,7 +96,7 @@ function renderPhone(p) {
 
 function renderDeploySteps(steps) {
   const f = $("deploy-steps-form");
-  for (const name of ["ask_agents", "suggest"]) f.elements[name].checked = steps[name];
+  for (const name of ["ask_agents", "suggest", "migrations"]) f.elements[name].checked = steps[name];
 }
 
 const HEALTH_CHECKS = ["nudge", "run_queued", "run_waiting", "step_quiet", "ci_pending", "trigger_failing", "memory_short"];

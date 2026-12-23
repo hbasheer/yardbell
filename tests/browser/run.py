@@ -10284,6 +10284,7 @@ class Suite:
         about = "Steps production needs that the code cannot do, such as a task to run once after the deploy or an ENV value to add before it. Each pull request keeps its own list, and Yardbell asks about it from the merge until every step is ticked or dropped. A session started by hand outside Yardbell is not read, so add its steps yourself."
         ask = "Ask agents for deploy steps"
         suggest = "Suggest steps from commits and changes"
+        migrations = "Suggest running new migrations"
 
         def config():
             with open(self.y.config) as f:
@@ -10296,6 +10297,7 @@ class Suite:
             b.goto(self.url("/settings#deploy-steps"))
             b.wait("document.querySelector('#deploy-steps-form [name=suggest]')?.checked === true", "suggestions on from the start")
             b.wait("document.querySelector('#deploy-steps-form [name=ask_agents]').checked === true", "asking agents on from the start")
+            b.wait("document.querySelector('#deploy-steps-form [name=migrations]').checked === true", "migrations on from the start")
             listed = b.js("[...document.querySelectorAll('.settings-nav a')].map((a) => a.textContent.trim())")
             if listed[listed.index("Worktree setup") + 1:][:1] != ["Deploy steps"]:
                 raise Failure(f"the classic section list is {listed}")
@@ -10309,6 +10311,7 @@ class Suite:
             b.goto(self.url("/ui/settings#deploy-steps"))
             b.wait(is_on(suggest, "false"), "suggestions off in the new Settings too")
             b.wait(is_on(ask, "true"), "asking agents still on")
+            b.wait(is_on(migrations, "true"), "migrations still on")
             agents = b.js("""(() => {
               const groups = [...document.querySelectorAll('nav[aria-label="Settings sections"] > div')];
               const agents = groups.find((g) => g.querySelector('p')?.textContent === 'Agents');
@@ -10324,7 +10327,7 @@ class Suite:
             if re.search(r"^deploy_steps:", config(), re.M):
                 raise Failure(f"yardbell.yml keeps a section of defaults:\n{config()}")
         finally:
-            self.api("POST", "/api/settings/deploy-steps", {"ask_agents": True, "suggest": True})
+            self.api("POST", "/api/settings/deploy-steps", {"ask_agents": True, "suggest": True, "migrations": True})
         self.check_errors("the Deploy steps settings")
 
     def test_settings_phone_switches_for_deploy_steps_and_dispatch(self):

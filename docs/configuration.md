@@ -263,14 +263,16 @@ after a change is deployed. The **Deploy steps** section of the Settings page ed
 deploy_steps:
   ask_agents: true
   suggest: true
+  migrations: true
 ```
 
-Both keys are optional, and the values above are the defaults, which are not written to the file.
+All keys are optional, and the values above are the defaults, which are not written to the file.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `ask_agents` | `true` | Ask the sessions Yardbell starts, and pipeline steps that write code, to end with their deploy steps, naming an ENV key but never its value. Off, nothing is added to prompts, and a list an agent writes anyway is still read. Sessions started by hand outside Yardbell are never read. |
 | `suggest` | `true` | Suggest steps from each pull or merge request's commit messages and change: a sentence that names the deploy, a new rake task that backfills or fixes data, a new ENV key, a flag added or removed. You keep or drop each one. Off, Yardbell reads neither. |
+| `migrations` | `true` | Suggest a step before the deploy for a pull or merge request that adds a migration file: "Run the new migrations with `bin/rails db:migrate`" for a Rails `db/migrate` folder (or `db/<name>_migrate`), and "Run the new database migrations" for `db/clickhouse` and other `migrations` folders. An edited old migration does not count. Only read while `suggest` is on. Turn it off where the deploy runs migrations by itself. |
 
 ### `health_checks` (optional)
 

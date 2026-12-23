@@ -8,13 +8,15 @@ use std::sync::LazyLock;
 mod tests;
 
 const SHORT_SHA: usize = 7;
-const SKIPPED: [&str; 16] = [
+const TEST_FOLDERS: [&str; 6] = [
     "spec/*",
     "*/spec/*",
     "test/*",
     "tests/*",
     "*/test/*",
     "*/tests/*",
+];
+const SKIPPED: [&str; 10] = [
     "*_test.*",
     "*.test.*",
     "*_spec.rb",
@@ -65,6 +67,8 @@ const DEFAULTS: [&str; 8] = [
     ".presence",
 ];
 const TOOLING: [&str; 6] = ["dev", "lint", "test", "spec", "ci", "assets"];
+const RAILS_MIGRATIONS: &str = "Run the new migrations with `bin/rails db:migrate`";
+const MIGRATIONS: &str = "Run the new database migrations";
 const ONE_OFF: [&str; 3] = ["backfill", "repair", "migrat"];
 const FIX: [&str; 4] = ["fix", "fixes", "fixed", "fixing"];
 
@@ -113,6 +117,7 @@ pub enum What {
     Env(String),
     Flag(String),
     Task { name: String, one_off: bool },
+    Migration { rails: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -177,6 +182,23 @@ fn lines(diff: &str) -> Vec<Line<'_>> {
 fn is_prose(file: &str) -> bool {
     let lower = file.to_lowercase();
     PROSE.iter().any(|end| lower.ends_with(end))
+}
+
+// GitHub and GitLab start a new file's diff at old line 0.
+fn migration(file: &str, diff: &str) -> Option<bool> {
+    let new = diff.lines().next()?.starts_with("@@ -0,0 ");
+    let lower = file.to_lowercase();
+    let mut folders: Vec<&str> = lower.split('/').collect();
+    let name = folders.pop()?;
+    if !new || name == "__init__.py" || is_prose(file) {
+        return None;
+    }
+    let in_migrate = |folder: &str| folder == "migrate" || folder.ends_with("_migrate");
+    let rails = name.ends_with(".rb")
+        && matches!(folders.as_slice(), [.., "db", parent] if in_migrate(parent));
+    let elsewhere = folders.contains(&"migrations")
+        || folders.windows(2).any(|pair| pair == ["db", "clickhouse"]);
+    (rails || elsewhere).then_some(rails)
 }
 
 fn is_rake(file: &str) -> bool {
@@ -407,11 +429,22 @@ fn tasks(file: &str, lines: &[Line]) -> Vec<Fact> {
 }
 
 pub fn facts(file: &str, diff: &str) -> Vec<Fact> {
-    if SKIPPED.iter().any(|p| matches(p, file)) {
+    if TEST_FOLDERS.iter().any(|p| matches(p, file)) {
         return Vec::new();
     }
+    // A migration's own name can end in _test or _spec, so it is found before those are skipped.
+    let migration = migration(file, diff).map(|rails| Fact {
+        file: file.to_string(),
+        line: 1,
+        added: true,
+        what: What::Migration { rails },
+    });
+    let mut out: Vec<Fact> = migration.into_iter().collect();
+    if SKIPPED.iter().any(|p| matches(p, file)) {
+        return out;
+    }
     let lines = lines(diff);
-    let mut out = said(file, &lines);
+    out.extend(said(file, &lines));
     if !is_prose(file) {
         out.extend(reads(file, &lines));
     }
@@ -428,6 +461,8 @@ fn both_ways(facts: &[Fact], what: &What, added: bool) -> bool {
 fn suggestion(fact: &Fact, all: &[Fact]) -> Option<(String, When)> {
     match &fact.what {
         What::Said(text) => Some((text.clone(), rules::when_in(text)?)),
+        What::Migration { rails: true } => Some((RAILS_MIGRATIONS.to_string(), When::Before)),
+        What::Migration { rails: false } => Some((MIGRATIONS.to_string(), When::Before)),
         _ if both_ways(all, &fact.what, fact.added) => None,
         What::Env(key) if fact.added => Some((format!("Set {key} in production"), When::Before)),
         What::Flag(flag) if fact.added => Some((format!("Turn on {flag}"), When::After)),
@@ -443,7 +478,7 @@ fn suggestion(fact: &Fact, all: &[Fact]) -> Option<(String, When)> {
     }
 }
 
-pub fn found(facts: &[Fact], commits: &[Commit]) -> Vec<Found> {
+pub fn found(facts: &[Fact], commits: &[Commit], migrations: bool) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     let mut add = |text: String, when: When, from: Origin| {
         if !out.iter().any(|f| f.text == text) {
@@ -459,7 +494,8 @@ pub fn found(facts: &[Fact], commits: &[Commit]) -> Vec<Found> {
             }
         }
     }
-    for fact in facts {
+    let wanted = |fact: &&Fact| migrations || !matches!(fact.what, What::Migration { .. });
+    for fact in facts.iter().filter(wanted) {
         if let Some((text, when)) = suggestion(fact, facts) {
             let from = Origin::Change {
                 file: fact.file.clone(),

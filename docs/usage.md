@@ -644,8 +644,8 @@ Settings shows one section at a time; pick it from the section list (a row of bu
   (the default), 12, 6 or 3 months. Older months are then deleted by themselves, a whole month at a
   time, and a shorter time that deletes months now asks first. The section says what the log holds,
   such as **The log holds 14 months, from November 2025, 38 MB.**, see [Activity](#activity).
-- **Deploy steps:** **Ask agents for deploy steps** and **Suggest steps from commits and changes**,
-  see [Deploy steps](#deploy-steps).
+- **Deploy steps:** **Ask agents for deploy steps**, **Suggest steps from commits and changes** and
+  **Suggest running new migrations**, see [Deploy steps](#deploy-steps).
 - **About:** which Yardbell the server runs: its version and build, the machine, system and
   architecture it runs on, how long it has been running, and where its config and state live, with
   links to this version's release notes, the changelog and the docs. Opening it asks GitHub for the
@@ -1968,8 +1968,12 @@ It never runs a step: you do each one, and tick it.
   "pre-deploy", "after deploy", "after the deployment", "post-deploy", "once deployed" or the like; a
   new rake task that backfills, repairs, fixes or migrates data, or reads `DRY_RUN`, `APPLY` or
   `CONFIRM`; an ENV key the change starts reading; a Flipper flag it starts checking, or stops
-  checking. A suggestion has **Keep** and **Drop**, and a dropped one does not come back. One nobody
-  kept or dropped goes by itself once the newest commit no longer has what it was found in.
+  checking; a new migration file, as one step before the deploy: "Run the new migrations with
+  `bin/rails db:migrate`" for a Rails `db/migrate` or `db/<name>_migrate` folder, and "Run the new
+  database migrations" for `db/clickhouse` and other `migrations` folders. An edited old migration
+  does not count, and neither does a file too large for GitHub or GitLab to show. A suggestion has **Keep**
+  and **Drop**, and a dropped one does not come back. One nobody kept or dropped goes by itself once
+  the newest commit no longer has what it was found in.
 - **You and Dispatch.** **Add a step** on any list, with **Yardbell picks**, **Before the deploy** or
   **After the deploy**. Or tell Dispatch: it adds a step at once, and ticks one when you say you did
   it, asking first as its approval setting says. The AI never adds a step to work in a Human place
@@ -2036,8 +2040,10 @@ the Dashboard shows **Deploy steps could not be read or saved**, as the
 [health checks](automation.md#health-checks) do. When a change cannot be saved, it is taken back and
 the page says why.
 
-**Settings, Deploy steps** turns **Ask agents for deploy steps** and **Suggest steps from commits and
-changes** on or off. Both are on. With the ask off, a list an agent writes anyway is still read.
+**Settings, Deploy steps** turns **Ask agents for deploy steps**, **Suggest steps from commits and
+changes** and **Suggest running new migrations** on or off. All three are on. With the ask off, a
+list an agent writes anyway is still read. Turn the migrations switch off where the deploy runs
+migrations by itself; it only counts while suggestions are on.
 **Settings, Notifications** has the **Deploy steps to do** switch. In `yardbell.yml` they are
 `deploy_steps` and `phone_notifications.deploy_steps`, see
 [Configuration](configuration.md#deploy_steps-optional).

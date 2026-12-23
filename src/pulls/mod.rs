@@ -1446,7 +1446,7 @@ impl Pulls {
                 let pr = PrRef::parse(&pull.url)
                     .ok_or_else(|| format!("{} is not an address Yardbell can read", pull.url))?;
                 let commits = self.commits_of(cfg, hosts, m, &pr).await?;
-                Ok::<_, String>(find::found(&facts, &commits))
+                Ok::<_, String>(find::found(&facts, &commits, cfg.deploy_steps.migrations))
             };
             (t, found.await, pull)
         }))
