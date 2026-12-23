@@ -7547,6 +7547,52 @@ class Suite:
             self.reset_projects()
         self.check_errors("the question after switching AI on")
 
+    def test_switching_on_ai_starts_more_than_twenty_waiting(self):
+        b = self.b
+        self.reset_projects()
+        self.reset_agent_mode()
+        folder = os.path.join(self.y.root, "ai-many")
+        os.makedirs(folder, exist_ok=True)
+        pid = f"{MACHINE}:{folder}"
+        self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": folder})
+        items = [self.api("POST", "/api/todos/add", {"project": pid, "title": f"Waiting item {n}"})["item"] for n in range(25)]
+        label = "Agent mode for ai-many"
+        radio = lambda word: f"[...document.querySelectorAll('[aria-label=\"{label}\"] [role=radio]')].find((x) => x.textContent === '{word}')"
+        dialog = "document.querySelector('[role=dialog]')"
+        toast = "[...document.querySelectorAll('[data-sonner-toast]')].map((x) => x.textContent).join(' ')"
+        try:
+            b.goto(self.url("/ui/settings#agent-mode"))
+            b.wait(radio("AI"), "the project's modes")
+            b.js("""(() => {
+              window.__given = [];
+              const real = window.fetch;
+              window.fetch = (url, init) => {
+                if (String(url).endsWith('/api/ai/next/start')) {
+                  const keys = JSON.parse(init.body).keys;
+                  window.__given.push(keys);
+                  if (keys.length > 20) return Promise.resolve(new Response('Give the AI 1 to 20 pieces of work at a time', { status: 400 }));
+                  return Promise.resolve(new Response(JSON.stringify({ started: keys, left: [] })));
+                }
+                return real(url, init);
+              };
+            })()""")
+            b.js(f"{radio('AI')}.click()")
+            b.wait(f"{dialog}?.textContent.includes('25 items are already waiting')", "the question about what waits")
+            b.js(f"[...{dialog}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Start them').click()")
+            b.wait(f"{toast}.includes('The AI takes these 25 now.')", "all 25 given to the AI", timeout=10)
+            sizes = b.js("window.__given.map((keys) => keys.length)")
+            if sizes != [20, 5]:
+                raise Failure(f"the page gave the AI batches of {sizes}")
+            given = [k for keys in b.js("window.__given") for k in keys]
+            if sorted(given) != sorted(f"ticket:todo:{i['id']}" for i in items):
+                raise Failure(f"the page gave the AI {given}")
+        finally:
+            self.api("POST", "/api/projects/mode", {"id": pid, "mode": "human"})
+            for item in items:
+                self.api("POST", "/api/todos/delete", {"id": item["id"]})
+            self.reset_projects()
+        self.check_errors("starting more than twenty waiting items")
+
     def test_agent_mode_summary_says_what_the_server_does(self):
         b = self.b
         self.reset_projects()

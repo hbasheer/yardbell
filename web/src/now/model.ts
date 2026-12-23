@@ -49,6 +49,27 @@ const WHY: Record<NextItem['why'], string> = { waiting: 'Waiting from before AI 
 
 export const nextLine = (n: NextItem): string => [SOURCE[n.source], n.place || 'No project yet', WHY[n.why]].join(' · ')
 
+export type Given = { started: string[]; left: { why: string }[] }
+
+const MOST_GIVEN = 20
+
+// The server takes at most MOST_GIVEN keys a request, and a list may hold many more.
+export async function giveAll(keys: string[], give: (keys: string[]) => Promise<Partial<Given>>): Promise<Given> {
+  const all: Given = { started: [], left: [] }
+  for (let at = 0; at < keys.length; at += MOST_GIVEN) {
+    let r: Partial<Given>
+    try {
+      r = await give(keys.slice(at, at + MOST_GIVEN))
+    } catch (e) {
+      if (!all.started.length) throw e
+      throw new Error(`The AI takes ${all.started.length} now, but the other ${keys.length - at} were not given: ${(e as Error).message}`)
+    }
+    all.started.push(...(r.started ?? []))
+    all.left.push(...(r.left ?? []))
+  }
+  return all
+}
+
 export type Now = {
   cards: Card[]
   next?: NextItem[]

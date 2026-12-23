@@ -13,7 +13,7 @@ import { ago } from '@/pipelines/model'
 import { EmptyState } from '@/settings/ui'
 import { pageOfLegacy } from '@/shell/pages'
 import { NowCard, type Acts } from './cards'
-import { arrange, GROUP, itemsOf, pairOf, settled, visible, withAsks, type Acted, type Card, type Item, type NextItem, type Now } from './model'
+import { arrange, giveAll, GROUP, itemsOf, pairOf, settled, visible, withAsks, type Acted, type Card, type Given, type Item, type NextItem, type Now } from './model'
 import { NextForAi } from './NextForAi'
 
 const EVERY = 15_000
@@ -135,9 +135,9 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
     }
   }
 
-  const giveNext = async (path: string, body: object, said: (r: { started?: string[]; left?: { why: string }[] }) => string) => {
+  const giveNext = async (send: () => Promise<Partial<Given>>, said: (r: Partial<Given>) => string) => {
     try {
-      const r = await api<{ started?: string[]; left?: { why: string }[] }>('POST', path, body)
+      const r = await send()
       for (const left of r.left ?? []) complain(left.why)
       const words = said(r)
       if (words) toast(words)
@@ -147,10 +147,15 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
     await load()
   }
   const startNext = (keys: string[]) =>
-    giveNext('/api/ai/next/start', { keys }, (r) =>
-      r.started?.length ? `The AI takes ${r.started.length === 1 ? 'it' : `these ${r.started.length}`} now.` : ''
+    giveNext(
+      () => giveAll(keys, (some) => api<Partial<Given>>('POST', '/api/ai/next/start', { keys: some })),
+      (r) => (r.started?.length ? `The AI takes ${r.started.length === 1 ? 'it' : `these ${r.started.length}`} now.` : '')
     )
-  const skipNext = (key: string) => giveNext('/api/ai/next/skip', { key }, () => 'The AI leaves it.')
+  const skipNext = (key: string) =>
+    giveNext(
+      () => api<Partial<Given>>('POST', '/api/ai/next/skip', { key }),
+      () => 'The AI leaves it.'
+    )
 
   const showAgain = async (card: Card) => {
     try {

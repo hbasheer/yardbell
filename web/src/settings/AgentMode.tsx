@@ -8,7 +8,7 @@ import { AddProject } from '@/shell/AddProject'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/class-names'
 import { askChoice } from '@/lib/confirm'
-import type { NextItem } from '@/now/model'
+import { giveAll, type Given, type NextItem } from '@/now/model'
 import { Group, Row, Section, Segmented, SwitchRow, inputClass } from './ui'
 
 type Choice = Mode | 'inherit'
@@ -186,9 +186,12 @@ async function offerWaiting() {
   })
   if (picked !== 'start') return
   try {
-    const r = await api<{ started?: string[]; left?: { why: string }[] }>('POST', '/api/ai/next/start', { keys: waiting.map((w) => w.key) })
-    for (const left of r.left ?? []) toast.error(left.why)
-    if (r.started?.length) toast(`The AI takes ${r.started.length === 1 ? 'it' : `these ${r.started.length}`} now.`)
+    const r = await giveAll(
+      waiting.map((w) => w.key),
+      (keys) => api<Partial<Given>>('POST', '/api/ai/next/start', { keys })
+    )
+    for (const left of r.left) toast.error(left.why)
+    if (r.started.length) toast(`The AI takes ${r.started.length === 1 ? 'it' : `these ${r.started.length}`} now.`)
   } catch (e) {
     toast.error((e as Error).message)
   }
