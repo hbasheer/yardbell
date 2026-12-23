@@ -126,3 +126,33 @@ pub fn not_remembered(conversation: &str, about: &str, why: &str) -> Entry {
     )
     .conversation(conversation)
 }
+
+pub fn answer_edited(r: &Remembered, words: &str) -> Entry {
+    Entry::by(
+        Who::You,
+        "ai.answer_edited",
+        format!(
+            "You changed the remembered answer on {} for {words}",
+            r.about
+        ),
+    )
+    .outside(&r.answer)
+    .answer(&r.id)
+}
+
+pub fn forgot(r: &Remembered, undone: bool, restored: Option<&Remembered>) -> Entry {
+    let how = match undone {
+        true => "undid",
+        false => "deleted",
+    };
+    let back = match restored {
+        Some(_) => ", and the earlier answer is back",
+        None => "",
+    };
+    Entry::by(
+        Who::You,
+        "ai.forgot",
+        format!("You {how} the remembered answer on {}{back}", r.about),
+    )
+    .answer(&r.id)
+}

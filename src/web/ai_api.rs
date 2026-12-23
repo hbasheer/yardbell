@@ -1,5 +1,5 @@
 use super::{refused, ApiError, AppState};
-use crate::ai::answers::{Remembered, Scope};
+use crate::ai::answers::{self, Refused, Remembered, Scope};
 use crate::ai::place::{of_work, Place, Seen};
 use crate::ai::wake::{self, Event, Look};
 use crate::ai::{AiWork, Answer};
@@ -9,7 +9,7 @@ use crate::snapshot::Activity;
 use axum::extract::{Path, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -139,6 +139,12 @@ pub fn routes() -> Router<Arc<AppState>> {
             get(of_session),
         )
         .route("/api/ai/runs/{id}/conversation", get(of_run))
+        .route("/api/ai/answers", get(list_answers))
+        .route(
+            "/api/ai/answers/{id}",
+            put(edit_answer).delete(delete_answer),
+        )
+        .route("/api/ai/answers/{id}/undo", post(undo_answer))
 }
 
 fn conversation_of(app: &AppState, key: &str) -> Result<Response, ApiError> {
@@ -321,6 +327,83 @@ async fn dismiss(
     wake_all(&app, &conversation, &joined, &woken);
     app.state.touch();
     Ok(Json(json!({ "ok": true, "ask": dismissed })).into_response())
+}
+
+fn refused_answer(r: Refused) -> ApiError {
+    let status = match r {
+        Refused::Missing => StatusCode::NOT_FOUND,
+        Refused::Taken(_) => StatusCode::CONFLICT,
+        Refused::Bad(_) => StatusCode::BAD_REQUEST,
+    };
+    ApiError(status, r.message())
+}
+
+fn listed(cfg: &Config, r: &Remembered) -> Value {
+    let mut v = json!(r);
+    v["where"] = json!(r.scope.words(cfg));
+    v["day"] = json!(answers::day(&r.at));
+    v
+}
+
+async fn list_answers(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    let kept: Vec<Value> = app.answers.list().iter().map(|r| listed(&cfg, r)).collect();
+    let scopes: Vec<Value> = answers::scopes(&cfg)
+        .into_iter()
+        .map(|(scope, words)| json!({ "scope": scope, "words": words }))
+        .collect();
+    Ok(Json(json!({
+        "answers": kept,
+        "scopes": scopes,
+        "problem": app.answers.problem(),
+    }))
+    .into_response())
+}
+
+#[derive(serde::Deserialize)]
+struct Edited {
+    answer: String,
+    scope: Scope,
+}
+
+async fn edit_answer(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<Edited>,
+) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    let words = req.scope.words(&cfg);
+    let r = app
+        .answers
+        .edit(&id, &req.answer, req.scope, &words, chrono::Local::now())
+        .map_err(refused_answer)?;
+    app.journal.record(journal::ai::answer_edited(&r, &words));
+    Ok(Json(listed(&cfg, &r)).into_response())
+}
+
+async fn delete_answer(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let r = app.answers.delete(&id).map_err(refused_answer)?;
+    app.journal.record(journal::ai::forgot(&r, false, None));
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+async fn undo_answer(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    let undone = app
+        .answers
+        .get(&id)
+        .ok_or_else(|| refused_answer(Refused::Missing))?;
+    let restored = app.answers.undo(&id).map_err(refused_answer)?;
+    app.journal
+        .record(journal::ai::forgot(&undone, true, restored.as_ref()));
+    let restored = restored.map(|r| listed(&cfg, &r));
+    Ok(Json(json!({ "restored": restored })).into_response())
 }
 
 #[derive(serde::Deserialize)]

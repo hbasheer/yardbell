@@ -1762,3 +1762,213 @@ async fn a_full_store_still_answers_and_says_it_did_not_remember() {
     );
     assert_eq!(r.app.answers.list().len(), answers::KEPT);
 }
+
+async fn call(
+    r: &Rig,
+    c: &str,
+    method: &str,
+    url: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let req = Request::builder()
+        .method(method)
+        .uri(url)
+        .header(header::COOKIE, c)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let (status, _, text) = super::send(&r.app, req).await;
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn undo_after_an_edit_changes_nothing() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let kept = r
+        .app
+        .answers
+        .remember(answers::sample(
+            "docker stack",
+            Scope::Everywhere,
+            "Slot 2 stack",
+        ))
+        .unwrap();
+    let edit = json!({ "answer": "Its own stack", "scope": { "level": "everywhere" } });
+    assert_eq!(
+        call(&r, &c, "PUT", &format!("/api/ai/answers/{}", kept.id), edit)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (status, body) = call(
+        &r,
+        &c,
+        "POST",
+        &format!("/api/ai/answers/{}/undo", kept.id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"],
+        "You edited it since. Delete it in Settings if you want it gone."
+    );
+    assert_eq!(r.app.answers.list()[0].answer, "Its own stack");
+}
+
+#[tokio::test]
+async fn settings_lists_edits_and_deletes_remembered_answers() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    let c = cookie(&r.app).await;
+    let kept = r
+        .app
+        .answers
+        .remember(answers::sample("docker stack", slots(), "Slot 2 stack"))
+        .unwrap();
+    let (status, listed) = call(&r, &c, "GET", "/api/ai/answers", json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["answers"][0]["where"], "slots on hp");
+    assert_eq!(listed["answers"][0]["day"], "22 Dec");
+    assert_eq!(listed["answers"][0]["id"], kept.id.as_str());
+    assert!(listed["problem"].is_null());
+    assert!(listed["scopes"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({ "scope": { "level": "everywhere" }, "words": "everywhere" })));
+    let at = format!("/api/ai/answers/{}", kept.id);
+    let empty = json!({ "answer": "", "scope": { "level": "everywhere" } });
+    assert_eq!(
+        call(&r, &c, "PUT", &at, empty).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let edit =
+        json!({ "answer": "Its own stack", "scope": { "level": "machine", "machine": "hp" } });
+    let (status, edited) = call(&r, &c, "PUT", &at, edit).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (edited["answer"].as_str(), edited["where"].as_str()),
+        (Some("Its own stack"), Some("hp"))
+    );
+    assert_eq!(
+        call(&r, &c, "DELETE", &at, json!(null)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&r, &c, "DELETE", &at, json!(null)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(r.app.answers.list().is_empty());
+    let log = super::activity::logged(&r);
+    for what in ["ai.answer_edited", "ai.forgot"] {
+        let line = log.iter().find(|e| e.what == what).unwrap();
+        assert_eq!(
+            (line.who, line.answer.as_str()),
+            (Who::You, kept.id.as_str())
+        );
+    }
+    let edited = log.iter().find(|e| e.what == "ai.answer_edited").unwrap();
+    assert_eq!(
+        edited.text,
+        "You changed the remembered answer on docker stack for hp"
+    );
+    let forgot = log.iter().find(|e| e.what == "ai.forgot").unwrap();
+    assert_eq!(
+        forgot.text,
+        "You deleted the remembered answer on docker stack"
+    );
+}
+
+#[tokio::test]
+async fn undo_puts_back_the_answer_it_replaced() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    r.app
+        .answers
+        .remember(answers::sample(
+            "docker stack",
+            Scope::Everywhere,
+            "Slot 2 stack",
+        ))
+        .unwrap();
+    let newer = r
+        .app
+        .answers
+        .remember(answers::sample(
+            "docker stack",
+            Scope::Everywhere,
+            "Its own stack",
+        ))
+        .unwrap();
+    let (status, body) = call(
+        &r,
+        &c,
+        "POST",
+        &format!("/api/ai/answers/{}/undo", newer.id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["restored"]["answer"], "Slot 2 stack");
+    assert_eq!(r.app.answers.list()[0].answer, "Slot 2 stack");
+    let forgot = super::activity::logged(&r)
+        .into_iter()
+        .find(|e| e.what == "ai.forgot")
+        .unwrap();
+    assert_eq!(
+        forgot.text,
+        "You undid the remembered answer on docker stack, and the earlier answer is back"
+    );
+    assert_eq!(forgot.answer, newer.id);
+    assert_eq!(
+        call(
+            &r,
+            &c,
+            "POST",
+            &format!("/api/ai/answers/{}/undo", newer.id),
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn an_edit_onto_a_subject_already_answered_there_is_refused() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    let c = cookie(&r.app).await;
+    r.app
+        .answers
+        .remember(answers::sample(
+            "docker stack",
+            Scope::Everywhere,
+            "Slot 2 stack",
+        ))
+        .unwrap();
+    let project = r
+        .app
+        .answers
+        .remember(answers::sample("docker stack", slots(), "Its own stack"))
+        .unwrap();
+    let edit = json!({ "answer": "Its own stack", "scope": { "level": "everywhere" } });
+    let (status, body) = call(
+        &r,
+        &c,
+        "PUT",
+        &format!("/api/ai/answers/{}", project.id),
+        edit,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"],
+        "You already have an answer on docker stack for everywhere"
+    );
+    assert_eq!(r.app.answers.get(&project.id).unwrap().scope, slots());
+}
