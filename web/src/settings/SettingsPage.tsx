@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   BarChart3,
   Bell,
+  BookMarked,
   Bot,
   Boxes,
   Cable,
@@ -39,6 +40,7 @@ import { VoiceSection } from './Voice'
 import { MachinesSection } from './Machines'
 import { AgentsSection } from './Agents'
 import { AgentModeSection } from './AgentMode'
+import { AiAnswersSection } from './AiAnswers'
 import { DesktopNotifications } from './Notifications'
 import { BrowserSection, TerminalSection } from './Terminal'
 import { Button } from '@/components/ui/button'
@@ -73,6 +75,7 @@ const GROUPS: { title: string; items: Entry[] }[] = [
       { id: 'agents', title: 'Agents', icon: Boxes, words: 'claude codex gemini opencode aider goose install agent cli open source', native: true },
       { id: 'dispatch', title: 'Dispatch', icon: Bot, words: 'instructions approval rules model memory', native: true },
       { id: 'agent-mode', title: 'Agent mode', icon: UserCog, words: 'human ai mode take over hand pause add project machine linear everywhere', native: true },
+      { id: 'ai-answers', title: 'Answers the AI remembers', icon: BookMarked, words: 'remember remembered answers ai asks subject forget undo stop asking', native: true },
       { id: 'stats-usage', title: 'Stats & Usage', icon: BarChart3, words: 'tokens limits usage', native: true },
       { id: 'voice', title: 'Voice', icon: Mic, words: 'dictation whisper speech', native: true },
       { id: 'triggers', title: 'Triggers', icon: Zap, words: 'schedule cron task', native: true },
@@ -248,6 +251,7 @@ export function SettingsPage({ onBack }: { onBack: () => void }) {
               {section === 'dispatch' &&
                 (data ? <DispatchSection key={JSON.stringify((data as any).dispatch)} data={data} reload={load} /> : <Loading error={error} />)}
               {section === 'agent-mode' && <AgentModeSection />}
+              {section === 'ai-answers' && <AiAnswersSection />}
               {section === 'worktree-setup' && (data ? <SetupSection data={data} /> : <Loading error={error} />)}
               {section === 'deploy-steps' && (data ? <DeployStepsSection data={data} reload={load} /> : <Loading error={error} />)}
               {section === 'diagrams' && <DiagramsSection />}

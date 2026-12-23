@@ -36,6 +36,18 @@ and the project uses [Semantic Versioning](https://semver.org).
   turn that proposes no project.
 - **One ticket, one run.** A pipeline's trigger no longer starts a ticket that a run of another
   pipeline already has, and a trigger's list of waiting tickets leaves such tickets out.
+- **The AI remembers your answers.** An answer on **The AI asks** is remembered at once for its
+  subject and its place, a project or a machine, and the card says where before you tap. The next
+  time, the AI uses it instead of asking and the Activity log names the answer it used. It asks
+  again only when acting on the earlier answer would change what is built, and the card shows that
+  answer and why. Two tickets that ask the same subject in one place share one card.
+- **Stop asking about this.** The button on the AI's question card, on the web and the phone, tells
+  the AI you will not answer that subject there. It goes on without it or hands the work back, and
+  does not ask it again.
+- **Answers the AI remembers in Settings.** Change an answer's words or where it applies, or delete
+  it with the trash icon so the AI asks you again. On the Activity page, a remembered answer and a
+  Stop asking about this have **Undo**, which puts back what was there before unless you edited it
+  since, and **Edit**.
 - **An older phone app says Started by you for an item the AI started.** It draws the item, and the
   words are right once the phone app updates.
 - **The AI acts within a fixed line.** Some steps it never takes, some wait for your tap on **Now**

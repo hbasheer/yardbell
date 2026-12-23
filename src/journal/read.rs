@@ -207,6 +207,7 @@ pub(super) fn same(a: &Entry, b: &Entry) -> bool {
     (a.who, &a.what, &a.text, a.how) == (b.who, &b.what, &b.text, b.how)
         && (&a.machine, &a.session, &a.run) == (&b.machine, &b.session, &b.run)
         && (&a.conversation, &a.ticket, &a.commit) == (&b.conversation, &b.ticket, &b.commit)
+        && a.answer == b.answer
         && url(a) == url(b)
         && day(a) == day(b)
 }

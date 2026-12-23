@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { PullView } from '../state/types'
 import type { ServerState } from '../state/views'
 import { ServerError } from '../api/client'
-import { mergeBody, mergeConfirm, nextLine, nowHref, nowRows, nowRowSubtitle, askLines, riskOf, sayWhere, sectionsOf, settled, summaryLines, summaryOf, sureConfirm, visible, withAsks, withEnded, type Card, type NowList } from './model'
+import { mergeBody, mergeConfirm, nextLine, nowHref, nowRows, nowRowSubtitle, askLines, askNotes, riskOf, sayWhere, sectionsOf, settled, summaryLines, summaryOf, sureConfirm, visible, withAsks, withEnded, type Card, type NowList } from './model'
 
 const server = (id: string, machine: string, now?: number, now_ended?: number): ServerState =>
   ({ server: { id, machine }, state: { now, now_ended }, connection: 'connected' }) as unknown as ServerState
@@ -130,6 +130,12 @@ describe('the AI asks', () => {
     ])
     expect(askLines({ about: '', found: '', advice: 'Yes', why: '' })).toEqual([['Advice', 'Yes']])
     expect(askLines(undefined)).toEqual([])
+  })
+
+  it('says where an answer is remembered and why the AI asks again', () => {
+    const detail = { about: 'docker stack', found: '', advice: '', why: '', remember_for: 'slots on hp', earlier: { answer: 'Slot 2 stack', dismissed: false, day: '22 Dec' }, again: 'The ticket now needs Postgres 17' }
+    expect(askNotes(detail)).toEqual(['You answered this on 22 Dec: Slot 2 stack', 'The AI asks again because: The ticket now needs Postgres 17', 'Your answer is remembered for slots on hp.'])
+    expect(askNotes({ about: 'x', found: '', advice: '', why: '' })).toEqual(['Your answer is used once.'])
   })
 })
 

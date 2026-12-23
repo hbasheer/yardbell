@@ -64,6 +64,7 @@ pub use tasks::{History as TaskHistory, SavedTask, Version as TaskVersion, MAX_V
 pub use turn::{Message, Opening};
 pub use usage::ClaudeAccount;
 
+use crate::ai::answers::{day, fold, Remembered, Scope};
 use crate::ai::{AiWork, Answer, Ask};
 use crate::config::RunsOn;
 use crate::followups::FollowUps;
@@ -94,6 +95,12 @@ impl Refusal {
             Refusal::Missing(m) | Refusal::Taken(m) => m,
         }
     }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Asked {
+    Open(Value),
+    Joined { conversation: String, ask: String },
 }
 
 fn missing(what: &str) -> Refusal {
@@ -766,25 +773,104 @@ impl Dispatch {
         })
     }
 
-    pub fn ask_person(&self, id: &str, ask: &Ask) -> Result<Value, Refusal> {
-        let event = json!({
-            "role": "ask",
-            "id": actions::new_id(),
-            "about": ask.about.trim(),
-            "question": ask.question.trim(),
-            "found": ask.found.trim(),
-            "advice": ask.advice.trim(),
-            "why": ask.why.trim(),
-            "choices": ask.choices,
-            "status": "open",
-            "at": now(),
-        });
+    pub fn ask_person(
+        &self,
+        id: &str,
+        ask: &Ask,
+        scope: Option<&Scope>,
+        earlier: Option<&Remembered>,
+    ) -> Result<Asked, Refusal> {
+        let key = fold(&ask.about);
+        let scope = scope.map_or(Value::Null, |s| json!(s));
+        let at = now();
+        let (asked, event) = {
+            let mut chats = self.shared.lock();
+            if !chats.contains_key(id) {
+                return Err(missing("conversation"));
+            }
+            let open = match scope.is_null() {
+                true => None,
+                false => open_ask_on(&chats, &key, &scope),
+            };
+            let event = match &open {
+                Some((conversation, _)) if conversation == id => None,
+                Some((conversation, open)) if !joins(&chats[id], conversation, open) => None,
+                Some((conversation, open)) => Some(json!({
+                    "role": "ask",
+                    "id": actions::new_id(),
+                    "about": ask.about.trim(),
+                    "key": key,
+                    "scope": scope,
+                    "question": ask.question.trim(),
+                    "status": "joined",
+                    "with": { "conversation": conversation, "ask": open },
+                    "at": at,
+                })),
+                None => Some(open_event(ask, &key, scope, earlier, &at)),
+            };
+            if let Some(event) = &event {
+                let c = chats.get_mut(id).expect("conversation exists");
+                c.stored.events.push(event.clone());
+                c.stored.updated = at;
+            }
+            let asked = match open {
+                Some((conversation, ask)) => Asked::Joined { conversation, ask },
+                None => Asked::Open(event.clone().expect("an open ask")),
+            };
+            (asked, event)
+        };
+        if let Some(event) = event {
+            self.shared.save(id);
+            self.shared.send_live(id, &event);
+        }
+        Ok(asked)
+    }
+
+    // Answering or dismissing the card answers every ticket that waits on it.
+    pub fn settle_joined(&self, id: &str, ask: &str, settled: &Value) -> Vec<String> {
+        let changed: Vec<String> = {
+            let mut chats = self.shared.lock();
+            let at = now();
+            chats
+                .values_mut()
+                .filter(|c| c.stored.id != id)
+                .filter_map(|c| {
+                    let mut settles = false;
+                    for e in c.stored.events.iter_mut().filter(|e| waits_on(e, id, ask)) {
+                        e["status"] = settled["status"].clone();
+                        if let Some(answer) = settled.get("answer") {
+                            e["answer"] = answer.clone();
+                        }
+                        settles = true;
+                    }
+                    settles.then(|| {
+                        c.stored.updated = at.clone();
+                        c.stored.id.clone()
+                    })
+                })
+                .collect()
+        };
+        for c in &changed {
+            self.shared.save(c);
+        }
+        changed
+    }
+
+    pub fn dismiss_ask(&self, id: &str, ask: &str) -> Result<Value, Refusal> {
+        let at = now();
         self.shared.edit(id, |s| {
-            s.events.push(event.clone());
-            Ok(())
-        })?;
-        self.shared.send_live(id, &event);
-        Ok(event)
+            let event = s
+                .events
+                .iter_mut()
+                .find(|e| e["role"] == "ask" && e["id"] == ask)
+                .ok_or_else(|| missing("question"))?;
+            if !is_open_ask(event) {
+                return Err(Refusal::Taken("it was already answered".into()));
+            }
+            event["status"] = json!("dismissed");
+            event["dismissed_at"] = json!(at);
+            Ok(event.clone())
+        })
     }
 
     pub fn open_asks(&self) -> Vec<(String, Value)> {
@@ -805,7 +891,7 @@ impl Dispatch {
         let chats = self.shared.lock();
         let asking = chats
             .values()
-            .filter(|c| c.stored.events.iter().any(is_open_ask));
+            .filter(|c| c.stored.events.iter().any(is_waiting_ask));
         asking
             .filter_map(|c| Some((c.stored.ai.as_ref()?, &c.stored)))
             .flat_map(|(work, stored)| {
@@ -823,7 +909,7 @@ impl Dispatch {
     pub fn open_asks_in(&self, id: &str) -> usize {
         let chats = self.shared.lock();
         chats.get(id).map_or(0, |c| {
-            c.stored.events.iter().filter(|e| is_open_ask(e)).count()
+            c.stored.events.iter().filter(|e| is_waiting_ask(e)).count()
         })
     }
 
@@ -890,9 +976,15 @@ impl Dispatch {
             return Ok(Vec::new());
         }
         let at = now();
-        self.shared.edit(id, |s| {
+        let (changed, handed) = {
+            let mut chats = self.shared.lock();
+            if !chats.contains_key(id) {
+                return Err(missing("conversation"));
+            }
+            let handed = hand_on_all(&mut chats, id);
+            let s = &mut chats.get_mut(id).expect("conversation exists").stored;
             let mut changed = Vec::new();
-            for ask in s.events.iter_mut().filter(|e| is_open_ask(e)) {
+            for ask in s.events.iter_mut().filter(|e| is_waiting_ask(e)) {
                 ask["status"] = json!("closed");
                 ask["closed"] = json!({ "why": TAKEN_OVER, "at": at });
                 changed.push(ask.clone());
@@ -904,8 +996,14 @@ impl Dispatch {
                     changed.push(ready.clone());
                 }
             }
-            Ok(changed)
-        })
+            s.updated = at.clone();
+            (changed, handed)
+        };
+        self.shared.save(id);
+        for c in &handed {
+            self.shared.save(c);
+        }
+        Ok(changed)
     }
 
     // Sent back, the summary is no longer what waits for the person, so Now stops showing it.
@@ -1205,7 +1303,7 @@ impl Dispatch {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
-        {
+        let handed = {
             let mut chats = self.shared.lock();
             match chats.get(id) {
                 None => return Err("no such conversation".into()),
@@ -1213,9 +1311,14 @@ impl Dispatch {
                     return Err("this conversation is still answering, stop it first".into())
                 }
                 Some(_) => {
+                    let handed = hand_on_all(&mut chats, id);
                     chats.remove(id);
+                    handed
                 }
             }
+        };
+        for c in &handed {
+            self.shared.save(c);
         }
         self.opened(id);
         let _ = std::fs::remove_file(self.mcp_config_file(id));
@@ -1337,8 +1440,137 @@ fn is_open_ask(event: &Value) -> bool {
     event["role"] == "ask" && event["status"] == "open"
 }
 
+fn is_waiting_ask(event: &Value) -> bool {
+    event["role"] == "ask" && matches!(event["status"].as_str(), Some("open" | "joined"))
+}
+
+fn waits_on(event: &Value, conversation: &str, ask: &str) -> bool {
+    event["role"] == "ask"
+        && event["status"] == "joined"
+        && event["with"]["conversation"] == conversation
+        && event["with"]["ask"] == ask
+}
+
+fn open_event(ask: &Ask, key: &str, scope: Value, earlier: Option<&Remembered>, at: &str) -> Value {
+    let mut event = json!({
+        "role": "ask",
+        "id": actions::new_id(),
+        "about": ask.about.trim(),
+        "key": key,
+        "scope": scope,
+        "question": ask.question.trim(),
+        "found": ask.found.trim(),
+        "advice": ask.advice.trim(),
+        "why": ask.why.trim(),
+        "choices": ask.choices,
+        "status": "open",
+        "at": at,
+    });
+    if !ask.again.trim().is_empty() {
+        event["again"] = json!(ask.again.trim());
+    }
+    if let Some(r) = earlier {
+        event["earlier"] = json!({
+            "id": r.id,
+            "answer": r.answer,
+            "dismissed": r.dismissed,
+            "day": day(&r.at),
+        });
+    }
+    event
+}
+
+fn open_ask_on(
+    chats: &HashMap<String, Conversation>,
+    key: &str,
+    scope: &Value,
+) -> Option<(String, String)> {
+    chats.values().find_map(|c| {
+        let mut events = c.stored.events.iter();
+        let open = events.find(|e| is_open_ask(e) && e["key"] == key && e["scope"] == *scope)?;
+        Some((c.stored.id.clone(), open["id"].as_str()?.to_string()))
+    })
+}
+
+fn joins(asking: &Conversation, conversation: &str, ask: &str) -> bool {
+    !asking
+        .stored
+        .events
+        .iter()
+        .any(|e| waits_on(e, conversation, ask))
+}
+
+// The card belongs to the ask, not the conversation: when the asking conversation stops waiting,
+// the oldest ticket joined to it takes the card over and the rest wait on that one.
+fn hand_on(chats: &mut HashMap<String, Conversation>, id: &str, ask: &str) -> Vec<String> {
+    let Some(open) = chats.get(id).and_then(|c| {
+        let mut events = c.stored.events.iter();
+        events
+            .find(|e| e["role"] == "ask" && e["id"] == ask)
+            .cloned()
+    }) else {
+        return Vec::new();
+    };
+    let mut waiting: Vec<(String, String, String)> = chats
+        .values()
+        .filter(|c| c.stored.id != id)
+        .flat_map(|c| {
+            let events = c.stored.events.iter().filter(|e| waits_on(e, id, ask));
+            events.map(|e| {
+                let at = e["at"].as_str().unwrap_or_default().to_string();
+                let ask = e["id"].as_str().unwrap_or_default().to_string();
+                (at, c.stored.id.clone(), ask)
+            })
+        })
+        .collect();
+    waiting.sort();
+    let Some((_, heir, heir_ask)) = waiting.first().cloned() else {
+        return Vec::new();
+    };
+    let mut changed = Vec::new();
+    for (_, conversation, joined) in &waiting {
+        let Some(c) = chats.get_mut(conversation) else {
+            continue;
+        };
+        let mut events = c.stored.events.iter_mut();
+        let Some(event) = events.find(|e| e["role"] == "ask" && e["id"] == joined.as_str()) else {
+            continue;
+        };
+        if *conversation == heir {
+            event["status"] = json!("open");
+            if let Some(fields) = event.as_object_mut() {
+                fields.remove("with");
+            }
+            for field in ["found", "advice", "why", "choices", "earlier", "again"] {
+                if let Some(value) = open.get(field) {
+                    event[field] = value.clone();
+                }
+            }
+        } else {
+            event["with"] = json!({ "conversation": heir, "ask": heir_ask });
+        }
+        changed.push(conversation.clone());
+    }
+    changed
+}
+
+fn hand_on_all(chats: &mut HashMap<String, Conversation>, id: &str) -> Vec<String> {
+    let open: Vec<String> = chats.get(id).map_or_else(Vec::new, |c| {
+        let asks = c.stored.events.iter().filter(|e| is_open_ask(e));
+        asks.filter_map(|e| Some(e["id"].as_str()?.to_string()))
+            .collect()
+    });
+    let mut changed: Vec<String> = open
+        .iter()
+        .flat_map(|ask| hand_on(chats, id, ask))
+        .collect();
+    changed.sort();
+    changed.dedup();
+    changed
+}
+
 fn answer_in(event: &mut Value, answer: &Answer, at: &str) -> Result<Value, Refusal> {
-    if !is_open_ask(event) {
+    if !is_waiting_ask(event) {
         return Err(Refusal::Taken("it was already answered".into()));
     }
     let mut given = json!({ "at": at });
@@ -2377,7 +2609,7 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             "choices": [{ "key": "p1", "label": "P1" }],
         }))
         .unwrap();
-        dispatch.ask_person(&id, &ask).unwrap();
+        dispatch.ask_person(&id, &ask, None, None).unwrap();
         let asked = dispatch.asked_by_ai();
         assert!(asked.contains(&"ticket:todo:1".to_string()), "{asked:?}");
         assert!(asked.contains(&"run:r9".to_string()), "{asked:?}");
@@ -2462,7 +2694,7 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             key: "run:r1".into(),
             title: "COM-1".into(),
         });
-        let asked = dispatch.ask_person(&id, &migration()).unwrap();
+        let asked = opened(dispatch.ask_person(&id, &migration(), None, None).unwrap());
         let ask = asked["id"].as_str().unwrap();
         assert_eq!(
             (&asked["role"], &asked["status"], &asked["about"]),
@@ -2514,7 +2746,7 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             title: "COM-2".into(),
         });
         assert!(dispatch.asked_by_ai().is_empty());
-        let asked = dispatch.ask_person(&id, &migration()).unwrap();
+        let asked = opened(dispatch.ask_person(&id, &migration(), None, None).unwrap());
         assert_eq!(dispatch.asked_by_ai(), ["run:r1", "session:hp:hp-web-2"]);
         assert_eq!(dispatch.open_asks_in(&quiet), 0);
         let yes = crate::ai::Answer {
@@ -2535,7 +2767,7 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             key: "run:r1".into(),
             title: "COM-1".into(),
         });
-        let asked = dispatch.ask_person(&id, &migration()).unwrap();
+        let asked = opened(dispatch.ask_person(&id, &migration(), None, None).unwrap());
         let (_, rx) = dispatch
             .ask(
                 Some(&id),
@@ -2562,8 +2794,362 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             key: "run:r1".into(),
             title: "COM-1".into(),
         });
-        dispatch.ask_person(&id, &migration()).unwrap();
+        dispatch.ask_person(&id, &migration(), None, None).unwrap();
         conversation(&dispatch, "hello").await;
         assert_eq!(dispatch.open_asks_in(&id), 1);
+    }
+
+    fn stack(about: &str) -> crate::ai::Ask {
+        serde_json::from_value(json!({
+            "about": about,
+            "question": "Which docker stack for this work?",
+            "choices": [{ "key": "slot2", "label": "Slot 2 stack" }, { "key": "own", "label": "Its own stack" }],
+        }))
+        .unwrap()
+    }
+
+    fn work(dispatch: &Dispatch, n: usize) -> String {
+        dispatch.ai_conversation(&AiWork {
+            key: format!("run:r{n}"),
+            title: format!("COM-{n}"),
+        })
+    }
+
+    fn last_ask(dispatch: &Dispatch, id: &str) -> Value {
+        let events = dispatch.get(id).unwrap()["events"].clone();
+        let mut events = events.as_array().unwrap().clone().into_iter();
+        events.rfind(|e| e["role"] == "ask").unwrap()
+    }
+
+    fn opened(asked: Asked) -> Value {
+        match asked {
+            Asked::Open(event) => event,
+            joined => panic!("not opened: {joined:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn one_open_ask_per_subject_and_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let first = work(&dispatch, 1);
+        let second = work(&dispatch, 2);
+        let slots = Scope::Project {
+            machine: "hp".into(),
+            path: "/r/slots".into(),
+        };
+        let asked = opened(
+            dispatch
+                .ask_person(&first, &stack("docker stack"), Some(&slots), None)
+                .unwrap(),
+        );
+        let joined = dispatch
+            .ask_person(&second, &stack("Docker Stack?"), Some(&slots), None)
+            .unwrap();
+        assert_eq!(
+            joined,
+            Asked::Joined {
+                conversation: first.clone(),
+                ask: asked["id"].as_str().unwrap().into()
+            }
+        );
+        assert_eq!(dispatch.open_asks().len(), 1);
+        assert_eq!(dispatch.open_asks_in(&second), 1);
+        assert!(matches!(
+            dispatch
+                .ask_person(
+                    &second,
+                    &stack("docker stack"),
+                    Some(&Scope::Everywhere),
+                    None
+                )
+                .unwrap(),
+            Asked::Open(_)
+        ));
+        let third = work(&dispatch, 3);
+        dispatch
+            .ask_person(&third, &stack("migrations"), None, None)
+            .unwrap();
+        assert!(matches!(
+            dispatch
+                .ask_person(&first, &stack("migrations"), None, None)
+                .unwrap(),
+            Asked::Open(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn deleting_the_asking_conversation_hands_its_card_to_a_joined_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let ids: Vec<String> = (1..=3).map(|n| work(&dispatch, n)).collect();
+        for id in &ids {
+            dispatch
+                .ask_person(id, &stack("docker stack"), Some(&Scope::Everywhere), None)
+                .unwrap();
+        }
+        dispatch.delete(&ids[0]).unwrap();
+        let open = dispatch.open_asks();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].0, ids[1]);
+        assert_eq!(open[0].1["choices"][0]["key"], "slot2");
+        let waiting = last_ask(&dispatch, &ids[2]);
+        assert_eq!(
+            (
+                waiting["status"].as_str(),
+                waiting["with"]["conversation"].as_str()
+            ),
+            (Some("joined"), Some(ids[1].as_str()))
+        );
+        assert_eq!(waiting["with"]["ask"], open[0].1["id"]);
+        let again = fake_claude(dir.path(), "true");
+        assert_eq!(again.open_asks()[0].0, ids[1], "saved");
+    }
+
+    #[tokio::test]
+    async fn answering_settles_the_joined_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let first = work(&dispatch, 1);
+        let second = work(&dispatch, 2);
+        let asked = opened(
+            dispatch
+                .ask_person(
+                    &first,
+                    &stack("docker stack"),
+                    Some(&Scope::Everywhere),
+                    None,
+                )
+                .unwrap(),
+        );
+        dispatch
+            .ask_person(
+                &second,
+                &stack("docker stack"),
+                Some(&Scope::Everywhere),
+                None,
+            )
+            .unwrap();
+        let ask = asked["id"].as_str().unwrap();
+        let settled = json!({ "status": "answered", "answer": { "label": "Slot 2 stack" } });
+        assert_eq!(
+            dispatch.settle_joined(&first, ask, &settled),
+            vec![second.clone()]
+        );
+        assert_eq!(dispatch.open_asks_in(&second), 0);
+        let joined = last_ask(&dispatch, &second);
+        assert_eq!(
+            (&joined["status"], &joined["answer"]["label"]),
+            (&json!("answered"), &json!("Slot 2 stack"))
+        );
+    }
+
+    #[tokio::test]
+    async fn dismissing_closes_an_ask_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = work(&dispatch, 1);
+        let asked = opened(
+            dispatch
+                .ask_person(&id, &stack("docker stack"), None, None)
+                .unwrap(),
+        );
+        let ask = asked["id"].as_str().unwrap();
+        let dismissed = dispatch.dismiss_ask(&id, ask).unwrap();
+        assert_eq!(dismissed["status"], "dismissed");
+        assert!(dismissed["dismissed_at"].is_string());
+        assert_eq!(
+            dispatch.dismiss_ask(&id, ask),
+            Err(Refusal::Taken("it was already answered".into()))
+        );
+        assert!(matches!(
+            dispatch.dismiss_ask(&id, "zzzzzzzz"),
+            Err(Refusal::Missing(_))
+        ));
+        assert_eq!(dispatch.open_asks_in(&id), 0);
+    }
+
+    #[tokio::test]
+    async fn writing_in_a_joined_conversation_answers_only_its_own_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let first = work(&dispatch, 1);
+        let second = work(&dispatch, 2);
+        for id in [&first, &second] {
+            dispatch
+                .ask_person(id, &stack("docker stack"), Some(&Scope::Everywhere), None)
+                .unwrap();
+        }
+        let settings = DispatchSettings::default();
+        let (_, rx) = dispatch
+            .ask(Some(&second), "Use slot 3", 4000, &settings, None)
+            .await
+            .unwrap();
+        drain(rx).await;
+        let joined = last_ask(&dispatch, &second);
+        assert_eq!(
+            (&joined["status"], &joined["answer"]["text"]),
+            (&json!("answered"), &json!("Use slot 3"))
+        );
+        assert_eq!(dispatch.open_asks().len(), 1);
+        assert_eq!(dispatch.open_asks()[0].0, first);
+    }
+
+    #[tokio::test]
+    async fn writing_in_the_asking_conversation_hands_the_card_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let first = work(&dispatch, 1);
+        let second = work(&dispatch, 2);
+        for id in [&first, &second] {
+            dispatch
+                .ask_person(id, &stack("docker stack"), Some(&Scope::Everywhere), None)
+                .unwrap();
+        }
+        let settings = DispatchSettings::default();
+        let (_, rx) = dispatch
+            .ask(Some(&first), "Use slot 3", 4000, &settings, None)
+            .await
+            .unwrap();
+        drain(rx).await;
+        let answered = last_ask(&dispatch, &first);
+        assert_eq!(
+            (&answered["status"], &answered["answer"]["text"]),
+            (&json!("answered"), &json!("Use slot 3"))
+        );
+        let open = dispatch.open_asks();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].0, second);
+        assert_eq!(open[0].1["choices"][0]["key"], "slot2");
+        assert_eq!(dispatch.open_asks_in(&second), 1);
+    }
+
+    #[tokio::test]
+    async fn an_ask_carries_its_subject_key_and_the_earlier_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = work(&dispatch, 1);
+        let mut ask = stack("Docker Stack?");
+        ask.again = "Postgres 17 now".into();
+        let mut earlier =
+            crate::ai::answers::sample("docker stack", Scope::Everywhere, "Slot 2 stack");
+        earlier.id = "a1".into();
+        let event = opened(
+            dispatch
+                .ask_person(&id, &ask, Some(&Scope::Everywhere), Some(&earlier))
+                .unwrap(),
+        );
+        assert_eq!(event["key"], "docker stack");
+        assert_eq!(event["scope"], json!({ "level": "everywhere" }));
+        assert_eq!(
+            event["earlier"],
+            json!({ "id": "a1", "answer": "Slot 2 stack", "dismissed": false, "day": "22 Dec" })
+        );
+        assert_eq!(event["again"], "Postgres 17 now");
+        let plain = opened(
+            dispatch
+                .ask_person(&id, &stack("migrations"), None, None)
+                .unwrap(),
+        );
+        assert!(plain["scope"].is_null());
+        assert!(plain.get("again").is_none() && plain.get("earlier").is_none());
+    }
+
+    #[tokio::test]
+    async fn taking_over_the_asking_work_hands_the_card_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let ids: Vec<String> = (1..=3).map(|n| work(&dispatch, n)).collect();
+        for id in &ids {
+            dispatch
+                .ask_person(id, &stack("docker stack"), Some(&Scope::Everywhere), None)
+                .unwrap();
+        }
+        dispatch.took_over(&ids[0]).unwrap();
+        let open = dispatch.open_asks();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].0, ids[1]);
+        assert_eq!(last_ask(&dispatch, &ids[2])["with"]["ask"], open[0].1["id"]);
+        assert_eq!(last_ask(&dispatch, &ids[0])["status"], "closed");
+        dispatch.took_over(&ids[2]).unwrap();
+        assert_eq!(last_ask(&dispatch, &ids[2])["status"], "closed");
+        assert_eq!(dispatch.open_asks_in(&ids[2]), 0);
+        assert_eq!(dispatch.open_asks().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn asking_twice_in_one_conversation_joins_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let first = work(&dispatch, 1);
+        let asked = opened(
+            dispatch
+                .ask_person(
+                    &first,
+                    &stack("docker stack"),
+                    Some(&Scope::Everywhere),
+                    None,
+                )
+                .unwrap(),
+        );
+        let events = dispatch.get(&first).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .len();
+        let again = dispatch
+            .ask_person(
+                &first,
+                &stack("docker stack"),
+                Some(&Scope::Everywhere),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            again,
+            Asked::Joined {
+                conversation: first.clone(),
+                ask: asked["id"].as_str().unwrap().into()
+            }
+        );
+        assert_eq!(
+            dispatch.get(&first).unwrap()["events"]
+                .as_array()
+                .unwrap()
+                .len(),
+            events
+        );
+        let second = work(&dispatch, 2);
+        for _ in 0..2 {
+            dispatch
+                .ask_person(
+                    &second,
+                    &stack("docker stack"),
+                    Some(&Scope::Everywhere),
+                    None,
+                )
+                .unwrap();
+        }
+        let joined = dispatch.get(&second).unwrap()["events"].clone();
+        let joined = joined
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["role"] == "ask")
+            .count();
+        assert_eq!(joined, 1, "one joined ask, however often it asks");
+    }
+
+    #[tokio::test]
+    async fn a_joined_ask_holds_its_work_off_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let first = work(&dispatch, 1);
+        let second = work(&dispatch, 2);
+        for id in [&first, &second] {
+            dispatch
+                .ask_person(id, &stack("docker stack"), Some(&Scope::Everywhere), None)
+                .unwrap();
+        }
+        assert!(dispatch.asked_by_ai().contains(&"run:r2".to_string()));
     }
 }

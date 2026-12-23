@@ -17,7 +17,7 @@ import { askText } from '@/lib/confirm'
 import { sessionBase } from '@/lib/mode'
 import { ago, clock, postRun, tokens } from '@/pipelines/model'
 import { HeldBox, WaitBox, type RunAct } from '@/pipelines/Runs'
-import { summaryLines, type AskDetail, type Card, type Item, type Kind, type Summary } from './model'
+import { askNotes, summaryLines, type AskDetail, type Card, type Item, type Kind, type Summary } from './model'
 
 export type Acts = {
   busy: (card: Card) => boolean
@@ -254,6 +254,7 @@ function AskCard({ card, ask, a }: { card: Card; ask?: AskDetail; a: Acts }) {
   const busy = a.busy(card)
   const answer = (body: { key: string } | { text: string }) =>
     a.decide(card, () => api('POST', `/api/ai/asks/${enc(card.conversation)}/${enc(card.about)}`, body))
+  const stop = () => a.decide(card, () => api('POST', `/api/ai/asks/${enc(card.conversation)}/${enc(card.about)}/dismiss`, {}))
   const lines = ([['Advice', ask?.advice], ['Why', ask?.why]] as const).filter(([, said]) => said)
   return (
     <Frame
@@ -278,9 +279,21 @@ function AskCard({ card, ask, a }: { card: Card; ask?: AskDetail; a: Acts }) {
               {c.label}
             </Button>
           ))}
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void stop()} className="text-muted-foreground">
+            Stop asking about this
+          </Button>
           <a href={`/dispatch?c=${enc(card.conversation)}`} className={cn('ml-auto text-xs text-muted-foreground', inText)}>
             Open the conversation
           </a>
+          {ask && (
+            <div className="grid basis-full gap-0.5 text-xs text-muted-foreground">
+              {askNotes(ask).map((note) => (
+                <p key={note} className="wrap-anywhere whitespace-pre-line">
+                  {note}
+                </p>
+              ))}
+            </div>
+          )}
           <form
             className="flex basis-full items-end gap-1.5 pt-1"
             onSubmit={async (e) => {

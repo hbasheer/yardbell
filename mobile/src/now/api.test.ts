@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { answerAsk, listNow, sendBack, skipNext, startNext } from './api'
+import { answerAsk, dismissAsk, listNow, sendBack, skipNext, startNext } from './api'
 
 const server = { id: 's', address: 'http://hp:4000', token: 't', machine: 'hp', deviceId: '1' }
 const m1 = { id: 'http://m1:4000', address: 'http://m1:4000', token: 'ybd_t', machine: 'm1', deviceId: '1' }
@@ -30,6 +30,14 @@ describe('the AI asks', () => {
 
   it('keeps what the server says when it refuses the answer', async () => {
     await expect(answerAsk(server, 'c1', 'a1', { key: 'yes' }, answer(409, '{"error":"it was already answered"}').fetched)).rejects.toThrow('it was already answered')
+  })
+
+  it('stops the AI asking about a subject', async () => {
+    const { called, fetched } = answer(200, '{"ok":true}')
+    await dismissAsk(server, 'c1', 'k1', fetched)
+    const [url, init] = called.mock.calls[0]
+    expect(url).toBe('http://hp:4000/api/ai/asks/c1/k1/dismiss')
+    expect(JSON.parse(String(init.body))).toEqual({})
   })
 })
 

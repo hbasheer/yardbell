@@ -21,6 +21,10 @@ export function answerAsk(server: PairedServer, conversation: string, ask: strin
   return client(server, fetched).post(`/api/ai/asks/${encodeURIComponent(conversation)}/${encodeURIComponent(ask)}`, answer)
 }
 
+export function dismissAsk(server: PairedServer, conversation: string, ask: string, fetched?: typeof fetch): Promise<unknown> {
+  return client(server, fetched).post(`/api/ai/asks/${encodeURIComponent(conversation)}/${encodeURIComponent(ask)}/dismiss`, {})
+}
+
 export function sendBack(server: PairedServer, conversation: string, line: string, fetched?: typeof fetch): Promise<unknown> {
   return client(server, fetched).post(`/api/ai/work/${encodeURIComponent(conversation)}/send-back`, { line })
 }
