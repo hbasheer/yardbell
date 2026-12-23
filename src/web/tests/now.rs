@@ -323,6 +323,38 @@ async fn a_session_the_ai_asks_about_shows_only_the_ask_until_it_is_answered() {
 }
 
 #[tokio::test]
+async fn an_ask_hides_nothing_of_work_that_is_no_longer_the_ais() {
+    let r = rig();
+    super::ai::ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    asks(&r, ASKS);
+    let key = "session:hp:hp-eng-1301";
+    let id = super::ai::ai_conversation_for(&r, key);
+    let ask = json!({ "about": "the base", "question": "Rebase on main first?", "advice": "Yes",
+                      "choices": [{ "key": "yes", "label": "Yes" }, { "key": "no", "label": "No" }] });
+    let result = dispatch_tool(&r, Some(&id), "ask_person", ask).await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(kinds(&now(&r, &c).await), Vec::<&str>::new());
+
+    r.app.hands.mine(key, Local::now()).unwrap();
+    assert_eq!(
+        kinds(&now(&r, &c).await),
+        ["question"],
+        "a session that is yours shows its own question"
+    );
+    r.app.hands.hand_to_ai(key, "", Local::now()).unwrap();
+    assert_eq!(kinds(&now(&r, &c).await), Vec::<&str>::new());
+
+    super::agent_mode::with_levels(&r, |am| am.everywhere = crate::agent_mode::Mode::Human);
+    assert_eq!(
+        kinds(&now(&r, &c).await),
+        ["question"],
+        "a place switched to Human shows its own question"
+    );
+    assert_eq!(r.app.dispatch.open_asks().len(), 1);
+}
+
+#[tokio::test]
 async fn not_now_takes_it_off_the_count() {
     let r = rig();
     let c = cookie(&r.app).await;

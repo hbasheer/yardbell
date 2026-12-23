@@ -1,4 +1,5 @@
 use super::{detached, find_machine, followups_api, pipeline_api, ApiError, AppState};
+use crate::ai::place::{of_work, Place, Seen};
 use crate::config::{Config, Machine};
 use crate::detect;
 use crate::moment::Look;
@@ -107,9 +108,24 @@ impl Waiting {
             owned: &sessions().filter_map(owned).collect::<Vec<_>>(),
             merges_alone: works && pulls.auto_merge_low,
             ended: &ended(app, cfg, now),
-            asked_by_ai: &app.dispatch.asked_by_ai(),
+            asked_by_ai: &self.still_the_ais(app, cfg, view),
         };
         app.now.sort(now::cards(&facts), &now::over(view), now)
+    }
+
+    // An ask stays open after the person takes the work or its place turns Human, and then the
+    // work's own cards are the person's to answer.
+    fn still_the_ais(&self, app: &AppState, cfg: &Config, view: &StateView) -> Vec<String> {
+        let seen = Seen {
+            cfg,
+            hands: &app.hands,
+            fenced: &app.fenced,
+            sessions: &view.sessions,
+            runs: &self.runs,
+        };
+        let mut asked = app.dispatch.asked_by_ai();
+        asked.retain(|key| of_work(&seen, key) == Place::Ai);
+        asked
     }
 }
 
