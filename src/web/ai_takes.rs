@@ -24,6 +24,7 @@ fn no_longer(id: &str) -> String {
     format!("{id} is no longer yours in a status the AI takes")
 }
 const NO_PROJECT: &str = "todo:none";
+const NOT_THE_AIS: &str = "This work is not the AI's any more";
 
 fn works_at(cfg: &Config, home: &Added) -> bool {
     cfg.machine(&home.machine).is_some()
@@ -495,8 +496,14 @@ async fn starting(
     if app.stop.is_on() {
         return Err(conflict(crate::stop::REFUSED.into()));
     }
-    let Some(Mark::Took { work: taken, .. }) = app.taken.marks().remove(&work.key) else {
-        return Err(conflict("This work is not the AI's any more".into()));
+    let Some(Mark::Took {
+        work: taken,
+        run,
+        session,
+        ..
+    }) = app.taken.marks().remove(&work.key)
+    else {
+        return Err(conflict(NOT_THE_AIS.into()));
     };
     let cfg = app.config()?;
     let home = home_of(&cfg, &app.todos, &work.key).map_err(conflict)?;
@@ -506,10 +513,16 @@ async fn starting(
             taken.id, taken.place, home.path
         )));
     }
-    if let Some(run) = app.pipelines.running(&work.key) {
+    if let Some(going) = app.pipelines.running(&work.key) {
         return Err(conflict(format!(
             "{} is already in a run of {}",
-            taken.id, run.pipeline_name
+            taken.id, going.pipeline_name
+        )));
+    }
+    if run.is_some() || session.is_some() {
+        return Err(conflict(format!(
+            "{} was started by the AI already. The person starts it again from To do or Pipelines.",
+            taken.id
         )));
     }
     let item = match taken.source {
@@ -533,6 +546,18 @@ async fn starting(
         .map(|n| app.todos.hold(n))
         .transpose()
         .map_err(todos_api::refused)?;
+    let theirs = item
+        .and_then(|n| app.todos.get(n))
+        .is_some_and(|t| !matches!(t.last_by, None | Some(By::Ai)));
+    if theirs {
+        app.journal.record(journal::ai::left(
+            &taken.id,
+            "it was started by someone else",
+        ));
+        app.taken.forget(&work.key);
+        app.wakes.unfollow(&work.key);
+        return Err(conflict(NOT_THE_AIS.into()));
+    }
     let ended = item
         .map(|n| todos_api::may_start(app, n))
         .transpose()?

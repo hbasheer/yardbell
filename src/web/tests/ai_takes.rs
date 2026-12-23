@@ -752,3 +752,115 @@ async fn a_work_conversation_starts_no_group() {
         .iter()
         .any(|e| e.who == Who::Ai && e.what == "step.rejected"));
 }
+
+#[tokio::test]
+async fn the_ai_does_not_start_its_item_again_after_its_run_ended() {
+    let r = rig();
+    let (id, conversation) = taken_item(&r).await;
+    let key = format!("ticket:todo:{id}");
+    let p1 = json!({ "id": "p1" });
+    let result = dispatch_tool(&r, Some(&conversation), "run_pipeline", p1.clone()).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let run = runs_of(&r, &key).pop().unwrap();
+    r.app.pipelines.drop_run(&run.id).unwrap();
+    let item = r.app.todos.get(id).unwrap();
+    assert_eq!(item.state, crate::todos::State::Open);
+    assert_eq!(item.last_by, Some(crate::todos::By::Ai));
+    let again = dispatch_tool(&r, Some(&conversation), "run_pipeline", p1).await;
+    assert!(
+        text(&again).contains("TODO-1 was started by the AI already"),
+        "{again}"
+    );
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
+    let home = json!({ "machine": "hp", "path": "/r/slots/slot2", "prompt": "Fix the inbox" });
+    let session = dispatch_tool(&r, Some(&conversation), "start_session", home).await;
+    assert!(
+        text(&session).contains("TODO-1 was started by the AI already"),
+        "{session}"
+    );
+    assert_eq!(runs_of(&r, &key).len(), 1);
+    assert!(r.app.todos.get(id).unwrap().started.is_none());
+}
+
+#[tokio::test]
+async fn the_ai_does_not_start_its_ticket_again_after_its_run_ended() {
+    let r = rig();
+    let said = said_with(json!([]));
+    let conversation = taken_ticket(&r, &said).await;
+    let p1 = json!({ "id": "p1" });
+    let result = dispatch_tool(&r, Some(&conversation), "run_pipeline", p1.clone()).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let run = runs_of(&r, "ticket:COM-2").pop().unwrap();
+    r.app.pipelines.drop_run(&run.id).unwrap();
+    let again = dispatch_tool(&r, Some(&conversation), "run_pipeline", p1).await;
+    assert!(
+        text(&again).contains("COM-2 was started by the AI already"),
+        "{again}"
+    );
+    assert_eq!(runs_of(&r, "ticket:COM-2").len(), 1);
+}
+
+#[tokio::test]
+async fn the_ai_starts_one_session_for_its_ticket() {
+    let r = rig();
+    let said = said_with(json!([]));
+    let conversation = taken_ticket(&r, &said).await;
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
+    let home = json!({ "machine": "hp", "path": "/r/slots/slot2", "prompt": "Fix COM-2" });
+    let first = dispatch_tool(&r, Some(&conversation), "start_session", home.clone()).await;
+    assert_eq!(first["isError"], false, "{first}");
+    let taken = |r: &Rig| match r.app.taken.marks().get("ticket:COM-2") {
+        Some(Mark::Took { session, .. }) => session.clone(),
+        other => panic!("COM-2 is not taken: {other:?}"),
+    };
+    let session = taken(&r);
+    assert!(session.is_some());
+    let second = dispatch_tool(&r, Some(&conversation), "start_session", home).await;
+    assert!(
+        text(&second).contains("COM-2 was started by the AI already"),
+        "{second}"
+    );
+    assert_eq!(taken(&r), session);
+    let run = dispatch_tool(
+        &r,
+        Some(&conversation),
+        "run_pipeline",
+        json!({ "id": "p1" }),
+    )
+    .await;
+    assert!(
+        text(&run).contains("COM-2 was started by the AI already"),
+        "{run}"
+    );
+    assert!(runs_of(&r, "ticket:COM-2").is_empty());
+}
+
+#[tokio::test]
+async fn the_ai_does_not_start_an_item_you_started_after_it_took_it() {
+    let r = rig();
+    let (id, conversation) = taken_item(&r).await;
+    let key = format!("ticket:todo:{id}");
+    let c = cookie(&r.app).await;
+    let mine = json!({ "id": id, "pipeline": "p1" });
+    let (status, body) = step_post(&r, &c, "/api/todos/run", mine).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run = runs_of(&r, &key).pop().unwrap();
+    r.app.pipelines.drop_run(&run.id).unwrap();
+    let item = r.app.todos.get(id).unwrap();
+    assert_eq!(item.state, crate::todos::State::Open);
+    assert_eq!(item.last_by, Some(crate::todos::By::You));
+    let result = dispatch_tool(
+        &r,
+        Some(&conversation),
+        "run_pipeline",
+        json!({ "id": "p1" }),
+    )
+    .await;
+    assert!(
+        text(&result).contains("This work is not the AI's any more"),
+        "{result}"
+    );
+    assert_eq!(runs_of(&r, &key).len(), 1);
+    assert!(r.app.todos.get(id).unwrap().started.is_none());
+    assert!(!r.app.taken.marks().contains_key(&key));
+}
