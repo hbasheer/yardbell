@@ -149,11 +149,13 @@ impl Store {
         alone: bool,
     ) -> Result<Run, String> {
         let key = subject.key();
+        // Only a ticket is one run across pipelines; each review pipeline on a merge request runs.
+        let anywhere = alone && key.starts_with("ticket:");
         let mut runs = self.lock();
         let busy = runs
             .values()
             .filter(|r| r.key == key && r.state.active() && key != "none")
-            .filter(|r| alone || r.pipeline == def.id)
+            .filter(|r| anywhere || r.pipeline == def.id)
             .min_by(|a, b| a.started.cmp(&b.started));
         if let Some(other) = busy {
             let name = if other.pipeline == def.id {
@@ -322,6 +324,19 @@ mod tests {
             store.add(&review, ticket("COM-1"), "you", NOW).is_ok(),
             "the person may still start it twice"
         );
+    }
+
+    #[test]
+    fn a_merge_request_may_run_in_two_pipelines_when_started_alone() {
+        let (store, lib, _dir) = setup();
+        let implement = lib.get("implement-my-tickets").unwrap();
+        let review = lib.get("review-my-merge-requests").unwrap();
+        store.add_alone(&review, mr(), "a trigger", NOW).unwrap();
+        assert!(
+            store.add_alone(&implement, mr(), "a trigger", NOW).is_ok(),
+            "one ticket, one run is about tickets; each review pipeline reviews the merge request"
+        );
+        assert!(store.add_alone(&review, mr(), "a trigger", NOW).is_err());
     }
 
     #[test]

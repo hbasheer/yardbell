@@ -3486,6 +3486,58 @@ mod pipelines {
     }
 
     #[tokio::test]
+    async fn a_trigger_does_not_start_a_ticket_another_pipeline_runs() {
+        let (p, _dir) = pipelines();
+        let first = p
+            .library()
+            .copy_template("Implement my tickets", &cfg())
+            .unwrap();
+        let mut second = p
+            .library()
+            .copy_template("Implement my tickets", &cfg())
+            .unwrap();
+        second.trigger = Trigger::Linear {
+            assigned: true,
+            states: vec![],
+            filter: Default::default(),
+        };
+        let second = p.library().save(second, &cfg()).unwrap();
+        let second = p.library().set_enabled(&second.id, true, &cfg()).unwrap();
+        let fakes = Fakes::default();
+        let src = Sources {
+            connectors: &fakes,
+            feeds: &fakes,
+            gitlab: &fakes,
+            accesses: vec![],
+            linear_key: Ok("lin".into()),
+            pattern: None,
+        };
+        let fake = Arc::new(Fake::default());
+        let t0 = chrono::Local::now();
+        tick(&p, &fake, Some(&src), t0).await;
+        p.start(&first.id, vec![ticket("COM-1")], "you").unwrap();
+        *fakes.linear.lock().unwrap() = vec![crate::triggers::Ticket {
+            id: "u-COM-1".into(),
+            ticket: "COM-1".into(),
+            title: "Fix".into(),
+            state: "Todo".into(),
+            ..Default::default()
+        }];
+        tick(&p, &fake, Some(&src), t0 + chrono::Duration::minutes(4)).await;
+        assert!(
+            p.runs().iter().all(|r| r.pipeline != second.id),
+            "the second pipeline's trigger leaves COM-1 to the first"
+        );
+        let active: Vec<_> = p
+            .runs()
+            .into_iter()
+            .filter(|r| r.key == "ticket:COM-1" && r.state.active())
+            .map(|r| r.pipeline)
+            .collect();
+        assert_eq!(active, [first.id]);
+    }
+
+    #[tokio::test]
     async fn a_restart_mid_start_finds_the_session() {
         let (p, _dir) = pipelines();
         let def = p
