@@ -1,6 +1,6 @@
-import type { ComponentType } from 'react'
-import { Linking, Pressable, Text } from 'react-native'
-import { CircleCheck, CircleQuestionMark, CircleSlash, CircleX, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, SquareTerminal, Workflow } from 'lucide-react-native'
+import { useState, type ComponentType } from 'react'
+import { Linking, Pressable, Text, TextInput, View } from 'react-native'
+import { Bot, CircleCheck, CircleQuestionMark, CircleSlash, CircleX, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, SquareTerminal, Workflow } from 'lucide-react-native'
 import { optionLabel, pullNoun, pullRef, readable, type Badge, type Tone } from '../dispatch/cards/model'
 import { Buttons, CardButton, CardFrame, CardHead, NoteLine, ScreenBox } from '../dispatch/cards/parts'
 import type { ActionEvent, Decision } from '../dispatch/types'
@@ -12,12 +12,14 @@ import type { PairedServer } from '../servers/store'
 import type { PullView } from '../state/types'
 import { StepCard } from '../steps/StepCard'
 import type { AgentChoice } from '../steps/StepEditor'
-import { colors, feedback, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
-import type { Card, Ended, Kind, NowList } from './model'
+import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
+import type { AskAnswer } from './api'
+import { askLines, type AskDetail, type Card, type Ended, type Kind, type NowList } from './model'
 
 type IconProps = { size?: number; color?: string; strokeWidth?: number }
 
 const LOOK: Record<Kind, [ComponentType<IconProps>, Tone]> = {
+  ask: [Bot, 'warn'],
   question: [CircleQuestionMark, 'warn'],
   run: [Workflow, 'warn'],
   step: [Workflow, 'warn'],
@@ -44,6 +46,8 @@ export type Acts = {
   busy: (card: Card) => string | null
   problem: (card: Card) => string | null
   answer: (card: Card, key: string) => void
+  answerAsk: (card: Card, answer: AskAnswer) => Promise<boolean>
+  openConversation: (card: Card) => void
   hide: (card: Card) => void
   send: (card: Card) => void
   merge: (card: Card) => void
@@ -171,6 +175,58 @@ function EndedCard({ card, ended, a }: { card: Card; ended: Ended; a: Acts }) {
   )
 }
 
+function AskCard({ card, detail, a }: { card: Card; detail?: AskDetail; a: Acts }) {
+  useColorScheme()
+  const [text, setText] = useState('')
+  const doing = a.busy(card)
+  const problem = a.problem(card)
+  const send = async () => {
+    if (await a.answerAsk(card, { text: text.trim() })) setText('')
+  }
+  return (
+    <CardFrame>
+      {detail?.about ? <Text style={styles.subject}>{detail.about}</Text> : null}
+      <CardHead icon={Bot} tint="warn" title={card.title} where={ago(card.since)} titleLines={0} />
+      {askLines(detail).map(([label, said]) => (
+        <Text key={label || 'found'} style={styles.text}>
+          {label ? <Text style={styles.strong}>{`${label}: `}</Text> : null}
+          {said}
+        </Text>
+      ))}
+      {problem ? <NoteLine text={problem} tone="error" /> : null}
+      <Buttons>
+        {card.choices.map((choice, at) => (
+          <CardButton
+            key={choice.key}
+            label={choice.label}
+            whole
+            primary={at === 0}
+            busy={doing === `answer:${choice.key}`}
+            disabled={doing !== null}
+            onPress={() => void a.answerAsk(card, { key: choice.key })}
+          />
+        ))}
+      </Buttons>
+      <View style={styles.write}>
+        <TextInput
+          value={text}
+          onChangeText={setText}
+          placeholder="Or answer in your own words"
+          placeholderTextColor={colors.textMuted}
+          accessibilityLabel="Your answer"
+          multiline
+          maxLength={2000}
+          style={styles.input}
+        />
+        <Buttons>
+          <CardButton label="Send" busy={doing === 'send'} disabled={doing !== null || !text.trim()} onPress={() => void send()} />
+          <CardButton label="Open the conversation" onPress={() => a.openConversation(card)} />
+        </Buttons>
+      </View>
+    </CardFrame>
+  )
+}
+
 // Until the list brings what a card draws, its title says what it is about.
 function TitleOnly({ card }: { card: Card }) {
   const [Icon, tone] = LOOK[card.kind]
@@ -182,6 +238,7 @@ function TitleOnly({ card }: { card: Card }) {
 }
 
 export function NowCard({ card, list, a }: { card: Card; list: NowList; a: Acts }) {
+  if (card.kind === 'ask') return <AskCard card={card} detail={list.ask?.[card.id]} a={a} />
   if (card.kind === 'step' || card.kind === 'proposal') {
     const step = card.kind === 'step' ? list.steps[`${card.conversation}:${card.about}`] : list.proposals[card.about]
     if (!step) return <TitleOnly card={card} />
@@ -203,5 +260,19 @@ const styles = themedStyleSheet(() => ({
   link: { alignSelf: 'flex-start' },
   linkText: { fontSize: 13, fontWeight: '600', color: colors.accentBlue },
   text: { fontSize: typography.bodySize, lineHeight: 20, color: colors.textPrimary },
+  strong: { fontWeight: '700' },
+  subject: { fontSize: typography.metaSize, color: colors.textSecondary },
+  write: { gap: spacing.sm },
+  input: {
+    minHeight: 52,
+    maxHeight: 140,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radii.control,
+    backgroundColor: colors.bgBase,
+    color: colors.textPrimary,
+    fontSize: typography.bodySize,
+    textAlignVertical: 'top'
+  },
   pressed: { opacity: feedback.pressedOpacity }
 }))

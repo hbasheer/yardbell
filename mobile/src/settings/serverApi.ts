@@ -25,6 +25,7 @@ export type PhoneSettings = {
   pipeline_finished: boolean
   proposals: boolean
   dispatch: boolean
+  ai_asks: boolean
   pull_ci_failed: boolean
   pull_conflicts: boolean
   pull_ready: boolean

@@ -1,17 +1,23 @@
 import { ApiClient } from '../api/client'
 import type { PairedServer } from '../servers/store'
-import { mergeBody, withEnded, type Card, type NowList } from './model'
+import { mergeBody, withAsks, withEnded, type Card, type NowList } from './model'
 
 const MERGE_MS = 60_000
 
-const client = (server: PairedServer) => new ApiClient(server)
+const client = (server: PairedServer, fetchImpl?: typeof fetch) => new ApiClient(server, fetchImpl)
 
 export async function listNow(server: PairedServer): Promise<NowList> {
-  return withEnded(await client(server).get<NowList>('/api/now'))
+  return withEnded(withAsks(await client(server).get<NowList>('/api/now')))
 }
 
 export function answerQuestion(server: PairedServer, card: Card, key: string): Promise<unknown> {
   return client(server).post('/api/now/answer', { machine: card.machine, name: card.name, state: card.state, key })
+}
+
+export type AskAnswer = { key: string } | { text: string }
+
+export function answerAsk(server: PairedServer, conversation: string, ask: string, answer: AskAnswer, fetched?: typeof fetch): Promise<unknown> {
+  return client(server, fetched).post(`/api/ai/asks/${encodeURIComponent(conversation)}/${encodeURIComponent(ask)}`, answer)
 }
 
 export function hideCard(server: PairedServer, card: Card): Promise<unknown> {

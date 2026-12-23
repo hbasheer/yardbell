@@ -27,7 +27,7 @@ import { LoadErrorState, StateView } from '@/ui/StateView'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '@/ui/theme'
 import { useAppActive } from '@/ui/useAppActive'
 import { useKeyboardHeight } from '@/ui/useKeyboardHeight'
-import { answerQuestion, hideCard, listNow, mergePull, showCard } from './api'
+import { answerAsk, answerQuestion, hideCard, listNow, mergePull, showCard } from './api'
 import { mergeConfirm, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, type Acted, type Card, type NowList, type Risky } from './model'
 import { NowCard, type Acts } from './NowCard'
 
@@ -191,6 +191,8 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
     busy: (card) => busy[card.id] ?? null,
     problem: (card) => problems[card.id] ?? null,
     answer: (card, key) => void decide(card, `answer:${key}`, () => answerQuestion(server, card, key)),
+    answerAsk: (card, answer) => decide(card, 'key' in answer ? `answer:${answer.key}` : 'send', () => answerAsk(server, card.conversation, card.about, answer)),
+    openConversation: (card) => router.push(dispatchHref(server.id, card.conversation) as never),
     hide: (card) => void decide(card, 'hide', () => hideCard(server, card)),
     send: (card) =>
       void decide(card, 'main', async () => {

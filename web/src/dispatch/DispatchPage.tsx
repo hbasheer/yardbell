@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Activity, AlarmClock, AlertCircle, ArrowUp, ChevronRight, ExternalLink, FileText, MessageSquare, MessagesSquare, PanelRight, Plus, Search, Settings2, SquareTerminal, Trash2, Workflow, X, Zap } from 'lucide-react'
+import { Activity, AlarmClock, AlertCircle, ArrowUp, Bot, ChevronRight, ExternalLink, FileText, MessageSquare, MessagesSquare, PanelRight, Plus, Search, Settings2, SquareTerminal, Trash2, Workflow, X, Zap } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Hint } from '@/components/ui/tooltip'
@@ -54,6 +54,33 @@ const LONG_WORDS = 900
 const conversationOfUrl = () => new URLSearchParams(location.search).get('c')
 
 // Renders one of the old pages' cards with its own code.
+function AskBlock({ e }: { e: Event }) {
+  const said = e.answer?.label || e.answer?.text
+  const lines = ([['', e.found], ['Advice', e.advice], ['Why', e.why]] as const).filter(([, text]) => text)
+  return (
+    <article data-ask={e.id} className="grid gap-2 rounded-xl border border-border bg-card px-4 py-3">
+      <header className="flex items-start gap-3">
+        <span className="grid size-[30px] shrink-0 place-items-center rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-400">
+          <Bot className="size-4" />
+        </span>
+        <div className="grid min-w-0 flex-1 gap-0.5">
+          {e.about && <span className="text-xs text-muted-foreground">{e.about}</span>}
+          <h3 className="text-[13.5px] leading-snug font-semibold wrap-anywhere">{e.question}</h3>
+        </div>
+      </header>
+      {lines.map(([label, text]) => (
+        <p key={label || 'found'} className="ml-[42px] text-[13px] leading-relaxed wrap-anywhere whitespace-pre-line max-sm:ml-0">
+          {label && <strong className="font-semibold">{label}: </strong>}
+          {text}
+        </p>
+      ))}
+      <p className={cn('ml-[42px] text-xs max-sm:ml-0', e.status === 'answered' && said ? 'text-foreground' : 'text-muted-foreground')}>
+        {e.status === 'answered' && said ? `You answered: ${said}` : 'Waiting for your answer on Now'}
+      </p>
+    </article>
+  )
+}
+
 export function Lit({ legacy, tpl }: { legacy: Legacy; tpl: unknown }) {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -929,6 +956,8 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
             {promptActions(b)}
           </div>
         )
+      case 'ask':
+        return <AskBlock e={e} />
       case 'error':
         return (
           <p role="alert" className="flex items-start gap-2.5 rounded-xl border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive">

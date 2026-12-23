@@ -3,7 +3,7 @@ import type { Event } from '@/dispatch/model'
 import type { FollowUpGroup } from '@/followups/model'
 import type { Run } from '@/pipelines/model'
 
-export type Kind = 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup' | 'ended'
+export type Kind = 'ask' | 'question' | 'run' | 'step' | 'approval' | 'stopped' | 'stuck' | 'pull' | 'review' | 'merge' | 'ready' | 'proposal' | 'followup' | 'ended'
 
 export type Card = {
   id: string
@@ -25,8 +25,12 @@ export type Card = {
 
 export type Ended = { pipeline: string; run: string; outcome: 'done' | 'failed' | 'dropped'; step?: string; tokens: number; pull_url?: string }
 
+export type AskDetail = { about: string; found: string; advice: string; why: string }
+
 export type Now = {
   cards: Card[]
+  asks?: Card[]
+  ask?: Record<string, AskDetail>
   ended?: Card[]
   hidden: Card[]
   steps: Record<string, Event>
@@ -35,9 +39,10 @@ export type Now = {
   followups: Record<string, FollowUpGroup>
 }
 
-export type Item = { card: Card; step?: Event; run?: Run; group?: FollowUpGroup }
+export type Item = { card: Card; step?: Event; run?: Run; group?: FollowUpGroup; ask?: AskDetail }
 
 export const GROUP: Record<Kind, string> = {
+  ask: 'The AI asks',
   question: 'An agent stands still',
   run: 'An agent stands still',
   step: 'To approve',
@@ -54,12 +59,15 @@ export const GROUP: Record<Kind, string> = {
 }
 
 function withData(now: Now, card: Card): Item {
+  if (card.kind === 'ask') return { card, ask: now.ask?.[card.id] }
   if (card.kind === 'step') return { card, step: now.steps[`${card.conversation}:${card.about}`] }
   if (card.kind === 'proposal') return { card, step: now.proposals[card.about] }
   if (card.kind === 'run' || card.kind === 'approval') return { card, run: now.runs[card.about] }
   if (card.kind === 'followup') return { card, group: now.followups[card.id] }
   return { card }
 }
+
+export const withAsks = (now: Now): Now => ({ ...now, cards: [...(now.asks ?? []), ...now.cards] })
 
 export const itemsOf = (now: Now): Item[] => now.cards.map((card) => withData(now, card))
 

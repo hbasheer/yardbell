@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react'
-import { CircleCheck, CircleQuestionMark, CircleSlash, CircleX, ExternalLink, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, Workflow, type LucideIcon } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { Bot, CircleCheck, CircleQuestionMark, CircleSlash, CircleX, ExternalLink, Flag, GitMerge, GitPullRequest, Hourglass, ListChecks, OctagonAlert, Workflow, type LucideIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { follow } from '@/dashboard/DashboardPage'
@@ -13,7 +13,7 @@ import { FollowUps } from '@/followups/FollowUps'
 import { cn } from '@/lib/class-names'
 import { ago, clock, postRun, tokens } from '@/pipelines/model'
 import { HeldBox, WaitBox, type RunAct } from '@/pipelines/Runs'
-import type { Card, Item, Kind } from './model'
+import type { AskDetail, Card, Item, Kind } from './model'
 
 export type Acts = {
   busy: (card: Card) => boolean
@@ -27,6 +27,7 @@ const WRONG = 'bg-destructive/10 text-destructive'
 const FINE = 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
 
 const LOOK: Record<Kind, [LucideIcon, string]> = {
+  ask: [Bot, ASKS],
   question: [CircleQuestionMark, ASKS],
   run: [Workflow, ASKS],
   step: [Workflow, ASKS],
@@ -171,6 +172,71 @@ function SessionCard({ card, a }: { card: Card; a: Acts }) {
   )
 }
 
+function AskCard({ card, ask, a }: { card: Card; ask?: AskDetail; a: Acts }) {
+  const [text, setText] = useState('')
+  const busy = a.busy(card)
+  const answer = (body: { key: string } | { text: string }) =>
+    a.decide(card, () => api('POST', `/api/ai/asks/${enc(card.conversation)}/${enc(card.about)}`, body))
+  const lines = ([['Advice', ask?.advice], ['Why', ask?.why]] as const).filter(([, said]) => said)
+  return (
+    <Frame
+      card={card}
+      title={
+        <>
+          {ask?.about && <span className="mb-0.5 block text-xs font-normal text-muted-foreground">{ask.about}</span>}
+          {card.title}
+        </>
+      }
+      foot={
+        <>
+          {card.choices.map((c, i) => (
+            <Button
+              key={c.key}
+              size="sm"
+              variant={i === 0 ? 'default' : 'outline'}
+              disabled={busy}
+              onClick={() => answer({ key: c.key })}
+              className="h-auto min-h-8 max-w-full shrink py-1.5 text-left wrap-anywhere whitespace-normal"
+            >
+              {c.label}
+            </Button>
+          ))}
+          <a href={`/dispatch?c=${enc(card.conversation)}`} className={cn('ml-auto text-xs text-muted-foreground', inText)}>
+            Open the conversation
+          </a>
+          <form
+            className="flex basis-full items-end gap-1.5 pt-1"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              if (await answer({ text: text.trim() })) setText('')
+            }}
+          >
+            <textarea
+              aria-label="Your answer"
+              rows={2}
+              maxLength={2000}
+              value={text}
+              placeholder="Or answer in your own words"
+              onChange={(e) => setText(e.target.value)}
+              className="min-w-0 flex-1 resize-y rounded-md border border-input bg-background px-2 py-1.5 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            />
+            <Button type="submit" size="sm" variant="outline" disabled={busy || !text.trim()}>
+              Send
+            </Button>
+          </form>
+        </>
+      }
+    >
+      {ask?.found && <p className="text-[13px] leading-relaxed wrap-anywhere whitespace-pre-line">{ask.found}</p>}
+      {lines.map(([label, said]) => (
+        <p key={label} className="text-[13px] leading-relaxed wrap-anywhere whitespace-pre-line">
+          <strong className="font-semibold">{label}:</strong> {said}
+        </p>
+      ))}
+    </Frame>
+  )
+}
+
 function RunsCard({ card, run, a }: { card: Card; run: NonNullable<Item['run']>; a: Acts }) {
   const act: RunAct = { busy: a.busy(card), reload: a.reload, act: (r, what, body) => a.decide(card, () => postRun(r, what, body)) }
   const live = run.terminals?.find((t) => t.current)
@@ -262,6 +328,7 @@ function EndedCard({ card, ended, a }: { card: Card; ended: NonNullable<Card['en
 
 export function NowCard({ item, legacy, a }: { item: Item; legacy: Legacy | null; a: Acts }) {
   const { card, step, run, group } = item
+  if (card.kind === 'ask') return <AskCard card={card} ask={item.ask} a={a} />
   if (step && legacy)
     return (
       <div data-now={card.id} className="min-w-0">

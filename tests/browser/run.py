@@ -13068,6 +13068,73 @@ class Suite:
         b.wait("window.__sent.some(([path, body]) => path === '/api/now/hide' && body.id === 'ended:run-x' && body.state.startsWith('failed:'))", "Got it hides the card")
         self.check_errors("an ended run on the Now page")
 
+    def test_now_shows_the_ai_asking_and_takes_an_answer(self):
+        b = self.b
+        ask = {"id": "ask:c1:a1", "kind": "ask", "state": "a1", "title": "Add a migration for refunds?", "text": "Yes", "machine": "", "name": "",
+               "since": "2026-12-23T09:00:00+00:00", "can_hide": False, "choices": [{"key": "yes", "label": "Yes"}, {"key": "no", "label": "No"}],
+               "conversation": "c1", "about": "a1"}
+        stopped = self.now_made("stopped", "hp:hp-down", "hp-down stopped on an error", machine=MACHINE, name="hp-down")
+        self.now_page()
+        self.hand_now([stopped], asks=[ask], ask={"ask:c1:a1": {"about": "docker stack", "found": "The ticket asks for it.", "advice": "Yes", "why": "It is additive."}})
+        card = self.now_card("ask:c1:a1")
+        b.wait(self.shown(card), "the AI's question")
+        heads = b.js("[...document.querySelectorAll('[data-now-page] h2')].map((x) => x.childNodes[0].textContent.trim())")
+        if heads != ["The AI asks", "Something went wrong"]:
+            raise Failure(f"the groups are {heads}")
+        said = b.js(f"{self.shown(card)}.innerText")
+        for want in ("docker stack", "Add a migration for refunds?", "The ticket asks for it.", "Advice", "Why", "It is additive.", "Open the conversation"):
+            if want not in said:
+                raise Failure(f"the card does not say {want!r}: {said!r}")
+        if said.index("docker stack") > said.index("Add a migration for refunds?"):
+            raise Failure(f"the subject is not above the question: {said!r}")
+        for name in ("Yes", "No", "Send"):
+            if name not in self.buttons(card):
+                raise Failure(f"the card offers {self.buttons(card)}, not {name}")
+        if b.js(f"{self.shown(card)}.querySelector('a[href*=\"c=c1\"]')?.getAttribute('href')") != "/dispatch?c=c1":
+            raise Failure("the card does not link its conversation")
+        if "Not now" in self.buttons(card):
+            raise Failure("the AI's question can be hidden")
+        b.js("window.__refuseOnce = {error: 'it was already answered'}")
+        self.now_press(card, "Yes")
+        b.wait("document.body.innerText.includes('it was already answered')", "the refusal")
+        b.wait(self.shown(card), "the card kept after the refusal")
+        self.now_press(card, "Yes")
+        b.wait(f"!{self.shown(card)}", "the answered card gone")
+        if b.js("window.__sent.at(-1)") != ["/api/ai/asks/c1/a1", {"key": "yes"}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        self.check_errors("the AI asking on the Now page")
+
+    def test_now_opens_the_conversation_the_ai_asks_from(self):
+        b = self.b
+        ask = {"id": "ask:aiaskchat:a1", "kind": "ask", "state": "a1", "title": "Add a migration for refunds?", "text": "Yes", "machine": "", "name": "",
+               "since": "2026-12-23T09:00:00+00:00", "can_hide": False, "choices": [{"key": "yes", "label": "Yes"}], "conversation": "aiaskchat", "about": "a1"}
+        asked = {"role": "ask", "id": "a1", "about": "docker stack", "question": "Add a migration for refunds?", "found": "The ticket asks for it.",
+                 "advice": "Yes", "why": "It is additive.", "choices": [{"key": "yes", "label": "Yes"}], "status": "open", "at": "2026-12-23T09:00:00+00:00"}
+        answered = {**asked, "id": "a0", "about": "slot", "question": "Which slot?", "found": "", "advice": "", "why": "", "status": "answered",
+                    "answer": {"text": "Use slot 2", "at": "2026-12-23T08:00:00+00:00"}}
+        chat = {"id": "aiaskchat", "title": "COM-1: Fix the login", "created": "2026-12-23T08:00:00+00:00", "updated": "2026-12-23T09:00:00+00:00",
+                "busy": False, "ai": {"key": "run:r1", "title": "COM-1: Fix the login"}, "events": [answered, asked]}
+        self.now_page()
+        self.hand_now([], asks=[ask], ask={ask["id"]: {"about": "docker stack", "found": "", "advice": "Yes", "why": ""}})
+        b.js("""((chat) => {
+          const before = window.fetch;
+          window.fetch = (url, init) => String(url).startsWith('/dispatch/conversations/aiaskchat')
+            ? Promise.resolve(new Response(JSON.stringify(chat), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+            : before(url, init);
+        })(%s)""" % json.dumps(chat))
+        card = self.now_card(ask["id"])
+        b.wait(self.shown(card), "the AI's question")
+        b.pump(0.6)
+        b.js(f"[...{self.shown(card)}.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Open the conversation').click()")
+        b.wait("location.pathname === '/ui/dispatch' && new URLSearchParams(location.search).get('c') === 'aiaskchat'", "the AI's conversation")
+        b.wait("document.querySelector('[data-ask=a1]')?.innerText.includes('Waiting for your answer on Now')", "the open question in the conversation")
+        said = b.js("document.querySelector('[data-ask=a1]').innerText")
+        for want in ("docker stack", "Add a migration for refunds?", "The ticket asks for it.", "Advice: Yes", "Why: It is additive."):
+            if want not in said:
+                raise Failure(f"the question in the conversation does not say {want!r}: {said!r}")
+        b.wait("document.querySelector('[data-ask=a0]')?.innerText.includes('You answered: Use slot 2')", "the answered question with its answer")
+        self.check_errors("the AI's conversation")
+
     def test_now_is_empty(self):
         b = self.b
         self.now_page()

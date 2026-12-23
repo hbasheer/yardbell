@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { PullView } from '../state/types'
 import type { ServerState } from '../state/views'
 import { ServerError } from '../api/client'
-import { mergeBody, mergeConfirm, nowHref, nowRows, nowRowSubtitle, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, withEnded, type Card, type NowList } from './model'
+import { mergeBody, mergeConfirm, nowHref, nowRows, nowRowSubtitle, askLines, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, withAsks, withEnded, type Card, type NowList } from './model'
 
 const server = (id: string, machine: string, now?: number, now_ended?: number): ServerState =>
   ({ server: { id, machine }, state: { now, now_ended }, connection: 'connected' }) as unknown as ServerState
@@ -109,6 +109,27 @@ describe('ended runs', () => {
   it('come after the cards, and a server from before them has none', () => {
     expect(withEnded(list({ ended: [card('e', 'ended')] })).cards.map((c) => c.id)).toEqual(['q', 'e'])
     expect(withEnded(list({})).cards.map((c) => c.id)).toEqual(['q'])
+  })
+})
+
+describe('the AI asks', () => {
+  const ask = { ...card('ask:c1:a1', 'ask', 'a1'), title: 'Add a migration?', can_hide: false, conversation: 'c1', about: 'a1' }
+  const list = (more: Partial<NowList>): NowList => ({ cards: [card('step:c:s', 'step')], hidden: [], steps: {}, runs: {}, proposals: {}, followups: {}, ...more })
+
+  it('puts the AI asks first', () => {
+    expect(sectionsOf(withAsks(list({ asks: [ask] })).cards)[0]).toEqual({ title: 'The AI asks', cards: [ask] })
+    expect(withAsks(list({ asks: undefined })).cards).toEqual(list({}).cards)
+    expect(withEnded(withAsks(list({ asks: [ask], ended: [card('e', 'ended')] }))).cards.map((c) => c.id)).toEqual(['ask:c1:a1', 'step:c:s', 'e'])
+  })
+
+  it('says what the AI found, its advice and why, leaving out what it did not say', () => {
+    expect(askLines({ about: 'docker stack', found: 'The ticket asks for it.', advice: 'Yes', why: 'It is additive.' })).toEqual([
+      ['', 'The ticket asks for it.'],
+      ['Advice', 'Yes'],
+      ['Why', 'It is additive.']
+    ])
+    expect(askLines({ about: '', found: '', advice: 'Yes', why: '' })).toEqual([['Advice', 'Yes']])
+    expect(askLines(undefined)).toEqual([])
   })
 })
 

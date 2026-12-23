@@ -219,6 +219,20 @@ export type PullEvent = {
 
 export type ErrorEvent = { role: 'error'; text: string }
 
+export type AskEvent = {
+  role: 'ask'
+  id: string
+  about: string
+  question: string
+  found?: string
+  advice?: string
+  why?: string
+  choices: { key: string; label: string }[]
+  status: 'open' | 'answered'
+  answer?: { key?: string; label?: string; text?: string; at?: string }
+  at?: string
+}
+
 export type DispatchEvent =
   | UserEvent
   | AssistantEvent
@@ -230,6 +244,7 @@ export type DispatchEvent =
   | SessionEvent
   | ReviewEvent
   | PullEvent
+  | AskEvent
   | ErrorEvent
 
 export type StreamLine = DispatchEvent | { role: 'conversation'; id: string } | { role: 'done' }

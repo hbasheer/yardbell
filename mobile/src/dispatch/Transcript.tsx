@@ -10,6 +10,7 @@ import type { AgentChoice } from '../steps/StepEditor'
 import { colors, feedback, radii, spacing, themedStyleSheet, useColorScheme } from '../ui/theme'
 import { blocks, stepsOf, type Block } from './blocks'
 import {
+  AskCard,
   EarlierUpdates,
   ErrorCard,
   GroupCard,
@@ -285,6 +286,9 @@ const BlockView = memo(function BlockView({ block, running, streaming, events, p
         ) : (
           <PullCard event={event} step={event.sent?.step ? steps.get(event.sent.step) : null} onSend={sendPull} onOpen={onOpenSession} />
         )
+      break
+    case 'ask':
+      body = <AskCard event={event} />
       break
     case 'error':
       body = <ErrorCard text={event.text} />

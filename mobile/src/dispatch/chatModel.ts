@@ -4,6 +4,7 @@ import { CLAUDE_MODELS } from './composer/models'
 import type {
   ActionEvent,
   AskAttachment,
+  AskEvent,
   Backend,
   Conversation,
   DispatchEvent,
@@ -113,6 +114,11 @@ export function userCaption(event: UserEvent): string {
   if (event.improve) return `Suggest a better prompt for ${event.improve.name} on ${event.improve.machine}`
   if (event.task) return `Saved prompt ${event.task.name} · version ${event.task.version}`
   return ''
+}
+
+export function askAnswer(event: AskEvent): string {
+  const said = event.answer?.label || event.answer?.text
+  return event.status === 'answered' && said ? `You answered: ${said}` : 'Waiting for your answer on Now'
 }
 
 export function proposedPrompt(text: string): string {

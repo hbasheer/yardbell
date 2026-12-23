@@ -11,7 +11,8 @@ export const PHONE_MAIN: [PhoneKey, string][] = [
   ['pipeline_waiting', 'Pipeline needs you'],
   ['pipeline_finished', 'Pipeline finished'],
   ['proposals', 'Proposals from MCP clients'],
-  ['dispatch', 'Dispatch steps waiting for you, and automatic reviews that need you']
+  ['dispatch', 'Dispatch steps waiting for you, and automatic reviews that need you'],
+  ['ai_asks', 'The AI asks']
 ]
 
 export const PHONE_PULLS: [PhoneKey, string][] = [

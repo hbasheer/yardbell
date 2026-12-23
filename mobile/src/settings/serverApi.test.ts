@@ -37,6 +37,7 @@ const phone: PhoneSettings = {
   pipeline_finished: false,
   proposals: true,
   dispatch: true,
+  ai_asks: true,
   pull_ci_failed: true,
   pull_conflicts: true,
   pull_ready: true,

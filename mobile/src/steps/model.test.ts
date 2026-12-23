@@ -315,6 +315,13 @@ describe('where, trail and outcome', () => {
     expect(trail(step('stop_session', {}, { rule: { action: 'start_session', machine: 'any', folder: 'app' } }), 'pending')).toContain('start sessions on any machine in app')
   })
 
+  it('says when the AI proposed a step', () => {
+    expect(trail(step('stop_session', {}, { by: 'ai', status: 'pending' }), 'pending')).toMatch(/^Proposed by the AI/)
+    expect(trail(step('stop_session', {}, { by: 'ai', status: 'rejected' }), 'rejected')).toBe('Proposed by the AI · Rejected')
+    const edited = step('send_to_session', { text: 'new' }, { by: 'ai', status: 'edited', original: { text: 'old' } })
+    expect(editNote(edited)?.proposedLabel).toBe('What the AI proposed')
+  })
+
   it('says what the step did', () => {
     const done = (tool: string, text: string, input: Record<string, unknown> = {}, extra: Partial<ActionEvent> = {}) =>
       step(tool, input, { status: 'approved', result: { ok: true, text }, ...extra })

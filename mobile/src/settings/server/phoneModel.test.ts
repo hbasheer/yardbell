@@ -24,7 +24,9 @@ describe('switches', () => {
     const keys = [...PHONE_MAIN, ...PHONE_PULLS].map(([k]) => k)
     expect(new Set(keys).size).toBe(keys.length)
     expect(keys).toEqual(expect.arrayContaining(['dispatch', 'session_ended', 'session_stuck', 'pull_closed', 'limit_reset']))
-    expect(keys).toHaveLength(14)
+    expect(keys).toHaveLength(15)
+    expect(PHONE_MAIN).toContainEqual(['ai_asks', 'The AI asks'])
+    expect(PHONE_MAIN.findIndex(([k]) => k === 'ai_asks')).toBe(PHONE_MAIN.findIndex(([k]) => k === 'dispatch') + 1)
   })
 
   it('shows a value being saved over the server value', () => {
