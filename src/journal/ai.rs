@@ -23,3 +23,17 @@ pub fn sent_back(conversation: &str, line: &str) -> Entry {
         .outside(line)
         .conversation(conversation)
 }
+
+pub fn took(conversation: &str, id: &str, title: &str, place: &str, source: &str) -> Entry {
+    Entry::by(
+        Who::Ai,
+        "ai.took",
+        format!("The AI took {id} from {source}, for {place}"),
+    )
+    .outside(title)
+    .conversation(conversation)
+}
+
+pub fn left(id: &str, why: &str) -> Entry {
+    Entry::by(Who::Ai, "ai.left", format!("The AI left {id}: {why}"))
+}

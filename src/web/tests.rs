@@ -15,6 +15,7 @@ use tower::ServiceExt;
 mod activity;
 mod agent_mode;
 mod ai;
+mod ai_takes;
 mod auto_merge;
 mod changes;
 mod connectors;
@@ -246,6 +247,9 @@ fn rig() -> Rig {
         )),
         wakes: Arc::new(crate::ai::wake::Wakes::load(
             dir.path().join("ai_wake.json"),
+        )),
+        taken: Arc::new(crate::ai::takes::Taken::load(
+            dir.path().join("ai_taken.json"),
         )),
         journal,
         automatic: Arc::new(crate::automatic::Automatic::load(

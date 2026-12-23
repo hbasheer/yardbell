@@ -77,6 +77,7 @@ pub(crate) fn due_now(app: &AppState) -> Vec<(AiWork, Vec<Event>)> {
 }
 
 async fn round(app: &Arc<AppState>) {
+    super::ai_takes::look(app, chrono::Local::now(), false).await;
     let due = due_now(app);
     if due.is_empty() {
         return;

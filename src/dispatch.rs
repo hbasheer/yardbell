@@ -436,6 +436,23 @@ impl Dispatch {
         id
     }
 
+    pub fn follow(&self, id: &str, key: &str) {
+        let added = {
+            let mut chats = self.shared.lock();
+            let Some(c) = chats.get_mut(id) else {
+                return;
+            };
+            let added = !c.stored.follows.iter().any(|k| k == key);
+            if added {
+                c.stored.follows.push(key.to_string());
+            }
+            added
+        };
+        if added {
+            self.shared.save(id);
+        }
+    }
+
     pub fn ai_conversation_of(&self, key: &str) -> Option<String> {
         ai_conversation_in(&self.shared.lock(), key)
     }
@@ -790,12 +807,15 @@ impl Dispatch {
             .values()
             .filter(|c| c.stored.events.iter().any(is_open_ask));
         asking
-            .filter_map(|c| Some((c.stored.ai.as_ref()?, &c.stored.sessions)))
-            .flat_map(|(work, sessions)| {
-                let started = sessions
+            .filter_map(|c| Some((c.stored.ai.as_ref()?, &c.stored)))
+            .flat_map(|(work, stored)| {
+                let started = stored
+                    .sessions
                     .iter()
                     .map(|t| crate::agent_mode::session_key(&t.machine, &t.name));
-                std::iter::once(work.key.clone()).chain(started)
+                std::iter::once(work.key.clone())
+                    .chain(stored.follows.iter().cloned())
+                    .chain(started)
             })
             .collect()
     }
@@ -1260,6 +1280,9 @@ fn earlier_review_in(
 fn ai_conversation_in(chats: &HashMap<String, Conversation>, key: &str) -> Option<String> {
     let ai = || chats.values().filter(|c| c.stored.ai.is_some());
     if let Some(c) = ai().find(|c| c.stored.ai.as_ref().is_some_and(|w| w.key == key)) {
+        return Some(c.stored.id.clone());
+    }
+    if let Some(c) = ai().find(|c| c.stored.follows.iter().any(|k| k == key)) {
         return Some(c.stored.id.clone());
     }
     if !key.starts_with("session:") {
@@ -2293,6 +2316,42 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             title: "hp-web-2 on hp".into(),
         };
         assert_eq!(dispatch.ai_conversation(&session), id);
+    }
+
+    #[tokio::test]
+    async fn a_run_the_ai_started_wakes_its_tickets_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "ticket:todo:1".into(),
+            title: "TODO-1: Fix the inbox".into(),
+        });
+        assert_eq!(dispatch.ai_conversation_of("run:r9"), None);
+        dispatch.follow(&id, "run:r9");
+        dispatch.follow(&id, "run:r9");
+        assert_eq!(dispatch.ai_conversation_of("run:r9"), Some(id.clone()));
+        let run = AiWork {
+            key: "run:r9".into(),
+            title: "TODO-1 Fix the inbox".into(),
+        };
+        assert_eq!(dispatch.ai_conversation(&run), id, "no second conversation");
+        let again = fake_claude(dir.path(), "true");
+        assert_eq!(
+            again.ai_conversation_of("run:r9"),
+            Some(id.clone()),
+            "saved"
+        );
+        assert_eq!(again.ai_work(&id).unwrap().key, "ticket:todo:1");
+        assert!(!dispatch.asked_by_ai().contains(&"run:r9".to_string()));
+        let ask: crate::ai::Ask = serde_json::from_value(json!({
+            "about": "TODO-1", "question": "Which pipeline?",
+            "choices": [{ "key": "p1", "label": "P1" }],
+        }))
+        .unwrap();
+        dispatch.ask_person(&id, &ask).unwrap();
+        let asked = dispatch.asked_by_ai();
+        assert!(asked.contains(&"ticket:todo:1".to_string()), "{asked:?}");
+        assert!(asked.contains(&"run:r9".to_string()), "{asked:?}");
     }
 
     #[tokio::test]

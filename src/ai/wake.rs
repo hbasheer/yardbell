@@ -44,6 +44,27 @@ pub enum Event {
         step: String,
         decision: String,
     },
+    Picked {
+        source: String,
+        id: String,
+        title: String,
+        place: String,
+        text: String,
+        pipelines: Vec<String>,
+    },
+    Unplaced {
+        id: String,
+        title: String,
+        text: String,
+        projects: Vec<String>,
+    },
+}
+
+fn listed_or_none(names: &[String]) -> String {
+    match names {
+        [] => "none".into(),
+        names => names.join(", "),
+    }
 }
 
 impl Event {
@@ -72,6 +93,32 @@ impl Event {
             Event::Decided { step, decision } => {
                 format!("The person {decision} what you proposed: {step}.")
             }
+            Event::Picked {
+                source,
+                id,
+                title,
+                place,
+                text,
+                pipelines,
+            } => format!(
+                "You took {id}: {title}, from {source}. Its place is {place}.\n\n{text}\n\n\
+Start it with run_pipeline giving only the pipeline id, or with start_session in that folder for \
+small work, and say why. Pipelines that can work there: {}. If none fits or two fit equally, call \
+ask_person.",
+                listed_or_none(pipelines)
+            ),
+            Event::Unplaced {
+                id,
+                title,
+                text,
+                projects,
+            } => format!(
+                "{id}: {title} is a To do item with no project yet.\n\n{text}\n\n\
+Propose the project where it belongs with update_todo; the person confirms it on Now. Projects \
+where you work: {}. If none fits, call ask_person. Never propose the project Linear tickets go to \
+without asking.",
+                listed_or_none(projects)
+            ),
         }
     }
 }
@@ -357,6 +404,15 @@ impl Wakes {
             s.push(work, event);
             true
         });
+    }
+
+    // Taken work has no run or session yet, so only following it lets its wake through.
+    pub fn follow(&self, key: &str) {
+        self.change(|s| s.followed.insert(key.to_string()));
+    }
+
+    pub fn unfollow(&self, key: &str) {
+        self.change(|s| s.followed.remove(key));
     }
 
     pub fn queued(&self, key: &str) -> Vec<Event> {
@@ -1285,6 +1341,71 @@ The person answered \"Migrate?\": Yes\n\nThe person handed this to you: Finish i
         ] {
             assert!(note.contains(part), "{part}: {note}");
         }
+    }
+
+    #[test]
+    fn words_name_what_the_ai_took() {
+        let said = words(&[Event::Picked {
+            source: "To do".into(),
+            id: "TODO-3".into(),
+            title: "Fix the inbox".into(),
+            place: "slots on hp, /r/slots".into(),
+            text: "notes".into(),
+            pipelines: vec![],
+        }]);
+        assert!(
+            said.starts_with(
+                "You took TODO-3: Fix the inbox, from To do. Its place is slots on hp, /r/slots."
+            ),
+            "{said}"
+        );
+        assert!(said.contains("\n\nnotes\n\n"), "{said}");
+        assert!(
+            said.contains("Pipelines that can work there: none."),
+            "{said}"
+        );
+        let two = words(&[Event::Picked {
+            source: "Linear".into(),
+            id: "COM-1".into(),
+            title: "Fix login".into(),
+            place: "slots on hp, /r/slots".into(),
+            text: "Fix it".into(),
+            pipelines: vec!["Implement".into(), "Small fix".into()],
+        }]);
+        assert!(
+            two.contains("Pipelines that can work there: Implement, Small fix."),
+            "{two}"
+        );
+        let unplaced = words(&[Event::Unplaced {
+            id: "TODO-4".into(),
+            title: "Tidy".into(),
+            text: "notes".into(),
+            projects: vec!["slots (hp:/r/slots)".into()],
+        }]);
+        assert!(
+            unplaced.starts_with("TODO-4: Tidy is a To do item with no project yet."),
+            "{unplaced}"
+        );
+        for part in [
+            "with update_todo",
+            "Projects where you work: slots (hp:/r/slots).",
+            "Never propose the project Linear tickets go to without asking.",
+        ] {
+            assert!(unplaced.contains(part), "{part}: {unplaced}");
+        }
+    }
+
+    #[test]
+    fn a_followed_ticket_may_wake() {
+        let w = world();
+        assert!(!w.may("ticket:COM-1", false));
+        w.wakes.follow("ticket:COM-1");
+        assert!(w.may("ticket:COM-1", false));
+        assert!(!w.may("ticket:COM-1", true), "paused");
+        w.look();
+        assert!(w.may("ticket:COM-1", false), "a look keeps it followed");
+        w.wakes.unfollow("ticket:COM-1");
+        assert!(!w.may("ticket:COM-1", false));
     }
 
     #[test]

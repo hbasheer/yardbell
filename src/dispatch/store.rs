@@ -36,6 +36,9 @@ pub(super) struct Stored {
     pub(super) tokens: Option<crate::pipeline::tokens::Tokens>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) ai: Option<crate::ai::AiWork>,
+    // The runs a conversation that follows taken work started, so their news comes back to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) follows: Vec<String>,
 }
 
 pub(super) struct Conversation {

@@ -6,6 +6,7 @@ use crate::config::Config;
 use crate::dispatch::Step;
 use crate::pipeline::definition::{Definition, MachineChoice, StepKind};
 use crate::pipeline::record::Run;
+use crate::projects::Added;
 use crate::state::SessionView;
 use serde_json::Value;
 
@@ -153,6 +154,48 @@ fn of_pipeline(cfg: &Config, defs: &[Definition], input: &Value) -> Place {
         machines.push(m.to_string());
     }
     if !machines.is_empty() && machines.iter().all(|m| ai_machine(cfg, m)) {
+        Place::Ai
+    } else {
+        Place::Human
+    }
+}
+
+enum Lands {
+    Home,
+    On(String),
+}
+
+// A run held to its home works where it was started wherever Plan or a pick would choose.
+fn lands(def: &Definition, id: &str, depth: usize) -> Option<Lands> {
+    match &def.step(id)?.kind {
+        StepKind::Plan { .. } => Some(Lands::Home),
+        StepKind::Agent { machine, .. } => match machine {
+            MachineChoice::Pick(_) => Some(Lands::Home),
+            MachineChoice::Name(m) => Some(Lands::On(m.clone())),
+            MachineChoice::SameAs(other) if depth < def.steps.len() => lands(def, other, depth + 1),
+            MachineChoice::SameAs(_) => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn pipeline_at(cfg: &Config, def: &Definition, home: &Added) -> Place {
+    if mode_at(cfg, &home.machine, Some(&home.path)) != Mode::Ai {
+        return Place::Human;
+    }
+    let mut works = false;
+    for step in &def.steps {
+        if !matches!(step.kind, StepKind::Agent { .. } | StepKind::Plan { .. }) {
+            continue;
+        }
+        works = true;
+        match lands(def, &step.id, 0) {
+            Some(Lands::Home) => {}
+            Some(Lands::On(m)) if m == home.machine || ai_machine(cfg, &m) => {}
+            _ => return Place::Human,
+        }
+    }
+    if works {
         Place::Ai
     } else {
         Place::Human
@@ -437,6 +480,41 @@ mod tests {
         };
         assert_eq!(with("hp"), Place::Ai);
         assert_eq!(with("mini"), Place::Human);
+    }
+
+    #[test]
+    fn a_held_run_counts_plan_and_pick_as_its_home() {
+        let mut w = world();
+        with_project(&mut w.cfg, "hp", "/r/slots", Some(Mode::Ai));
+        let home = w.cfg.projects.get("hp:/r/slots").unwrap().clone();
+        let at = |w: &World, def: &Definition| pipeline_at(&w.cfg, def, &home);
+        let held = pipeline(json!([
+            { "id": "plan", "name": "Plan", "kind": "plan", "machines": [] },
+            agent("a", json!({ "pick": [] })),
+            agent("b", json!({ "name": "hp" })),
+            agent("c", json!({ "same_as": "plan" })),
+        ]));
+        assert_eq!(at(&w, &held), Place::Ai);
+        assert_eq!(
+            of_pipeline(&w.cfg, std::slice::from_ref(&held), &json!({ "id": "p1" })),
+            Place::Human,
+            "anywhere else, Plan and pick may land on mini"
+        );
+        let on_mini = pipeline(json!([agent("a", json!({ "name": "mini" }))]));
+        assert_eq!(at(&w, &on_mini), Place::Human);
+        let after_mini = pipeline(json!([
+            agent("a", json!({ "name": "mini" })),
+            agent("b", json!({ "same_as": "a" })),
+        ]));
+        assert_eq!(at(&w, &after_mini), Place::Human);
+        let lost = pipeline(json!([agent("a", json!({ "same_as": "nowhere" }))]));
+        assert_eq!(at(&w, &lost), Place::Human);
+        let report = pipeline(json!([{ "id": "r", "name": "Report", "kind": "report" }]));
+        assert_eq!(at(&w, &report), Place::Human, "no step works anywhere");
+        w.cfg.agent_mode.machines.insert("mini".into(), Mode::Ai);
+        assert_eq!(at(&w, &on_mini), Place::Ai, "another AI machine");
+        with_project(&mut w.cfg, "hp", "/r/slots", Some(Mode::Human));
+        assert_eq!(at(&w, &held), Place::Human, "the home itself is Human");
     }
 
     #[test]
