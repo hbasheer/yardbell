@@ -1,5 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { actionsOf, draftProblem, grouped, lineOf, markWord, split, startPreset, task, todoFeedRows, todoFeedSubtitle, todoHref, type Heading, type Todo, type TodoList } from './model'
+import {
+  actionsOf,
+  draftProblem,
+  editable,
+  editRequest,
+  grouped,
+  joined,
+  lineOf,
+  markWord,
+  projectChoices,
+  split,
+  startPreset,
+  task,
+  todoFeedRows,
+  todoFeedSubtitle,
+  todoHref,
+  type Heading,
+  type Todo,
+  type TodoList
+} from './model'
 
 const NOW = Date.parse('2026-12-22T12:00:00Z')
 const heading = (more: Partial<Heading> = {}): Heading => ({ id: 'hp:/p/app', name: 'app', machine: 'hp', path: '/p/app', mode: 'human', ...more })
@@ -86,12 +105,14 @@ describe('an item', () => {
   it('offers what fits its state', () => {
     expect(actionsOf(todo())).toEqual(['start', 'done'])
     expect(actionsOf(todo({ project: undefined }))).toEqual(['start', 'done'])
-    expect(actionsOf(todo({ gone: true }))).toEqual(['done'])
+    expect(actionsOf(todo({ gone: true }))).toEqual(['done', 'move'])
     expect(actionsOf(todo({ state: 'started', started: { by: 'you', machine: 'hp', session: 'a', at: '' } }))).toEqual(['session', 'done'])
+    expect(actionsOf(todo({ state: 'started', gone: true, started: { by: 'you', machine: 'hp', session: 'a', at: '' } }))).toEqual(['session', 'done', 'move'])
     expect(actionsOf(todo({ state: 'started', started: { by: 'you', run: 'r-1', at: '' } }))).toEqual(['done'])
     expect(actionsOf(todo({ state: 'started', session_ended: true, started: { by: 'you', machine: 'hp', session: 'a', at: '' } }))).toEqual(['done', 'again'])
-    expect(actionsOf(todo({ state: 'started', gone: true, session_ended: true, started: { by: 'you', machine: 'hp', session: 'a', at: '' } }))).toEqual(['done'])
-    expect(actionsOf(todo({ state: 'done' }))).toEqual([])
+    expect(actionsOf(todo({ state: 'started', gone: true, session_ended: true, started: { by: 'you', machine: 'hp', session: 'a', at: '' } }))).toEqual(['done', 'move'])
+    expect(actionsOf(todo({ state: 'done' }))).toEqual(['back'])
+    expect(actionsOf(todo({ state: 'done', gone: true }))).toEqual(['back'])
   })
 
   it('starts a session in its project with its task and its id', () => {
@@ -114,6 +135,50 @@ describe('an item', () => {
   it('starts only in a project, the one picked for an item with none yet', () => {
     expect(startPreset('s', todo({ project: undefined }))).toBeNull()
     expect(startPreset('s', todo({ project: undefined }), 'nas:/p/api')).toMatchObject({ machine: 'nas', folder: '/p/api' })
+  })
+})
+
+describe('editing', () => {
+  it('puts the title on the first line and the notes after it, and reads them back the same', () => {
+    const t = todo({ notes: 'It fails on Safari.\n\nSee the log.' })
+    expect(joined(t)).toBe('Fix the login\nIt fails on Safari.\n\nSee the log.')
+    expect(split(joined(t))).toEqual({ title: 'Fix the login', notes: 'It fails on Safari.\n\nSee the log.' })
+    expect(joined(todo({ notes: '' }))).toBe('Fix the login')
+    expect(joined(todo({ notes: undefined }))).toBe('Fix the login')
+  })
+
+  it('opens on an open or started item, never a done one', () => {
+    expect(editable(todo())).toBe(true)
+    expect(editable(todo({ gone: true }))).toBe(true)
+    expect(editable(todo({ state: 'started', started: { by: 'you', run: 'r-1', at: '' } }))).toBe(true)
+    expect(editable(todo({ state: 'done' }))).toBe(false)
+  })
+
+  it('offers No project yet and the projects, and keeps a removed project until another is picked', () => {
+    const projects = [heading(), heading({ id: 'nas:/p/api', name: 'api', machine: 'nas', path: '/p/api' })]
+    const listed = [
+      { id: null, label: 'No project yet' },
+      { id: 'hp:/p/app', label: 'app', machine: 'hp' },
+      { id: 'nas:/p/api', label: 'api', machine: 'nas' }
+    ]
+    expect(projectChoices(projects)).toEqual(listed)
+    expect(projectChoices(projects, 'hp:/p/app')).toEqual(listed)
+    expect(projectChoices(projects, 'hp:/p/old')).toEqual([...listed, { id: 'hp:/p/old', label: 'hp:/p/old (no longer a project)' }])
+  })
+
+  it('sends the whole title and notes with the project picked, or none', () => {
+    const t = todo({ notes: 'It fails on Safari.' })
+    expect(editRequest(t, '  Fix the login on Safari \nSince 17.2\n', 'nas:/p/api')).toEqual({ id: 14, title: 'Fix the login on Safari', notes: 'Since 17.2', project: 'nas:/p/api' })
+    expect(editRequest(t, joined(t), null)).toEqual({ id: 14, title: 'Fix the login', notes: 'It fails on Safari.', project: null })
+    expect(editRequest(t, joined(t), 'hp:/p/app')).toEqual({ id: 14, title: 'Fix the login', notes: 'It fails on Safari.', project: 'hp:/p/app' })
+  })
+
+  it('keeps what changed elsewhere while the editor was open, for anything left as it was', () => {
+    const opened = todo({ notes: 'It fails on Safari.', project: 'hp:/p/app' })
+    const now = todo({ title: 'Fix the login page', notes: 'Since 17.2', project: 'nas:/p/api' })
+    const start = { text: joined(opened), project: opened.project ?? null }
+    expect(editRequest(now, joined(opened), 'nas:/p/web', start)).toEqual({ id: 14, title: 'Fix the login page', notes: 'Since 17.2', project: 'nas:/p/web' })
+    expect(editRequest(now, 'Fix it\nNow', 'hp:/p/app', start)).toEqual({ id: 14, title: 'Fix it', notes: 'Now', project: 'nas:/p/api' })
   })
 })
 

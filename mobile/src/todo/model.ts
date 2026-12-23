@@ -25,7 +25,9 @@ export type Todo = {
 export type Heading = { id: string; name: string; machine: string; path: string; mode: Mode }
 export type TodoList = { items: Todo[]; projects: Heading[]; stopped: boolean }
 export type Group = { key: string; name: string; heading?: Heading; gone: boolean; open: Todo[]; done: Todo[] }
-export type Action = 'start' | 'again' | 'session' | 'done'
+export type Action = 'start' | 'again' | 'session' | 'done' | 'move' | 'back'
+export type TodoEdit = { id: number; title: string; notes: string; project: string | null }
+export type ProjectChoice = { id: string | null; label: string; machine?: string }
 
 export const NO_PROJECT = 'none'
 export const GONE = 'gone'
@@ -72,6 +74,23 @@ export function draftProblem(text: string): string | null {
   return null
 }
 
+export const joined = (t: Todo) => (t.notes ? `${t.title}\n${t.notes}` : t.title)
+
+export const editable = (t: Todo) => t.state !== 'done'
+
+export function projectChoices(projects: Heading[], kept?: string): ProjectChoice[] {
+  const choices: ProjectChoice[] = [{ id: null, label: NAMES[NO_PROJECT] }, ...projects.map((h) => ({ id: h.id, label: h.name, machine: h.machine }))]
+  return kept && !projects.some((h) => h.id === kept) ? [...choices, { id: kept, label: `${kept} (no longer a project)` }] : choices
+}
+
+export type Opened = { text: string; project: string | null }
+
+export function editRequest(t: Todo, text: string, project: string | null, opened?: Opened): TodoEdit {
+  const words = opened && text === opened.text ? { title: t.title, notes: t.notes ?? '' } : split(text)
+  const place = opened && project === opened.project ? (t.project ?? null) : project
+  return { id: t.id, ...words, project: place }
+}
+
 export const task = (t: Todo) => (t.notes ? `${t.title}\n\n${t.notes}` : t.title)
 
 export function placeOf(project?: string): { machine: string; path: string } | null {
@@ -98,10 +117,13 @@ export function lineOf(t: Todo, now = Date.now()): string {
 }
 
 export function actionsOf(t: Todo): Action[] {
-  if (t.state === 'done') return []
-  if (t.session_ended) return t.gone ? ['done'] : ['done', 'again']
-  if (t.state === 'started') return t.started?.session && t.started.machine ? ['session', 'done'] : ['done']
-  return t.gone ? ['done'] : ['start', 'done']
+  if (t.state === 'done') return ['back']
+  if (t.session_ended) return t.gone ? ['done', 'move'] : ['done', 'again']
+  if (t.state === 'started') {
+    const actions: Action[] = t.started?.session && t.started.machine ? ['session', 'done'] : ['done']
+    return t.gone ? [...actions, 'move'] : actions
+  }
+  return t.gone ? ['done', 'move'] : ['start', 'done']
 }
 
 export function startPreset(serverId: string, t: Todo, project = t.project): NewSessionOpen | null {

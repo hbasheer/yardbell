@@ -5682,6 +5682,7 @@ class Suite:
             const review = (id, branch, path, stage) => ({machine: 'hp', path, branch, ticket: '-', asked: new Date().toISOString(), note: 'it stopped', standing: '', pull: null, pin: null, id, stage, by_itself: false, report: null, sent: null, started: '', done: new Date().toISOString()});
             if (at) at.reviews.unshift(review('going1', at.branch, at.path, 'reading'));
             body.rows.push({machine: 'hp', path: '/gone/eng-9', folder: '', branch: 'eng-9-gone', ticket: '-', there: false, pull: null, sessions: [], reviews: [review('gone1', 'eng-9-gone', '/gone/eng-9', 'failed'), review('gone2', 'eng-9-gone', '/gone/eng-9', 'done')]});
+            body.rows.push({machine: 'hp', path: '/q/eng-8', folder: '', branch: 'eng-8-queued', ticket: '-', there: true, pull: null, sessions: [], reviews: [review('queued1', 'eng-8-queued', '/q/eng-8', 'waiting')]});
             return new Response(JSON.stringify(body), {headers: {'Content-Type': 'application/json'}});
           };
           [...document.querySelectorAll('nav a, nav button')].find((x) => x.textContent.trim() === 'Reviews').click();
@@ -5703,6 +5704,15 @@ class Suite:
         b.wait("window.__sent.length === 1", "the delete sent")
         path, body = b.js("window.__sent[0]")
         if path != "/api/reviews/delete" or body != {"machine": MACHINE, "path": "/gone/eng-9", "branch": "eng-9-gone"}:
+            raise Failure(f"the delete asked for the wrong thing: {path} {body}")
+        queued = "document.querySelector('[data-review-row=eng-8-queued]')"
+        b.wait(f"{queued}?.querySelector(':scope > div [aria-label^=\"Delete the reviews of\"]')", "the trash of a review that only waits")
+        b.js(f"{queued}.querySelector('[aria-label^=\"Delete the reviews of\"]').click()")
+        b.wait("document.querySelector('[role=dialog]')?.innerText.includes('Delete the review of eng-8-queued?') && document.querySelector('[role=dialog]').innerText.includes('The queued review is cancelled. The branch and its code stay.')", "the confirm that cancels the queued review")
+        b.js("[...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent === 'Delete').click()")
+        b.wait("window.__sent.length === 2", "the queued review deleted")
+        path, body = b.js("window.__sent[1]")
+        if path != "/api/reviews/delete" or body != {"machine": MACHINE, "path": "/q/eng-8", "branch": "eng-8-queued"}:
             raise Failure(f"the delete asked for the wrong thing: {path} {body}")
         self.check_errors("deleting a branch's reviews")
 
@@ -13337,6 +13347,7 @@ class Suite:
             raise Failure(f"the page sent {sent}, not {want}")
         self.now_press(review, "Open the review")
         b.wait(f"location.pathname === '/ui/dispatch' && new URLSearchParams(location.search).get('c') === '{REVIEW_CHAT}'", "the review's conversation")
+        b.wait("window.__sent.some(([path, body]) => path === '/api/now/hide' && body.id === 'review:hp:hp-app' && body.state === 's1')", "opening the review puts it away")
         self.check_errors("pull requests on the Now page")
 
     def test_now_a_risky_ready_card_names_the_risk_before_merging(self):

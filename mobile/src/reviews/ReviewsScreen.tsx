@@ -20,7 +20,7 @@ import { LoadErrorState, StateView } from '../ui/StateView'
 import { colors, feedback, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { useAppActive } from '../ui/useAppActive'
 import { askReview, cancelReview, deleteReviews, fixFindings, readReviews } from './api'
-import { arranged, asEvent, firstPicks, isOpen, keyOf, nameOf, needYou, readBy, sentWords, standing, subtitleOf, type Review, type Row } from './model'
+import { arranged, asEvent, deletable, deleteWords, firstPicks, isOpen, keyOf, nameOf, needYou, readBy, sentWords, standing, subtitleOf, type Review, type Row } from './model'
 
 const REFRESH_MS = 4000
 
@@ -116,7 +116,7 @@ function Branch({ row, server, open, stopped, onToggle, reload, onPlace }: Branc
   const subtitle = subtitleOf(row)
   const [deleting, setDeleting] = useState(false)
   const [problem, setProblem] = useState('')
-  const many = row.reviews.length > 1
+  const sure = deleteWords(row)
   const remove = async () => {
     setDeleting(false)
     setProblem('')
@@ -154,7 +154,7 @@ function Branch({ row, server, open, stopped, onToggle, reload, onPlace }: Branc
           </View>
           <ChevronDown size={18} color={colors.textMuted} strokeWidth={2} style={open ? undefined : styles.closed} />
         </Pressable>
-        {row.reviews.length > 0 && !isOpen(row.reviews[0]) ? (
+        {deletable(row) ? (
           <View style={styles.trash}>
             <DeleteButton label={`Delete the reviews of ${nameOf(row)}`} onPress={() => setDeleting(true)} />
           </View>
@@ -167,8 +167,8 @@ function Branch({ row, server, open, stopped, onToggle, reload, onPlace }: Branc
       ) : null}
       <ConfirmModal
         visible={deleting}
-        title={`Delete ${many ? `the ${row.reviews.length} reviews` : 'the review'} of ${nameOf(row)}?`}
-        message={`${many ? 'Their reports go' : 'Its report goes'} too. The branch and its code stay.`}
+        title={sure.title}
+        message={sure.message}
         confirmLabel="Delete"
         destructive
         onConfirm={() => void remove()}

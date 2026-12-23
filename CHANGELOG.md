@@ -36,8 +36,21 @@ and the project uses [Semantic Versioning](https://semver.org).
   instead. **Merge** stays your tap.
 - **The Activity log names the AI.** What the AI did, what it was refused, its questions, your answers
   and what it handed back each have a line, and **Who** has **The AI**.
+- **Edit a To do item on the phone.** Tap the title of an open or started item to change its words
+  and its project, then **Save**. An item under **No longer a project** has **Move to…**, and
+  **Put back** in the **Done** fold opens a done item again.
+- **A queued review can be deleted.** The trash icon of a branch on the Reviews page, on the computer
+  and the phone, now shows while its review only waits for the session to be idle. Deleting cancels
+  that review, so it is never typed later, and the confirm says so. While a review is being read, the
+  trash stays hidden.
 - **The AI mark on a To do project says what the AI does today.** Its tooltip said the AI takes the
   top open item. It does not take items from the list yet, so the tooltip now says to start them yourself.
+- **The Now page stops showing the same card again and again.** A review card keeps one name for its
+  branch, so **Not now** still holds when a merge request read fails or a machine reconnects. A
+  merge request stays known through a failed read for up to 30 minutes, and while a machine is down.
+  Sessions on one branch share one review card, the reader a review starts from the Reviews page gets
+  no cards of its own, and **Open the review** puts the card away until a new review finishes. Review
+  cards hidden before this update show once more.
 
 ## [0.11.123] - 2026-12-23
 

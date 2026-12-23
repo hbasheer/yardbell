@@ -146,8 +146,10 @@ the top adds an item, first line the title, with its send button, in the project
 in none. **Start a session** opens the phone's New session with the item's task, after asking for a
 project when it has none, and **Start again** does the same once its session ended. **Done** finishes
 an item into the **Done** fold, and the trash icon deletes it after you confirm. A started item has
-**Session**, which opens its session. Pipelines are started from the computer, and items are edited,
-moved and put back there too.
+**Session**, which opens its session. Tapping the title of an item that is not done opens it for
+editing, first line the title and the rest notes, with its project to pick under it, then **Save** or
+**Cancel**. An item under **No longer a project** has **Move to…**, which opens the same editor, and
+**Put back** in the **Done** fold opens a done item again. Pipelines are started from the computer.
 
 ### Dashboard
 
@@ -1661,11 +1663,12 @@ the last 20 reviews of a branch, for 90 days, in `reviews.json` in its state fol
 Dispatch conversation asked for comes back there as a card as well.
 
 The trash icon at the right end of a row deletes all its reviews, after you confirm. The branch and
-its code stay, and so does the row while a session works on the branch or a request is open. It is not
-there while a review is queued or being read: **Cancel** or **Stop waiting** first. When a read-only
+its code stay, and so does the row while a session works on the branch or a request is open. A review
+that is only queued has not started, so deleting cancels it, and a Dispatch conversation that asked for
+it hears so. The trash is not there while a review is being read: **Stop waiting** first. When a read-only
 session that Yardbell started for a review is still open, close it first, since only its review tells
 Yardbell that it reads and does not work on the branch. The Activity page keeps a line, such as
-**Deleted 2 reviews of eng-1301-inbox**.
+**Deleted 2 reviews of eng-1301-inbox** or **Cancelled the queued review of eng-1301-inbox**.
 
 In the phone app, **Reviews** is at the top of the Feed while a branch needs you, and always in the
 menu of Dispatch. **Review branch** in the menu of a session asks for a review and opens it there. Tap

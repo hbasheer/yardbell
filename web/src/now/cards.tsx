@@ -161,13 +161,19 @@ function SummaryButtons({ card, summary, a }: { card: Card; summary?: Summary; a
   )
 }
 
+// A review that was opened has been read, so it stays away until a new one finishes.
+function openReview(card: Card) {
+  api('POST', '/api/now/hide', { id: card.id, state: card.state }).catch(() => {})
+  follow(card.conversation ? `/dispatch?c=${enc(card.conversation)}` : '/ui/reviews')
+}
+
 function SessionCard({ card, summary, a }: { card: Card; summary?: Summary; a: Acts }) {
   const { kind, pull } = card
   const busy = a.busy(card)
   const answer = (key: string) => a.decide(card, () => api('POST', '/api/now/answer', { machine: card.machine, name: card.name, state: card.state, key }))
   const main: [string, () => void] | null =
     kind === 'review'
-      ? ['Open the review', () => follow(card.conversation ? `/dispatch?c=${enc(card.conversation)}` : '/ui/reviews')]
+      ? ['Open the review', () => openReview(card)]
       : (kind === 'ready' || kind === 'merge') && card.name && pull
         ? ['Merge', () => a.decide(card, () => merge(card))]
         : kind === 'pull' && card.event !== undefined

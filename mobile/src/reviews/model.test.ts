@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { arranged, asEvent, firstPicks, needYou, readBy, reviewFeedRows, reviewFeedSubtitle, reviewsHref, sentWords, standing, subtitleOf, type Review, type Row } from './model'
+import { arranged, asEvent, deletable, deleteWords, firstPicks, needYou, readBy, reviewFeedRows, reviewFeedSubtitle, reviewsHref, sentWords, standing, subtitleOf, type Review, type Row } from './model'
 
 const finding = (severity: string) => ({ severity, text: severity })
 const review = (more: Partial<Review> = {}): Review => ({
@@ -89,6 +89,22 @@ describe('a report', () => {
     )
     expect(sentWords(review({ sent: { at: '', to: 'yb-1', findings: [0, 9] } }))).toBe('1 high sent to yb-1')
     expect(sentWords(review())).toBe('')
+  })
+
+  it('deletes a branch whose newest review is only queued, and says that cancels it', () => {
+    expect(deletable(row({ reviews: [review()] }))).toBe(true)
+    expect(deletable(row({ reviews: [review({ stage: 'waiting' })] }))).toBe(true)
+    expect(deletable(row({ reviews: [review({ stage: 'reading' })] }))).toBe(false)
+    expect(deletable(row({ reviews: [] }))).toBe(false)
+    expect(deleteWords(row({ reviews: [review()] }))).toEqual({
+      title: 'Delete the review of ENG-7?',
+      message: 'Its report goes too. The branch and its code stay.'
+    })
+    expect(deleteWords(row({ reviews: [review({ stage: 'waiting' })] })).message).toBe('The queued review is cancelled. The branch and its code stay.')
+    expect(deleteWords(row({ reviews: [review({ stage: 'waiting' }), review(), review()] }))).toEqual({
+      title: 'Delete the 3 reviews of ENG-7?',
+      message: 'The queued review is cancelled and the reports of the others go too. The branch and its code stay.'
+    })
   })
 
   it('reads as the card of a Dispatch chat', () => {
