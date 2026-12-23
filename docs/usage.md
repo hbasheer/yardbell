@@ -25,6 +25,20 @@ The cards come in this order, and inside a group the one that has waited longest
    They come back when you answer the AI, take the work over or switch its place to Human. A session
    with nothing of its own waiting keeps its pull request cards. A phone app from before the AI's
    questions still shows the session's and the run's own cards.
+
+   Your answer on the card is remembered at once for its subject and its place, and the card says
+   where before you tap, as **Your answer is remembered for slots on hp.**, or **Your answer is used
+   once.** when the work's place is not known. The next time the AI would ask the same subject there,
+   it uses your answer instead and the Activity log says so, as **The AI used your answer on docker
+   stack from 22 Dec instead of asking**. It asks again only when acting on the earlier answer would
+   change what is built, and then the card shows **You answered this on 22 Dec: ...** and why it asks
+   again. Your new answer replaces the earlier one. When two tickets ask the same subject in the same
+   place, they share one card and one answer settles both. **Stop asking about this** under the
+   choices tells the AI you will not answer: it goes on without it or hands the work back, and it
+   does not ask that subject there again until you delete it under [Answers the AI
+   remembers](#answers-the-ai-remembers). An answer you write in the AI's Dispatch conversation
+   answers that work only and is not remembered. On the phone the card says the same and has **Stop
+   asking about this** too.
 2. **An agent stands still.** A session asks a question: its choices are buttons, next to **Open
    session** and **Not now**. A pipeline run that asks something, or a step that needs you, has the
    same box as on the Pipelines page.
@@ -1741,6 +1755,31 @@ hp**, and so do your **Start now** and **Not this one**. To move tickets in Line
 switch on **Move Linear tickets by itself** under Integrations, which moves the tickets of the AI's
 runs too.
 
+#### Answers the AI remembers
+
+Settings, **Answers the AI remembers** lists every answer the AI keeps from **The AI asks** on
+**Now**, newest first, with **Nothing remembered yet.** when there is none. Each card has the subject,
+your answer, or **Not asked** with **You asked not to be asked about this.** for a subject you
+stopped, **For slots on hp** saying where it applies, and **Remembered from your answer on 22 Dec**
+with **Open the conversation**. **Edited** shows once you changed it.
+
+- **Edit** changes the words and **Where it applies**: everywhere, one machine or one project. The
+  AI uses the new answer from then on. Two answers on one subject cannot apply to the same place.
+- The trash icon in the card's header deletes the answer, and the AI asks you again the next time.
+  Deleting a stopped subject lets the AI ask it again.
+- When the AI's work is in a project, an answer holds for that project; in a folder no project holds,
+  for its machine. The AI uses the nearest answer: the project's, then the machine's, then one for
+  everywhere.
+- Up to 200 answers are kept, each up to 2000 characters. When it is full, the AI still gets your
+  answer, and the Activity log says it was used once and not remembered.
+- When `ai_answers.json` in the state folder cannot be read, such as after a hand edit, the section
+  says what is wrong, nothing overwrites the file, and the AI asks with cards as before.
+
+A remembered answer never lets the AI do what its line refuses or cards: a step that needs your
+approval still waits for it, and the AI never merges. A step card the AI's line makes is not
+remembered. Changes here are on the Activity page, as **You changed the remembered answer on docker
+stack for everywhere**.
+
 ### Reviews
 
 **Reviews** in the sidebar has one row for each branch that a session works on, that has an open pull
@@ -1833,6 +1872,13 @@ trigger, Yardbell by itself, or an outside tool by its name. The AI's own lines 
 ...**, and what it asked you and handed back, see [What the AI does](#what-the-ai-does). Click the
 text to open the run, the
 conversation or the part of Settings it is about.
+
+A line such as **The AI will remember your answer on docker stack for slots on hp** has **Undo** and
+**Edit** under it. **Undo** forgets that answer, so the AI asks you again next time, or puts back
+the earlier answer it replaced; the row then says **Undone**. After you changed the answer in Settings,
+**Undo** changes nothing and says **You edited it since. Delete it in Settings if you want it
+gone.** **Edit** opens the answer in Settings, [Answers the AI remembers](#answers-the-ai-remembers).
+The phone app shows these lines without the buttons.
 
 - **Which commit was approved:** an approval or a merge has the pull request, the commit, its risk
   and how it was approved: with one tap, after the card (and for how long the card was open), on
