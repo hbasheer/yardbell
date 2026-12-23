@@ -452,3 +452,303 @@ async fn a_declined_placement_lets_the_next_item_be_placed() {
         [Event::Unplaced { id, .. }] if *id == format!("TODO-{second}")
     ));
 }
+
+fn slots_listed(r: &Rig) {
+    let mut snap = r.app.state.snapshot("hp").unwrap();
+    snap.folder_paths.insert("slots".into(), "/r/slots".into());
+    r.app.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: Local::now(),
+    });
+}
+
+fn a_pipeline(r: &Rig, id: &str, name: &str, machine: Value) -> Definition {
+    let def = json!({
+        "id": id, "name": name, "enabled": false, "version": 1,
+        "trigger": { "kind": "manual" }, "start": "plan",
+        "steps": [
+            { "id": "plan", "name": "Plan", "kind": "plan", "machines": [], "next": { "pass": "build" } },
+            {
+                "id": "build", "name": "Build", "kind": "agent", "instructions": "Work",
+                "machine": machine, "workspace": { "kind": "new_worktree" }, "session": "new",
+            },
+        ],
+    });
+    let cfg = r.app.config().unwrap();
+    r.app
+        .pipelines
+        .library()
+        .save(serde_json::from_value(def).unwrap(), &cfg)
+        .unwrap()
+}
+
+fn conversation_of(r: &Rig, key: &str) -> String {
+    match r.app.taken.marks().get(key) {
+        Some(Mark::Took { conversation, .. }) => conversation.clone(),
+        other => panic!("{key} is not taken: {other:?}"),
+    }
+}
+
+async fn taken_item(r: &Rig) -> (u64, String) {
+    ai_project(r, &fake_linear(said_with(json!([]))).await).await;
+    super::agent_mode::ai_slots(r).await;
+    slots_listed(r);
+    a_pipeline(r, "p1", "P1", json!({ "pick": [] }));
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    let id = todo(r, "Fix the inbox");
+    let key = format!("ticket:todo:{id}");
+    assert_eq!(look(&r.app, Local::now(), true).await, [key.as_str()]);
+    (id, conversation_of(r, &key))
+}
+
+async fn taken_ticket(r: &Rig, said: &Arc<Mutex<Value>>) -> String {
+    ai_project(r, &fake_linear(said.clone()).await).await;
+    slots_listed(r);
+    a_pipeline(r, "p1", "P1", json!({ "pick": [] }));
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    {
+        let mut said = said.lock().unwrap();
+        said["tickets"] = json!([com("COM-2", "Todo")]);
+        said["standing"]["u-COM-2"] = standing("me", "Todo");
+    }
+    assert_eq!(look(&r.app, Local::now(), true).await, ["ticket:COM-2"]);
+    conversation_of(r, "ticket:COM-2")
+}
+
+fn runs_of(r: &Rig, key: &str) -> Vec<crate::pipeline::record::Run> {
+    r.app
+        .pipelines
+        .runs()
+        .into_iter()
+        .filter(|run| run.key == key)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_ai_runs_its_to_do_item_in_its_project_and_it_stays_the_ais() {
+    let r = rig();
+    let (id, conversation) = taken_item(&r).await;
+    let result = dispatch_tool(
+        &r,
+        Some(&conversation),
+        "run_pipeline",
+        json!({ "id": "p1" }),
+    )
+    .await;
+    assert_eq!(result["isError"], false, "{result}");
+    let run = runs_of(&r, &format!("ticket:todo:{id}")).pop().unwrap();
+    assert_eq!(run.started_by, crate::pipeline::record::STARTED_BY_AI);
+    assert_eq!(
+        (run.place.machine.as_str(), run.place.path.as_str()),
+        ("hp", "/r/slots")
+    );
+    let key = crate::agent_mode::run_key(&run.id);
+    assert!(r.app.hands.get(&key).is_none(), "no hand: the AI drives it");
+    let item = r.app.todos.get(id).unwrap();
+    assert_eq!(item.started.unwrap().by, crate::todos::By::Ai);
+    assert_eq!(
+        r.app.dispatch.ai_conversation_of(&key),
+        Some(conversation.clone())
+    );
+    assert!(matches!(
+        r.app.taken.marks().get(&format!("ticket:todo:{id}")),
+        Some(Mark::Took { run: Some(taken), .. }) if *taken == run.id
+    ));
+    assert!(super::activity::logged(&r)
+        .iter()
+        .any(|e| e.who == Who::Ai && e.what == "run.started"));
+    let again = dispatch_tool(
+        &r,
+        Some(&conversation),
+        "run_pipeline",
+        json!({ "id": "p1" }),
+    )
+    .await;
+    assert!(text(&again).contains("is already in a run of"), "{again}");
+    assert_eq!(runs_of(&r, &format!("ticket:todo:{id}")).len(), 1);
+}
+
+#[tokio::test]
+async fn a_work_conversation_starts_only_its_own_work() {
+    let r = rig();
+    let (id, conversation) = taken_item(&r).await;
+    let other = json!({ "id": "p1", "tickets": ["COM-9"] });
+    let result = dispatch_tool(&r, Some(&conversation), "run_pipeline", other).await;
+    assert!(
+        text(&result).contains(
+            "This conversation follows TODO-1. It starts only that, in slots on hp, /r/slots."
+        ),
+        "{result}"
+    );
+    assert!(r.app.pipelines.runs().is_empty());
+    let own = json!({ "id": "p1", "tickets": [format!("TODO-{id}")] });
+    let result = dispatch_tool(&r, Some(&conversation), "run_pipeline", own).await;
+    assert_eq!(
+        result["isError"], false,
+        "naming its own item is fine: {result}"
+    );
+}
+
+#[tokio::test]
+async fn the_ai_cannot_run_a_pipeline_that_could_land_in_a_human_place() {
+    let r = rig();
+    let (_, conversation) = taken_item(&r).await;
+    a_pipeline(&r, "p2", "On mini", json!({ "name": "mini" }));
+    let result = dispatch_tool(
+        &r,
+        Some(&conversation),
+        "run_pipeline",
+        json!({ "id": "p2" }),
+    )
+    .await;
+    assert!(
+        text(&result).starts_with("Refused, not run: this is in a Human place"),
+        "{result}"
+    );
+    assert!(r.app.pipelines.runs().is_empty());
+}
+
+#[tokio::test]
+async fn a_session_for_its_item_must_be_in_its_project() {
+    let r = rig();
+    let (id, conversation) = taken_item(&r).await;
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
+    let on_mini = json!({ "machine": "mini", "path": "/r/slots/slot2", "prompt": "Fix the inbox" });
+    let result = dispatch_tool(&r, Some(&conversation), "start_session", on_mini).await;
+    assert!(
+        text(&result).starts_with("Refused, not run: this is in a Human place"),
+        "{result}"
+    );
+    let elsewhere = json!({ "machine": "hp", "path": "/r/app", "prompt": "Fix the inbox" });
+    let result = dispatch_tool(&r, Some(&conversation), "start_session", elsewhere).await;
+    assert!(text(&result).starts_with("Refused, not run"), "{result}");
+    assert!(r.app.todos.get(id).unwrap().started.is_none());
+    let home = json!({ "machine": "hp", "path": "/r/slots/slot2", "prompt": "Fix the inbox" });
+    let result = dispatch_tool(&r, Some(&conversation), "start_session", home).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let started: Value = serde_json::from_str(&text(&result)).unwrap();
+    let name = started["name"].as_str().unwrap();
+    let item = r.app.todos.get(id).unwrap().started.unwrap();
+    assert_eq!(item.by, crate::todos::By::Ai);
+    assert_eq!(item.session.as_deref(), Some(name));
+    let session = format!("hp:{name}");
+    assert!(matches!(
+        r.app.taken.marks().get(&format!("ticket:todo:{id}")),
+        Some(Mark::Took { session: Some(s), .. }) if *s == session
+    ));
+    let hand = r.app.hands.get(&format!("session:{session}"));
+    assert!(
+        hand.as_ref()
+            .is_none_or(|h| h.driver == crate::agent_mode::Driver::Ai),
+        "no hand of yours: {hand:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_ticket_moved_before_the_run_is_left() {
+    let r = rig();
+    let said = said_with(json!([]));
+    let conversation = taken_ticket(&r, &said).await;
+    said.lock().unwrap()["standing"]["u-COM-2"] = standing("me", "In Progress");
+    let result = dispatch_tool(
+        &r,
+        Some(&conversation),
+        "run_pipeline",
+        json!({ "id": "p1" }),
+    )
+    .await;
+    assert!(
+        text(&result).contains("COM-2 is no longer yours in a status the AI takes, so it was left"),
+        "{result}"
+    );
+    assert!(r.app.pipelines.runs().is_empty());
+    assert!(!r.app.taken.marks().contains_key("ticket:COM-2"));
+    assert!(super::activity::logged(&r)
+        .iter()
+        .any(|e| e.what == "ai.left" && e.text.starts_with("The AI left COM-2")));
+}
+
+#[tokio::test]
+async fn a_trigger_cannot_start_what_the_ai_runs() {
+    let r = rig();
+    let said = said_with(json!([]));
+    let conversation = taken_ticket(&r, &said).await;
+    let result = dispatch_tool(
+        &r,
+        Some(&conversation),
+        "run_pipeline",
+        json!({ "id": "p1" }),
+    )
+    .await;
+    assert_eq!(result["isError"], false, "{result}");
+    let run = runs_of(&r, "ticket:COM-2").pop().unwrap();
+    assert_eq!(run.started_by, crate::pipeline::record::STARTED_BY_AI);
+    assert_eq!(run.place.path, "/r/slots");
+    let ticket = run.subject.ticket.unwrap();
+    assert_eq!(
+        (
+            ticket.item_id.as_str(),
+            ticket.url.as_str(),
+            ticket.priority
+        ),
+        ("u-COM-2", "https://linear.app/c/issue/COM-2", 2)
+    );
+    let other = copied(&r);
+    let refused = r
+        .app
+        .pipelines
+        .start_alone(&other.id, linear_ticket("COM-2"), None, "a trigger")
+        .unwrap_err();
+    assert!(refused.ends_with("is already in a run of P1"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_run_you_take_over_frees_the_ais_room() {
+    let r = rig();
+    let (_, conversation) = taken_item(&r).await;
+    with_levels(&r, |am| am.takes.at_once = 1);
+    let result = dispatch_tool(
+        &r,
+        Some(&conversation),
+        "run_pipeline",
+        json!({ "id": "p1" }),
+    )
+    .await;
+    assert_eq!(result["isError"], false, "{result}");
+    let run = r.app.pipelines.runs().pop().unwrap();
+    let second = todo(&r, "Clean up the logs");
+    assert!(
+        look(&r.app, Local::now(), true).await.is_empty(),
+        "the AI's run holds its room"
+    );
+    let c = cookie(&r.app).await;
+    let url = format!("/api/runs/{}/take-over", run.id);
+    let (status, body) = step_post(&r, &c, &url, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        look(&r.app, Local::now(), true).await,
+        [format!("ticket:todo:{second}")]
+    );
+}
+
+#[tokio::test]
+async fn a_work_conversation_starts_no_group() {
+    let r = rig();
+    let (_, conversation) = taken_item(&r).await;
+    let group = json!({ "title": "Fix the inbox two ways", "children": [
+        { "label": "a", "machine": "hp", "path": "/r/slots/slot2", "branch": "eng-1-a", "new_branch": true, "prompt": "Work" },
+        { "label": "b", "machine": "hp", "path": "/r/slots/slot2", "branch": "eng-1-b", "new_branch": true, "prompt": "Work" },
+    ] });
+    let result = dispatch_tool(&r, Some(&conversation), "start_group", group).await;
+    assert!(
+        text(&result).starts_with("Refused, not run: this conversation follows TODO-1 and starts only that work, with run_pipeline or start_session"),
+        "{result}"
+    );
+    assert!(r.app.dispatch.pending(&conversation).is_empty());
+    assert!(super::activity::logged(&r)
+        .iter()
+        .any(|e| e.who == Who::Ai && e.what == "step.rejected"));
+}

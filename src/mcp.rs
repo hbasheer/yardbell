@@ -1,5 +1,5 @@
 use crate::ai::line::{judge_with, pipeline_merges, Facts, Judged};
-use crate::ai::place::{of_call, Place, Seen};
+use crate::ai::place::{of_call, of_work_call, Place, Seen};
 use crate::config::{Approval, Config};
 use crate::dispatch::{By, ChildStart, MemoryChange, ReviewOf, Rule, Step, Verdict};
 use crate::journal::{self, Who};
@@ -743,14 +743,27 @@ fn todo_project(app: &AppState, name: &str, input: &Value) -> Option<String> {
     app.todos.get(input["id"].as_u64()?)?.project
 }
 
+// A conversation that follows taken work starts runs and sessions only in that work's project. Its
+// other steps are placed as any AI step is, so a placement card still works while the item has no
+// project yet.
 fn ai_judged(
     app: &AppState,
     cfg: &Config,
+    conversation: &str,
     verdict: &Verdict,
     name: &str,
     input: &Value,
     step: &Step,
 ) -> Judged {
+    let starts = matches!(name, "run_pipeline" | "start_session" | "scan_folder");
+    let home = match crate::web::ai_takes::work_of(app, conversation) {
+        Some(work) => match crate::web::ai_takes::home_of(cfg, &app.todos, &work.key) {
+            Ok(home) => Some(home),
+            Err(why) if starts => return Judged::Never(why),
+            Err(_) => None,
+        },
+        None => None,
+    };
     let defs = match name {
         "run_pipeline" => app.pipelines.library().list(),
         _ => Vec::new(),
@@ -771,7 +784,10 @@ fn ai_judged(
             merges,
             ..run.map(run_facts).unwrap_or_default()
         };
-        let place = of_call(seen, &defs, item.as_deref(), name, input, step);
+        let place = match &home {
+            Some(home) => of_work_call(seen, &defs, home, item.as_deref(), name, input, step),
+            None => of_call(seen, &defs, item.as_deref(), name, input, step),
+        };
         (place, facts)
     });
     judge_with(cfg, verdict, name, input, place, facts)
@@ -836,7 +852,7 @@ async fn ai_step(
         "remember" => crate::dispatch::decide_memory(default, rules),
         _ => crate::dispatch::decide_step(default, rules, step),
     };
-    let judged = ai_judged(app, cfg, &verdict, name, &input, step);
+    let judged = ai_judged(app, cfg, conversation, &verdict, name, &input, step);
     if let Judged::Never(reason) = judged {
         let entry = match verdict.approval {
             Approval::Deny => journal::steps::barred(conversation, &tool, &input, review.as_ref()),
@@ -860,8 +876,17 @@ async fn ai_step(
     if tool == "send_to_session" {
         still_asking(app, cfg, &input)?;
     }
-    let task = crate::followups::task(&tool, review.is_some(), input.clone());
-    let outcome = perform(app, &tool, for_conversation(&tool, task, conversation)).await;
+    let work = crate::web::ai_takes::work_of(app, conversation)
+        .filter(|_| matches!(name, "run_pipeline" | "start_session"));
+    let outcome = match &work {
+        Some(work) => {
+            crate::web::ai_takes::start_work(app, conversation, work, &tool, &input).await
+        }
+        None => {
+            let task = crate::followups::task(&tool, review.is_some(), input.clone());
+            perform(app, &tool, for_conversation(&tool, task, conversation)).await
+        }
+    };
     let recorded = outcome.as_ref().map(Value::clone).map_err(|e| e.1.clone());
     app.dispatch.record_as(
         conversation,
@@ -1011,6 +1036,16 @@ async fn dispatch_group(
     conversation: Option<&str>,
     args: Value,
 ) -> Result<String, ApiError> {
+    if let Some((c, work)) =
+        conversation.and_then(|c| Some((c, crate::web::ai_takes::work_of(app, c)?)))
+    {
+        let refused = journal::steps::refused_by_line(c, "start_group", &args, None);
+        app.journal.record(refused);
+        return Err(not_the_ais(&format!(
+            "this conversation follows {} and starts only that work, with run_pipeline or start_session",
+            crate::web::ai_takes::work_id(&work.key)
+        )));
+    }
     let cfg = app.config()?;
     let plan = crate::dispatch::plan_group(args).map_err(bad)?;
     for (i, child) in plan.children.iter().enumerate() {

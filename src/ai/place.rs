@@ -323,6 +323,44 @@ pub fn of_call(
     }
 }
 
+// A conversation that follows taken work starts sessions only inside that work's project, and a
+// path Yardbell cannot place there is not the AI's.
+fn in_home(seen: &Seen, home: &Added, step: &Step) -> Place {
+    let folder = step
+        .folders
+        .iter()
+        .flatten()
+        .rev()
+        .find(|f| f.starts_with('/'));
+    let (Some(folder), Some(root)) = (folder.and_then(|f| plain(f)), plain(&home.path)) else {
+        return Place::Human;
+    };
+    let inside = folder == root || folder.starts_with(&format!("{root}/"));
+    if step.machine != home.machine || !inside {
+        return Place::Human;
+    }
+    of_mode(mode_at(seen.cfg, &step.machine, Some(&folder)))
+}
+
+pub fn of_work_call(
+    seen: &Seen,
+    defs: &[Definition],
+    home: &Added,
+    item: Option<&str>,
+    tool: &str,
+    input: &Value,
+    step: &Step,
+) -> Place {
+    match tool {
+        "run_pipeline" => defs
+            .iter()
+            .find(|d| Some(d.id.as_str()) == input["id"].as_str())
+            .map_or(Place::Human, |def| pipeline_at(seen.cfg, def, home)),
+        "start_session" | "scan_folder" => in_home(seen, home, step),
+        _ => of_call(seen, defs, item, tool, input, step),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,6 +762,78 @@ mod tests {
         assert_eq!(
             w.call(&[], Some("hp:/r/slots"), "delete_todo", json!({ "id": 1 })),
             Place::Ai
+        );
+    }
+
+    #[test]
+    fn a_work_session_lands_in_its_home_or_nowhere() {
+        let mut w = world();
+        with_project(&mut w.cfg, "hp", "/r/slots", Some(Mode::Ai));
+        with_project(&mut w.cfg, "hp", "/r/slots/web", Some(Mode::Human));
+        let home = w.cfg.projects.get("hp:/r/slots").unwrap().clone();
+        let at = |tool: &str, machine: &str, folders: Option<Vec<String>>| {
+            let step = Step {
+                action: tool.into(),
+                machine: machine.into(),
+                folders,
+            };
+            let input = json!({ "machine": machine });
+            of_work_call(&w.seen(), &[], &home, None, tool, &input, &step)
+        };
+        let path = |p: &str| Some(vec!["slot2".to_string(), p.to_string()]);
+        for tool in ["start_session", "scan_folder"] {
+            assert_eq!(at(tool, "hp", path("/r/slots/slot2")), Place::Ai, "{tool}");
+            assert_eq!(at(tool, "hp", path("/r/slots")), Place::Ai, "{tool}");
+            assert_eq!(
+                at(tool, "hp", path("/r/slots//slot2/")),
+                Place::Ai,
+                "{tool}"
+            );
+            assert_eq!(at(tool, "hp", path("/r/app")), Place::Human, "{tool}");
+            assert_eq!(at(tool, "hp", path("/r/slotsx")), Place::Human, "{tool}");
+            assert_eq!(
+                at(tool, "hp", path("/r/slots/../app")),
+                Place::Human,
+                "{tool}"
+            );
+            assert_eq!(
+                at(tool, "hp", path("/r/slots/web")),
+                Place::Human,
+                "{tool}: a Human project inside"
+            );
+            assert_eq!(
+                at(tool, "mini", path("/r/slots/slot2")),
+                Place::Human,
+                "{tool}"
+            );
+            assert_eq!(
+                at(tool, "hp", None),
+                Place::Human,
+                "{tool}: no folder, no home"
+            );
+        }
+        let defs = [pipeline(json!([agent("a", json!({ "pick": [] }))]))];
+        let run = |defs: &[Definition], id: &str| {
+            let step = Step {
+                action: "run_pipeline".into(),
+                machine: String::new(),
+                folders: Some(Vec::new()),
+            };
+            let input = json!({ "id": id });
+            of_work_call(&w.seen(), defs, &home, None, "run_pipeline", &input, &step)
+        };
+        assert_eq!(run(&defs, "p1"), Place::Ai, "a pick lands at home");
+        assert_eq!(run(&defs, "p9"), Place::Human, "an unknown pipeline");
+        let send = json!({ "machine": "hp", "name": "hp-eng-1301", "text": "yes" });
+        let step = Step {
+            action: "send_to_session".into(),
+            machine: "hp".into(),
+            folders: Some(Vec::new()),
+        };
+        assert_eq!(
+            of_work_call(&w.seen(), &[], &home, None, "send_to_session", &send, &step),
+            Place::Ai,
+            "other tools are placed as before"
         );
     }
 }

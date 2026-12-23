@@ -1,4 +1,4 @@
-use super::AppState;
+use super::{todos_api, ApiError, AppState};
 use crate::agent_mode::{mode_at, run_key, works_anywhere, Mode};
 use crate::ai::line::pipeline_merges;
 use crate::ai::place::{of_work, pipeline_at, Place, Seen};
@@ -8,14 +8,21 @@ use crate::ai::AiWork;
 use crate::config::Config;
 use crate::journal;
 use crate::pipeline::prompts::{quoted, TicketText};
+use crate::pipeline::record::{Subject, TicketRef, STARTED_BY_AI};
 use crate::projects::{id_of, Added};
-use crate::todos::Todo;
+use crate::todos::{By, Todo, Todos};
 use crate::triggers::LINEAR_SECRET;
+use axum::http::StatusCode;
 use chrono::{DateTime, Local};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 
 const NO_LONGER: &str = "it is no longer yours in a status the AI takes";
+
+fn no_longer(id: &str) -> String {
+    format!("{id} is no longer yours in a status the AI takes")
+}
 const NO_PROJECT: &str = "todo:none";
 
 fn works_at(cfg: &Config, home: &Added) -> bool {
@@ -302,19 +309,33 @@ async fn text_of(app: &AppState, cfg: &Config, work: &Work) -> Result<TicketText
             ..TicketText::default()
         });
     }
-    let key = linear_key(app)?;
-    let linear = app.pipelines.linear();
-    let standing = linear.standing(&key, &work.item).await?;
-    let takes = &cfg.agent_mode.takes;
-    if !standing.is_some_and(|s| s.mine && takes.in_state(&s.state.name)) {
-        app.journal.record(journal::ai::left(&work.id, NO_LONGER));
-        app.taken.forget(&work.key);
-        return Err(format!("{} {NO_LONGER}", work.id));
+    if !stands(app, cfg, work).await? {
+        return Err(no_longer(&work.id));
     }
-    let (text, _) = linear
-        .ticket(&key, &work.item, &cfg.pipelines.team_domains)
+    let (text, _) = app
+        .pipelines
+        .linear()
+        .ticket(&linear_key(app)?, &work.item, &cfg.pipelines.team_domains)
         .await?;
     Ok(text)
+}
+
+// Linear may have moved the ticket or given it to someone else since the AI listed it. One that is
+// no longer the AI's to take is left, so the next look sees it as new only if it comes back.
+async fn stands(app: &AppState, cfg: &Config, work: &Work) -> Result<bool, String> {
+    let standing = app
+        .pipelines
+        .linear()
+        .standing(&linear_key(app)?, &work.item)
+        .await?;
+    let takes = &cfg.agent_mode.takes;
+    if standing.is_some_and(|s| s.mine && takes.in_state(&s.state.name)) {
+        return Ok(true);
+    }
+    app.journal.record(journal::ai::left(&work.id, NO_LONGER));
+    app.taken.forget(&work.key);
+    app.wakes.unfollow(&work.key);
+    Ok(false)
 }
 
 fn pipelines_at(app: &AppState, cfg: &Config, home: &Added) -> Vec<String> {
@@ -384,4 +405,209 @@ pub(crate) async fn take(
         source,
     ));
     Ok(conversation)
+}
+
+pub(crate) fn work_of(app: &AppState, conversation: &str) -> Option<AiWork> {
+    app.dispatch
+        .ai_work(conversation)
+        .filter(|w| w.key.starts_with("ticket:"))
+}
+
+pub(crate) fn work_id(key: &str) -> String {
+    let key = key.strip_prefix("ticket:").unwrap_or(key);
+    match key.strip_prefix("todo:").map(str::parse) {
+        Some(Ok(n)) => crate::todos::label(n),
+        _ => key.to_string(),
+    }
+}
+
+pub(crate) fn home_of(cfg: &Config, todos: &Todos, key: &str) -> Result<Added, String> {
+    let id = work_id(key);
+    let project = match key.strip_prefix("ticket:todo:") {
+        Some(n) => n
+            .parse()
+            .ok()
+            .and_then(|n| todos.get(n))
+            .ok_or_else(|| format!("{id} is no longer on the To do list"))?
+            .project
+            .ok_or_else(|| format!("{id} has no project yet"))?,
+        None if key.starts_with("ticket:") => cfg
+            .agent_mode
+            .linear_to
+            .clone()
+            .ok_or_else(|| "Linear tickets go to no project now".to_string())?,
+        None => return Err(format!("{key} is not work the AI took")),
+    };
+    let name = journal::mode::project_name(cfg, &project);
+    let home = cfg
+        .projects
+        .get(&project)
+        .ok_or_else(|| format!("{name} is no longer a project"))?;
+    if !works_at(cfg, home) {
+        return Err(format!("{name} is not an AI place now"));
+    }
+    Ok(home.clone())
+}
+
+fn conflict(why: String) -> ApiError {
+    ApiError(StatusCode::CONFLICT, why)
+}
+
+// The run or session may name only the work this conversation follows.
+fn only_its_own(work: &Work, tool: &str, input: &Value) -> bool {
+    if tool == "start_session" {
+        return match work.source {
+            Source::Todo => {
+                input["todo"].is_null()
+                    || input["todo"]
+                        .as_u64()
+                        .is_some_and(|n| n.to_string() == work.item)
+            }
+            Source::Linear => input["todo"].is_null(),
+        };
+    }
+    let tickets = input["tickets"].as_array().into_iter().flatten();
+    let prs = input["prs"].as_array().map_or(0, Vec::len);
+    tickets
+        .map(|t| t.as_str().unwrap_or_default().trim())
+        .all(|t| t.eq_ignore_ascii_case(&work.id))
+        && prs == 0
+        && input["diagram"].is_null()
+}
+
+pub(crate) async fn start_work(
+    app: &AppState,
+    conversation: &str,
+    work: &AiWork,
+    tool: &str,
+    input: &Value,
+) -> Result<Value, ApiError> {
+    journal::in_step(starting(app, conversation, work, tool, input)).await
+}
+
+async fn starting(
+    app: &AppState,
+    conversation: &str,
+    work: &AiWork,
+    tool: &str,
+    input: &Value,
+) -> Result<Value, ApiError> {
+    if app.stop.is_on() {
+        return Err(conflict(crate::stop::REFUSED.into()));
+    }
+    let Some(Mark::Took { work: taken, .. }) = app.taken.marks().remove(&work.key) else {
+        return Err(conflict("This work is not the AI's any more".into()));
+    };
+    let cfg = app.config()?;
+    let home = home_of(&cfg, &app.todos, &work.key).map_err(conflict)?;
+    if !only_its_own(&taken, tool, input) {
+        return Err(conflict(format!(
+            "This conversation follows {}. It starts only that, in {}, {}.",
+            taken.id, taken.place, home.path
+        )));
+    }
+    if let Some(run) = app.pipelines.running(&work.key) {
+        return Err(conflict(format!(
+            "{} is already in a run of {}",
+            taken.id, run.pipeline_name
+        )));
+    }
+    let item = match taken.source {
+        Source::Linear => {
+            if !stands(app, &cfg, &taken).await.map_err(ApiError::gateway)? {
+                return Err(conflict(format!(
+                    "{}, so it was left",
+                    no_longer(&taken.id)
+                )));
+            }
+            None
+        }
+        Source::Todo => Some(
+            taken
+                .item
+                .parse::<u64>()
+                .map_err(|_| conflict(format!("{} is no longer on the To do list", taken.id)))?,
+        ),
+    };
+    let _starting = item
+        .map(|n| app.todos.hold(n))
+        .transpose()
+        .map_err(todos_api::refused)?;
+    let ended = item
+        .map(|n| todos_api::may_start(app, n))
+        .transpose()?
+        .unwrap_or_default();
+    let now = Local::now();
+    match tool {
+        "run_pipeline" => {
+            let pipeline = input["id"].as_str().unwrap_or_default();
+            let ticket = match item.and_then(|n| app.todos.get(n)) {
+                Some(todo) => TicketRef {
+                    source: crate::todos::SOURCE.into(),
+                    item_id: todo.id.to_string(),
+                    id: crate::todos::label(todo.id),
+                    title: todo.title,
+                    description: todo.notes,
+                    ..TicketRef::default()
+                },
+                None => TicketRef {
+                    source: String::new(),
+                    item_id: taken.item.clone(),
+                    id: taken.id.clone(),
+                    title: taken.title.clone(),
+                    url: taken.url.clone(),
+                    priority: taken.priority,
+                    ..TicketRef::default()
+                },
+            };
+            let project = id_of(&home.machine, &home.path);
+            let place = todos_api::place_in(app, &cfg, &project, &ticket.id, &ticket.title)?;
+            let subject = Subject {
+                ticket: Some(ticket),
+                pr: None,
+            };
+            let run = app
+                .pipelines
+                .start_alone(pipeline, subject, Some(place), STARTED_BY_AI)
+                .map_err(conflict)?;
+            if let Some(n) = item {
+                if let Err(refused) = app.todos.start_run(n, By::Ai, &run.id, ended, now) {
+                    let _ = app.pipelines.drop_run(&run.id);
+                    let ApiError(status, why) = todos_api::refused(refused);
+                    return Err(ApiError(status, format!("{why}, so the run was dropped")));
+                }
+                app.pipelines.todo_linked(&run.id, now);
+            }
+            app.dispatch.follow(conversation, &run_key(&run.id));
+            app.taken.started(&work.key, Some(&run.id), None);
+            app.state.touch();
+            Ok(json!({ "runs": [{ "id": run.id, "subject": run.subject.label() }] }))
+        }
+        "start_session" => {
+            let task = crate::followups::task(tool, false, input.clone());
+            let asked = crate::mcp::for_conversation(tool, task, conversation);
+            let req: super::NewSession = serde_json::from_value(asked)
+                .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+            let machine = req.machine.clone();
+            let started = super::start_session(app, req).await?;
+            app.check(&machine).await;
+            let name = started["name"].as_str().unwrap_or_default();
+            if let Some(n) = item {
+                app.todos
+                    .start_session(n, By::Ai, &machine, name, ended, now)
+                    .map_err(|refused| {
+                        let ApiError(status, why) = todos_api::refused(refused);
+                        ApiError(status, format!("{name} started, but {why}"))
+                    })?;
+            }
+            app.taken
+                .started(&work.key, None, Some(&format!("{machine}:{name}")));
+            app.state.touch();
+            Ok(started)
+        }
+        other => Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("{other} does not start the AI's work"),
+        )),
+    }
 }

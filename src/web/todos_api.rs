@@ -125,13 +125,10 @@ fn session_ended(app: &AppState, view: &StateView, todo: &Todo) -> bool {
     answers && looked_since && !listed
 }
 
-fn no_longer_a_project(id: u64, project: &str) -> ApiError {
+fn no_longer_a_project(id: &str, project: &str) -> ApiError {
     ApiError(
         StatusCode::CONFLICT,
-        format!(
-            "{} is in {project}, which is no longer a project. Move it to one first.",
-            label(id)
-        ),
+        format!("{id} is in {project}, which is no longer a project. Move it to one first."),
     )
 }
 
@@ -145,7 +142,7 @@ pub(super) fn may_start(app: &AppState, id: u64) -> Result<bool, ApiError> {
     app.todos.may_start(id, ended).map_err(refused)?;
     match todo.as_ref().and_then(|t| t.project.as_deref()) {
         Some(project) if cfg.projects.get(project).is_none() => {
-            Err(no_longer_a_project(id, project))
+            Err(no_longer_a_project(&label(id), project))
         }
         _ => Ok(ended),
     }
@@ -415,9 +412,19 @@ fn place_of(app: &AppState, cfg: &Config, todo: &Todo) -> Result<Place, ApiError
             format!("{id} has no project yet. Pick its project first."),
         ));
     };
+    place_in(app, cfg, project, &id, &todo.title)
+}
+
+pub(crate) fn place_in(
+    app: &AppState,
+    cfg: &Config,
+    project: &str,
+    id: &str,
+    title: &str,
+) -> Result<Place, ApiError> {
     let refused = |why: String| ApiError(StatusCode::CONFLICT, why);
     let Some(added) = cfg.projects.get(project) else {
-        return Err(no_longer_a_project(todo.id, project));
+        return Err(no_longer_a_project(id, project));
     };
     let (machine, path) = (&added.machine, &added.path);
     let view = app.state.view(cfg, app.ports.as_ref(), "");
@@ -434,7 +441,7 @@ fn place_of(app: &AppState, cfg: &Config, todo: &Todo) -> Result<Place, ApiError
     Ok(Place {
         machine: machine.clone(),
         folder,
-        branch: crate::pipeline::prompts::branch_for(&id, &todo.title),
+        branch: crate::pipeline::prompts::branch_for(id, title),
         path: path.clone(),
     })
 }
