@@ -1569,3 +1569,196 @@ async fn the_ai_reads_the_answers_for_its_work() {
     assert_eq!(outside["isError"], true, "{outside}");
     assert_eq!(text(&outside), "Only Dispatch reads remembered answers");
 }
+
+async fn ask_first(r: &Rig, c: &str) -> (String, serde_json::Value) {
+    let id = ai_conversation_for(r, SESSION_KEY);
+    dispatch_tool(r, Some(&id), "ask_person", stack_ask("docker stack")).await;
+    let listed = now(r, c).await;
+    (id, listed["asks"][0].clone())
+}
+
+fn stack_answered() -> Event {
+    Event::Answered {
+        question: "Which docker stack for this work?".into(),
+        answer: "Slot 2 stack".into(),
+    }
+}
+
+#[tokio::test]
+async fn an_answer_is_remembered_at_once_with_an_activity_line() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let (id, card) = ask_first(&r, &c).await;
+    let at = format!("/api/ai/asks/{id}/{}", card["about"].as_str().unwrap());
+    let (status, body) = step_post(&r, &c, &at, json!({ "key": "slot2" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let kept = &r.app.answers.list()[0];
+    assert_eq!(
+        (
+            kept.key.as_str(),
+            kept.answer.as_str(),
+            kept.choice.as_deref()
+        ),
+        ("docker stack", "Slot 2 stack", Some("slot2"))
+    );
+    assert_eq!(kept.scope, slots());
+    assert_eq!(kept.conversation, id);
+    let line = super::activity::logged(&r)
+        .into_iter()
+        .find(|e| e.what == "ai.remembered")
+        .unwrap();
+    assert_eq!(line.who, Who::Ai);
+    assert_eq!(line.answer, kept.id);
+    assert_eq!(
+        line.text,
+        "The AI will remember your answer on docker stack for slots on hp"
+    );
+}
+
+#[tokio::test]
+async fn stop_asking_keeps_the_subject_off_now() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let (id, card) = ask_first(&r, &c).await;
+    let at = format!(
+        "/api/ai/asks/{id}/{}/dismiss",
+        card["about"].as_str().unwrap()
+    );
+    let (status, body) = step_post(&r, &c, &at, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        step_post(&r, &c, &at, json!({})).await.0,
+        StatusCode::CONFLICT
+    );
+    assert!(r.app.answers.list()[0].dismissed);
+    assert_eq!(
+        r.app.wakes.queued(SESSION_KEY),
+        vec![Event::Dismissed {
+            question: "Which docker stack for this work?".into()
+        }]
+    );
+    let line = super::activity::logged(&r)
+        .into_iter()
+        .find(|e| e.what == "ai.dismissed")
+        .unwrap();
+    assert_eq!(
+        (line.who, line.text.as_str()),
+        (
+            Who::You,
+            "You asked the AI not to ask about docker stack for slots on hp"
+        )
+    );
+    let again = ai_conversation_for(&r, &format!("run:{}", ai_run(&r, WaitKind::Asking)));
+    dispatch_tool(&r, Some(&again), "ask_person", stack_ask("docker stack")).await;
+    assert_eq!(asks_on_now(&now(&r, &c).await), 0);
+    let unknown = format!("/api/ai/asks/{id}/k9/dismiss");
+    assert_eq!(
+        step_post(&r, &c, &unknown, json!({})).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn the_card_says_where_the_answer_is_remembered() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let (_, card) = ask_first(&r, &c).await;
+    let listed = now(&r, &c).await;
+    let card_id = card["id"].as_str().unwrap();
+    assert_eq!(listed["ask"][card_id]["remember_for"], "slots on hp");
+
+    let r = rig();
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let (_, card) = ask_first(&r, &c).await;
+    let listed = now(&r, &c).await;
+    let card_id = card["id"].as_str().unwrap();
+    assert_eq!(listed["ask"][card_id]["remember_for"], "hp");
+}
+
+#[tokio::test]
+async fn a_written_answer_is_remembered_as_written() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let (id, card) = ask_first(&r, &c).await;
+    let at = format!("/api/ai/asks/{id}/{}", card["about"].as_str().unwrap());
+    let written = json!({ "text": "Use the slot 2 stack" });
+    assert_eq!(step_post(&r, &c, &at, written).await.0, StatusCode::OK);
+    let kept = &r.app.answers.list()[0];
+    assert_eq!(
+        (kept.answer.as_str(), kept.choice.as_deref()),
+        ("Use the slot 2 stack", None)
+    );
+}
+
+#[tokio::test]
+async fn the_joined_ticket_wakes_with_the_answer() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    let (id, card) = ask_first(&r, &c).await;
+    let run = ai_run(&r, WaitKind::Asking);
+    let second = ai_conversation_for(&r, &format!("run:{run}"));
+    dispatch_tool(&r, Some(&second), "ask_person", stack_ask("docker stack")).await;
+    assert_eq!(r.app.dispatch.open_asks_in(&second), 1);
+    let at = format!("/api/ai/asks/{id}/{}", card["about"].as_str().unwrap());
+    assert_eq!(
+        step_post(&r, &c, &at, json!({ "key": "slot2" })).await.0,
+        StatusCode::OK
+    );
+    assert!(r
+        .app
+        .wakes
+        .queued(&format!("run:{run}"))
+        .contains(&stack_answered()));
+    assert_eq!(r.app.dispatch.open_asks_in(&second), 0);
+    assert_eq!(r.app.answers.list().len(), 1);
+}
+
+#[tokio::test]
+async fn a_full_store_still_answers_and_says_it_did_not_remember() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    for n in 0..answers::KEPT {
+        let about = format!("s{n}");
+        r.app
+            .answers
+            .remember(answers::sample(&about, Scope::Everywhere, "x"))
+            .unwrap();
+    }
+    let (id, card) = ask_first(&r, &c).await;
+    let at = format!("/api/ai/asks/{id}/{}", card["about"].as_str().unwrap());
+    assert_eq!(
+        step_post(&r, &c, &at, json!({ "key": "slot2" })).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(r.app.wakes.queued(SESSION_KEY), vec![stack_answered()]);
+    let line = super::activity::logged(&r)
+        .into_iter()
+        .find(|e| e.what == "ai.not_remembered")
+        .unwrap();
+    assert!(
+        line.text
+            .starts_with("Your answer on docker stack was used once and not remembered: "),
+        "{}",
+        line.text
+    );
+    assert!(
+        line.text
+            .ends_with("Delete some in Settings, Answers the AI remembers."),
+        "{}",
+        line.text
+    );
+    assert_eq!(r.app.answers.list().len(), answers::KEPT);
+}

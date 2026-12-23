@@ -92,3 +92,37 @@ pub fn joined(conversation: &str, about: &str, title: &str) -> Entry {
     )
     .conversation(conversation)
 }
+
+pub fn remembered(r: &Remembered, words: &str) -> Entry {
+    let which = match r.replaced {
+        Some(_) => "your new answer",
+        None => "your answer",
+    };
+    Entry::by(
+        Who::Ai,
+        "ai.remembered",
+        format!("The AI will remember {which} on {} for {words}", r.about),
+    )
+    .outside(&r.answer)
+    .conversation(&r.conversation)
+    .answer(&r.id)
+}
+
+pub fn dismissed(r: &Remembered, words: &str) -> Entry {
+    Entry::by(
+        Who::You,
+        "ai.dismissed",
+        format!("You asked the AI not to ask about {} for {words}", r.about),
+    )
+    .conversation(&r.conversation)
+    .answer(&r.id)
+}
+
+pub fn not_remembered(conversation: &str, about: &str, why: &str) -> Entry {
+    Entry::by(
+        Who::Ai,
+        "ai.not_remembered",
+        format!("Your answer on {about} was used once and not remembered: {why}"),
+    )
+    .conversation(conversation)
+}

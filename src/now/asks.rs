@@ -1,4 +1,6 @@
 use super::{card, text, Card, Choice, Kind};
+use crate::ai::answers::Scope;
+use crate::config::Config;
 use crate::dispatch;
 use serde_json::{json, Value};
 
@@ -20,12 +22,14 @@ pub fn of_ask(conversation: &str, ask: &Value) -> Card {
     }
 }
 
-pub fn detail(ask: &Value) -> Value {
+pub fn detail(ask: &Value, cfg: &Config) -> Value {
+    let scope = serde_json::from_value::<Scope>(ask["scope"].clone()).ok();
     let mut detail = json!({
         "about": text(ask, "about"),
         "found": text(ask, "found"),
         "advice": text(ask, "advice"),
         "why": text(ask, "why"),
+        "remember_for": scope.map(|s| s.words(cfg)).unwrap_or_default(),
     });
     if let Some(earlier) = ask.get("earlier").filter(|e| e.is_object()) {
         detail["earlier"] = json!({
@@ -84,8 +88,21 @@ mod tests {
             }
         );
         assert_eq!(
-            detail(&ask()),
-            json!({ "about": "docker stack", "found": "The ticket asks.", "advice": "Yes", "why": "It is additive." })
+            detail(&ask(), &crate::agent_mode::tests::two_machines()),
+            json!({ "about": "docker stack", "found": "The ticket asks.", "advice": "Yes", "why": "It is additive.",
+                    "remember_for": "" })
+        );
+    }
+
+    #[test]
+    fn the_card_names_where_the_answer_holds() {
+        let mut ask = ask();
+        ask["scope"] = json!(Scope::Machine {
+            machine: "hp".into()
+        });
+        assert_eq!(
+            detail(&ask, &crate::agent_mode::tests::two_machines())["remember_for"],
+            "hp"
         );
     }
 }

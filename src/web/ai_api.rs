@@ -1,8 +1,10 @@
 use super::{refused, ApiError, AppState};
+use crate::ai::answers::{Remembered, Scope};
 use crate::ai::place::{of_work, Place, Seen};
 use crate::ai::wake::{self, Event, Look};
 use crate::ai::{AiWork, Answer};
-use crate::journal;
+use crate::config::Config;
+use crate::journal::{self, Entry};
 use crate::snapshot::Activity;
 use axum::extract::{Path, State as AxState};
 use axum::http::StatusCode;
@@ -130,6 +132,7 @@ async fn round(app: &Arc<AppState>) {
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/ai/asks/{conversation}/{ask}", post(answer))
+        .route("/api/ai/asks/{conversation}/{ask}/dismiss", post(dismiss))
         .route("/api/ai/work/{conversation}/send-back", post(send_back))
         .route(
             "/api/ai/sessions/{machine}/{name}/conversation",
@@ -198,18 +201,14 @@ fn said(ask: &Value, answer: Answer) -> Result<(String, Answer), ApiError> {
     }
 }
 
-async fn answer(
-    AxState(app): AxState<Arc<AppState>>,
-    Path((conversation, ask)): Path<(String, String)>,
-    Json(answer): Json<Answer>,
-) -> Result<Response, ApiError> {
+fn open_ask(app: &AppState, conversation: &str, ask: &str) -> Result<Value, ApiError> {
     let missing = || ApiError(StatusCode::NOT_FOUND, "There is no such question".into());
-    if !app.dispatch.is_ai(&conversation) {
+    if !app.dispatch.is_ai(conversation) {
         return Err(missing());
     }
     let event = app
         .dispatch
-        .ask_event(&conversation, &ask)
+        .ask_event(conversation, ask)
         .ok_or_else(missing)?;
     if event["status"] != "open" {
         return Err(ApiError(
@@ -217,7 +216,66 @@ async fn answer(
             "it was already answered".into(),
         ));
     }
+    Ok(event)
+}
+
+fn remember_from(
+    app: &AppState,
+    cfg: &Config,
+    conversation: &str,
+    ask: &Value,
+    answer: &str,
+    choice: Option<String>,
+    dismissed: bool,
+) -> Option<Entry> {
+    let key = ask["key"].as_str().filter(|k| !k.is_empty())?;
+    let about = ask["about"].as_str().unwrap_or(key);
+    let Ok(scope) = serde_json::from_value::<Scope>(ask["scope"].clone()) else {
+        let why = "Yardbell could not tell where this work is";
+        return Some(journal::ai::not_remembered(conversation, about, why));
+    };
+    let words = scope.words(cfg);
+    let given = Remembered {
+        id: String::new(),
+        about: about.to_string(),
+        key: key.to_string(),
+        scope,
+        question: ask["question"].as_str().unwrap_or_default().to_string(),
+        answer: answer.to_string(),
+        choice,
+        dismissed,
+        conversation: conversation.to_string(),
+        ask: ask["id"].as_str().unwrap_or_default().to_string(),
+        at: chrono::Local::now().to_rfc3339(),
+        edited: None,
+        replaced: None,
+    };
+    Some(match app.answers.remember(given) {
+        Ok(r) if dismissed => journal::ai::dismissed(&r, &words),
+        Ok(r) => journal::ai::remembered(&r, &words),
+        Err(refused) => journal::ai::not_remembered(conversation, about, &refused.message()),
+    })
+}
+
+// The card answers every ticket that joined it, so each of their works wakes too.
+fn wake_all(app: &AppState, conversation: &str, joined: &[String], event: &Event) {
+    let works = std::iter::once(conversation)
+        .chain(joined.iter().map(String::as_str))
+        .filter_map(|c| app.dispatch.ai_work(c));
+    for work in works {
+        app.wakes.push(&work, event.clone());
+    }
+}
+
+async fn answer(
+    AxState(app): AxState<Arc<AppState>>,
+    Path((conversation, ask)): Path<(String, String)>,
+    Json(answer): Json<Answer>,
+) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    let event = open_ask(&app, &conversation, &ask)?;
     let (words, kept) = said(&event, answer)?;
+    let choice = kept.key.clone();
     let answered = app
         .dispatch
         .answer_ask(&conversation, &ask, &kept)
@@ -225,15 +283,44 @@ async fn answer(
     let question = answered["question"].as_str().unwrap_or_default();
     app.journal
         .record(journal::ai::answered(&conversation, question, &words));
-    if let Some(work) = app.dispatch.ai_work(&conversation) {
-        let event = Event::Answered {
-            question: question.to_string(),
-            answer: words,
-        };
-        app.wakes.push(&work, event);
+    let settled = json!({ "status": answered["status"], "answer": answered["answer"] });
+    let joined = app.dispatch.settle_joined(&conversation, &ask, &settled);
+    let woken = Event::Answered {
+        question: question.to_string(),
+        answer: words.clone(),
+    };
+    wake_all(&app, &conversation, &joined, &woken);
+    if let Some(entry) = remember_from(&app, &cfg, &conversation, &answered, &words, choice, false)
+    {
+        app.journal.record(entry);
     }
     app.state.touch();
     Ok(Json(json!({ "ok": true, "ask": answered })).into_response())
+}
+
+async fn dismiss(
+    AxState(app): AxState<Arc<AppState>>,
+    Path((conversation, ask)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    open_ask(&app, &conversation, &ask)?;
+    let dismissed = app
+        .dispatch
+        .dismiss_ask(&conversation, &ask)
+        .map_err(refused)?;
+    let joined = app
+        .dispatch
+        .settle_joined(&conversation, &ask, &json!({ "status": "dismissed" }));
+    if let Some(entry) = remember_from(&app, &cfg, &conversation, &dismissed, "", None, true) {
+        app.journal.record(entry);
+    }
+    let question = dismissed["question"].as_str().unwrap_or_default();
+    let woken = Event::Dismissed {
+        question: question.to_string(),
+    };
+    wake_all(&app, &conversation, &joined, &woken);
+    app.state.touch();
+    Ok(Json(json!({ "ok": true, "ask": dismissed })).into_response())
 }
 
 #[derive(serde::Deserialize)]
