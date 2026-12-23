@@ -187,6 +187,19 @@ fn of_todo(cfg: &Config, item: Option<&str>, tool: &str, input: &Value) -> Place
     }
 }
 
+// The machine resolves `..` through any symlink, so where such a path lands is not known here.
+fn plain(path: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            part => parts.push(part),
+        }
+    }
+    Some(format!("/{}", parts.join("/")))
+}
+
 pub fn of_call(
     seen: &Seen,
     defs: &[Definition],
@@ -222,7 +235,11 @@ pub fn of_call(
                 .flatten()
                 .rev()
                 .find(|f| f.starts_with('/'));
-            of_mode(mode_at(seen.cfg, &step.machine, folder.map(String::as_str)))
+            match folder.map(|f| plain(f)) {
+                Some(None) => Place::Human,
+                Some(Some(f)) => of_mode(mode_at(seen.cfg, &step.machine, Some(&f))),
+                None => of_mode(mode_at(seen.cfg, &step.machine, None)),
+            }
         }
         "answer_run" => of_run(seen, text("id")),
         "run_pipeline" => of_pipeline(seen.cfg, defs, input),
@@ -474,6 +491,15 @@ mod tests {
         assert_eq!(at(Some(vec!["/r/slots/slot2".into()]), "hp"), Place::Ai);
         assert_eq!(at(None, "hp"), Place::Ai);
         assert_eq!(at(None, "mini"), Place::Human);
+        for path in [
+            "/r/slots/../web",
+            "//r/web",
+            "/r/./web/",
+            "/r/slots/../slots/slot2",
+        ] {
+            assert_eq!(at(Some(vec![path.into()]), "hp"), Place::Human, "{path}");
+        }
+        assert_eq!(at(Some(vec!["/r/slots//./slot2/".into()]), "hp"), Place::Ai);
     }
 
     #[test]

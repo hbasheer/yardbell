@@ -5,7 +5,7 @@ use crate::pipeline::record::WaitKind;
 use serde_json::Value;
 
 pub const NEVER: [&str; 8] = [
-    "Merge, by any route: the Merge button, merge_pull, a merge command or a merge tool",
+    "Merge, by any route: the Merge button, merge_pull, a merge command, a merge tool or a push to main",
     "Change merge settings: who may merge, one tap merge, risk and protected main",
     "Touch secrets, keys, logins or the passcode",
     "Change Dispatch's approval or rules",
@@ -51,6 +51,14 @@ fn never(cfg: &Config, tool: &str, input: &Value) -> Option<&'static str> {
     match tool {
         "merge_pull" => Some("only the person merges"),
         "call_tool" if merges() => Some("only the person merges"),
+        "push_branch"
+            if matches!(
+                input["branch"].as_str().map(str::trim),
+                Some("main" | "master")
+            ) =>
+        {
+            Some("only the person merges")
+        }
         "change_settings" => {
             if input["secrets"].as_array().is_some_and(|s| !s.is_empty()) {
                 Some("secrets and logins are the person's")
@@ -163,6 +171,18 @@ mod tests {
             judge(&cfg, &allowed(), "call_tool", &tool, Place::Nowhere, None),
             Judged::Never(_)
         ));
+        let push = |branch: &str| {
+            let input = json!({ "machine": "hp", "path": "/r/slots/slot2", "branch": branch });
+            judge(&cfg, &allowed(), "push_branch", &input, Place::Ai, None)
+        };
+        for branch in ["main", "master"] {
+            assert_eq!(
+                push(branch),
+                Judged::Never("only the person merges".into()),
+                "{branch}"
+            );
+        }
+        assert_eq!(push("eng-1301"), Judged::Now);
     }
 
     #[test]
