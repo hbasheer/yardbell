@@ -43,6 +43,10 @@ pub enum Event {
 }
 
 impl Event {
+    fn is_the_persons(&self) -> bool {
+        matches!(self, Event::Answered { .. } | Event::SentBack { .. })
+    }
+
     fn words(&self) -> String {
         match self {
             Event::Waiting { step, wait, reason } => {
@@ -91,11 +95,19 @@ struct Stored {
     followed: BTreeSet<String>,
     #[serde(default)]
     looked: bool,
+    #[serde(default)]
+    looked_on: BTreeSet<String>,
 }
 
 impl Stored {
     fn next_order(&self) -> u64 {
         self.queued.values().map(|q| q.order + 1).max().unwrap_or(0)
+    }
+
+    fn holds_an_answer(&self, key: &str) -> bool {
+        self.queued
+            .get(key)
+            .is_some_and(|q| q.events.iter().any(Event::is_the_persons))
     }
 
     fn push(&mut self, work: &AiWork, event: Event) {
@@ -305,7 +317,8 @@ impl Wakes {
     }
 
     // The first look of this version only remembers: otherwise an upgrade would wake the AI for
-    // every run that already waits.
+    // every run that already waits. Machines answer after the first look, so the first listing of
+    // each machine only remembers its sessions too.
     pub fn notice(&self, look: &Look) {
         let seen = look.seen;
         self.change(|s| {
@@ -343,7 +356,9 @@ impl Wakes {
                 if let Some(driven) = session_drives(seen, session, name, &key) {
                     follow(&mut s.followed, &key, driven);
                 }
-                let quiet = was.as_ref() == Some(&mark) || !s.followed.contains(&key);
+                let quiet = was.as_ref() == Some(&mark)
+                    || !s.followed.contains(&key)
+                    || !s.looked_on.contains(&session.machine);
                 if quiet || part_of_a_run(seen, session, name) {
                     continue;
                 }
@@ -361,12 +376,16 @@ impl Wakes {
                 }
             }
             s.looked = true;
+            s.looked_on.extend(look.up.iter().map(|m| m.to_string()));
             let queued: BTreeSet<String> = s.queued.keys().cloned().collect();
             s.followed
                 .retain(|key| !gone(look, key) || queued.contains(key));
             let followed = s.followed.clone();
-            s.queued
-                .retain(|key, _| !gone(look, key) || followed.contains(key));
+            s.queued.retain(|key, q| {
+                !gone(look, key)
+                    || followed.contains(key)
+                    || q.events.iter().any(Event::is_the_persons)
+            });
             let runs: BTreeSet<String> = seen.runs.iter().map(|r| run_key(&r.id)).collect();
             s.marks.retain(|key, _| match key.starts_with("run:") {
                 true => runs.contains(key),
@@ -384,12 +403,9 @@ impl Wakes {
         if let Some(s) = listed(seen, key) {
             return allowed(session_driver(seen.cfg, seen.hands, s, seen.runs));
         }
-        let followed = self
-            .stored
-            .lock()
-            .expect("wakes lock")
-            .followed
-            .contains(key);
+        // The person's answer to an ask on work that is over still goes on in its conversation.
+        let stored = self.stored.lock().expect("wakes lock");
+        let followed = stored.followed.contains(key) || stored.holds_an_answer(key);
         followed && !paused && !stopped
     }
 
@@ -500,11 +516,15 @@ mod tests {
         }
 
         fn look_with(&self, wakes: &Wakes) {
+            self.look_up(wakes, &["hp"]);
+        }
+
+        fn look_up(&self, wakes: &Wakes, up: &[&str]) {
             self.with_seen(|seen| {
                 wakes.notice(&Look {
                     seen,
                     screens: &self.screens,
-                    up: &["hp"],
+                    up,
                 })
             });
         }
@@ -662,6 +682,64 @@ mod tests {
         w.runs = vec![waiting("r1", "test", "2026-12-23T10:05:00+03:00")];
         w.look_with(&restarted);
         assert_eq!(restarted.queued("run:r1").len(), 1);
+    }
+
+    #[test]
+    fn sessions_a_machine_first_lists_after_an_upgrade_only_remembered() {
+        let mut w = world();
+        w.look_up(&w.wakes, &[]);
+        let mut stopped = working("hp-web-2", "/r/web", Activity::Idle);
+        stopped.stopped = Some("API Error: 529".into());
+        w.sessions = vec![working("hp-web-1", "/r/web", Activity::Blocked), stopped];
+        w.look();
+        assert!(w.wakes.queued("session:hp:hp-web-1").is_empty());
+        assert!(w.wakes.queued("session:hp:hp-web-2").is_empty());
+        let restarted = Wakes::load(w.dir.path().join("ai_wake.json"));
+        w.sessions[0].activity = Activity::Active;
+        w.look_with(&restarted);
+        w.sessions[0].activity = Activity::Blocked;
+        w.look_with(&restarted);
+        assert_eq!(restarted.queued("session:hp:hp-web-1").len(), 1);
+        assert!(restarted.queued("session:hp:hp-web-2").is_empty());
+    }
+
+    #[test]
+    fn an_answer_to_an_ask_on_ended_work_wakes_the_ai() {
+        let mut w = world();
+        w.runs = vec![run("r1", RunState::Running, "hp-web-1", "/r/web")];
+        w.look();
+        w.runs = vec![run("r1", RunState::Done, "hp-web-1", "/r/web")];
+        w.look();
+        let dispatch = fake_claude(w.dir.path(), "true");
+        let due = |w: &World| {
+            w.with_seen(|seen| {
+                w.wakes
+                    .due(&dispatch, |key| w.wakes.may(seen, key, false, false))
+            })
+        };
+        let ended = due(&w);
+        assert_eq!(ended.len(), 1);
+        let work = ended[0].0.clone();
+        let id = dispatch.ai_conversation(&work);
+        w.look();
+        let ask = asked(&dispatch, &id);
+        let yes = Answer {
+            key: Some("yes".into()),
+            text: None,
+        };
+        dispatch.answer_ask(&id, &ask, &yes).unwrap();
+        let answered = Event::Answered {
+            question: "Migrate?".into(),
+            answer: "Yes".into(),
+        };
+        w.wakes.push(&work, answered.clone());
+        w.look();
+        assert!(!w.may("run:r1", true), "paused");
+        let woken = due(&w);
+        assert_eq!(woken.len(), 1);
+        assert_eq!(woken[0].1, vec![answered]);
+        w.look();
+        assert!(!w.may("run:r1", false), "let go once told");
     }
 
     #[test]
