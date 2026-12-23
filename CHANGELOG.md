@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.125] - 2026-12-24
+
 - **New migrations are a deploy step.** A pull or merge request that adds a migration file gets a
   suggestion before the deploy: "Run the new migrations with `bin/rails db:migrate`" for Rails, or
   "Run the new database migrations" for `db/clickhouse` and other `migrations` folders. An edited old
