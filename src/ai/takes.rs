@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 pub const LOOK_EVERY_MINUTES: i64 = 3;
 pub const UNSTARTED_COUNTS_MINUTES: i64 = 30;
 
-const LINEAR: &str = "linear";
+pub const LINEAR: &str = "linear";
 const TODO_KEYS: &str = "ticket:todo:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +177,7 @@ struct Stored {
 pub struct Taken {
     file: PathBuf,
     all: Mutex<Stored>,
+    looking: tokio::sync::Mutex<()>,
 }
 
 fn not_listed(key: &str) -> String {
@@ -202,6 +203,7 @@ impl Taken {
         Taken {
             file,
             all: Mutex::new(stored),
+            looking: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -230,6 +232,15 @@ impl Taken {
             self.save(&all);
         }
         out
+    }
+
+    // Two looks at once would each count the room and pick the same work before either marks it.
+    pub async fn one_at_a_time(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.looking.lock().await
+    }
+
+    pub fn keep_sources(&self, names: &[String]) {
+        self.change(|stored| stored.looked.retain(|source, _| names.contains(source)))
     }
 
     pub fn due(&self, now: DateTime<Local>) -> bool {
@@ -370,6 +381,28 @@ impl Taken {
                     seen: work.seen.clone(),
                 },
             );
+        })
+    }
+
+    pub fn not_started(&self, key: &str, now: DateTime<Local>) -> Option<Work> {
+        self.change(|stored| {
+            let Some(Mark::Took {
+                work,
+                run: None,
+                session: None,
+                ..
+            }) = stored.marks.get(key)
+            else {
+                return None;
+            };
+            let work = (**work).clone();
+            stored.marks.insert(
+                key.into(),
+                Mark::Waiting {
+                    at: now.to_rfc3339(),
+                },
+            );
+            Some(work)
         })
     }
 

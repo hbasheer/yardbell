@@ -743,6 +743,14 @@ fn todo_project(app: &AppState, name: &str, input: &Value) -> Option<String> {
     app.todos.get(input["id"].as_u64()?)?.project
 }
 
+// Tickets reach the AI only through its look, which counts them against Tickets at once and keeps
+// one run per ticket across pipelines.
+const TICKETS_ARE_TAKEN: &str = "the AI starts a ticket's run only in the conversation of work it took, and its look takes new tickets up to Tickets at once";
+
+fn names_tickets(input: &Value) -> bool {
+    input["tickets"].as_array().is_some_and(|t| !t.is_empty())
+}
+
 // A conversation that follows taken work starts runs and sessions only in that work's project. Its
 // other steps are placed as any AI step is, so a placement card still works while the item has no
 // project yet.
@@ -762,6 +770,9 @@ fn ai_judged(
             Err(why) if starts => return Judged::Never(why),
             Err(_) => None,
         },
+        None if name == "run_pipeline" && names_tickets(input) => {
+            return Judged::Never(TICKETS_ARE_TAKEN.into())
+        }
         None => None,
     };
     let defs = match name {

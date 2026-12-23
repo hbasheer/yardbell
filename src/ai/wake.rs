@@ -424,6 +424,11 @@ impl Wakes {
             .unwrap_or_default()
     }
 
+    pub fn waits(&self, key: &str) -> bool {
+        let stored = self.stored.lock().expect("wakes lock");
+        stored.queued.contains_key(key) || stored.told.contains_key(key)
+    }
+
     pub fn put_back(&self, key: &str, failed: bool) {
         self.change(|s| s.put_back(key, failed));
     }

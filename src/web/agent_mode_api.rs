@@ -85,6 +85,7 @@ async fn levels(
             Ok(())
         })
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    super::ai_takes::forget_what_left(&app);
     app.state.touch();
     let kept = app.keep_running_yours();
     Ok(Json(json!({ "kept": kept })).into_response())

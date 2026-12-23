@@ -43,7 +43,16 @@ fn answered(said: &Mutex<Value>, body: &Value) -> String {
 async fn fake_linear(said: Arc<Mutex<Value>>) -> String {
     let app = axum::Router::new().fallback(move |Json(body): Json<Value>| {
         let said = said.clone();
-        async move { answered(&said, &body) }
+        async move {
+            let standing = body["query"]
+                .as_str()
+                .is_some_and(|q| q.contains("viewer { id }"));
+            let slow = said.lock().unwrap()["slow"].as_u64();
+            if let Some(ms) = slow.filter(|_| standing) {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            }
+            answered(&said, &body)
+        }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1148,4 +1157,197 @@ async fn next_leaves_out_what_is_no_longer_in_an_ai_place() {
     let (status, listed) = get_json(&r, "/api/now?asks=true".into(), c.clone()).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
     assert_eq!(listed["next"], json!([]), "{listed}");
+}
+
+fn session_gone(r: &Rig, name: &str) {
+    let mut snap = r.app.state.snapshot("hp").unwrap();
+    snap.sessions.retain(|s| s.tmux.as_deref() != Some(name));
+    r.app.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: Local::now(),
+    });
+}
+
+#[tokio::test]
+async fn an_item_the_ai_started_is_not_retaken_when_it_comes_back() {
+    let r = rig();
+    let (id, conversation) = taken_item(&r).await;
+    let key = format!("ticket:todo:{id}");
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
+    let home = json!({ "machine": "hp", "path": "/r/slots/slot2", "prompt": "Fix the inbox" });
+    let result = dispatch_tool(&r, Some(&conversation), "start_session", home).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let started: Value = serde_json::from_str(&text(&result)).unwrap();
+    session_gone(&r, started["name"].as_str().unwrap());
+    let queued = r.app.wakes.queued(&key).len();
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    assert!(
+        matches!(r.app.taken.marks().get(&key), Some(Mark::Took { .. })),
+        "its session ended while the item is Started"
+    );
+    r.app.todos.reopen(id).unwrap();
+    assert!(
+        look(&r.app, Local::now(), true).await.is_empty(),
+        "put back, it is not the AI's to start again"
+    );
+    r.app.todos.done(id, Local::now()).unwrap();
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    r.app.todos.reopen(id).unwrap();
+    assert!(
+        look(&r.app, Local::now(), true).await.is_empty(),
+        "reopened, it is not the AI's to start again"
+    );
+    assert_eq!(r.app.wakes.queued(&key).len(), queued, "no new Picked");
+    assert_eq!(lines_of(&r, "ai.took").len(), 1);
+}
+
+#[tokio::test]
+async fn two_looks_at_once_take_a_ticket_once() {
+    let r = rig();
+    let said = said_with(json!([]));
+    ai_project(&r, &fake_linear(said.clone()).await).await;
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    {
+        let mut said = said.lock().unwrap();
+        said["tickets"] = json!([com("COM-2", "Todo")]);
+        said["standing"]["u-COM-2"] = standing("me", "Todo");
+        said["slow"] = json!(300);
+    }
+    let (a, b) = tokio::join!(
+        look(&r.app, Local::now(), true),
+        look(&r.app, Local::now(), true)
+    );
+    assert_eq!([a, b].concat(), ["ticket:COM-2"]);
+    assert_eq!(r.app.wakes.queued("ticket:COM-2").len(), 1);
+    assert_eq!(lines_of(&r, "ai.took").len(), 1);
+}
+
+#[tokio::test]
+async fn a_conversation_that_follows_a_run_starts_no_run_for_a_ticket() {
+    let r = rig();
+    let said = said_with(json!([com("COM-9", "Todo")]));
+    ai_project(&r, &fake_linear(said.clone()).await).await;
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let def = json!({
+        "id": "p2", "name": "P2", "enabled": false, "version": 1,
+        "trigger": { "kind": "manual" }, "start": "plan",
+        "steps": [
+            { "id": "plan", "name": "Plan", "kind": "plan", "machines": ["hp"], "next": { "pass": "build" } },
+            {
+                "id": "build", "name": "Build", "kind": "agent", "instructions": "Work",
+                "machine": { "name": "hp" }, "workspace": { "kind": "new_worktree" }, "session": "new",
+            },
+        ],
+    });
+    let cfg = r.app.config().unwrap();
+    r.app
+        .pipelines
+        .library()
+        .save(serde_json::from_value(def).unwrap(), &cfg)
+        .unwrap();
+    let conversation = r.app.dispatch.ai_conversation(&crate::ai::AiWork {
+        key: "run:r5".into(),
+        title: "Fix COM-1".into(),
+    });
+    let other = json!({ "id": "p2", "tickets": ["COM-9"] });
+    let result = dispatch_tool(&r, Some(&conversation), "run_pipeline", other).await;
+    assert!(
+        text(&result).starts_with(
+            "Refused, not run: the AI starts a ticket's run only in the conversation of work it took"
+        ),
+        "{result}"
+    );
+    assert!(r.app.pipelines.runs().is_empty());
+}
+
+#[tokio::test]
+async fn work_whose_turn_ended_without_a_start_waits_in_next() {
+    let r = rig();
+    let (id, _) = taken_item(&r).await;
+    let key = format!("ticket:todo:{id}");
+    for _ in 0..3 {
+        let due = crate::web::ai_api::due_now(&r.app);
+        assert!(due.iter().any(|(w, _)| w.key == key), "{due:?}");
+        r.app.wakes.put_back(&key, true);
+    }
+    assert!(r.app.wakes.queued(&key).is_empty(), "its news was dropped");
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    assert!(matches!(
+        r.app.taken.marks().get(&key),
+        Some(Mark::Waiting { .. })
+    ));
+    assert_eq!(next_of(&r), [(key.clone(), Why::Waiting)]);
+    let left = lines_of(&r, "ai.left");
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(
+        left[0]
+            .text
+            .starts_with("The AI left TODO-1: its turn ended"),
+        "{left:?}"
+    );
+    let c = cookie(&r.app).await;
+    let (status, body) = step_post(&r, &c, "/api/ai/next/start", json!({ "keys": [key] })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["started"], json!([key]), "{body}");
+}
+
+#[tokio::test]
+async fn a_placement_the_ai_did_not_propose_lets_the_next_item_be_placed() {
+    let r = rig();
+    with_projects(&r, &["/r/slots"]);
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    let first = todo_in(&r, None, "Fix the inbox");
+    let second = todo_in(&r, None, "Clean up the logs");
+    look(&r.app, Local::now(), true).await;
+    let key = format!("ticket:todo:{first}");
+    let due = crate::web::ai_api::due_now(&r.app);
+    assert!(due.iter().any(|(w, _)| w.key == key), "{due:?}");
+    assert!(
+        look(&r.app, Local::now(), true).await.is_empty(),
+        "its turn goes on"
+    );
+    assert!(matches!(
+        r.app.taken.marks().get(&key),
+        Some(Mark::Asked { .. })
+    ));
+    r.app.wakes.told(&key);
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    assert!(matches!(
+        r.app.taken.marks().get(&key),
+        Some(Mark::Skipped { .. })
+    ));
+    assert!(matches!(
+        &r.app.wakes.queued(&format!("ticket:todo:{second}"))[..],
+        [Event::Unplaced { id, .. }] if *id == format!("TODO-{second}")
+    ));
+}
+
+#[tokio::test]
+async fn a_place_switched_human_and_back_between_looks_lists_what_came_meanwhile() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    ai_project(&r, &fake_linear(said_with(json!([]))).await).await;
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    let mode = |m: &str| json!({ "id": SLOTS, "mode": m });
+    let (status, body) = step_post(&r, &c, "/api/projects/mode", mode("human")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let by_hand = todo(&r, "Fix the inbox");
+    let (status, body) = step_post(&r, &c, "/api/projects/mode", mode("ai")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    assert_eq!(
+        next_of(&r),
+        [(format!("ticket:todo:{by_hand}"), Why::Waiting)]
+    );
+
+    set_mode(&r, SLOTS, Mode::Human);
+    crate::web::ai_takes::forget_what_left(&r.app);
+    let in_the_file = todo(&r, "Clean up the logs");
+    set_mode(&r, SLOTS, Mode::Ai);
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    assert!(next_of(&r).contains(&(format!("ticket:todo:{in_the_file}"), Why::Waiting)));
 }

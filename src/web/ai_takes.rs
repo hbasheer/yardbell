@@ -2,7 +2,7 @@ use super::{todos_api, ApiError, AppState};
 use crate::agent_mode::{mode_at, run_key, works_anywhere, Mode};
 use crate::ai::line::pipeline_merges;
 use crate::ai::place::{of_work, pipeline_at, Place, Seen};
-use crate::ai::takes::{Mark, Next, Read, Source, Work, UNSTARTED_COUNTS_MINUTES};
+use crate::ai::takes::{Mark, Next, Read, Source, Work, LINEAR, UNSTARTED_COUNTS_MINUTES};
 use crate::ai::wake::Event;
 use crate::ai::AiWork;
 use crate::config::Config;
@@ -147,7 +147,7 @@ async fn read(app: &AppState, cfg: &Config) -> Read {
                 .filter(|t| t.project.as_deref() == Some(id.as_str()))
                 .map(|t| todo_work(cfg, t))
                 .collect();
-            (format!("todo:{id}"), works)
+            (todo_source(&id), works)
         })
         .collect();
     if works_anywhere(cfg) {
@@ -220,7 +220,86 @@ fn followed(marks: &BTreeMap<String, Mark>) -> HashSet<String> {
         .collect()
 }
 
+fn sources(cfg: &Config) -> Vec<String> {
+    let linear = cfg.agent_mode.linear_to.as_deref();
+    let mut names: Vec<String> = linear
+        .and_then(|id| ai_project(cfg, id))
+        .map(|_| LINEAR.to_string())
+        .into_iter()
+        .collect();
+    names.extend(ai_projects(cfg).map(|home| todo_source(&id_of(&home.machine, &home.path))));
+    if works_anywhere(cfg) {
+        names.push(NO_PROJECT.to_string());
+    }
+    names
+}
+
+fn todo_source(project: &str) -> String {
+    format!("todo:{project}")
+}
+
+// A place switched Human and back between two looks would otherwise keep its old baseline, and
+// what came while it was Human would start as new work.
+pub(crate) fn forget_what_left(app: &AppState) {
+    if let Ok(cfg) = app.config() {
+        app.taken.keep_sources(&sources(&cfg));
+    }
+}
+
+const UNSTARTED: &str = "its turn ended without starting it, so it waits in Next for the AI";
+const UNPLACED: &str = "it proposed no project for it";
+
+// Nothing is waiting for the AI's turn or for the person, so the work will not start by itself.
+fn turn_over(app: &AppState, key: &str, conversation: Option<&str>) -> bool {
+    !app.wakes.waits(key)
+        && conversation.is_none_or(|id| {
+            !app.dispatch.is_busy(id)
+                && app.dispatch.pending(id).is_empty()
+                && app.dispatch.open_asks_in(id) == 0
+        })
+}
+
+fn let_go_of_unstarted(app: &AppState, now: DateTime<Local>) {
+    for (key, mark) in app.taken.marks() {
+        match mark {
+            Mark::Took {
+                conversation,
+                run: None,
+                session: None,
+                ..
+            } if turn_over(app, &key, Some(&conversation)) => {
+                if let Some(work) = app.taken.not_started(&key, now) {
+                    app.journal.record(journal::ai::left(&work.id, UNSTARTED));
+                }
+            }
+            Mark::Asked { .. } => {
+                let conversation = app.dispatch.ai_conversation_of(&key);
+                if turn_over(app, &key, conversation.as_deref()) && app.taken.declined(&key, now) {
+                    app.journal
+                        .record(journal::ai::left(&work_id(&key), UNPLACED));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// An item the AI started is not its to start again, whatever came of it, so its mark stays while
+// the item is kept.
+fn started_by_the_ai(app: &AppState, mark: &Mark) -> bool {
+    let Mark::Took {
+        work, run, session, ..
+    } = mark
+    else {
+        return false;
+    };
+    work.source == Source::Todo
+        && (run.is_some() || session.is_some())
+        && item_of(app, work).is_ok_and(|t| t.last_by == Some(By::Ai))
+}
+
 pub(crate) async fn look(app: &AppState, now: DateTime<Local>, force: bool) -> Vec<String> {
+    let _looking = app.taken.one_at_a_time().await;
     if app.stop.is_on() || (!force && !app.taken.due(now)) {
         return Vec::new();
     }
@@ -234,6 +313,7 @@ pub(crate) async fn look(app: &AppState, now: DateTime<Local>, force: bool) -> V
     let paused = app.ai_pause.is_on();
     let before = app.taken.marks();
     let shown = (app.taken.next(), app.taken.problem());
+    let_go_of_unstarted(app, now);
     let view = app.state.view(&cfg, app.ports.as_ref(), "");
     let runs = app.pipelines.runs();
     let up: Vec<&str> = view
@@ -265,9 +345,8 @@ pub(crate) async fn look(app: &AppState, now: DateTime<Local>, force: bool) -> V
         false => usize::from(cfg.agent_mode.takes.at_once)
             .saturating_sub(app.taken.active(|m| holding.holds(m, true))),
     };
-    let picked = app
-        .taken
-        .settle(&read, &busy, |m| holding.holds(m, false), room, now);
+    let kept = |m: &Mark| holding.holds(m, false) || started_by_the_ai(app, m);
+    let picked = app.taken.settle(&read, &busy, kept, room, now);
     let after = app.taken.marks();
     let still = followed(&after);
     for key in followed(&before).difference(&still) {
@@ -727,6 +806,7 @@ async fn start_next(
         return Err(conflict(crate::stop::REFUSED.into()));
     }
     let cfg = app.config()?;
+    let _looking = app.taken.one_at_a_time().await;
     let works = app.taken.take_next(&keys).map_err(not_listed)?;
     let now = Local::now();
     let items = app.todos.for_ai();
