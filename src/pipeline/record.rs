@@ -3,6 +3,8 @@ use crate::dispatch::ReviewPin;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub const STARTED_BY_AI: &str = "the AI";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TicketRef {
@@ -461,13 +463,20 @@ impl Run {
             .expect("a run carries its definition")
     }
 
-    pub fn home(&self) -> Option<&Place> {
-        let todo = self
-            .subject
+    fn is_todo(&self) -> bool {
+        self.subject
             .ticket
             .as_ref()
-            .is_some_and(|t| t.source == crate::todos::SOURCE);
-        (todo && !self.place.machine.is_empty() && !self.place.folder.is_empty())
+            .is_some_and(|t| t.source == crate::todos::SOURCE)
+    }
+
+    pub fn held_by_ai(&self) -> bool {
+        self.started_by == STARTED_BY_AI && !self.is_todo()
+    }
+
+    pub fn home(&self) -> Option<&Place> {
+        let held = self.is_todo() || self.started_by == STARTED_BY_AI;
+        (held && !self.place.machine.is_empty() && !self.place.folder.is_empty())
             .then_some(&self.place)
     }
 

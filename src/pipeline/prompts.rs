@@ -42,7 +42,7 @@ fn fenced(intro: &str, text: &str) -> String {
     format!("{intro}\n\n{fence}\n{}\n{fence}", text.trim())
 }
 
-fn quoted(t: &TicketText) -> String {
+pub(crate) fn quoted(t: &TicketText) -> String {
     let mut text = t.description.trim().to_string();
     if !t.comments.is_empty() {
         text.push_str("\n\nComments:");
@@ -268,18 +268,20 @@ pub fn agent(run: &Run, step: &Step, t: &TicketText, answer: Option<&str>, notes
 
 pub fn plan(run: &Run, t: &TicketText, machines: &[String]) -> String {
     let (list, home) = match run.home() {
-        Some(h) => (
-            h.machine.clone(),
-            format!(
-                " {} is a To do item of the folder {} on {}. Work there: pick the machine {} and \
-the folder {}.",
-                run.subject.ticket.as_ref().map_or("", |t| t.id.as_str()),
-                h.folder,
-                h.machine,
-                h.machine,
-                h.folder
-            ),
-        ),
+        Some(h) => {
+            let ticket = run.subject.ticket.as_ref().map_or("", |t| t.id.as_str());
+            let held = match run.held_by_ai() {
+                true => format!("The AI started {ticket} in"),
+                false => format!("{ticket} is a To do item of"),
+            };
+            (
+                h.machine.clone(),
+                format!(
+                    " {held} the folder {} on {}. Work there: pick the machine {} and the folder {}.",
+                    h.folder, h.machine, h.machine, h.folder
+                ),
+            )
+        }
         None => (machines.join(", "), String::new()),
     };
     let subject = match &run.subject.pr {
@@ -394,8 +396,8 @@ pub fn parse_plan(reply: &str, machines: &[String], run: &Run) -> Result<Plan, S
         }
         "ask" => Ok(p),
         "start" => {
-            // A To do run's plan is read wherever it points, so the run can stop with a card
-            // that says it planned outside the item's project.
+            // A run with a home has its plan read wherever it points, so the run can stop with a
+            // card that says it planned outside its home.
             let home_judges = run.home().is_some() && !p.machine.is_empty();
             if !home_judges && !machines.contains(&p.machine) {
                 let named = if p.machine.is_empty() {
@@ -1512,6 +1514,44 @@ mod tests {
             "a plan elsewhere is read, so the run can stop with a card that says so"
         );
         assert!(parse_plan(&START.replace("machine: hp", "machine:"), &machines, &run).is_err());
+    }
+
+    #[test]
+    fn an_ai_run_is_told_to_plan_where_it_was_started() {
+        let mut run = run_of("Implement my tickets");
+        run.subject.ticket = Some(crate::pipeline::record::TicketRef {
+            item_id: "u-1".into(),
+            id: "COM-1".into(),
+            title: "Fix login".into(),
+            ..Default::default()
+        });
+        run.started_by = crate::pipeline::record::STARTED_BY_AI.into();
+        run.place = crate::pipeline::record::Place {
+            machine: "hp".into(),
+            folder: "slot2".into(),
+            branch: "com-1-fix-login".into(),
+            path: "/r/slots/slot2".into(),
+        };
+        let machines = vec!["mini".to_string(), "devbox".to_string()];
+        let text = plan(&run, &ticket(), &machines);
+        assert!(
+            text.contains("The AI started COM-1 in the folder slot2 on hp. Work there: pick the machine hp and the folder slot2."),
+            "{text}"
+        );
+        assert!(!text.contains("To do item"), "{text}");
+        assert!(text.contains("pick one of these machines: hp,"), "{text}");
+        assert!(!text.contains("devbox"), "{text}");
+        let elsewhere = START.replace("machine: hp", "machine: devbox");
+        let p = parse_plan(&elsewhere, &machines, &run).unwrap();
+        assert_eq!(
+            p.machine, "devbox",
+            "a plan elsewhere is read, so the run can stop with a card that says so"
+        );
+
+        run.started_by = "you".into();
+        let text = plan(&run, &ticket(), &machines);
+        assert!(!text.contains("The AI started"), "{text}");
+        assert!(text.contains("mini, devbox"), "{text}");
     }
 
     #[test]
