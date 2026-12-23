@@ -41,6 +41,12 @@ and the project uses [Semantic Versioning](https://semver.org).
   instead. **Merge** stays your tap.
 - **The Activity log names the AI.** What the AI did, what it was refused, its questions, your answers
   and what it handed back each have a line, and **Who** has **The AI**.
+- **A busy machine no longer shows as offline with "ssh timeout".** The machine check looked for each
+  known agent with its own `pgrep`, and for each agent's parent and terminal with its own `ps`, and
+  each one reads every process on the machine. On a shared server with 1,500 processes that added up
+  to about 9 seconds, near the check's 10 second limit. The check now lists the processes once, and
+  takes under half a second there. When ssh connects but the check still runs out of time, the machine says
+  "connected, but the check took too long".
 
 ## [0.11.124] - 2026-12-23
 

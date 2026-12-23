@@ -976,6 +976,152 @@ mod tests {
         assert_eq!(offset("+3"), None);
     }
 
+    fn run_script(args: &[String], path: Option<String>) -> serde_json::Value {
+        let mut cmd = std::process::Command::new("bash");
+        cmd.args(["-s", "--"]).args(args);
+        if let Some(path) = path {
+            cmd.env("PATH", path);
+        }
+        let mut script = cmd
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        script
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(SCRIPT.as_bytes())
+            .unwrap();
+        let out = script.wait_with_output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn agent_pids(json: &serde_json::Value, name: &str) -> Vec<u64> {
+        json["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["agent"] == name)
+            .map(|a| a["pid"].as_u64().unwrap())
+            .collect()
+    }
+
+    // Each pgrep or ps reads the whole process table, which on a shared machine with 1,500
+    // processes cost about 0.07 s apiece: one per agent name and per pid ran past the check's
+    // time limit.
+    #[test]
+    fn the_script_reads_the_process_list_once_however_many_agents_it_looks_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls");
+        for tool in ["ps", "pgrep"] {
+            let found = std::process::Command::new("sh")
+                .args(["-c", &format!("command -v {tool}")])
+                .output()
+                .unwrap();
+            let real = String::from_utf8(found.stdout).unwrap().trim().to_string();
+            if real.is_empty() {
+                continue;
+            }
+            let wrapper = dir.path().join(tool);
+            std::fs::write(
+                &wrapper,
+                format!(
+                    "#!/bin/sh\necho {tool} >> '{}'\nexec '{real}' \"$@\"\n",
+                    log.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(
+                &wrapper,
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let agent = dir.path().join("countedagent");
+        std::fs::write(&agent, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let mut running = std::process::Command::new(&agent)
+            .current_dir(dir.path())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut args: Vec<String> = ["/tmp", "--", "--"].map(String::from).to_vec();
+        args.extend((1..=50).map(|n| format!("absent{n}=absentagent{n}")));
+        args.push("counted=countedagent".into());
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let json = run_script(&args, Some(path));
+        let _ = running.kill();
+        let _ = running.wait();
+        assert_eq!(
+            agent_pids(&json, "counted"),
+            vec![running.id() as u64],
+            "{json}"
+        );
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        let pgreps = calls.lines().filter(|l| *l == "pgrep").count();
+        let pss = calls.lines().filter(|l| *l == "ps").count();
+        assert_eq!(pgreps, 0, "{calls}");
+        assert!(pss <= 3, "{pss} ps runs");
+    }
+
+    // pgrep -x compares the process name, and only when no process has that name does pgrep -f
+    // look for the program in the command line. A name may have spaces in it.
+    #[test]
+    fn the_script_matches_names_and_command_lines_as_pgrep_does() {
+        if !Path::new("/proc/self/comm").exists() {
+            return;
+        }
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let named = dir.path().join("dualagent");
+        std::fs::write(&named, "#!/bin/sh\nread -r _\n").unwrap();
+        std::fs::set_permissions(&named, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let mut by_name = std::process::Command::new(&named)
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut by_line = std::process::Command::new("bash")
+            .arg0("/opt/dualagent")
+            .args(["-c", "read -r _"])
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut spaced = std::process::Command::new("bash")
+            .arg0("oddagent")
+            .args(["-c", "printf 'odd name' > /proc/$$/comm; read -r _"])
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let comm = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap();
+        assert_eq!(comm(by_name.id()).trim(), "dualagent");
+        assert_eq!(comm(by_line.id()).trim(), "bash");
+        assert_eq!(comm(spaced.id()).trim(), "odd name");
+        let args = ["/tmp", "--", "--", "dual=dualagent", "odd=oddagent"].map(String::from);
+        let json = run_script(&args, None);
+        for child in [&mut by_name, &mut by_line, &mut spaced] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(
+            agent_pids(&json, "dual"),
+            vec![by_name.id() as u64],
+            "{json}"
+        );
+        assert_eq!(agent_pids(&json, "odd"), vec![spaced.id() as u64], "{json}");
+    }
+
     #[test]
     fn script_reports_each_agent_once_and_skips_agents_started_by_agents() {
         let dir = tempfile::tempdir().unwrap();

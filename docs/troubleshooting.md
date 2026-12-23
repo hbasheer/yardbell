@@ -9,6 +9,9 @@ Start with `yardbell doctor`. Common cases:
 - **A machine shows "SSH refused" or "Host key verification failed".** Yardbell uses ssh in batch mode
   and never answers prompts. Run `ssh <host> true` once from the host to accept the key, or use Add
   machine, which opens a terminal for that.
+- **"Connected, but the check took too long".** ssh works, but the machine check did not finish in
+  10 seconds. The machine is usually very busy, or a folder it lists is slow to read (a network
+  mount, say). Run `yardbell doctor` to try the check again.
 - **"Not on the mesh (VPN off or asleep)".** The machine is not answering on its mesh address. Wake
   it or turn its VPN on there.
 - **"ControlPath too long".** Yardbell keeps one shared ssh connection per machine under its state
