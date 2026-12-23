@@ -300,8 +300,11 @@ impl Taken {
                 let prunable = key.starts_with(TODO_KEYS) || read_linear;
                 !prunable || active(mark)
             });
-            for work in &found {
-                if busy.contains(&work.key) && !stored.marks.contains_key(&work.key) {
+            for work in found.iter().filter(|w| busy.contains(&w.key)) {
+                if matches!(
+                    stored.marks.get(&work.key),
+                    None | Some(Mark::Waiting { .. })
+                ) {
                     stored
                         .marks
                         .insert(work.key.clone(), Mark::Ran { at: at.clone() });
@@ -722,6 +725,31 @@ mod tests {
         assert!(picked.start.is_empty() && picked.next.is_empty());
         assert!(matches!(
             taken.marks().get("ticket:COM-2"),
+            Some(Mark::Ran { .. })
+        ));
+    }
+
+    #[test]
+    fn busy_work_on_a_first_read_or_a_waiting_one_that_runs_is_ran_not_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = fresh(&dir);
+        let busy: HashSet<String> = ["ticket:COM-2".to_string()].into();
+        let both = read(vec![ticket("COM-1", 2, ""), ticket("COM-2", 2, "")], vec![]);
+        taken.settle(&both, &busy, |_| false, 2, now());
+        assert!(matches!(
+            taken.marks().get("ticket:COM-2"),
+            Some(Mark::Ran { .. })
+        ));
+        let picked = taken.settle(&both, &none(), |_| false, 2, now());
+        assert!(picked.start.is_empty());
+        assert_eq!(whys(&picked.next), [("COM-1", Why::Waiting)]);
+
+        let started: HashSet<String> = ["ticket:COM-1".to_string()].into();
+        taken.settle(&both, &started, |_| false, 2, now());
+        let picked = taken.settle(&both, &none(), |_| false, 2, now());
+        assert!(picked.start.is_empty() && picked.next.is_empty());
+        assert!(matches!(
+            taken.marks().get("ticket:COM-1"),
             Some(Mark::Ran { .. })
         ));
     }
