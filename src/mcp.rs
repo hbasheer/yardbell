@@ -689,7 +689,7 @@ pipelines, runs, deploy steps, the To do list or anything in an integration. Rep
         {
             crate::dispatch::decide_always_wait(default, rules, &step)
         }
-        "merge_pull" if !cfg.pull_requests.agents_merge => {
+        "merge_pull" if !cfg.pull_requests.agents_merge || the_ais_session(app, &cfg, &input) => {
             crate::dispatch::decide_always_wait(default, rules, &step)
         }
         "change_settings"
@@ -759,6 +759,17 @@ pipelines, runs, deploy steps, the To do list or anything in an integration. Rep
             outcome.map(|value| serde_json::to_string_pretty(&value).unwrap_or_default())
         }
     }
+}
+
+// Letting agents merge is the person's leave for their own agents, never for the AI's work: only
+// the person's tap merges a session the AI drives.
+fn the_ais_session(app: &AppState, cfg: &Config, input: &Value) -> bool {
+    let (Some(machine), Some(name)) = (input["machine"].as_str(), input["name"].as_str()) else {
+        return false;
+    };
+    with_seen(app, cfg, |seen| {
+        crate::ai::place::of_session(seen, machine, name) == crate::ai::place::Place::Ai
+    })
 }
 
 fn ai_drives_its_run(app: &AppState, cfg: &Config, conversation: &str) -> bool {
