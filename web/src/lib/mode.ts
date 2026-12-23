@@ -40,5 +40,17 @@ export async function handToAi(base: string, name: string): Promise<boolean> {
   return post(`${base}/hand-to-ai`, { line })
 }
 
+// The AI's conversation for a session or a run, found by the same base as its hand.
+export async function openAiConversation(base: string): Promise<void> {
+  const of = base.startsWith('/sessions/') ? `/api/ai${base}` : base.replace('/api/runs/', '/api/ai/runs/')
+  try {
+    const { id } = await api<{ id: string }>('GET', `${of}/conversation`)
+    history.pushState(null, '', `/ui/dispatch?c=${encodeURIComponent(id)}`)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  } catch (e) {
+    toast.error((e as Error).message)
+  }
+}
+
 export const sessionBase = (machine: string, name: string) => `/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(name)}`
 export const runBase = (id: string) => `/api/runs/${encodeURIComponent(id)}`

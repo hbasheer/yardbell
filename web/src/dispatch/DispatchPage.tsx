@@ -76,7 +76,7 @@ function AskBlock({ e }: { e: Event }) {
         </p>
       ))}
       <p className={cn('ml-[42px] text-xs max-sm:ml-0', e.status === 'answered' && said ? 'text-foreground' : 'text-muted-foreground')}>
-        {e.status === 'answered' && said ? `You answered: ${said}` : 'Waiting for your answer on Now'}
+        {e.status === 'closed' ? e.closed?.why || 'Closed' : e.status === 'answered' && said ? `You answered: ${said}` : 'Waiting for your answer on Now'}
       </p>
     </article>
   )
@@ -143,6 +143,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
   const [busy, setBusyState] = useState(false)
   const [, setVersion] = useState(0)
   const [trigger, setTrigger] = useState<Trigger | null>(null)
+  const [aiWork, setAiWork] = useState(false)
   const [triggerInfo, setTriggerInfo] = useState<{ triggers: { trigger: { name: string; enabled: boolean } }[] } | null>(null)
   const [progress, setProgress] = useState<Progress[]>([])
   const [followUps, setFollowUps] = useState<FollowUpGroup[]>([])
@@ -266,6 +267,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
     view.current++
     events.current = []
     setTrigger(null)
+    setAiWork(false)
     setBackend(runsOn?.runs_on || 'claude')
     loadRunsOn()
     answers.current = new Map()
@@ -288,6 +290,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       shown.current = { count: convo.events.length, updated: convo.updated }
       setBackend(convo.backend || 'claude')
       setTrigger(convo.trigger || null)
+      setAiWork(Boolean(convo.ai))
       if (convo.trigger) api('GET', '/api/triggers').then(setTriggerInfo, () => {})
       setProgress(convo.progress || [])
       setFollowUps(convo.followups || [])
@@ -641,6 +644,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
 
   const shownTasks = tasks.filter((t) => !t.hidden)
   const openConvo = conversations.find((c) => c.id === current)
+  const openAsks = events.current.filter((e) => e.role === 'ask' && e.status === 'open').length
   const agentLabel = (name: string) => runsOn?.agents?.[name]?.label || (name === 'codex' ? 'Codex' : 'Claude Code')
   const agentModel = (name: string) => {
     const m = runsOn?.agents?.[name]?.model || ''
@@ -1094,6 +1098,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 px-4">
           {trigger && <AlarmClock className="size-4 text-muted-foreground" />}
+          {aiWork && <Bot data-ai-mark className="size-4 text-muted-foreground" aria-label="The AI's conversation" />}
           <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">{openConvo?.title || (current ? 'Conversation' : 'New conversation')}</h1>
           <Button size="sm" variant="ghost" className="md:hidden" onClick={newChat}>
             <Plus /> New
@@ -1142,6 +1147,11 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
           </div>
         </div>
         <ProgressStrip key={current} lines={progress} opener={opener} />
+        {aiWork && openAsks > 0 && (
+          <p role="note" data-ask-note className="mx-auto w-full max-w-3xl px-4 pb-1 text-xs text-amber-700 dark:text-amber-400">
+            {openAsks === 1 ? "What you write here answers the AI's open question." : `What you write here answers the AI's ${openAsks} open questions.`}
+          </p>
+        )}
         <Composer
           ref={composer}
           conversation={current}
@@ -1241,6 +1251,11 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
                   >
                     <span className="truncate text-[13px] font-medium">{c.title}</span>
                     <span className="flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
+                      {c.ai && (
+                        <span data-ai-mark className="inline-flex items-center gap-1">
+                          <Bot className="size-3" /> The AI's ·
+                        </span>
+                      )}
                       {pipelined.has(c.id) && <Workflow className="size-3" aria-label="A pipeline run" />}
                       {c.trigger && <AlarmClock className="size-3" aria-label={`Started by the trigger ${c.trigger}`} />}
                       {c.busy ? (

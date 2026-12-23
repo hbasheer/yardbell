@@ -13184,8 +13184,10 @@ class Suite:
                  "advice": "Yes", "why": "It is additive.", "choices": [{"key": "yes", "label": "Yes"}], "status": "open", "at": "2026-12-23T09:00:00+00:00"}
         answered = {**asked, "id": "a0", "about": "slot", "question": "Which slot?", "found": "", "advice": "", "why": "", "status": "answered",
                     "answer": {"text": "Use slot 2", "at": "2026-12-23T08:00:00+00:00"}}
+        closed = {**asked, "id": "c0", "about": "tests", "question": "Add a test?", "found": "", "advice": "", "why": "", "status": "closed",
+                  "closed": {"why": "You took this over", "at": "2026-12-23T07:00:00+00:00"}}
         chat = {"id": "aiaskchat", "title": "COM-1: Fix the login", "created": "2026-12-23T08:00:00+00:00", "updated": "2026-12-23T09:00:00+00:00",
-                "busy": False, "ai": {"key": "run:r1", "title": "COM-1: Fix the login"}, "events": [answered, asked]}
+                "busy": False, "ai": {"key": "run:r1", "title": "COM-1: Fix the login"}, "events": [closed, answered, asked]}
         self.now_page()
         self.hand_now([], asks=[ask], ask={ask["id"]: {"about": "docker stack", "found": "", "advice": "Yes", "why": ""}})
         b.js("""((chat) => {
@@ -13205,6 +13207,11 @@ class Suite:
             if want not in said:
                 raise Failure(f"the question in the conversation does not say {want!r}: {said!r}")
         b.wait("document.querySelector('[data-ask=a0]')?.innerText.includes('You answered: Use slot 2')", "the answered question with its answer")
+        b.wait("document.querySelector('[data-ask=c0]')?.innerText.includes('You took this over')", "a question closed by taking the work over")
+        b.wait("document.querySelector('header [data-ai-mark]')", "the AI's mark on the conversation")
+        note = b.js("document.querySelector('[data-ask-note]')?.textContent")
+        if note != "What you write here answers the AI's open question.":
+            raise Failure(f"the composer's note on the open question is {note!r}")
         self.check_errors("the AI's conversation")
 
     def test_now_shows_what_the_ai_handed_back_and_sends_it_back(self):
