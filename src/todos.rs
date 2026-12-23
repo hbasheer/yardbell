@@ -266,6 +266,18 @@ fn tidy(items: &mut Vec<Todo>, now: DateTime<Local>) {
     }
 }
 
+// Items saved before last_by was kept have only started or note_run, and back then only the
+// person could start a To do item.
+fn starter_of_old_items(items: &mut [Todo]) {
+    for todo in items.iter_mut().filter(|t| t.last_by.is_none()) {
+        todo.last_by = match (&todo.started, &todo.note_run) {
+            (Some(started), _) => Some(started.by),
+            (None, Some(_)) => Some(By::You),
+            (None, None) => None,
+        };
+    }
+}
+
 fn reword(items: &mut [Todo], id: u64, title: &str, notes: &str) -> Result<(), Refusal> {
     let (title, notes) = words(title, notes)?;
     let todo = find(items, id)?;
@@ -378,6 +390,7 @@ impl Todos {
             Stored::default()
         });
         tidy(&mut stored.items, Local::now());
+        starter_of_old_items(&mut stored.items);
         let past = stored.items.iter().map(|t| t.id).max().unwrap_or(0);
         stored.next = stored.next.max(past + 1);
         Todos {
@@ -1229,6 +1242,40 @@ mod tests {
         let ids: Vec<u64> = todos.for_ai().iter().map(|t| t.id).collect();
         assert_eq!(ids, [c, a], "never the person's B, never D while it runs");
         assert_eq!(serde_json::to_value(By::Ai).unwrap(), "ai");
+    }
+
+    #[test]
+    fn an_item_saved_before_who_started_it_was_kept_stays_the_persons() {
+        let dir = tempfile::tempdir().unwrap();
+        let todos = store(&dir);
+        let running = add(&todos, Some(P), "Running");
+        let failed = add(&todos, Some(P), "Failed");
+        let session = add(&todos, Some(P), "Session");
+        let fresh = add(&todos, Some(P), "Fresh");
+        todos
+            .start_run(running, By::You, "r1", false, at(1))
+            .unwrap();
+        todos
+            .start_run(failed, By::You, "r0", false, at(1))
+            .unwrap();
+        todos.run_ended("r0", RunEnd::Dropped, at(2)).unwrap();
+        todos
+            .start_session(session, By::You, "hp", "hp-app", false, at(2))
+            .unwrap();
+        let file = dir.path().join("todos.json");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        for item in saved["items"].as_array_mut().unwrap() {
+            item.as_object_mut().unwrap().remove("last_by");
+        }
+        std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+        let todos = store(&dir);
+        todos.run_ended("r1", RunEnd::Dropped, at(3)).unwrap();
+        todos.reopen(session).unwrap();
+        let ids: Vec<u64> = todos.for_ai().iter().map(|t| t.id).collect();
+        assert_eq!(ids, [fresh], "only the item nobody started");
+        assert_eq!(todos.get(failed).unwrap().last_by, Some(By::You));
     }
 
     #[test]
