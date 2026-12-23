@@ -7555,39 +7555,52 @@ class Suite:
         app = os.path.join(self.y.root, "demo-app")
         self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
         self.api("POST", "/api/projects/mode", {"id": f"{MACHINE}:{app}", "mode": "ai"})
-        name = "hp-demo-app-mode"
-        self.y.tmux("new", "-d", "-s", name, "-c", app, self.y.shell)
-        driver = f"(async () => (await (await fetch('/state')).json()).sessions.find((s) => s.tmux === {json.dumps(name)})?.driver)()"
-        chip = f"[...document.querySelectorAll('[data-driver]')].find((x) => x.closest('[data-id]')?.dataset.id === {json.dumps(MACHINE + ':' + name)})"
-        def pick(label):
-            b.js(f"document.querySelector('[aria-label=\"More for {name}\"]').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }})); 0")
+        name = self.api("POST", "/sessions", {"machine": MACHINE, "path": app, "wait": True})["name"]
+        by_hand = "hp-demo-app-by-hand"
+        self.y.tmux("new", "-d", "-s", by_hand, "-c", app, self.y.shell)
+        driver = lambda of: f"(async () => (await (await fetch('/state')).json()).sessions.find((s) => s.tmux === {json.dumps(of)})?.driver)()"
+        chip = lambda of: f"[...document.querySelectorAll('[data-driver]')].find((x) => x.closest('[data-id]')?.dataset.id === {json.dumps(MACHINE + ':' + of)})"
+        toast = "[...document.querySelectorAll('[data-sonner-toast]')].map((x) => x.textContent).join(' ')"
+        def pick(of, label):
+            b.js(f"document.querySelector('[aria-label=\"More for {of}\"]').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }})); 0")
             b.wait(f"[...document.querySelectorAll('[role=menuitem]')].some((x) => x.textContent.trim() === {json.dumps(label)})", f"{label} in the menu")
             b.js(f"[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.trim() === {json.dumps(label)}).click()")
+        def hand(of, line):
+            pick(of, "Hand to the AI…")
+            b.wait("document.querySelector('[role=dialog]')?.innerText.includes('A line for the AI, if you want.')", "the dialog")
+            b.js(f"""(() => {{ const i = document.querySelector('[role=dialog] input');
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, {json.dumps(line)});
+              i.dispatchEvent(new Event('input', {{ bubbles: true }})); }})()""")
+            self.press_named("[role=dialog]", "Hand to the AI")
         try:
             self.api("POST", "/refresh")
-            b.wait(f"{driver}.then((d) => d === 'ai')", "the new session as the AI's", timeout=15)
+            b.wait(f"{driver(name)}.then((d) => d === 'ai')", "the new session as the AI's", timeout=15)
+            b.wait(f"{driver(by_hand)}.then((d) => d === 'ai')", "the session started by hand as the AI's", timeout=15)
             b.goto(self.url("/ui/dashboard"))
-            b.wait(f"{chip}?.textContent === 'AI'", "the AI mark on the row", timeout=15)
-            pick("Take over")
-            b.wait(f"{chip}?.textContent === 'You'", "the You mark after Take over", timeout=15)
+            b.wait(f"{chip(name)}?.textContent === 'AI'", "the AI mark on the row", timeout=15)
+            pick(name, "Take over")
+            b.wait(f"{chip(name)}?.textContent === 'You'", "the You mark after Take over", timeout=15)
             said = [e["text"] for e in self.api("GET", "/api/activity?kind=decisions")["entries"]]
             if f"Took over {name}" not in said:
                 raise Failure(f"the Activity page does not say it: {said}")
-            pick("Hand to the AI…")
-            b.wait("document.querySelector('[role=dialog]')?.innerText.includes('A line for the AI, if you want.')", "the dialog")
-            b.js("""(() => { const i = document.querySelector('[role=dialog] input');
-              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'keep the tests green');
-              i.dispatchEvent(new Event('input', { bubbles: true })); })()""")
-            self.press_named("[role=dialog]", "Hand to the AI")
-            b.wait(f"{chip}?.textContent === 'AI' && {chip}.title.includes('Your line: keep the tests green')", "the AI mark with the line", timeout=15)
+            hand(name, "keep the tests green")
+            b.wait(f"{chip(name)}?.textContent === 'AI' && {chip(name)}.title.includes('Your line: keep the tests green')", "the AI mark with the line", timeout=15)
+            pick(by_hand, "Take over")
+            b.wait(f"{chip(by_hand)}?.textContent === 'You'", "the You mark on the session started by hand", timeout=15)
+            hand(by_hand, "take this one too")
+            b.wait(f"{toast}.includes('It started without the merge fence. Start it again from Yardbell to hand it to the AI.')", "the refusal of a session started by hand", timeout=15)
+            b.pump(1)
+            if b.js(f"{chip(by_hand)}?.textContent") != "You" or b.js(f"{driver(by_hand)}") != "you":
+                raise Failure("a session started outside Yardbell went to the AI")
             b.goto(self.url(f"/term/{MACHINE}/{name}"))
             b.wait("typeof term === 'object' && term.element && socket?.readyState === 1", "the terminal to open", timeout=15)
             b.click("#term")
             b.type("echo mine")
             b.key("Enter")
-            b.wait(f"{driver}.then((d) => d === 'you')", "typing to take it over", timeout=15)
+            b.wait(f"{driver(name)}.then((d) => d === 'you')", "typing to take it over", timeout=15)
         finally:
-            self.y.tmux("kill-session", "-t", f"={name}")
+            for session in (name, by_hand):
+                self.y.tmux("kill-session", "-t", f"={session}")
             self.reset_projects()
             self.api("POST", "/refresh")
         self.check_errors("taking over and handing to the AI")
