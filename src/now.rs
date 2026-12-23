@@ -142,6 +142,8 @@ pub struct Facts<'a> {
     pub owned: &'a [String],
     pub merges_alone: bool,
     pub ended: &'a ended::Ended,
+    // The work keys, as `session:<machine>:<name>` and `run:<id>`, that the AI has an open ask about.
+    pub asked_by_ai: &'a [String],
 }
 
 // What a session asks, and what tells it from another question. Moving the selection in its
@@ -157,7 +159,9 @@ pub fn state_of(question: &str) -> String {
 }
 
 pub fn cards(facts: &Facts) -> Vec<Card> {
+    let asked = taken_by_asks(facts);
     let mut all: Vec<Card> = Vec::new();
+    let of_run = |run: &Run| of_run(run).filter(|card| !asked.contains(&card.id));
     all.extend(facts.runs.iter().filter_map(of_run));
     let of_ended = |run: &Run| ended::of_ended(run, facts.ended);
     all.extend(facts.runs.iter().filter_map(of_ended));
@@ -165,7 +169,7 @@ pub fn cards(facts: &Facts) -> Vec<Card> {
     let pending = |p: &&Value| p["status"] == "pending";
     all.extend(facts.proposals.iter().filter(pending).map(of_proposal));
     all.extend(of_follow_ups(facts.follow_ups));
-    all.extend(of_sessions(facts));
+    all.extend(of_sessions(facts, asked));
     all.sort_by_key(|c| c.kind.group());
     all
 }
@@ -377,7 +381,23 @@ impl<'a> Owners<'a> {
 
 type Find = fn(&Owners, &SessionView) -> Option<Card>;
 
-fn of_sessions(facts: &Facts) -> Vec<Card> {
+// The AI's ask stands for what the session or run waits on, so the person is asked once. Its
+// pull request still has its cards, as only the person merges.
+fn taken_by_asks(facts: &Facts) -> HashSet<String> {
+    let asked = |key: String| facts.asked_by_ai.contains(&key);
+    let sessions = facts.view.sessions.iter();
+    let sessions =
+        sessions.filter(|s| asked(crate::agent_mode::session_key(&s.machine, name_of(s))));
+    let waits =
+        sessions.flat_map(|s| [Kind::Question, Kind::Stopped, Kind::Stuck].map(|k| k.id(&s.id)));
+    let runs = facts
+        .runs
+        .iter()
+        .filter(|r| asked(crate::agent_mode::run_key(&r.id)));
+    waits.chain(runs.map(|r| Kind::Run.id(&r.id))).collect()
+}
+
+fn of_sessions(facts: &Facts, asked: HashSet<String>) -> Vec<Card> {
     let owners = Owners::of(facts);
     let alone = facts.view.sessions.iter();
     let alone: Vec<&SessionView> = alone
@@ -385,7 +405,7 @@ fn of_sessions(facts: &Facts) -> Vec<Card> {
         .collect();
     let mut all = Vec::new();
     let mut taken: HashSet<&str> = HashSet::new();
-    let mut shown: HashSet<String> = HashSet::new();
+    let mut shown = asked;
     let finds: [(bool, Find); 6] = [
         (false, question),
         (false, stopped),
@@ -656,6 +676,7 @@ mod tests {
         reviewers: Vec<String>,
         owned: Vec<String>,
         merges_alone: bool,
+        asked: Vec<String>,
     }
 
     impl World {
@@ -673,6 +694,7 @@ mod tests {
                 reviewers: &self.reviewers,
                 owned: &self.owned,
                 merges_alone: self.merges_alone,
+                asked_by_ai: &self.asked,
                 ended: &ended::Ended::default(),
             })
         }
@@ -721,6 +743,7 @@ mod tests {
             reviewers: vec![],
             owned: vec![],
             merges_alone: false,
+            asked: vec![],
         }
     }
 
@@ -1502,6 +1525,61 @@ mod tests {
             ..with_pull("hp-app", Activity::Blocked, pull(Ci::Failing, ""))
         };
         assert_eq!(world(vec![away]).asks("hp-app", PROCEED).kinds(), []);
+    }
+
+    #[test]
+    fn work_the_ai_asks_about_shows_only_the_ask() {
+        let stopped = SessionView {
+            stopped: Some("API Error: 500".into()),
+            ..session("hp-api", Activity::Idle)
+        };
+        let mut w = world(vec![
+            session("hp-eng", Activity::Blocked),
+            session("hp-web", Activity::Blocked),
+            stopped,
+            session("hp-busy", Activity::Active),
+        ])
+        .asks("hp-eng", PROCEED)
+        .asks("hp-web", PROCEED);
+        w.runs = vec![run(WaitKind::Asking, "Which base?")];
+        w.stuck = vec![Stuck {
+            session: "hp:hp-busy".into(),
+            card: "k1".into(),
+            text: "Nothing has moved for 30 minutes".into(),
+        }];
+        let ids = |w: &World| -> Vec<String> { w.cards().into_iter().map(|c| c.id).collect() };
+        assert_eq!(
+            ids(&w),
+            [
+                "run:r1",
+                "question:hp:hp-eng",
+                "question:hp:hp-web",
+                "stopped:hp:hp-api",
+                "stuck:hp:hp-busy"
+            ]
+        );
+        w.asked = [
+            "run:r1",
+            "session:hp:hp-eng",
+            "session:hp:hp-api",
+            "session:hp:hp-busy",
+        ]
+        .map(String::from)
+        .into();
+        assert_eq!(ids(&w), ["question:hp:hp-web"]);
+        w.runs[0].waiting.as_mut().unwrap().kind = WaitKind::WaitStep;
+        assert_eq!(ids(&w), ["question:hp:hp-web"], "its approval too");
+    }
+
+    #[test]
+    fn an_ask_leaves_the_pull_request_to_the_person() {
+        let mut w = world(vec![with_pull(
+            "hp-eng",
+            Activity::Idle,
+            pull(Ci::Passing, "approved"),
+        )]);
+        w.asked = vec!["session:hp:hp-eng".into()];
+        assert_eq!(w.kinds(), [Kind::Ready]);
     }
 
     #[test]

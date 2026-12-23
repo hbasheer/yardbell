@@ -783,6 +783,23 @@ impl Dispatch {
         open
     }
 
+    // A session the AI started is part of the work it asks about.
+    pub fn asked_by_ai(&self) -> Vec<String> {
+        let chats = self.shared.lock();
+        let asking = chats
+            .values()
+            .filter(|c| c.stored.events.iter().any(is_open_ask));
+        asking
+            .filter_map(|c| Some((c.stored.ai.as_ref()?, &c.stored.sessions)))
+            .flat_map(|(work, sessions)| {
+                let started = sessions
+                    .iter()
+                    .map(|t| crate::agent_mode::session_key(&t.machine, &t.name));
+                std::iter::once(work.key.clone()).chain(started)
+            })
+            .collect()
+    }
+
     pub fn open_asks_in(&self, id: &str) -> usize {
         let chats = self.shared.lock();
         chats.get(id).map_or(0, |c| {
@@ -2383,6 +2400,43 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
         ));
         let again = fake_claude(dir.path(), "true");
         assert_eq!(again.ask_event(&id, ask).unwrap()["status"], "answered");
+    }
+
+    #[tokio::test]
+    async fn the_ai_asks_about_its_work_and_the_sessions_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = fake_claude(dir.path(), "true");
+        let id = dispatch.ai_conversation(&AiWork {
+            key: "run:r1".into(),
+            title: "COM-1".into(),
+        });
+        let started = json!({ "machine": "hp", "name": "hp-web-2", "path": "/r/web" });
+        dispatch.record_as(
+            &id,
+            "start_session",
+            start_input(),
+            None,
+            None,
+            &Ok(started),
+            By::Ai,
+            None,
+        );
+        let quiet = dispatch.ai_conversation(&AiWork {
+            key: "run:r2".into(),
+            title: "COM-2".into(),
+        });
+        assert!(dispatch.asked_by_ai().is_empty());
+        let asked = dispatch.ask_person(&id, &migration()).unwrap();
+        assert_eq!(dispatch.asked_by_ai(), ["run:r1", "session:hp:hp-web-2"]);
+        assert_eq!(dispatch.open_asks_in(&quiet), 0);
+        let yes = crate::ai::Answer {
+            key: Some("yes".into()),
+            text: None,
+        };
+        dispatch
+            .answer_ask(&id, asked["id"].as_str().unwrap(), &yes)
+            .unwrap();
+        assert!(dispatch.asked_by_ai().is_empty());
     }
 
     #[tokio::test]

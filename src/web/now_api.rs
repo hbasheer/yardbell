@@ -107,6 +107,7 @@ impl Waiting {
             owned: &sessions().filter_map(owned).collect::<Vec<_>>(),
             merges_alone: works && pulls.auto_merge_low,
             ended: &ended(app, cfg, now),
+            asked_by_ai: &app.dispatch.asked_by_ai(),
         };
         app.now.sort(now::cards(&facts), &now::over(view), now)
     }

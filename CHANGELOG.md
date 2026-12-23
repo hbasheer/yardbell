@@ -29,7 +29,9 @@ and the project uses [Semantic Versioning](https://semver.org).
   with what the AI found, its **Advice** and **Why**, its choices as buttons and a box for your own
   words. Writing in its conversation answers too, and the AI goes on with your answer. The phone
   rings for each question, with its own **The AI asks** switch under **Phone notifications**
-  (`phone_notifications.ai_asks`).
+  (`phone_notifications.ai_asks`). While the AI asks about a session or a run, that session's
+  question, stop or stuck card and that run's card stay off **Now** and out of its count, so Now asks
+  you once. They come back when you answer or take the work over. Its pull request keeps its cards.
 - **Finished work comes back as Ready for you.** The AI's Ready card on **Now** says what changed,
   what was tested, what to check, the risk and what it decided on the way, with **Send back**, which
   wakes the AI with your line, and **Take over**. Work with no Ready card yet comes as a question

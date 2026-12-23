@@ -282,6 +282,47 @@ async fn a_key_that_is_not_a_choice_is_refused() {
 }
 
 #[tokio::test]
+async fn a_session_the_ai_asks_about_shows_only_the_ask_until_it_is_answered() {
+    let r = rig();
+    super::ai::ai_everywhere(&r);
+    let c = cookie(&r.app).await;
+    asks(&r, ASKS);
+    assert_eq!(kinds(&now(&r, &c).await), ["question"]);
+    let id = super::ai::ai_conversation_for(&r, "session:hp:hp-eng-1301");
+    let ask = json!({ "about": "the base", "question": "Rebase on main first?", "advice": "Yes",
+                      "choices": [{ "key": "yes", "label": "Yes" }, { "key": "no", "label": "No" }] });
+    let asked = |r: &Rig| {
+        let open = r.app.dispatch.open_asks();
+        format!("/api/ai/asks/{id}/{}", open[0].1["id"].as_str().unwrap())
+    };
+
+    let result = dispatch_tool(&r, Some(&id), "ask_person", ask.clone()).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let listed = now(&r, &c).await;
+    assert_eq!(kinds(&listed), Vec::<&str>::new(), "{listed}");
+    assert_eq!(listed["asks"].as_array().unwrap().len(), 1, "{listed}");
+    assert!(listed["hidden"].as_array().unwrap().is_empty(), "{listed}");
+    assert_eq!(count(&r, &c).await, 1);
+    let (status, body) = step_post(&r, &c, &asked(&r), json!({ "key": "yes" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(kinds(&now(&r, &c).await), ["question"]);
+    assert_eq!(count(&r, &c).await, 1);
+
+    dispatch_tool(&r, Some(&id), "ask_person", ask).await;
+    assert_eq!(kinds(&now(&r, &c).await), Vec::<&str>::new());
+    let (status, _) = step_post(&r, &c, "/sessions/hp/hp-eng-1301/take-over", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = now(&r, &c).await;
+    assert!(listed["asks"].as_array().unwrap().is_empty(), "{listed}");
+    assert_eq!(
+        kinds(&listed),
+        ["question"],
+        "a closed ask gives the card back"
+    );
+    assert_eq!(count(&r, &c).await, 1);
+}
+
+#[tokio::test]
 async fn not_now_takes_it_off_the_count() {
     let r = rig();
     let c = cookie(&r.app).await;
