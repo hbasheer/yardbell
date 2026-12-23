@@ -161,11 +161,11 @@ at once**, and never one you started. It picks a pipeline or one session for eac
 project, and the item says **Started by the AI**. Items that were already in the list when you
 switched the project to AI wait under **Next for the AI** on **Now** until you start them there.
 An item the AI ran that failed or was dropped goes back to the top and stays there for you, so the
-AI does not run it again. When the AI works everywhere, it also looks at **No project yet**: for one
-item at a time it proposes the project where it belongs, as a card on **Now**. **Approve** moves the
-item there, and the AI takes it as new work in that project. **Reject** leaves it, and the AI asks
-about the next one. Once you change the item's title or notes, the AI asks about it again. See
-[What the AI takes](#what-the-ai-takes).
+AI does not run it again. When the AI works anywhere, on any machine or project, it also looks at
+**No project yet**: for one item at a time it proposes the project where it belongs, as a card on
+**Now**. **Approve** moves the item there, and the AI takes it as new work in that project.
+**Reject** leaves it, and the AI asks about the next one. Once you change the item's title or
+notes, the AI asks about it again. See [What the AI takes](#what-the-ai-takes).
 
 In the phone app, **To do** is a row of the Feed with the number of open items, there even when the
 list is empty so you can add the first one. Its screen groups the items as the page does. The box at
@@ -1683,8 +1683,8 @@ Every 3 minutes the AI looks for new work in AI places and takes it by itself:
   the Linear key; **Statuses** lists the statuses it takes a ticket in, **Todo** at first, separated
   by commas; **Team**, **Project** and **Label** narrow them, and left empty they take any.
 - **To do items** of each project where the AI works, from the top, never one you or Dispatch started.
-  When the AI works everywhere, it also proposes a project for the items under **No project yet**,
-  one at a time, see [To do](#to-do).
+  When the AI works anywhere, on any machine or project, it also proposes a project for the items
+  under **No project yet**, one at a time, see [To do](#to-do).
 
 **Tickets at once**, under **Tickets from Linear**, is how many pieces of work the AI has at a time,
 Linear tickets and To do items together, from 1 to 6, 2 at first. A piece of work counts while its

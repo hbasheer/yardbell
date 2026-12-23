@@ -29,9 +29,9 @@ and the project uses [Semantic Versioning](https://semver.org).
   phone, with **Start now** and **Not this one**, and on the web ticks and **Start with these**. Right
   after you switch a place to AI on the Agent mode page, it asks whether to start what waits too.
   Work over **Tickets at once** waits there for room, and a Linear read error shows above the rows.
-- **A place for To do items with no project yet.** When the AI works everywhere, it proposes a
-  project for one such item at a time with a card on **Now**. **Approve** moves it there and the AI
-  takes it. **Reject** lets the AI ask about the next one.
+- **A place for To do items with no project yet.** When the AI works anywhere, on any machine or
+  project, it proposes a project for one such item at a time with a card on **Now**. **Approve**
+  moves it there and the AI takes it. **Reject** lets the AI ask about the next one.
 - **One ticket, one run.** A pipeline's trigger no longer starts a ticket that a run of another
   pipeline already has, and a trigger's list of waiting tickets leaves such tickets out.
 - **An older phone app says Started by you for an item the AI started.** It draws the item, and the
