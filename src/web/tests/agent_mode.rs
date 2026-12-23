@@ -11,7 +11,7 @@ fn yml(r: &Rig) -> std::path::PathBuf {
     r._dir.path().join("yardbell.yml")
 }
 
-fn with_projects(r: &Rig, paths: &[&str]) {
+pub(super) fn with_projects(r: &Rig, paths: &[&str]) {
     let mut cfg = Config::load(&yml(r)).unwrap();
     for p in paths {
         cfg.projects.add("hp", p);
@@ -140,10 +140,10 @@ fn dispatch_has_no_tool_that_hands_over_or_pauses() {
     }
 }
 
-const SLOT: &str = "hp-eng-1301";
+pub(super) const SLOT: &str = "hp-eng-1301";
 
 // The session already running stays the person's after the switch, so it is handed back.
-async fn ai_slots(r: &Rig) {
+pub(super) async fn ai_slots(r: &Rig) {
     with_projects(r, &["/r/slots"]);
     let (status, body) = post(
         r,
@@ -182,7 +182,7 @@ fn mode_lines(r: &Rig) -> Vec<crate::journal::Entry> {
         .collect()
 }
 
-fn a_run(id: &str, session: &str) -> crate::pipeline::record::Run {
+pub(super) fn a_run(id: &str, session: &str) -> crate::pipeline::record::Run {
     use crate::pipeline::record::{Run, RunState, StepState};
     let def = crate::pipeline::templates::all().remove(0);
     let mut run = Run {
@@ -206,7 +206,7 @@ fn a_run(id: &str, session: &str) -> crate::pipeline::record::Run {
     run
 }
 
-fn with_levels(r: &Rig, edit: impl FnOnce(&mut crate::agent_mode::AgentMode)) {
+pub(super) fn with_levels(r: &Rig, edit: impl FnOnce(&mut crate::agent_mode::AgentMode)) {
     let mut cfg = Config::load(&yml(r)).unwrap();
     edit(&mut cfg.agent_mode);
     cfg.save(&yml(r)).unwrap();

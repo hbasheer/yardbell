@@ -14,6 +14,7 @@ use tower::ServiceExt;
 
 mod activity;
 mod agent_mode;
+mod ai;
 mod auto_merge;
 mod changes;
 mod connectors;
@@ -239,6 +240,9 @@ fn rig() -> Rig {
         ai_pause: Arc::new(crate::stop::Stop::load_as(
             dir.path().join("ai_pause.json"),
             "the AI pause",
+        )),
+        fenced: Arc::new(crate::ai::fenced::Fenced::load(
+            dir.path().join("ai_fenced.json"),
         )),
         journal,
         automatic: Arc::new(crate::automatic::Automatic::load(

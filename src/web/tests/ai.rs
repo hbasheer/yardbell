@@ -1,0 +1,334 @@
+use super::agent_mode::{with_levels, with_projects, SLOT};
+use super::mcp_pipeline::waiting_run;
+use super::*;
+use crate::agent_mode::Mode;
+use crate::journal::Who;
+use crate::mcp::AI_PROPOSED;
+use crate::pipeline::record::{StepState, WaitKind};
+use chrono::Local;
+
+const SESSION_KEY: &str = "session:hp:hp-eng-1301";
+
+pub(super) fn text(result: &serde_json::Value) -> String {
+    result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+pub(super) fn ai_everywhere(r: &Rig) {
+    with_levels(r, |am| am.everywhere = Mode::Ai);
+    let now = Local::now();
+    r.app.hands.hand_to_ai(SESSION_KEY, "", now).unwrap();
+    r.app.fenced.mark("hp", SLOT, now).unwrap();
+}
+
+pub(super) fn agents_merge(r: &Rig, on: bool) {
+    let yml = r._dir.path().join("yardbell.yml");
+    let mut cfg = Config::load(&yml).unwrap();
+    cfg.pull_requests.agents_merge = on;
+    cfg.save(&yml).unwrap();
+}
+
+pub(super) fn ai_conversation_for(r: &Rig, key: &str) -> String {
+    r.app.dispatch.ai_conversation(&crate::ai::AiWork {
+        key: key.into(),
+        title: key.into(),
+    })
+}
+
+pub(super) fn ai_run(r: &Rig, kind: WaitKind) -> String {
+    let id = waiting_run(r, kind, "");
+    let mut run = r.app.pipelines.run(&id).unwrap();
+    run.steps.insert(
+        "implement".into(),
+        StepState {
+            session: SLOT.into(),
+            machine: "hp".into(),
+            path: "/r/slots/slot2".into(),
+            ..StepState::default()
+        },
+    );
+    r.app.pipelines.put(run);
+    id
+}
+
+fn send() -> serde_json::Value {
+    json!({ "machine": "hp", "name": SLOT, "text": "go on" })
+}
+
+#[tokio::test]
+async fn the_ai_never_merges_even_when_agents_may() {
+    let r = rig();
+    ai_everywhere(&r);
+    set_rules(&r, "allow", json!([]));
+    agents_merge(&r, true);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(
+        &r,
+        Some(&id),
+        "merge_pull",
+        json!({ "machine": "hp", "name": SLOT }),
+    )
+    .await;
+    assert!(
+        text(&result).starts_with("Refused, not run: only the person merges"),
+        "{result}"
+    );
+    assert_eq!(result["isError"], true);
+    assert!(r.app.dispatch.pending(&id).is_empty());
+    assert!(!ran(&r, "gh pr merge"));
+    let lines = super::activity::logged(&r);
+    assert!(
+        lines
+            .iter()
+            .any(|e| e.who == Who::Ai && e.what == "step.rejected"),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_session_typed_into_mid_turn_refuses_the_ais_next_step() {
+    let r = rig();
+    ai_everywhere(&r);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let cfg = r.app.config().unwrap();
+    r.app.typed_in(&cfg, "hp", SLOT);
+    let result = dispatch_tool(&r, Some(&id), "send_to_session", send()).await;
+    assert!(
+        text(&result).starts_with("Refused, not run: this is the person's"),
+        "{result}"
+    );
+    assert!(!ran(&r, "send-keys"));
+
+    let r = rig();
+    ai_everywhere(&r);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let c = cookie(&r.app).await;
+    let (status, _) = step_post(&r, &c, "/sessions/hp/hp-eng-1301/take-over", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let result = dispatch_tool(&r, Some(&id), "send_to_session", send()).await;
+    assert!(text(&result).starts_with("Refused, not run"), "{result}");
+    assert!(!ran(&r, "send-keys"));
+}
+
+#[tokio::test]
+async fn the_ai_answers_its_run_at_once_where_dispatch_would_ask() {
+    let r = rig();
+    set_rules(&r, "ask", json!([]));
+    ai_everywhere(&r);
+    let run = ai_run(&r, WaitKind::Asking);
+    let id = ai_conversation_for(&r, &format!("run:{run}"));
+    let result = dispatch_tool(
+        &r,
+        Some(&id),
+        "answer_run",
+        json!({ "id": run, "action": "answer", "text": "Use slot 2" }),
+    )
+    .await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(r.app.dispatch.pending(&id).is_empty());
+    let step = last_event(&r, &id);
+    assert_eq!(
+        (&step["by"], &step["status"]),
+        (&json!("ai"), &json!("auto"))
+    );
+    let lines = super::activity::logged(&r);
+    assert!(
+        lines
+            .iter()
+            .any(|e| e.who == Who::Ai && e.what == "ai.acted"),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_shared_setting_becomes_the_ais_card() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    ai_everywhere(&r);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let yml = r._dir.path().join("yardbell.yml");
+    let before = std::fs::read(&yml).unwrap();
+    let checks = serde_json::to_value(&r.app.config().unwrap().health_checks).unwrap();
+    let result = dispatch_tool(
+        &r,
+        Some(&id),
+        "change_settings",
+        json!({ "area": "health_checks", "value": checks }),
+    )
+    .await;
+    assert_eq!(text(&result), AI_PROPOSED, "{result}");
+    let pending = r.app.dispatch.pending(&id);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(r.app.dispatch.step(&id, &pending[0]).unwrap()["by"], "ai");
+    assert_eq!(std::fs::read(&yml).unwrap(), before);
+}
+
+#[tokio::test]
+async fn the_ai_cannot_add_to_its_own_to_do_list() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    with_projects(&r, &["/r/slots"]);
+    ai_everywhere(&r);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(
+        &r,
+        Some(&id),
+        "add_todo",
+        json!({ "title": "Clean up", "project": "hp:/r/slots" }),
+    )
+    .await;
+    assert_eq!(text(&result), AI_PROPOSED, "{result}");
+    assert_eq!(r.app.dispatch.pending(&id).len(), 1);
+    assert!(r.app.todos.list().is_empty());
+}
+
+#[tokio::test]
+async fn the_ais_group_waits_for_the_person() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    ai_everywhere(&r);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let child = |label: &str, branch: &str| json!({ "label": label, "machine": "hp", "path": "/r/slots/slot2", "branch": branch, "new_branch": true, "prompt": "fix the inbox" });
+    let result = dispatch_tool(
+        &r,
+        Some(&id),
+        "start_group",
+        json!({ "title": "Fix the inbox two ways", "children": [child("One", "eng-1-a"), child("Two", "eng-1-b")] }),
+    )
+    .await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(
+        text(&result)
+            .matches("waiting for the user's approval")
+            .count(),
+        2,
+        "{result}"
+    );
+    let pending = r.app.dispatch.pending(&id);
+    assert_eq!(pending.len(), 2);
+    assert_eq!(r.app.dispatch.step(&id, &pending[0]).unwrap()["by"], "ai");
+    assert!(!ran(&r, "new-session"));
+}
+
+#[tokio::test]
+async fn the_ais_group_leaves_a_human_place_out() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    ai_everywhere(&r);
+    with_levels(&r, |am| {
+        am.machines.insert("pro".into(), Mode::Human);
+    });
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(
+        &r,
+        Some(&id),
+        "start_group",
+        json!({ "title": "Fix the inbox", "children": [
+            { "label": "Slot", "machine": "hp", "path": "/r/slots/slot2", "prompt": "fix the inbox" },
+            { "label": "Pro", "machine": "pro", "path": "/r/app", "prompt": "fix the inbox on pro" },
+        ] }),
+    )
+    .await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(
+        text(&result).contains("2) Pro: refused, not run: this is in a Human place."),
+        "{result}"
+    );
+    assert_eq!(r.app.dispatch.pending(&id).len(), 1);
+    assert!(!ran(&r, "new-session"));
+}
+
+#[tokio::test]
+async fn a_human_place_is_out_of_reach() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(&r, Some(&id), "send_to_session", send()).await;
+    assert!(
+        text(&result).starts_with("Refused, not run: this is in a Human place"),
+        "{result}"
+    );
+    assert!(!ran(&r, "send-keys"));
+}
+
+#[tokio::test]
+async fn a_paused_ai_runs_nothing() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    ai_everywhere(&r);
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    r.app.ai_pause.set("test", Local::now()).unwrap();
+    let result = dispatch_tool(&r, Some(&id), "send_to_session", send()).await;
+    assert!(text(&result).starts_with("The AI is paused"), "{result}");
+    assert!(!ran(&r, "send-keys"));
+    assert!(r.app.dispatch.pending(&id).is_empty());
+}
+
+#[tokio::test]
+async fn the_ai_sends_to_its_session_at_once() {
+    let r = rig();
+    set_rules(&r, "ask", json!([]));
+    ai_everywhere(&r);
+    r.fake.stub("send-keys", Output::ok_with(""));
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let result = dispatch_tool(&r, Some(&id), "send_to_session", send()).await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(ran(&r, "send-keys"));
+    assert_eq!(last_event(&r, &id)["by"], "ai");
+}
+
+#[tokio::test]
+async fn the_hand_waits_for_a_fenced_start_while_agents_may_merge() {
+    let r = rig();
+    agents_merge(&r, true);
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let c = cookie(&r.app).await;
+    let url = "/sessions/hp/hp-eng-1301/hand-to-ai";
+    let (status, body) = step_post(&r, &c, url, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["error"],
+        "It started without the merge fence. Start it again from Yardbell to hand it to the AI."
+    );
+    r.app.fenced.mark("hp", SLOT, Local::now()).unwrap();
+    let (status, body) = step_post(&r, &c, url, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn dispatch_in_human_use_is_unchanged() {
+    let r = rig();
+    let id = r.app.dispatch.open_conversation("plain");
+    set_rules(&r, "ask", json!([]));
+    let result = dispatch_tool(&r, Some(&id), "send_to_session", send()).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let pending = r.app.dispatch.pending(&id);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        r.app.dispatch.step(&id, &pending[0]).unwrap()["by"],
+        "dispatch"
+    );
+}
+
+#[tokio::test]
+async fn the_ais_start_goes_behind_the_fence_while_agents_may_merge() {
+    let r = rig();
+    set_rules(&r, "allow", json!([]));
+    agents_merge(&r, true);
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
+    r.fake.stub(
+        ".yardbell-fence",
+        Output::ok_with("/home/u/.yardbell-fence\n"),
+    );
+    let id = ai_conversation_for(&r, SESSION_KEY);
+    let start = json!({ "machine": "hp", "folder": "slot2", "prompt": "fix the inbox" });
+    let result = dispatch_tool(&r, Some(&id), "start_session", start).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let started: serde_json::Value = serde_json::from_str(&text(&result)).unwrap();
+    let name = started["name"].as_str().unwrap();
+    assert!(ran(&r, "YARDBELL_FENCE="), "the AI's session starts fenced");
+    assert!(r.app.fenced.has("hp", name), "{name} is marked");
+}

@@ -244,12 +244,14 @@ pub struct Fence {
 }
 
 impl Fence {
+    // Letting agents merge is the person's leave for their own agents; the AI never merges.
     pub fn for_folder(
         pulls: &crate::config::PullRequests,
         label: &str,
         path: &str,
+        ai: bool,
     ) -> Option<Fence> {
-        if pulls.agents_merge {
+        if pulls.agents_merge && !ai {
             return None;
         }
         let folders = [label.to_string(), path.to_string()];
@@ -1882,14 +1884,29 @@ mod tests {
     fn no_block_when_agents_may_merge() {
         let mut pulls = crate::config::PullRequests::default();
         assert_eq!(
-            Fence::for_folder(&pulls, "app", "/r/app"),
+            Fence::for_folder(&pulls, "app", "/r/app", false),
             Some(Fence {
                 protect_main: false
             })
         );
         pulls.agents_merge = true;
         pulls.protect_main = vec!["**".into()];
-        assert_eq!(Fence::for_folder(&pulls, "app", "/r/app"), None);
+        assert_eq!(Fence::for_folder(&pulls, "app", "/r/app", false), None);
+    }
+
+    #[test]
+    fn the_fence_stays_on_ai_work_when_agents_may_merge() {
+        let pulls = crate::config::PullRequests {
+            agents_merge: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            Fence::for_folder(&pulls, "web", "/r/web", true),
+            Some(Fence {
+                protect_main: false
+            })
+        );
+        assert_eq!(Fence::for_folder(&pulls, "web", "/r/web", false), None);
     }
 
     #[test]
@@ -1898,8 +1915,11 @@ mod tests {
             protect_main: vec!["commslayer/*".into(), "/srv/shop".into()],
             ..Default::default()
         };
-        let protects =
-            |label: &str, path: &str| Fence::for_folder(&pulls, label, path).unwrap().protect_main;
+        let protects = |label: &str, path: &str| {
+            Fence::for_folder(&pulls, label, path, false)
+                .unwrap()
+                .protect_main
+        };
         assert!(protects("commslayer/app", "/r/commslayer/app"));
         assert!(protects(
             "commslayer/slots/slot2",

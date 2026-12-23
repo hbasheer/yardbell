@@ -59,6 +59,18 @@ pub enum By {
     Yardbell,
 }
 
+impl By {
+    pub fn word(self) -> &'static str {
+        match self {
+            By::You => "you",
+            By::Dispatch => "dispatch",
+            By::Ai => "ai",
+            By::Pipeline => "pipeline",
+            By::Yardbell => "yardbell",
+        }
+    }
+}
+
 pub fn event(
     tool: &str,
     input: Value,
@@ -72,13 +84,7 @@ pub fn event(
         "id": new_id(),
         "tool": tool,
         "input": input,
-        "by": match by {
-            By::You => "you",
-            By::Dispatch => "dispatch",
-            By::Ai => "ai",
-            By::Pipeline => "pipeline",
-            By::Yardbell => "yardbell",
-        },
+        "by": by.word(),
         "status": status,
         "at": at,
     });

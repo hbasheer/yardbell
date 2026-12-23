@@ -306,7 +306,16 @@ fn take(app: &AppState, t: Target) -> Result<Response, ApiError> {
     Ok(Json(json!({ "driver": Driver::You })).into_response())
 }
 
+const UNFENCED: &str =
+    "It started without the merge fence. Start it again from Yardbell to hand it to the AI.";
+
 fn hand(app: &AppState, t: Target, line: &str) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    if cfg.pull_requests.agents_merge
+        && crate::mcp::with_seen(app, &cfg, |seen| crate::ai::place::unfenced(seen, &t.key))
+    {
+        return Err(ApiError(StatusCode::CONFLICT, UNFENCED.into()));
+    }
     app.hands
         .hand_to_ai(&t.key, line, chrono::Local::now())
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;

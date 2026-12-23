@@ -866,6 +866,7 @@ async fn deciding_a_group_touches_the_state_and_opening_it_pushes_once() {
                 crate::dispatch::ChildStart::Ask(None),
                 crate::dispatch::ChildStart::Ask(None),
             ],
+            crate::dispatch::By::Dispatch,
         )
         .unwrap();
     assert!(changes.has_changed().unwrap());

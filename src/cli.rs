@@ -440,6 +440,7 @@ pub async fn serve_in(
             dir.join("ai_pause.json"),
             "the AI pause",
         )),
+        fenced: Arc::new(crate::ai::fenced::Fenced::load(dir.join("ai_fenced.json"))),
         journal: journal.clone(),
         automatic,
         now,
