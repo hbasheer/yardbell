@@ -797,6 +797,17 @@ fn todo_project(app: &AppState, name: &str, input: &Value) -> Option<String> {
     app.todos.get(input["id"].as_u64()?)?.project
 }
 
+// A tick names only its step, so the list the step is on says whose work it is.
+fn with_list(app: &AppState, name: &str, input: &Value) -> Option<Value> {
+    if name != "tick_deploy_step" {
+        return None;
+    }
+    let (list, _) = app.deploy_steps.find(input["id"].as_str()?.trim())?;
+    let mut input = input.clone();
+    input["key"] = json!(list.key);
+    Some(input)
+}
+
 fn ai_judged(
     app: &AppState,
     cfg: &Config,
@@ -805,6 +816,8 @@ fn ai_judged(
     input: &Value,
     step: &Step,
 ) -> Judged {
+    let listed = with_list(app, name, input);
+    let placed = listed.as_ref().unwrap_or(input);
     let defs = match name {
         "run_pipeline" => app.pipelines.library().list(),
         _ => Vec::new(),
@@ -825,7 +838,7 @@ fn ai_judged(
             merges,
             ..run.map(run_facts).unwrap_or_default()
         };
-        let place = of_call(seen, &defs, item.as_deref(), name, input, step);
+        let place = of_call(seen, &defs, item.as_deref(), name, placed, step);
         (place, facts)
     });
     judge_with(cfg, verdict, name, input, place, facts)

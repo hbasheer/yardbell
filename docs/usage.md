@@ -1612,8 +1612,9 @@ The AI acts within a fixed line, the same in every AI place. Settings, **Agent m
   another way.
 - **Asks you first:** a change to a setting shared with Human places; saving or switching a
   pipeline, a connection, a saved prompt or a trigger; calling a tool of an integration; adding,
-  moving or deleting a To do item; starting a group of sessions; a run held by its token or run
-  limit, a refused or changed tool, an outside wait, an approval step or the emergency stop; passing
+  moving or deleting a To do item; saying a deploy step was done, or taking that back; starting a
+  group of sessions; a run held by its token or run limit, a refused or changed tool, an outside
+  wait, an approval step or the emergency stop; passing
   or failing a run's step, or saying you did your step; letting a run go on that waits for a ticket, a
   date or its place in line; a third try of the same step. Such a step is a card under **To approve** on **Now**, as **The AI proposes
   ...**, with **Approve**, **Edit** and **Reject**. A new dependency, a migration, a deploy, high risk,
@@ -1828,7 +1829,9 @@ It never runs a step: you do each one, and tick it.
   kept or dropped goes by itself once the newest commit no longer has what it was found in.
 - **You and Dispatch.** **Add a step** on any list, with **Yardbell picks**, **Before the deploy** or
   **After the deploy**. Or tell Dispatch: it adds a step at once, and ticks one when you say you did
-  it, asking first as its approval setting says. An outside MCP client can only suggest a step.
+  it, asking first as its approval setting says. The AI never adds a step to work in a Human place
+  or work that is yours, and asks you before it ticks or unticks one. An outside MCP client can only
+  suggest a step.
 
 Sessions started by hand outside Yardbell are not read, because they leave no last answer Yardbell
 can read. Add their steps yourself, from **Deploy steps** in the session's menu on the Dashboard.
