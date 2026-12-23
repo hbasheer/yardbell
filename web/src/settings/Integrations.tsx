@@ -184,7 +184,9 @@ async function keepSecret(data: SettingsData, name: string, value: string) {
   return secretRef(clean)
 }
 
-function GithubDialog({ data, onClose, onSaved }: { data: SettingsData; onClose: () => void; onSaved: () => void }) {
+type SendPull = (change: Record<string, unknown>) => Promise<void>
+
+function GithubDialog({ data, send, onClose, onSaved }: { data: SettingsData; send: SendPull; onClose: () => void; onSaved: () => void }) {
   const v = data.pull_requests.value
   const s = data.pull_requests.status
   const [use, setUse] = useState(v.use_github !== false)
@@ -200,7 +202,7 @@ function GithubDialog({ data, onClose, onSaved }: { data: SettingsData; onClose:
         await api('POST', '/api/settings/secrets', { name: 'github_pr', value: paste.trim() })
         chosen = secretRef('github_pr')
       }
-      await api('POST', '/api/settings/pull-requests', { ...pullBody(data), use_github: use, github_via: via, github_token: chosen })
+      await send({ use_github: use, github_via: via, github_token: chosen })
       toast('GitHub updated')
       onSaved()
       onClose()
@@ -323,7 +325,7 @@ function pullBody(data: SettingsData) {
   }
 }
 
-function GitlabDialog({ data, onClose, onSaved }: { data: SettingsData; onClose: () => void; onSaved: () => void }) {
+function GitlabDialog({ data, send, onClose, onSaved }: { data: SettingsData; send: SendPull; onClose: () => void; onSaved: () => void }) {
   const v = data.pull_requests.value
   const status = data.pull_requests.status.hosts
   const [use, setUse] = useState(v.use_gitlab !== false)
@@ -340,7 +342,7 @@ function GitlabDialog({ data, onClose, onSaved }: { data: SettingsData; onClose:
         if (g.paste?.trim()) token = await keepSecret(data, `gitlab_${g.host.trim()}`, g.paste.trim())
         out.push({ host: g.host.trim(), ...(g.url?.trim() ? { url: g.url.trim() } : {}), token })
       }
-      await api('POST', '/api/settings/pull-requests', { ...pullBody(data), use_gitlab: use, gitlab_via: via, gitlab: out })
+      await send({ use_gitlab: use, gitlab_via: via, gitlab: out })
       toast('GitLab updated')
       onSaved()
       onClose()
@@ -1323,11 +1325,37 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
   const [ghTone, ghWord] = forge(v.use_github !== false, githubProblem, githubChecked)
   const [glTone, glWord] = forge(v.use_gitlab !== false, gitlabProblem, Object.keys(s.hosts).length > 0, hosts.length ? undefined : 'No hosts')
 
+  // The server keeps the whole section a save sends, so a save builds on the last body sent until the
+  // page shows data read back after it, or a quick second change would put the first one back.
+  const sentPull = useRef<Record<string, unknown> | null>(null)
+  const pullSaves = useRef(0)
+  const pullsOut = useRef(0)
+  const readBack = useRef<SettingsData | null>(null)
+  useEffect(() => {
+    if (data === readBack.current) sentPull.current = null
+  }, [data])
+  const sendPull: SendPull = async (change) => {
+    const before = sentPull.current
+    const body = { ...(before ?? pullBody(data)), ...change }
+    const mine = ++pullSaves.current
+    sentPull.current = body
+    pullsOut.current++
+    try {
+      await api('POST', '/api/settings/pull-requests', body)
+    } catch (e) {
+      if (sentPull.current === body) sentPull.current = before
+      throw e
+    } finally {
+      pullsOut.current--
+    }
+    reload().then((fresh) => {
+      if (fresh && mine === pullSaves.current && pullsOut.current === 0) readBack.current = fresh
+    })
+  }
   const savePull = async (change: Record<string, unknown>) => {
     try {
-      await api('POST', '/api/settings/pull-requests', { ...pullBody(data), ...change })
+      await sendPull(change)
       toast('Saved')
-      reload()
     } catch (e) {
       toast.error((e as Error).message)
     }
@@ -1867,8 +1895,8 @@ export function Integrations({ data, reload }: { data: SettingsData; reload: () 
         ))}
       </Group>
 
-      {dialog === 'github' && <GithubDialog data={data} onClose={() => setDialog(null)} onSaved={refresh} />}
-      {dialog === 'gitlab' && <GitlabDialog data={data} onClose={() => setDialog(null)} onSaved={refresh} />}
+      {dialog === 'github' && <GithubDialog data={data} send={sendPull} onClose={() => setDialog(null)} onSaved={loadConnectors} />}
+      {dialog === 'gitlab' && <GitlabDialog data={data} send={sendPull} onClose={() => setDialog(null)} onSaved={loadConnectors} />}
       {dialog === 'linear' && <LinearDialog onClose={() => setDialog(null)} onSaved={refresh} />}
       {dialog && typeof dialog === 'object' && 'token' in dialog && (
         <TokenDialog

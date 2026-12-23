@@ -844,15 +844,42 @@ function renderSwitch() {
   if (!$("ws-switcher").hidden) renderSwitcher();
 }
 
+// Each state load redraws the open picker. Rows are kept and only what changed in them is updated,
+// so a tap pressed on one still lands.
 function renderSwitcher() {
   const here = focusedLeaf()?.key;
   const list = switchList();
-  $("ws-switcher").innerHTML = list.length
-    ? list.map((s) => {
-      const key = keyOf(s);
-      return `<button type="button" class="ws-switch-row" data-switch="${esc(key)}"${key === here ? ' aria-current="true"' : ""}>${stateIcon(stateOf(s)) || '<span class="ws-tab-state"></span>'}<span class="ws-switch-name">${esc(title(s))}</span><span class="ws-switch-sub">${esc(agentLabel(s.agent))} on ${esc(s.machine)}</span></button>`;
-    }).join("")
-    : '<p class="ws-switch-empty">No sessions are running.</p>';
+  const box = $("ws-switcher");
+  if (!list.length) {
+    box.innerHTML = '<p class="ws-switch-empty">No sessions are running.</p>';
+    return;
+  }
+  box.querySelector(".ws-switch-empty")?.remove();
+  const rows = new Map([...box.querySelectorAll("[data-switch]")].map((r) => [r.dataset.switch, r]));
+  list.forEach((s, i) => {
+    const key = keyOf(s);
+    const icon = stateIcon(stateOf(s)) || '<span class="ws-tab-state"></span>';
+    const name = title(s);
+    const sub = `${agentLabel(s.agent)} on ${s.machine}`;
+    let row = rows.get(key);
+    rows.delete(key);
+    if (!row) {
+      row = document.createElement("button");
+      row.type = "button";
+      row.className = "ws-switch-row";
+      row.dataset.switch = key;
+      row.innerHTML = `${icon}<span class="ws-switch-name">${esc(name)}</span><span class="ws-switch-sub">${esc(sub)}</span>`;
+      row.drawn = { icon, name, sub };
+    }
+    if (row.drawn.icon !== icon) row.firstElementChild.outerHTML = icon;
+    if (row.drawn.name !== name) row.querySelector(".ws-switch-name").textContent = name;
+    if (row.drawn.sub !== sub) row.querySelector(".ws-switch-sub").textContent = sub;
+    row.drawn = { icon, name, sub };
+    if (key === here) row.setAttribute("aria-current", "true");
+    else row.removeAttribute("aria-current");
+    if (box.children[i] !== row) box.insertBefore(row, box.children[i] || null);
+  });
+  rows.forEach((r) => r.remove());
 }
 
 function toggleSwitcher(show = $("ws-switcher").hidden) {

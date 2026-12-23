@@ -1,5 +1,5 @@
 // Settings laid out as Orca lays it out (MIT, Lovecast Inc.), see THIRD_PARTY_NOTICES.md
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   ArrowLeft,
@@ -114,14 +114,20 @@ export function SettingsPage({ onBack }: { onBack: () => void }) {
   const [data, setData] = useState<SettingsData | null>(null)
   const [error, setError] = useState('')
 
+  const loads = useRef(0)
+  const shown = useRef(0)
+  // A reload that started before a save can answer after the one that followed it.
   const load = useCallback(async () => {
+    const mine = ++loads.current
     try {
       const d = await api<SettingsData>('GET', '/api/settings')
+      if (mine < shown.current) return d
+      shown.current = mine
       setData(d)
       setError('')
       return d
     } catch (e) {
-      setError((e as Error).message)
+      if (mine > shown.current) setError((e as Error).message)
       return null
     }
   }, [])

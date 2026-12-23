@@ -293,9 +293,10 @@ impl AppState {
     }
 
     // A mark that cannot be saved keeps the session out of the AI's hands while agents may merge,
-    // which is the safe side, so the launch still counts.
+    // which is the safe side, so the launch still counts. A fence that leaves main open is no mark:
+    // the AI could push its work there without a pull request.
     pub(crate) fn mark_fenced(&self, machine: &str, name: &str, fence: Option<Fence>) {
-        if fence.is_none() {
+        if !fence.is_some_and(|f| f.protect_main) {
             return;
         }
         if let Err(e) = self.fenced.mark(machine, name, chrono::Local::now()) {

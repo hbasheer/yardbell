@@ -81,11 +81,30 @@
     return [...seen.values()];
   }
 
+  // Every poll redraws the foot; replacing a button that did not change would drop its focus and
+  // a click pressed on it.
+  const drawn = new WeakMap();
+  function draw(el, html) {
+    if (drawn.get(el) === html) return;
+    const focused = el.contains(document.activeElement) ? document.activeElement : null;
+    drawn.set(el, html);
+    el.innerHTML = html;
+    if (!focused) return;
+    const again = focused.id
+      ? document.getElementById(focused.id)
+      : focused.dataset.awake
+        ? el.querySelector(`[data-awake="${focused.dataset.awake}"]`)
+        : focused.dataset.port
+          ? el.querySelector(`[data-port="${CSS.escape(focused.dataset.port)}"]`)
+          : null;
+    again?.focus();
+  }
+
   function renderPorts() {
     const n = livePorts().length;
-    portsEl.innerHTML = n
+    draw(portsEl, n
       ? `<button class="status-btn" type="button" id="status-ports" aria-haspopup="dialog" aria-expanded="${portsPop.hidden ? "false" : "true"}" title="${n} live port${n === 1 ? "" : "s"}">${ICONS.plug}<span class="visually-hidden">Live ports </span><span class="status-count">${n}</span></button>`
-      : "";
+      : "");
     document.querySelectorAll("[data-status-count=ports]").forEach((el) => { el.textContent = String(n); });
     if (!portsPop.hidden) renderPortsPop();
   }
@@ -94,7 +113,7 @@
     const where = p.local ? `localhost:${p.local}` : `remote ${p.remote}`;
     const inner = `<b class="ports-num">${esc(p.local ?? p.remote)}</b><span class="ports-text"><span class="ports-svc">${esc(p.service)}</span><span class="ports-where">${esc(where)} · ${esc(p.status)}</span></span>`;
     return p.url
-      ? `<a class="ports-row" href="${esc(p.url)}" target="_blank" rel="noopener" title="Open ${esc(p.service)} on ${esc(where)}">${inner}${ICONS.open}</a>`
+      ? `<a class="ports-row" data-port="${esc(`${p.machine}:${p.remote}`)}" href="${esc(p.url)}" target="_blank" rel="noopener" title="Open ${esc(p.service)} on ${esc(where)}">${inner}${ICONS.open}</a>`
       : `<div class="ports-row" title="${esc(p.status)}">${inner}</div>`;
   }
 
@@ -108,7 +127,7 @@
     const body = list.length
       ? [...groups].map(([machine, ports]) => `<div class="ports-group"><div class="ports-machine">${ICONS.machine}<span>${esc(machine)}</span><span class="ports-n">${ports.length}</span></div>${ports.sort((a, b) => a.remote - b.remote).map(portRow).join("")}</div>`).join("")
       : '<p class="strip-pop-empty">No ports are forwarded right now.</p>';
-    portsPop.innerHTML = `<div class="strip-pop-head">${ICONS.plug}<span class="strip-pop-title">Live ports <span class="strip-pop-n">(${list.length})</span></span><span class="strip-pop-note">${groups.size} machine${groups.size === 1 ? "" : "s"}</span></div><div class="ports-list">${body}</div>`;
+    draw(portsPop, `<div class="strip-pop-head">${ICONS.plug}<span class="strip-pop-title">Live ports <span class="strip-pop-n">(${list.length})</span></span><span class="strip-pop-note">${groups.size} machine${groups.size === 1 ? "" : "s"}</span></div><div class="ports-list">${body}</div>`);
   }
 
   const AWAKE = [
@@ -126,16 +145,16 @@
 
   function renderAwake() {
     document.querySelectorAll("[data-status-count=awake]").forEach((el) => { el.textContent = awake ? awakeSummary() : ""; });
-    if (!awake) { awakeEl.innerHTML = ""; return; }
+    if (!awake) { draw(awakeEl, ""); return; }
     const state = awake.error ? "missing" : awake.holding ? "holding" : "idle";
-    awakeEl.innerHTML = `<button class="status-btn status-cup ${state}" type="button" id="status-awake" data-mode="${esc(awake.mode)}" aria-haspopup="dialog" aria-expanded="${awakePop.hidden ? "false" : "true"}" title="Keep computer awake: ${esc(awakeSummary())}">${ICONS.cup}<span class="visually-hidden">Keep computer awake: ${esc(awakeSummary())}</span></button>`;
+    draw(awakeEl, `<button class="status-btn status-cup ${state}" type="button" id="status-awake" data-mode="${esc(awake.mode)}" aria-haspopup="dialog" aria-expanded="${awakePop.hidden ? "false" : "true"}" title="Keep computer awake: ${esc(awakeSummary())}">${ICONS.cup}<span class="visually-hidden">Keep computer awake: ${esc(awakeSummary())}</span></button>`);
     if (!awakePop.hidden) renderAwakePop();
   }
 
   function renderAwakePop() {
     const options = AWAKE.map((a) => `<button class="awake-opt" type="button" role="menuitemradio" data-awake="${a.mode}" aria-checked="${awake?.mode === a.mode}"><span class="awake-bullet" aria-hidden="true"></span><span class="awake-text"><span class="awake-label">${a.label}</span><span class="awake-desc">${a.desc}</span></span></button>`).join("");
     const why = awake?.error ? `<p class="awake-error" role="status">${esc(awake.error.charAt(0).toUpperCase() + awake.error.slice(1))}</p>` : "";
-    awakePop.innerHTML = `<div class="strip-pop-head"><span class="strip-pop-title">Keep computer awake</span><span class="strip-pop-note">${esc(awakeSummary())}</span></div><div class="awake-list" role="menu" aria-label="Keep computer awake">${options}</div>${why}`;
+    draw(awakePop, `<div class="strip-pop-head"><span class="strip-pop-title">Keep computer awake</span><span class="strip-pop-note">${esc(awakeSummary())}</span></div><div class="awake-list" role="menu" aria-label="Keep computer awake">${options}</div>${why}`);
   }
 
   async function setAwake(mode, button) {
@@ -147,6 +166,8 @@
       awake = body;
     } catch (e) {
       awake = { ...(awake || {}), error: `Couldn't save: ${e.message}` };
+    } finally {
+      button.disabled = false;
     }
     renderAwake();
   }

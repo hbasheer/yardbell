@@ -12,6 +12,9 @@ and the project uses [Semantic Versioning](https://semver.org).
   suggested, or kept and not ticked. **Settings, Deploy steps** has **Suggest running new
   migrations**, on by default; turn it off for a project whose deploy runs migrations by itself. In
   `yardbell.yml` it is `deploy_steps.migrations`.
+- **The AI keeps your answers when its turns fail.** After three failed turns in a row, for example at
+  a usage limit, it keeps everything it was told and tries again after 5 minutes, then twice as long
+  each time up to an hour, and the Activity page says it could not go on.
 - **The AI follows work in AI places.** Each session or pipeline run where the AI works gets a Dispatch
   conversation of its own, marked **The AI's** on the web and the phone, and **Open the AI's
   conversation** in a session's or a run's menu goes there. Yardbell wakes the AI when the work
@@ -65,8 +68,9 @@ and the project uses [Semantic Versioning](https://semver.org).
   questions about it.
 - **The AI never merges.** Not with the **Merge** button, `merge_pull`, a merge command, a merge tool
   or a push to main, and not with **Let agents merge** on: sessions Yardbell starts in AI places keep
-  the merge fence, which refuses a push to main there too, and a session that started without it
-  stays yours whatever **Let agents merge** says. It cannot start a pipeline with a step that merges,
+  the merge fence, which refuses a push to main there too, and a session that started without it,
+  or with a fence that let pushes to main through, stays yours whatever **Let agents merge** says. A
+  Dispatch conversation that asks to merge a session the AI drives waits for your tap. It cannot start a pipeline with a step that merges,
   a run it drives cannot merge from its own Dispatch turns, and **Merge low-risk pull requests by
   themselves** leaves its work for your tap.
 - **The AI asks you on Now.** **The AI asks** is the first group on **Now** on the web and the phone,
@@ -91,6 +95,16 @@ and the project uses [Semantic Versioning](https://semver.org).
   to about 9 seconds, near the check's 10 second limit. The check now lists the processes once, and
   takes under half a second there. When ssh connects but the check still runs out of time, the machine says
   "connected, but the check took too long".
+- **Quick changes in Settings stay saved.** Two pull request changes made one right after the other
+  both stay, even while the page is slow to read them back, and so does a change made just before
+  saving the **GitHub** or **GitLab** dialog. Voice settings changed one after another are saved in
+  the order you made them. Switching **Keep computer awake** from **While agents work** to **On**
+  quickly no longer lets the next machine check release it, and the pipeline **Settings** opened
+  right after a save show what was saved.
+- **A click or tap during a refresh still lands.** The live ports and **Keep computer awake** buttons
+  in the sidebar's foot, their popovers, and the session picker on the phone are no longer rebuilt
+  on every refresh. A click pressed while one lands still works, and keyboard focus stays where it
+  was, also after closing a popover with Escape.
 
 ## [0.11.124] - 2026-12-23
 

@@ -114,7 +114,10 @@ async fn round(app: &Arc<AppState>) {
                         failed |= event["role"] == "error" && event["text"] != "stopped";
                     }
                     match failed {
-                        true => app.wakes.put_back(&work.key, true),
+                        true if app.wakes.put_back(&work.key, true) => {
+                            app.journal.record(journal::ai::stuck(&id, &work.title));
+                        }
+                        true => {}
                         false => app.wakes.told(&work.key),
                     }
                     app.state.touch();

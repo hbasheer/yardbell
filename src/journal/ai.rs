@@ -35,6 +35,16 @@ pub fn took(conversation: &str, id: &str, title: &str, place: &str, source: &str
     .conversation(conversation)
 }
 
+pub fn stuck(conversation: &str, title: &str) -> Entry {
+    Entry::by(
+        Who::Ai,
+        "ai.stuck",
+        "The AI could not go on after 3 tries. It tries again later and keeps your answers; take it over to go on yourself",
+    )
+    .outside(title)
+    .conversation(conversation)
+}
+
 pub fn left(id: &str, why: &str) -> Entry {
     Entry::by(Who::Ai, "ai.left", format!("The AI left {id}: {why}"))
 }

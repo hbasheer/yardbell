@@ -1297,6 +1297,210 @@ class Suite:
             f"{name} on the dashboard",
         )
 
+    # Yardbell keeps Insights for 100 sessions and drops the oldest first. The old run these read is
+    # the oldest, so they run before the tests that start more sessions, on the shell session above.
+    def test_task_history_diff_and_restore(self):
+        b = self.b
+        b.goto(self.url("/dispatch"))
+        item = f"[...document.querySelectorAll('#task-list .task')].find((t) => t.textContent.includes({json.dumps(OLD_TASK)}))"
+        b.wait(item, "the task kept from before versions")
+        b.js(f"{item}.querySelector('[aria-label^=Edit]').click()")
+        b.wait("document.getElementById('task-version-word').textContent === 'Version 1'", "a task from an old file as version 1")
+        b.js("document.querySelector('#task-form textarea').value = ''")
+        b.click("#task-form textarea")
+        b.type("Fix the login redirect and run the tests")
+        b.click("#task-form button[type=submit]")
+        b.wait(f"{item}?.textContent.includes('run the tests')", "the saved text in the list")
+        b.js(f"{item}.querySelector('[aria-label^=Edit]').click()")
+        b.wait("document.getElementById('task-version-word').textContent === 'Version 2'", "the save as version 2")
+        b.click("#task-history")
+        b.wait("document.querySelectorAll('.th-dialog .th-version').length === 2", "both versions in the history")
+        b.wait("document.querySelector('.th-diff ins')?.textContent === ' and run the tests'", "the added words in the diff")
+        if b.js("document.querySelector('.th-diff del')"):
+            raise Failure("nothing was removed, but the diff shows a removal")
+        b.click(".th-dialog .th-version:last-child .btn")
+        b.wait("document.querySelectorAll('.th-dialog .th-version').length === 3", "the restored text as a new version")
+        head = b.js("document.querySelector('.th-dialog .th-version').innerText")
+        if "Version 3" not in head or "Restored from version 1" not in head or "Current" not in head:
+            raise Failure(f"the newest version reads {head!r}")
+        b.wait("document.querySelector('.th-diff del')?.textContent === ' and run the tests'", "the diff of version 2 and the restored one")
+        b.click(".th-dialog .dialog-foot .btn.primary")
+        b.wait(f"!document.querySelector('.th-dialog') && {item}.querySelector('.convo-meta').textContent === 'Fix the login redirect'", "the restored text in the list")
+        tasks = self.api("GET", "/dispatch/tasks")
+        mine = next(t for t in tasks if t["name"] == OLD_TASK)
+        if mine["version"] != 3:
+            raise Failure(f"the task is at version {mine['version']}")
+
+    INSIGHTS_PAGES = (("/dispatch", ".ins-dialog"), ("/ui/dispatch", "[role=dialog]"))
+
+    def open_insights(self, page, dialog):
+        b = self.b
+        button = "[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Insights')"
+        if b.js("location.pathname + location.search") != f"{page}?c={INSIGHTS_CHAT}":
+            b.goto(self.url(f"{page}?c={INSIGHTS_CHAT}"))
+        b.wait(button, f"Insights on the session card on {page}", timeout=20)
+        b.js(f"{button}.click()")
+        b.wait(f"document.querySelector('{dialog}')", f"the Insights on {page}")
+
+    def close_insights(self, dialog):
+        self.b.js(f"[...document.querySelectorAll('{dialog} button')].find((x) => x.textContent.trim() === 'Close').click()")
+        self.b.wait(f"!document.querySelector('{dialog}')", "the dialog to close")
+
+    def test_insights_say_where_a_request_stands(self):
+        b = self.b
+        at = "2026-01-01T10:00:00.000Z"
+        request = {"at": at, "asked": ["Fix the login"], "answer": "", "question": "", "summary": "", "did": [], "more": 0,
+                   "files": [], "seconds": 0, "news": [], "open": False}
+        work = {"title": "", "screen": "last line on screen", "partial": False, "shared": False}
+        passed = {"at": at, "kind": "test", "text": "test result: ok. 3 passed", "ok": True}
+        seen = {"at": at, "kind": "tool", "text": "Bash: ls"}
+        timeline = {"folder": "", "branch": "", "agent": "codex", "since": at, "started": True, "ended": None, "periods": [],
+                    "totals": {"working": 60, "waiting": 0, "idle": 0}, "runs": [seen, passed], "dropped": 0}
+        ten = [{**request, "at": f"2026-01-01T10:{n:02d}:00.000Z"} for n in range(10)]
+        states = (
+            ("a request that is worked on", {"activity": "active", "requests": [{**request, "open": True, "answer": "I look at it now."}]},
+             ["Working now"], ["I look at it now."]),
+            ("a request that waits with a question", {"activity": "blocked", "requests": [{**request, "open": True, "question": "Which **database**?"}]},
+             ["Waiting for you: Which database?"], ["**"]),
+            ("a request that waits for a permission", {"activity": "blocked", "requests": [{**request, "open": True}]}, ["Waiting for you"], ["Working now"]),
+            ("a request without an answer", {"requests": [request]}, ["No answer."], []),
+            ("a session without a request", {"requests": []}, ["No request yet."], ["last line on screen"]),
+            ("an agent without a transcript", {"requests": None, "work": work, "timeline": timeline},
+             ["Worked 1 min. 1 test run passed.", "Test runs", "test result: ok. 3 passed", "Passed", "last line on screen"], ["Bash: ls", "No request yet."]),
+            ("two sessions in one folder", {"requests": [request], "work": {**work, "shared": True, "partial": True}},
+             ["Another session runs in this folder", "its oldest requests are not shown"], []),
+        )
+        for page, dialog in self.INSIGHTS_PAGES:
+            b.goto(self.url(f"{page}?c={INSIGHTS_CHAT}"))
+            b.js("""window.__ins_real = window.fetch; window.fetch = (u, o) => !String(u).includes('/insights') ? window.__ins_real(u, o)
+              : String(u).includes('all=1') ? Promise.resolve(new Response(JSON.stringify({ error: 'hp did not answer' }), { status: 502 }))
+              : window.__ins_real(u, o).then((r) => r.json()).then((d) => new Response(JSON.stringify({ ...d, live: true, older: 0, ...window.__say })))""")
+            for name, say, shown, hidden in states:
+                b.js(f"window.__say = {json.dumps(say)}")
+                self.open_insights(page, dialog)
+                for text in shown:
+                    b.wait(f"document.querySelector('{dialog}')?.innerText.includes({json.dumps(text)})", f"{text!r} for {name} on {page}")
+                text = b.js(f"document.querySelector('{dialog}').innerText")
+                for words in hidden:
+                    if words in text:
+                        raise Failure(f"{words!r} shows for {name} on {page}:\n{text}")
+                self.close_insights(dialog)
+            b.js(f"window.__say = {json.dumps({'requests': ten, 'older': 2})}")
+            self.open_insights(page, dialog)
+            earlier = f"[...document.querySelectorAll('{dialog} button')].find((x) => x.textContent === 'Show 2 earlier')"
+            b.wait(earlier, f"the button for the earlier requests on {page}")
+            b.js(f"{earlier}.click()")
+            b.wait(f"document.querySelector('{dialog} [role=alert]')?.textContent.includes('hp did not answer')", f"why the earlier requests did not come on {page}")
+            if b.js(f"document.querySelectorAll('{dialog} [data-request]').length") != 10 or not b.js(f"Boolean({earlier})"):
+                raise Failure(f"the list or its button went when the earlier requests did not come on {page}")
+            self.close_insights(dialog)
+            b.js("window.fetch = window.__ins_real")
+            self.check_errors(f"where a request stands on {page}")
+
+    def whole_list_shows(self, dialog, when):
+        cut = self.b.js(f"""[...document.querySelectorAll('{dialog}, {dialog} *')].filter((x) => x.querySelector('[data-request]')
+          && getComputedStyle(x).overflowY === 'hidden' && x.scrollHeight > x.clientHeight + 1).map((x) => x.className)""")
+        if cut:
+            raise Failure(f"the requests are cut off {when}, by {cut}")
+
+    # The seeded session made twelve requests and then ended.
+    def read_requests(self, dialog):
+        b = self.b
+        rows = f"[...document.querySelectorAll('{dialog} [data-request]')]"
+        b.wait(f"{rows}.length === 10", "the last ten requests")
+        text = b.js(f"document.querySelector('{dialog}').innerText")
+        for expected in (OLD_RUN, "Ended", "hp · demo-app · main · claude · started", "Worked 25 min, waited for you 5 min. 1 test run failed.",
+                         "January", "Show 2 earlier"):
+            if expected not in text:
+                raise Failure(f"Insights do not show {expected!r}:\n{text}")
+        for hidden in ("No other page changes.", "npm test", "carol approved", "Pull request #12 opened"):
+            if hidden in text:
+                raise Failure(f"{hidden!r} shows before it is asked for:\n{text}")
+        alone = [line for line in text.split("\n") if line.strip() in ("Working", "Idle", "Waiting", "Waiting for you")]
+        if alone:
+            raise Failure(f"a row says no more than {alone}")
+        newest = b.js(f"{rows}[0].innerText")
+        for expected in ("Address the review <img src=x", "The review is done, see src/review.rs.", "4 min, 1 command, 2 files"):
+            if expected not in newest:
+                raise Failure(f"the newest request does not show {expected!r}:\n{newest}")
+        self.whole_list_shows(dialog, "in the list")
+        b.js(f"{rows}[0].querySelector('summary').click()")
+        b.wait(f"{rows}[0].innerText.includes('Ran npm test -- review')", "the steps after a click")
+        self.whole_list_shows(dialog, "when one is open")
+        b.wait(f"{rows}[0].querySelector('li')?.closest('[data-request]').innerText.includes('No other page changes.')", "the whole answer after a click")
+        opened = b.js(f"{rows}[0].innerText")
+        for expected in ("src/login.rs", "src/review.rs", "carol approved"):
+            if expected not in opened:
+                raise Failure(f"the opened request does not show {expected!r}:\n{opened}")
+        if b.js(f"window.__bad || document.querySelector('{dialog} [data-request] img')"):
+            raise Failure("text from the transcript was not escaped")
+        b.js(f"[...document.querySelectorAll('{dialog} button')].find((x) => x.textContent === 'Show 2 earlier').click()")
+        b.wait(f"{rows}.length === 12", "the two earlier requests")
+        if not b.js(f"{rows}[0].open"):
+            raise Failure("the opened request closed when the earlier ones came")
+        if b.js(f"[...document.querySelectorAll('{dialog} button')].some((x) => / earlier$/.test(x.textContent))"):
+            raise Failure("the button stays although every request shows")
+        order = b.js(f"{rows}.map((x) => x.querySelector('summary').textContent.match(/page \\d+|Address|Fix/)?.[0])")
+        if order != ["Address", *[f"page {n}" for n in range(11, 1, -1)], "Fix"]:
+            raise Failure(f"the requests are in the order {order}")
+        oldest = b.js(f"{rows}[11].innerText")
+        for expected in ("Fix the login redirect", "The redirect keeps the next page.", "8 min, 1 command, 1 file"):
+            if expected not in oldest:
+                raise Failure(f"the oldest request does not show {expected!r}:\n{oldest}")
+        links = b.js(f"[...{rows}[11].querySelectorAll('a')].map((a) => [a.textContent.trim(), a.getAttribute('href')])")
+        if links != [["Pull request #12 opened: Fix the login redirect", FAKE_PR["url"]]]:
+            raise Failure(f"the pull request news of the first request reads {links}")
+        b.js(f"[...document.querySelectorAll('{dialog} summary')].find((x) => x.textContent.trim() === 'Details').click()")
+        b.wait(f"document.querySelector('{dialog}').innerText.includes('From the task {OLD_TASK}, version 1')", "the task under Details")
+
+    def test_react_insights_by_request(self):
+        page, dialog = self.INSIGHTS_PAGES[1]
+        self.open_insights(page, dialog)
+        self.read_requests(dialog)
+        self.close_insights(dialog)
+        self.check_errors("Insights in the React app")
+
+    def test_insights_timeline_and_a_better_prompt(self):
+        b = self.b
+        if not self.session:
+            path = os.path.join(self.y.root, "demo-app")
+            self.session = self.api("POST", "/sessions", {"machine": MACHINE, "path": path, "wait": True})["name"]
+        row = f".s-row [data-act=insights][data-name={json.dumps(self.session)}]"
+        b.goto(self.url("/"))
+        b.wait(f"document.querySelector('{row}')", "Insights on a session row", timeout=15)
+        b.click(row)
+        b.wait("document.querySelector('.ins-dialog .ins-body')", "the Insights of a live session")
+        b.click(".ins-dialog [data-ins=close]")
+        b.wait("!document.querySelector('.ins-dialog')", "the dialog to close")
+
+        self.open_insights(*self.INSIGHTS_PAGES[0])
+        self.read_requests(".ins-dialog")
+        known = self.api("GET", f"/sessions/{MACHINE}/{OLD_RUN}/insights")["pull"]
+        summary = b.js("document.querySelector('.ins-dialog .ins-pull')?.innerText || ''")
+        if known and f"#{known['number']}" not in summary:
+            raise Failure(f"Insights know pull request #{known['number']} but the summary reads {summary!r}")
+        if not known and summary:
+            raise Failure(f"a summary without a pull request: {summary!r}")
+
+        b.click(".ins-dialog [data-ins=suggest]")
+        b.wait("[...document.querySelectorAll('#dispatch-log .msg.user.marked .msg-by')].some((x) => x.textContent === 'Suggest a better prompt for hp-old-run on hp')",
+               "the request as a message in this conversation")
+        save = "[...document.querySelectorAll('#dispatch-log .prompt-actions .btn')]"
+        b.wait(f"{save}.length === 2", "the proposed prompt with its two save buttons", timeout=20)
+        convo = self.api("GET", f"/dispatch/conversations/{INSIGHTS_CHAT}")
+        asked = [e for e in convo["events"] if e["role"] == "user"][-1]
+        if asked.get("improve", {}).get("name") != OLD_RUN or asked["improve"].get("task", {}).get("name") != OLD_TASK:
+            raise Failure(f"the request is marked {asked.get('improve')}")
+        if "It started with this task:" not in asked["text"] or "1 failing test run" not in asked["text"]:
+            raise Failure(f"Dispatch was asked:\n{asked['text']}")
+        b.js(f"{save}[1].click()")
+        b.wait(f"(async () => (await (await fetch('/dispatch/tasks')).json()).find((t) => t.name === {json.dumps(OLD_TASK)})?.text === {json.dumps(PROMPT)})()",
+               "the proposal saved as the next version of its task")
+        b.js(f"{save}[0].click()")
+        b.wait(f"!document.getElementById('task-form').hidden && document.querySelector('#task-form textarea').value === {json.dumps(PROMPT)} && !document.querySelector('#task-form input[name=name]').value",
+               "the proposal in a new task's form")
+        b.click("#task-cancel")
+
     def test_terminal_typing_and_copy(self):
         b = self.b
         if not self.session:
@@ -3862,6 +4066,9 @@ class Suite:
           window.YardbellStrip.update();
         }})()""")
         b.wait("document.querySelector('#status-ports .status-count')?.textContent === '3'", "three live ports in the foot")
+        # Every poll redraws the foot, and one that lands mid-click or right after Escape must not
+        # lose the click or the focus.
+        b.js("document.addEventListener('mousedown', () => window.YardbellStrip.update(), { capture: true, once: true }); 0")
         b.click("#status-ports")
         b.wait("!document.getElementById('ports-pop').hidden", "the ports popover")
         seen = b.js("""(() => {
@@ -3893,6 +4100,7 @@ class Suite:
         if seen["expanded"] != "true":
             raise Failure("the ports button does not say its popover is open")
         b.key("Escape")
+        b.js("window.YardbellStrip.update(); 0")
         b.wait("document.getElementById('ports-pop').hidden && document.activeElement?.id === 'status-ports'", "Escape to close the popover")
         self.check_errors("the ports popover")
 
@@ -5197,6 +5405,8 @@ class Suite:
             rows = b.js("[...document.querySelectorAll('#ws-switcher .ws-switch-row')].map((r) => [r.dataset.switch, r.hasAttribute('aria-current'), Boolean(r.querySelector('.ws-tab-state svg'))])")
             if [r[0] for r in rows if r[1]] != [key] or first not in [r[0] for r in rows] or not all(r[2] for r in rows):
                 raise Failure(f"the picker should list the sessions with state icons and mark this one: {rows}")
+            # A state load redraws the picker every few seconds, and one that lands mid-tap must not lose it.
+            b.js("document.getElementById('ws-switcher').addEventListener('mousedown', () => renderSwitcher(), { capture: true, once: true }); 0")
             b.click(f"#ws-switcher [data-switch={json.dumps(first)}]")
             b.wait(f"document.getElementById('ws-switcher').hidden && focusedLeaf().key === {json.dumps(first)} && document.querySelector('.ws-pane:not([hidden]) iframe[data-key={json.dumps(first)}]')",
                    "the picked session full screen")
@@ -5744,6 +5954,8 @@ class Suite:
 
     def todo_menu(self, title, label):
         b = self.b
+        # A menu still fading out after a pick closes the next one as it opens.
+        b.wait("!document.querySelector('[role=menu]')", "the last menu to close")
         b.js(f"{self.todo_row(title)}.querySelector('[aria-label^=\"More for TODO-\"]').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }})); 0")
         b.wait(f"[...document.querySelectorAll('[role=menuitem]')].some((x) => x.textContent.trim() === {json.dumps(label)})", f"{label} in the item's menu")
         b.js(f"[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent.trim() === {json.dumps(label)}).click()")
@@ -6720,7 +6932,8 @@ class Suite:
             b.click("#voice-fillers")
             self.set_field("#voice-vocabulary", "Yardbell, Dispatch")
             b.click("#voice-form button[type=submit]")
-            b.wait("!document.getElementById('undo-bar').hidden", "the voice settings to save")
+            b.wait("document.getElementById('undo-text').textContent.startsWith('Voice settings saved.')"
+                   " && !document.querySelector('#voice-form button[type=submit]').disabled", "the voice settings to save")
             with open(self.y.config) as f:
                 config = f.read()
             for line in ("mode: hold", "remove_fillers: true", "vocabulary: Yardbell, Dispatch"):
@@ -7331,7 +7544,7 @@ class Suite:
             }})()"""
         )
         b.click("#dispatch-form button[type=submit]")
-        b.wait("!document.getElementById('undo-bar').hidden", "the rules to save")
+        b.wait("!document.getElementById('undo-bar').hidden && document.getElementById('undo-text').textContent.startsWith('Dispatch settings saved')", "the rules to save")
         rules = self.api("GET", "/api/settings")["dispatch"]["rules"]
         expected = [
             {"action": "stop_session", "machine": "any", "approval": "deny"},
@@ -7658,7 +7871,8 @@ class Suite:
         b.goto(self.url("/ui/settings#agent-mode"))
         select = "document.querySelector('select[aria-label=\"Linear tickets go to\"]')"
         try:
-            b.wait(f"{select} && {select}.value === ''", "Linear tickets go to None")
+            b.wait(f"{select} && {select}.value === '' && [...{select}.options].some((o) => o.value === {json.dumps(MACHINE + ':' + folder)})",
+                   "Linear tickets go to None, with the project to pick")
             b.js(f"(() => {{ const s = {select}; s.value = {json.dumps(MACHINE + ':' + folder)}; s.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()")
             b.wait("document.body.innerText.includes('Linear tickets come here.')", "the project says Linear tickets come here")
             with open(self.y.config) as f:
@@ -8562,208 +8776,6 @@ class Suite:
         b.wait("document.querySelectorAll('.th-dialog .th-version').length === 1", "the task's history")
         b.js("document.querySelector('.th-dialog').close()")
 
-    def test_task_history_diff_and_restore(self):
-        b = self.b
-        b.goto(self.url("/dispatch"))
-        item = f"[...document.querySelectorAll('#task-list .task')].find((t) => t.textContent.includes({json.dumps(OLD_TASK)}))"
-        b.wait(item, "the task kept from before versions")
-        b.js(f"{item}.querySelector('[aria-label^=Edit]').click()")
-        b.wait("document.getElementById('task-version-word').textContent === 'Version 1'", "a task from an old file as version 1")
-        b.js("document.querySelector('#task-form textarea').value = ''")
-        b.click("#task-form textarea")
-        b.type("Fix the login redirect and run the tests")
-        b.click("#task-form button[type=submit]")
-        b.wait(f"{item}?.textContent.includes('run the tests')", "the saved text in the list")
-        b.js(f"{item}.querySelector('[aria-label^=Edit]').click()")
-        b.wait("document.getElementById('task-version-word').textContent === 'Version 2'", "the save as version 2")
-        b.click("#task-history")
-        b.wait("document.querySelectorAll('.th-dialog .th-version').length === 2", "both versions in the history")
-        b.wait("document.querySelector('.th-diff ins')?.textContent === ' and run the tests'", "the added words in the diff")
-        if b.js("document.querySelector('.th-diff del')"):
-            raise Failure("nothing was removed, but the diff shows a removal")
-        b.click(".th-dialog .th-version:last-child .btn")
-        b.wait("document.querySelectorAll('.th-dialog .th-version').length === 3", "the restored text as a new version")
-        head = b.js("document.querySelector('.th-dialog .th-version').innerText")
-        if "Version 3" not in head or "Restored from version 1" not in head or "Current" not in head:
-            raise Failure(f"the newest version reads {head!r}")
-        b.wait("document.querySelector('.th-diff del')?.textContent === ' and run the tests'", "the diff of version 2 and the restored one")
-        b.click(".th-dialog .dialog-foot .btn.primary")
-        b.wait(f"!document.querySelector('.th-dialog') && {item}.querySelector('.convo-meta').textContent === 'Fix the login redirect'", "the restored text in the list")
-        tasks = self.api("GET", "/dispatch/tasks")
-        mine = next(t for t in tasks if t["name"] == OLD_TASK)
-        if mine["version"] != 3:
-            raise Failure(f"the task is at version {mine['version']}")
-
-    INSIGHTS_PAGES = (("/dispatch", ".ins-dialog"), ("/ui/dispatch", "[role=dialog]"))
-
-    def open_insights(self, page, dialog):
-        b = self.b
-        button = "[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Insights')"
-        if b.js("location.pathname + location.search") != f"{page}?c={INSIGHTS_CHAT}":
-            b.goto(self.url(f"{page}?c={INSIGHTS_CHAT}"))
-        b.wait(button, f"Insights on the session card on {page}", timeout=20)
-        b.js(f"{button}.click()")
-        b.wait(f"document.querySelector('{dialog}')", f"the Insights on {page}")
-
-    def close_insights(self, dialog):
-        self.b.js(f"[...document.querySelectorAll('{dialog} button')].find((x) => x.textContent.trim() === 'Close').click()")
-        self.b.wait(f"!document.querySelector('{dialog}')", "the dialog to close")
-
-    def test_insights_say_where_a_request_stands(self):
-        b = self.b
-        at = "2026-01-01T10:00:00.000Z"
-        request = {"at": at, "asked": ["Fix the login"], "answer": "", "question": "", "summary": "", "did": [], "more": 0,
-                   "files": [], "seconds": 0, "news": [], "open": False}
-        work = {"title": "", "screen": "last line on screen", "partial": False, "shared": False}
-        passed = {"at": at, "kind": "test", "text": "test result: ok. 3 passed", "ok": True}
-        seen = {"at": at, "kind": "tool", "text": "Bash: ls"}
-        timeline = {"folder": "", "branch": "", "agent": "codex", "since": at, "started": True, "ended": None, "periods": [],
-                    "totals": {"working": 60, "waiting": 0, "idle": 0}, "runs": [seen, passed], "dropped": 0}
-        ten = [{**request, "at": f"2026-01-01T10:{n:02d}:00.000Z"} for n in range(10)]
-        states = (
-            ("a request that is worked on", {"activity": "active", "requests": [{**request, "open": True, "answer": "I look at it now."}]},
-             ["Working now"], ["I look at it now."]),
-            ("a request that waits with a question", {"activity": "blocked", "requests": [{**request, "open": True, "question": "Which **database**?"}]},
-             ["Waiting for you: Which database?"], ["**"]),
-            ("a request that waits for a permission", {"activity": "blocked", "requests": [{**request, "open": True}]}, ["Waiting for you"], ["Working now"]),
-            ("a request without an answer", {"requests": [request]}, ["No answer."], []),
-            ("a session without a request", {"requests": []}, ["No request yet."], ["last line on screen"]),
-            ("an agent without a transcript", {"requests": None, "work": work, "timeline": timeline},
-             ["Worked 1 min. 1 test run passed.", "Test runs", "test result: ok. 3 passed", "Passed", "last line on screen"], ["Bash: ls", "No request yet."]),
-            ("two sessions in one folder", {"requests": [request], "work": {**work, "shared": True, "partial": True}},
-             ["Another session runs in this folder", "its oldest requests are not shown"], []),
-        )
-        for page, dialog in self.INSIGHTS_PAGES:
-            b.goto(self.url(f"{page}?c={INSIGHTS_CHAT}"))
-            b.js("""window.__ins_real = window.fetch; window.fetch = (u, o) => !String(u).includes('/insights') ? window.__ins_real(u, o)
-              : String(u).includes('all=1') ? Promise.resolve(new Response(JSON.stringify({ error: 'hp did not answer' }), { status: 502 }))
-              : window.__ins_real(u, o).then((r) => r.json()).then((d) => new Response(JSON.stringify({ ...d, live: true, older: 0, ...window.__say })))""")
-            for name, say, shown, hidden in states:
-                b.js(f"window.__say = {json.dumps(say)}")
-                self.open_insights(page, dialog)
-                for text in shown:
-                    b.wait(f"document.querySelector('{dialog}')?.innerText.includes({json.dumps(text)})", f"{text!r} for {name} on {page}")
-                text = b.js(f"document.querySelector('{dialog}').innerText")
-                for words in hidden:
-                    if words in text:
-                        raise Failure(f"{words!r} shows for {name} on {page}:\n{text}")
-                self.close_insights(dialog)
-            b.js(f"window.__say = {json.dumps({'requests': ten, 'older': 2})}")
-            self.open_insights(page, dialog)
-            earlier = f"[...document.querySelectorAll('{dialog} button')].find((x) => x.textContent === 'Show 2 earlier')"
-            b.wait(earlier, f"the button for the earlier requests on {page}")
-            b.js(f"{earlier}.click()")
-            b.wait(f"document.querySelector('{dialog} [role=alert]')?.textContent.includes('hp did not answer')", f"why the earlier requests did not come on {page}")
-            if b.js(f"document.querySelectorAll('{dialog} [data-request]').length") != 10 or not b.js(f"Boolean({earlier})"):
-                raise Failure(f"the list or its button went when the earlier requests did not come on {page}")
-            self.close_insights(dialog)
-            b.js("window.fetch = window.__ins_real")
-            self.check_errors(f"where a request stands on {page}")
-
-    def whole_list_shows(self, dialog, when):
-        cut = self.b.js(f"""[...document.querySelectorAll('{dialog}, {dialog} *')].filter((x) => x.querySelector('[data-request]')
-          && getComputedStyle(x).overflowY === 'hidden' && x.scrollHeight > x.clientHeight + 1).map((x) => x.className)""")
-        if cut:
-            raise Failure(f"the requests are cut off {when}, by {cut}")
-
-    # The seeded session made twelve requests and then ended.
-    def read_requests(self, dialog):
-        b = self.b
-        rows = f"[...document.querySelectorAll('{dialog} [data-request]')]"
-        b.wait(f"{rows}.length === 10", "the last ten requests")
-        text = b.js(f"document.querySelector('{dialog}').innerText")
-        for expected in (OLD_RUN, "Ended", "hp · demo-app · main · claude · started", "Worked 25 min, waited for you 5 min. 1 test run failed.",
-                         "January", "Show 2 earlier"):
-            if expected not in text:
-                raise Failure(f"Insights do not show {expected!r}:\n{text}")
-        for hidden in ("No other page changes.", "npm test", "carol approved", "Pull request #12 opened"):
-            if hidden in text:
-                raise Failure(f"{hidden!r} shows before it is asked for:\n{text}")
-        alone = [line for line in text.split("\n") if line.strip() in ("Working", "Idle", "Waiting", "Waiting for you")]
-        if alone:
-            raise Failure(f"a row says no more than {alone}")
-        newest = b.js(f"{rows}[0].innerText")
-        for expected in ("Address the review <img src=x", "The review is done, see src/review.rs.", "4 min, 1 command, 2 files"):
-            if expected not in newest:
-                raise Failure(f"the newest request does not show {expected!r}:\n{newest}")
-        self.whole_list_shows(dialog, "in the list")
-        b.js(f"{rows}[0].querySelector('summary').click()")
-        b.wait(f"{rows}[0].innerText.includes('Ran npm test -- review')", "the steps after a click")
-        self.whole_list_shows(dialog, "when one is open")
-        b.wait(f"{rows}[0].querySelector('li')?.closest('[data-request]').innerText.includes('No other page changes.')", "the whole answer after a click")
-        opened = b.js(f"{rows}[0].innerText")
-        for expected in ("src/login.rs", "src/review.rs", "carol approved"):
-            if expected not in opened:
-                raise Failure(f"the opened request does not show {expected!r}:\n{opened}")
-        if b.js(f"window.__bad || document.querySelector('{dialog} [data-request] img')"):
-            raise Failure("text from the transcript was not escaped")
-        b.js(f"[...document.querySelectorAll('{dialog} button')].find((x) => x.textContent === 'Show 2 earlier').click()")
-        b.wait(f"{rows}.length === 12", "the two earlier requests")
-        if not b.js(f"{rows}[0].open"):
-            raise Failure("the opened request closed when the earlier ones came")
-        if b.js(f"[...document.querySelectorAll('{dialog} button')].some((x) => / earlier$/.test(x.textContent))"):
-            raise Failure("the button stays although every request shows")
-        order = b.js(f"{rows}.map((x) => x.querySelector('summary').textContent.match(/page \\d+|Address|Fix/)?.[0])")
-        if order != ["Address", *[f"page {n}" for n in range(11, 1, -1)], "Fix"]:
-            raise Failure(f"the requests are in the order {order}")
-        oldest = b.js(f"{rows}[11].innerText")
-        for expected in ("Fix the login redirect", "The redirect keeps the next page.", "8 min, 1 command, 1 file"):
-            if expected not in oldest:
-                raise Failure(f"the oldest request does not show {expected!r}:\n{oldest}")
-        links = b.js(f"[...{rows}[11].querySelectorAll('a')].map((a) => [a.textContent.trim(), a.getAttribute('href')])")
-        if links != [["Pull request #12 opened: Fix the login redirect", FAKE_PR["url"]]]:
-            raise Failure(f"the pull request news of the first request reads {links}")
-        b.js(f"[...document.querySelectorAll('{dialog} summary')].find((x) => x.textContent.trim() === 'Details').click()")
-        b.wait(f"document.querySelector('{dialog}').innerText.includes('From the task {OLD_TASK}, version 1')", "the task under Details")
-
-    def test_react_insights_by_request(self):
-        page, dialog = self.INSIGHTS_PAGES[1]
-        self.open_insights(page, dialog)
-        self.read_requests(dialog)
-        self.close_insights(dialog)
-        self.check_errors("Insights in the React app")
-
-    def test_insights_timeline_and_a_better_prompt(self):
-        b = self.b
-        if not self.session:
-            path = os.path.join(self.y.root, "demo-app")
-            self.session = self.api("POST", "/sessions", {"machine": MACHINE, "path": path, "wait": True})["name"]
-        row = f".s-row [data-act=insights][data-name={json.dumps(self.session)}]"
-        b.goto(self.url("/"))
-        b.wait(f"document.querySelector('{row}')", "Insights on a session row", timeout=15)
-        b.click(row)
-        b.wait("document.querySelector('.ins-dialog .ins-body')", "the Insights of a live session")
-        b.click(".ins-dialog [data-ins=close]")
-        b.wait("!document.querySelector('.ins-dialog')", "the dialog to close")
-
-        self.open_insights(*self.INSIGHTS_PAGES[0])
-        self.read_requests(".ins-dialog")
-        known = self.api("GET", f"/sessions/{MACHINE}/{OLD_RUN}/insights")["pull"]
-        summary = b.js("document.querySelector('.ins-dialog .ins-pull')?.innerText || ''")
-        if known and f"#{known['number']}" not in summary:
-            raise Failure(f"Insights know pull request #{known['number']} but the summary reads {summary!r}")
-        if not known and summary:
-            raise Failure(f"a summary without a pull request: {summary!r}")
-
-        b.click(".ins-dialog [data-ins=suggest]")
-        b.wait("[...document.querySelectorAll('#dispatch-log .msg.user.marked .msg-by')].some((x) => x.textContent === 'Suggest a better prompt for hp-old-run on hp')",
-               "the request as a message in this conversation")
-        save = "[...document.querySelectorAll('#dispatch-log .prompt-actions .btn')]"
-        b.wait(f"{save}.length === 2", "the proposed prompt with its two save buttons", timeout=20)
-        convo = self.api("GET", f"/dispatch/conversations/{INSIGHTS_CHAT}")
-        asked = [e for e in convo["events"] if e["role"] == "user"][-1]
-        if asked.get("improve", {}).get("name") != OLD_RUN or asked["improve"].get("task", {}).get("name") != OLD_TASK:
-            raise Failure(f"the request is marked {asked.get('improve')}")
-        if "It started with this task:" not in asked["text"] or "1 failing test run" not in asked["text"]:
-            raise Failure(f"Dispatch was asked:\n{asked['text']}")
-        b.js(f"{save}[1].click()")
-        b.wait(f"(async () => (await (await fetch('/dispatch/tasks')).json()).find((t) => t.name === {json.dumps(OLD_TASK)})?.text === {json.dumps(PROMPT)})()",
-               "the proposal saved as the next version of its task")
-        b.js(f"{save}[0].click()")
-        b.wait(f"!document.getElementById('task-form').hidden && document.querySelector('#task-form textarea').value === {json.dumps(PROMPT)} && !document.querySelector('#task-form input[name=name]').value",
-               "the proposal in a new task's form")
-        b.click("#task-cancel")
-
     def test_pipeline_in_the_sidebar(self):
         for page in ("/", "/workspace", "/dispatch", "/settings", "/pipeline"):
             self.b.goto(self.url(page))
@@ -9560,17 +9572,32 @@ class Suite:
         b.goto(self.url("/pipeline"))
         b.click("#pl-settings-open")
         b.wait("document.querySelector('#pl-settings input[name=minutes]')", "the settings form")
+        # A reload the page started before the save is held until after it, as a slow one would be.
         b.js("""(() => {
           const real = window.fetch;
+          let release;
+          const held = new Promise((done) => { release = done; });
+          window.__releaseRuns = release;
           window.fetch = async (url, options) => {
-            if (url === '/api/pipelines') await new Promise((done) => setTimeout(done, 2000));
+            if (url === '/api/runs' && !window.__runsAsked) {
+              window.__runsAsked = true;
+              await held;
+              const answer = await real(url, options);
+              setTimeout(() => { window.__runsDone = true; }, 100);
+              return answer;
+            }
+            if (url === '/api/pipelines' && window.__runsAsked) await new Promise((done) => setTimeout(done, 2000));
             return real(url, options);
           };
         })()""")
         try:
+            self.api("POST", "/refresh")
+            b.wait("window.__runsAsked", "a reload of the page under way")
             self.set_field("#pl-settings input[name=minutes]", "77")
             b.click("#pl-settings-save")
             b.wait("document.getElementById('toast').textContent.includes('Saved')", "the settings saved")
+            b.js("window.__releaseRuns(); 0")
+            b.wait("window.__runsDone", "the earlier reload to answer")
             b.js("document.getElementById('pl-settings-open').click()")
             shown = b.js("document.querySelector('#pl-settings input[name=minutes]').value")
             if shown != "77":
@@ -10186,8 +10213,14 @@ class Suite:
             b.wait(f"{names} === 'In Progress,Ready for Review,Ready for deploy'", "the states that each moment uses")
             b.wait(f"document.getElementById('linear-trouble').textContent.includes({json.dumps(trouble)})", "the name that the team does not have")
             self.set_field("#linear-settings [name=merged]", "")
+            # The field holds the new value before its save has gone out, so wait for the server.
+            deadline = time.time() + 10
+            while kept()["names"]["merged"] != "":
+                if time.time() > deadline:
+                    raise Failure(f"the old Settings saved {kept()}")
+                b.pump(0.15)
             b.wait(f"{names} === 'In Progress,Ready for Review,'", "one that does nothing")
-            if not kept()["move_tickets"] or kept()["names"]["merged"] != "":
+            if not kept()["move_tickets"]:
                 raise Failure(f"the old Settings saved {kept()}")
 
             b.goto(self.url("/ui/settings#integrations"))
@@ -10214,7 +10247,7 @@ class Suite:
     def test_settings_saves_a_teardown_command(self):
         b = self.b
         b.goto(self.url("/settings#worktree-setup"))
-        b.wait("document.getElementById('setup-add')", "Worktree setup")
+        b.wait("document.getElementById('setup-rows')?.children.length", "the saved setup commands")
         b.click("#setup-add")
         b.wait("document.querySelector('.setup-row [data-key=teardown]')", "the teardown field")
         self.set_field(".setup-row:last-child [data-key=folder]", "demo-app")
@@ -10228,20 +10261,23 @@ class Suite:
 
     def test_settings_saves_pipeline_notifications(self):
         b = self.b
-        b.goto(self.url("/settings#phone"))
-        b.wait("document.querySelector('#phone-form [name=pipeline_waiting]')?.checked === true", "the pipeline switches, on")
-        b.click("#phone-form [name=pipeline_finished]")
-        b.click("#phone-form [name=proposals]")
-        b.click("#phone-form button[type=submit]")
-        b.wait("!document.getElementById('undo-bar').hidden", "the switches saved")
-        with open(self.y.config) as f:
-            config = f.read()
-        for want in ("pipeline_finished: false", "proposals: false"):
-            if want not in config:
-                raise Failure(f"yardbell.yml does not hold {want}:\n{config}")
-        b.click("#phone-form [name=pipeline_finished]")
-        b.click("#phone-form [name=proposals]")
-        b.click("#phone-form button[type=submit]")
+        try:
+            b.goto(self.url("/settings#phone"))
+            b.wait("document.querySelector('#phone-form [name=pipeline_waiting]')?.checked === true", "the pipeline switches, on")
+            b.click("#phone-form [name=pipeline_finished]")
+            b.click("#phone-form [name=proposals]")
+            b.click("#phone-form button[type=submit]")
+            b.wait("!document.getElementById('undo-bar').hidden && document.getElementById('undo-text').textContent === 'Phone notifications updated.'"
+                   " && !document.querySelector('#phone-form button[type=submit]').disabled", "the switches saved")
+            with open(self.y.config) as f:
+                config = f.read()
+            for want in ("pipeline_finished: false", "proposals: false"):
+                if want not in config:
+                    raise Failure(f"yardbell.yml does not hold {want}:\n{config}")
+        finally:
+            phone = self.api("GET", "/api/settings")["phone"]
+            phone.pop("app_connected", None)
+            self.api("POST", "/api/settings/phone", {**phone, "pipeline_finished": True, "proposals": True})
 
     def test_settings_deploy_steps_section_on_both_pages(self):
         b = self.b
@@ -10258,8 +10294,6 @@ class Suite:
             return f"document.querySelector('[aria-label=\"{label}\"]')?.getAttribute('aria-checked') === '{want}'"
 
         try:
-            # A goto that changes only the #fragment keeps the old page, and an earlier save's undo bar with it.
-            b.goto("about:blank")
             b.goto(self.url("/settings#deploy-steps"))
             b.wait("document.querySelector('#deploy-steps-form [name=suggest]')?.checked === true", "suggestions on from the start")
             b.wait("document.querySelector('#deploy-steps-form [name=ask_agents]').checked === true", "asking agents on from the start")
@@ -10838,8 +10872,7 @@ class Suite:
         for want in ("auto_merge_low: true", "tap_merges_up_to: high", "big_lines: 300", "reason: payments", "lib/pay/docs/*"):
             if want not in config:
                 raise Failure(f"yardbell.yml does not hold {want}:\n{config}")
-        # The query makes it a new page: the same address with only a # would not load it again.
-        b.goto(self.url("/settings?again#pull-requests"))
+        b.goto(self.url("/settings#pull-requests"))
         b.wait("document.querySelector('#pr-form [name=big_lines]')?.value === '300'", "the saved settings after a reload")
         if b.js("document.querySelector('#pr-form [name=tap_merges_up_to]').value") != "high":
             raise Failure("the page does not show Any risk after a reload")
@@ -10874,28 +10907,36 @@ class Suite:
             config = f.read()
         if "tap_merges_up_to: high" not in config:
             raise Failure(f"turning auto-merge off lost Merge with one tap:\n{config}")
-        b.js(f"(() => {{ const el = {tap}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, 'medium'); el.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()")
-        deadline = time.time() + 10
-        while "tap_merges_up_to: medium" not in config:
-            if time.time() > deadline:
-                raise Failure(f"Low and medium was not saved:\n{config}")
-            b.pump(0.3)
-            with open(self.y.config) as f:
-                config = f.read()
-        b.js("[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Use the defaults').click()")
-        b.wait("document.querySelector('button[aria-label=\"Save the risk rules\"]')", "Save after the defaults")
-        b.click("button[aria-label='Save the risk rules']")
-        deadline = time.time() + 10
-        while True:
-            with open(self.y.config) as f:
-                config = f.read()
-            if "payments" not in config and "risk:" not in config:
-                if "tap_merges_up_to: medium" not in config:
-                    raise Failure(f"saving the risk rules lost Merge with one tap:\n{config}")
-                break
-            if time.time() > deadline:
-                raise Failure(f"the defaults were not saved:\n{config}")
-            b.pump(0.3)
+        # The page reads its settings back after each save; while that is held, a second save must
+        # still keep the first one.
+        b.js("window.__fetch = window.fetch; window.__held = new Promise((done) => { window.__releaseSettings = done; });"
+             " window.fetch = (url, opts) => url === '/api/settings' && (opts?.method || 'GET') === 'GET'"
+             " ? window.__held.then(() => window.__fetch(url, opts)) : window.__fetch(url, opts); 0")
+        try:
+            b.js(f"(() => {{ const el = {tap}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, 'medium'); el.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()")
+            deadline = time.time() + 10
+            while "tap_merges_up_to: medium" not in config:
+                if time.time() > deadline:
+                    raise Failure(f"Low and medium was not saved:\n{config}")
+                b.pump(0.3)
+                with open(self.y.config) as f:
+                    config = f.read()
+            b.js("[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Use the defaults').click()")
+            b.wait("document.querySelector('button[aria-label=\"Save the risk rules\"]')", "Save after the defaults")
+            b.click("button[aria-label='Save the risk rules']")
+            deadline = time.time() + 10
+            while True:
+                with open(self.y.config) as f:
+                    config = f.read()
+                if "payments" not in config and "risk:" not in config:
+                    if "tap_merges_up_to: medium" not in config:
+                        raise Failure(f"saving the risk rules lost Merge with one tap:\n{config}")
+                    break
+                if time.time() > deadline:
+                    raise Failure(f"the defaults were not saved:\n{config}")
+                b.pump(0.3)
+        finally:
+            b.js("window.__releaseSettings(); window.fetch = window.__fetch; 0")
         self.api("POST", "/api/settings/pull-requests", {**self.api("GET", "/api/settings")["pull_requests"]["value"], "auto_merge_low": False, "tap_merges_up_to": "low"})
         self.check_errors("the risk settings")
 
