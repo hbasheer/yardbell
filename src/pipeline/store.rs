@@ -107,6 +107,17 @@ impl Store {
         self.save();
     }
 
+    pub fn running(&self, key: &str) -> Option<Run> {
+        if key == "none" {
+            return None;
+        }
+        self.lock()
+            .values()
+            .filter(|r| r.key == key && r.state.active())
+            .min_by(|a, b| a.started.cmp(&b.started))
+            .cloned()
+    }
+
     pub fn add(
         &self,
         def: &Definition,
@@ -114,17 +125,43 @@ impl Store {
         started_by: &str,
         now: &str,
     ) -> Result<Run, String> {
+        self.insert(def, subject, started_by, now, false)
+    }
+
+    // Checked under the same lock as the insert, so a trigger and the AI that see one ticket at
+    // the same moment start one run between them.
+    pub fn add_alone(
+        &self,
+        def: &Definition,
+        subject: Subject,
+        started_by: &str,
+        now: &str,
+    ) -> Result<Run, String> {
+        self.insert(def, subject, started_by, now, true)
+    }
+
+    fn insert(
+        &self,
+        def: &Definition,
+        subject: Subject,
+        started_by: &str,
+        now: &str,
+        alone: bool,
+    ) -> Result<Run, String> {
         let key = subject.key();
         let mut runs = self.lock();
         let busy = runs
             .values()
-            .any(|r| r.pipeline == def.id && r.key == key && r.state.active() && key != "none");
-        if busy {
-            return Err(format!(
-                "{} is already in a run of {}",
-                subject.label(),
-                def.name
-            ));
+            .filter(|r| r.key == key && r.state.active() && key != "none")
+            .filter(|r| alone || r.pipeline == def.id)
+            .min_by(|a, b| a.started.cmp(&b.started));
+        if let Some(other) = busy {
+            let name = if other.pipeline == def.id {
+                &def.name
+            } else {
+                &other.pipeline_name
+            };
+            return Err(format!("{} is already in a run of {name}", subject.label()));
         }
         let run = Run {
             id: crate::dispatch::new_conversation_id(),
@@ -259,6 +296,32 @@ mod tests {
         done.state = RunState::Done;
         store.put(done);
         store.add(&review, mr(), "trigger", NOW).unwrap();
+    }
+
+    #[test]
+    fn a_ticket_in_a_run_runs_nowhere_else_when_started_alone() {
+        let (store, lib, _dir) = setup();
+        let implement = lib.get("implement-my-tickets").unwrap();
+        let review = lib.get("review-my-merge-requests").unwrap();
+        store.add(&implement, ticket("COM-1"), "you", NOW).unwrap();
+        assert_eq!(
+            store.running("ticket:COM-1").unwrap().pipeline,
+            "implement-my-tickets"
+        );
+        assert!(store.running("ticket:COM-2").is_none());
+        assert_eq!(
+            store
+                .add_alone(&review, ticket("COM-1"), "a trigger", NOW)
+                .unwrap_err(),
+            "COM-1 Fix the webhook dedup is already in a run of Implement my tickets"
+        );
+        assert!(store
+            .add_alone(&review, ticket("COM-2"), "a trigger", NOW)
+            .is_ok());
+        assert!(
+            store.add(&review, ticket("COM-1"), "you", NOW).is_ok(),
+            "the person may still start it twice"
+        );
     }
 
     #[test]

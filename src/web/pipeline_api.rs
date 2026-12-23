@@ -634,19 +634,21 @@ async fn trigger_preview(
         } => connector_preview(&app, connector, params, states).await?,
         _ => return Err(bad("Only a ticket trigger has tickets to preview".into())),
     };
-    let reply = match req.pipeline.as_deref() {
-        Some(pipeline) => without_running(&app, pipeline, reply),
-        None => reply,
+    let reply = if req.pipeline.is_some() {
+        without_running(&app, reply)
+    } else {
+        reply
     };
     Ok(Json(reply).into_response())
 }
 
-fn without_running(app: &AppState, pipeline: &str, mut reply: Value) -> Value {
+// A trigger never starts a ticket another pipeline already runs, so it does not wait for one.
+fn without_running(app: &AppState, mut reply: Value) -> Value {
     let running: Vec<String> = app
         .pipelines
         .runs()
         .into_iter()
-        .filter(|r| r.pipeline == pipeline && r.state.active())
+        .filter(|r| r.state.active())
         .filter_map(|r| r.subject.ticket)
         .flat_map(|t| [t.id, t.item_id])
         .filter(|id| !id.is_empty())
