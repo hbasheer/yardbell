@@ -5,6 +5,12 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **A busy machine no longer shows as offline with "ssh timeout".** The machine check looked for each
+  known agent with its own `pgrep`, and for each agent's parent and terminal with its own `ps`, and
+  each one reads every process on the machine. On a shared server with 1,500 processes that added up
+  to about 9 seconds, near the check's 10 second limit. The check now lists the processes once, and
+  takes under half a second there. When ssh connects but the check still runs out of time, the machine says
+  "connected, but the check took too long".
 - **Edit a To do item on the phone.** Tap the title of an open or started item to change its words
   and its project, then **Save**. An item under **No longer a project** has **Move to…**, and
   **Put back** in the **Done** fold opens a done item again.

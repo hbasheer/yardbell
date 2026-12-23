@@ -78,50 +78,87 @@ merge_asked() {
   head -c 601 -- "$f" | json_text
 }
 
-# An agent runs each command in a shell of its own.
-runs_command() {
-  pgrep -P "$1" -x '(ba|z|da|fi|k)?sh|bwrap|codex-linux-san.*' >/dev/null 2>&1
-}
-
 # On a machine shared with other people, their agents are not ours to show, and lsof reports
 # their unreadable cwd as an error string that would pass for a folder.
+#
+# Each pgrep or ps reads the whole process table, and on a shared machine with 1,500 processes one
+# for every agent name and pid ran past the check's time limit, so one listing serves them all. It
+# keeps pgrep's rules: -x on the process name, and -f on the command line only when no process has
+# that name. A name can have spaces in it, so it comes first, in a column its header makes wider
+# than any process name (15 characters on Linux, 16 on macOS).
 uid=$(id -u)
-candidates=""
-all_pids=" "
-for spec in ${agents[@]+"${agents[@]}"}; do
-  agent=${spec%%=*}
-  proc=${spec#*=}
-  pids=$(pgrep -u "$uid" -x "$proc" 2>/dev/null || true)
-  [ -z "$pids" ] && pids=$(pgrep -u "$uid" -f "(^|/)$proc( |\$)" 2>/dev/null || true)
-  for pid in $pids; do
-    [ "$pid" = "$$" ] && continue
-    case "$all_pids" in *" $pid "*) continue ;; esac
-    all_pids="$all_pids$pid "
-    candidates="$candidates$agent $pid
-"
-  done
-done
-
-started_by_agent() {
-  local p i=0
-  p=$(ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ')
-  while [ -n "$p" ] && [ "$p" -gt 1 ] && [ $i -lt 30 ]; do
-    case "$all_pids" in *" $p "*) return 0 ;; esac
-    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
-    i=$((i + 1))
-  done
-  return 1
-}
+specs=""
+for spec in ${agents[@]+"${agents[@]}"}; do specs="$specs $spec"; done
+name_head=YARDBELL_PROCESS_NAME
+procs=""
+[ -n "$specs" ] && procs=$(ps -ww -A -o ucomm=$name_head -o pid= -o ppid= -o uid= -o tty= -o rss= -o %cpu= -o args= 2>/dev/null)
+candidates=$(printf '%s\n' "$procs" | awk -v w=${#name_head} -v me="$uid" -v shell=$$ -v specs="$specs" '
+  NR == 1 || substr($0, w + 1, 1) != " " { next }
+  {
+    rest = substr($0, w + 2)
+    if (!match(rest, /^ *[0-9]+ +[0-9]+ +[0-9]+ +[^ ]+ +[^ ]+ +[^ ]+/)) next
+    split(substr(rest, 1, RLENGTH), f, " ")
+    n++
+    name[n] = substr($0, 1, w)
+    sub(/ +$/, "", name[n])
+    args[n] = substr(rest, RLENGTH + 2)
+    pid[n] = f[1]
+    owner[n] = f[3]
+    ppid[f[1]] = f[2]
+    tty[f[1]] = f[4]
+    rss[f[1]] = f[5]
+    cpu[f[1]] = f[6]
+    # The ps that made the listing, which pgrep would not have seen.
+    if (f[2] == shell) ours[n] = 1
+    # An agent runs each command in a shell of its own.
+    if (name[n] ~ /^((ba|z|da|fi|k)?sh|bwrap|codex-linux-san.*)$/) runs[f[2]] = 1
+  }
+  function found(i, how,   j, k, t, re) {
+    hits = 0
+    re = how == "x" ? "^(" proc[i] ")$" : "(^|/)" proc[i] "( |$)"
+    for (j = 1; j <= n; j++) {
+      if (owner[j] != me || ours[j]) continue
+      if ((how == "x" ? name[j] : args[j]) !~ re) continue
+      hit[++hits] = pid[j] + 0
+      for (k = hits; k > 1 && hit[k - 1] > hit[k]; k--) { t = hit[k]; hit[k] = hit[k - 1]; hit[k - 1] = t }
+    }
+    return hits
+  }
+  END {
+    count = split(specs, spec, " ")
+    for (i = 1; i <= count; i++) {
+      eq = index(spec[i], "=")
+      agent[i] = eq ? substr(spec[i], 1, eq - 1) : spec[i]
+      proc[i] = eq ? substr(spec[i], eq + 1) : spec[i]
+      if (!found(i, "x")) found(i, "f")
+      for (k = 1; k <= hits; k++) {
+        p = hit[k]
+        if (p == shell || (p in seen)) continue
+        seen[p] = 1
+        order[++c] = p
+        named[p] = agent[i]
+      }
+    }
+    for (k = 1; k <= c; k++) {
+      p = order[k]
+      started = 0
+      q = ppid[p]
+      for (step = 0; q != "" && q > 1 && step < 30; step++) {
+        if (q in seen) { started = 1; break }
+        q = ppid[q]
+      }
+      print named[p], p, rss[p] + 0, started, cpu[p], tty[p], (p in runs) ? 1 : 0
+    }
+  }')
 
 printf '{"root":%s,"tz":%s,"agents":[' "$(esc "$root")" "$(esc "$(date +%z)")"
 first=1
 agent_kb=0
 cwds=""
-while read -r agent pid; do
+while read -r agent pid rss started cpu tty runs; do
   [ -z "$pid" ] && continue
-  rss=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ')
-  agent_kb=$((agent_kb + ${rss:-0}))
-  started_by_agent "$pid" && continue
+  agent_kb=$((agent_kb + rss))
+  [ "$started" = 1 ] && continue
   if [ -e "/proc/$pid/cwd" ]; then
     cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null || true)
   else
@@ -130,8 +167,6 @@ while read -r agent pid; do
   [ -z "$cwd" ] && continue
   cwds="$cwds
 $cwd"
-  cpu=$(ps -o %cpu= -p "$pid" 2>/dev/null | tr -d ' ')
-  tty=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
   session=""
   pane=""
   if [ -n "$tty" ] && [ "$tty" != "?" ] && [ -n "$panes" ]; then
@@ -149,7 +184,7 @@ EOF_PANE
     printf ',"title":"%s","screen":"%s"' \
       "$(tmux display -p -t "$pane" '#{pane_title}' 2>/dev/null | json_text)" \
       "$(tmux capture-pane -p -t "$pane" 2>/dev/null | json_text)"
-    runs_command "$pid" && printf ',"runs":true'
+    [ "$runs" = 1 ] && printf ',"runs":true'
     key=$(key_age "$session")
     [ -n "$key" ] && printf ',"key_age":%s' "$key"
   fi
