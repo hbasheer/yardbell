@@ -381,8 +381,9 @@ impl<'a> Owners<'a> {
 
 type Find = fn(&Owners, &SessionView) -> Option<Card>;
 
-// The AI's ask stands for what the session or run waits on, so the person is asked once. Its
-// pull request still has its cards, as only the person merges.
+// The AI's ask stands for what the session or run waits on, so the person is asked once. The
+// hidden wait still holds its session and pull request, so no other card of that work shows
+// beside the ask. A session with no wait keeps its pull request cards, as only the person merges.
 fn taken_by_asks(facts: &Facts) -> HashSet<String> {
     let asked = |key: String| facts.asked_by_ai.contains(&key);
     let sessions = facts.view.sessions.iter();
@@ -405,7 +406,7 @@ fn of_sessions(facts: &Facts, asked: HashSet<String>) -> Vec<Card> {
         .collect();
     let mut all = Vec::new();
     let mut taken: HashSet<&str> = HashSet::new();
-    let mut shown = asked;
+    let mut shown: HashSet<String> = HashSet::new();
     let finds: [(bool, Find); 6] = [
         (false, question),
         (false, stopped),
@@ -440,10 +441,14 @@ fn of_sessions(facts: &Facts, asked: HashSet<String>) -> Vec<Card> {
             let Some(card) = find(&owners, s) else {
                 continue;
             };
-            if !shown.insert(card.id.clone()) {
+            if shown.contains(&card.id) {
                 continue;
             }
             taken.extend([Some(s.id.as_str()), url].into_iter().flatten());
+            if asked.contains(&card.id) {
+                continue;
+            }
+            shown.insert(card.id.clone());
             all.push(card);
         }
     }
@@ -1580,6 +1585,20 @@ mod tests {
         )]);
         w.asked = vec!["session:hp:hp-eng".into()];
         assert_eq!(w.kinds(), [Kind::Ready]);
+    }
+
+    #[test]
+    fn an_ask_keeps_the_pull_request_of_the_wait_it_stands_for() {
+        for p in [pull(Ci::Failing, ""), pull(Ci::Passing, "approved")] {
+            let stopped = SessionView {
+                stopped: Some("API Error: 500".into()),
+                ..with_pull("hp-api", Activity::Idle, p)
+            };
+            let mut w = world(vec![stopped]);
+            assert_eq!(w.kinds(), [Kind::Stopped]);
+            w.asked = vec!["session:hp:hp-api".into()];
+            assert_eq!(w.kinds(), [], "the ask is the only card for its wait");
+        }
     }
 
     #[test]
