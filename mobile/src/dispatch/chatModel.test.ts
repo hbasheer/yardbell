@@ -165,6 +165,8 @@ describe('sentEvent and captions', () => {
     expect(askAnswer({ ...ask, status: 'answered', answer: { key: 'yes', label: 'Yes' } })).toBe('You answered: Yes')
     expect(askAnswer({ ...ask, status: 'answered', answer: { text: 'Use slot 2' } })).toBe('You answered: Use slot 2')
     expect(askAnswer({ ...ask, status: 'closed', closed: { why: 'You took this over' } })).toBe('You took this over')
+    expect(askAnswer({ ...ask, status: 'dismissed' })).toBe('You asked not to be asked about this.')
+    expect(askAnswer({ ...ask, status: 'joined' })).toBe('Waiting for your answer on Now')
   })
 
   it('says writing answers the AI while it has a question open', () => {
@@ -172,6 +174,7 @@ describe('sentEvent and captions', () => {
     expect(openAskNote([ask('answered'), { role: 'user' }])).toBe('')
     expect(openAskNote([ask('open'), ask('closed')])).toBe("What you write here answers the AI's open question.")
     expect(openAskNote([ask('open'), ask('open')])).toBe("What you write here answers the AI's 2 open questions.")
+    expect(openAskNote([ask('joined'), ask('dismissed')])).toBe("What you write here answers the AI's open question.")
   })
 })
 

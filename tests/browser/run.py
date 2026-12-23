@@ -13454,6 +13454,25 @@ class Suite:
             raise Failure(f"the page sent {b.js('window.__sent')}")
         self.check_errors("the AI asking on the Now page")
 
+    def test_now_ai_ask_says_what_is_remembered_and_stops_asking(self):
+        b = self.b
+        ask = {"id": "ask:c1:k1", "kind": "ask", "state": "k1", "title": "Which docker stack for this work?", "text": "", "machine": "", "name": "",
+               "since": "2026-12-23T09:00:00+00:00", "can_hide": False, "choices": [{"key": "slot2", "label": "Slot 2 stack"}, {"key": "own", "label": "Its own stack"}],
+               "conversation": "c1", "about": "k1"}
+        detail = {"about": "docker stack", "found": "", "advice": "", "why": "", "remember_for": "slots on hp",
+                  "earlier": {"answer": "Slot 2 stack", "dismissed": False, "day": "22 Dec"}, "again": "The ticket now needs Postgres 17"}
+        self.now_page()
+        self.hand_now([], asks=[ask], ask={"ask:c1:k1": detail})
+        card = self.now_card("ask:c1:k1")
+        b.wait(self.shown(card), "the AI's question")
+        for want in ("You answered this on 22 Dec: Slot 2 stack", "The AI asks again because: The ticket now needs Postgres 17", "Your answer is remembered for slots on hp."):
+            b.wait(f"{self.shown(card)}?.innerText.includes({json.dumps(want)})", want)
+        self.now_press(card, "Stop asking about this")
+        b.wait(f"!{self.shown(card)}", "the stopped card gone")
+        if b.js("window.__sent.at(-1)") != ["/api/ai/asks/c1/k1/dismiss", {}]:
+            raise Failure(f"the page sent {b.js('window.__sent')}")
+        self.check_errors("stopping the AI asking on the Now page")
+
     def test_now_lists_next_for_the_ai(self):
         b = self.b
         def row(key, source, id, title, place, why):
