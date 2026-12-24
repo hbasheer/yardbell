@@ -200,13 +200,17 @@ impl AppState {
         let seen = self.state.session(machine, name);
         let agent = seen.as_ref().map(|s| s.pid);
         let asking = seen.is_some_and(|s| s.activity == Activity::Blocked);
-        let sent = self.drafts.sent(machine, name, agent, keys, asking);
+        let sent = self
+            .sessions
+            .drafts
+            .sent(machine, name, agent, keys, asking);
         self.sent_if(machine, name, sent);
     }
 
     pub fn sent_text(&self, machine: &str, name: &str, text: &str, enter: bool) {
         let keys = takeover::text_keys(text, enter);
         let sent = self
+            .sessions
             .drafts
             .sent(machine, name, self.agent(machine, name), keys, false);
         self.sent_if(machine, name, sent);
@@ -214,9 +218,10 @@ impl AppState {
 
     pub fn answered(&self, machine: &str, name: &str, keys: &str) {
         let answers = keys.chars().map(|_| Key::Answer);
-        let sent = self
-            .drafts
-            .sent(machine, name, self.agent(machine, name), answers, false);
+        let sent =
+            self.sessions
+                .drafts
+                .sent(machine, name, self.agent(machine, name), answers, false);
         self.sent_if(machine, name, sent);
     }
 

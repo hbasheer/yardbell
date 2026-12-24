@@ -97,6 +97,11 @@ impl Drafts {
         }
         sent
     }
+
+    pub fn forget(&self, machine: &str, session: &str) {
+        let id = (machine.to_string(), session.to_string());
+        self.sessions.lock().expect("drafts lock").remove(&id);
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -171,6 +176,7 @@ impl Reader {
     fn byte(&mut self, b: u8) -> Option<Key> {
         match self.seq {
             Seq::Ground => self.ground(b),
+            Seq::Esc if b == 0x1b => self.key(Key::Escape),
             Seq::Esc => {
                 self.seq = match b {
                     b'[' => Seq::Csi {
@@ -285,7 +291,9 @@ impl Reader {
             b'\r' => Key::Enter,
             0x7f | 0x08 => Key::Erase,
             0x03 => Key::Interrupt,
-            0x04 | 0x0b | 0x15 | 0x17 => Key::Cut,
+            // Claude Code clears its input on Ctrl+L, Ctrl+S and Ctrl+_, and Ctrl+G hands it to an
+            // editor, so what was typed may be gone.
+            0x04 | 0x07 | 0x0b | 0x0c | 0x13 | 0x15 | 0x17 | 0x1f => Key::Cut,
             0x00..=0x1f => Key::Other,
             _ => Key::Text {
                 answer: answer_key(b),
@@ -458,8 +466,12 @@ mod tests {
 
     #[test]
     fn keys_that_may_delete_any_part_of_the_text_leave_no_message() {
-        let cuts: [(&str, &[&str]); 9] = [
+        let cuts: [(&str, &[&str]); 13] = [
             ("Ctrl+C", &["\x03"]),
+            ("Ctrl+L", &["\x0c"]),
+            ("Ctrl+S", &["\x13"]),
+            ("Ctrl+_", &["\x1f"]),
+            ("Ctrl+G", &["\x07"]),
             ("Ctrl+U", &["\x15"]),
             ("Ctrl+W", &["\x17"]),
             ("Ctrl+K", &["\x1b[H", "\x0b"]),
@@ -489,6 +501,15 @@ mod tests {
             let message = [frames(&[&[intro]]), keyed("go on")].concat();
             assert!(sends(&then_enter(message)), "{intro:?} then a message");
         }
+    }
+
+    #[test]
+    fn a_second_esc_starts_a_sequence_of_its_own() {
+        assert_eq!(read(&["\x1b\x1b[Z"]), vec![Key::Escape, Key::Other]);
+        assert_eq!(read(&["\x1b\x1b"]), vec![Key::Escape, Key::Escape]);
+        assert!(!sends(&frames(&[&["\x1b\x1b[Z", "\r"]])));
+        let message = [frames(&[&["\x1b\x1b[Z"]]), keyed("go on")].concat();
+        assert!(sends(&then_enter(message)));
     }
 
     #[test]

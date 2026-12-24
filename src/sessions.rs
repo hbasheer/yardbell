@@ -479,6 +479,7 @@ pub struct Sessions {
     runner: Arc<dyn Runner>,
     ssh: Ssh,
     journal: Journal,
+    pub drafts: crate::takeover::Drafts,
 }
 
 impl Sessions {
@@ -487,6 +488,7 @@ impl Sessions {
             runner,
             ssh,
             journal: Journal::default(),
+            drafts: crate::takeover::Drafts::default(),
         }
     }
 
@@ -536,7 +538,9 @@ impl Sessions {
         let script = start_script(m, &name, folder_path, &env, &run, agent);
         let out = self.output(m, &login_shell(&script)).await?;
         let started = out.lines().map(str::trim).rfind(|line| !line.is_empty());
-        Ok(started.map_or(name, str::to_string))
+        let name = started.map_or(name, str::to_string);
+        self.drafts.forget(&m.name, &name);
+        Ok(name)
     }
 
     async fn write_task(&self, m: &Machine, id: &str, task: &str) -> Result<(), String> {
@@ -589,6 +593,7 @@ impl Sessions {
     }
 
     pub async fn stop(&self, m: &Machine, name: &str) -> Result<(), String> {
+        self.drafts.forget(&m.name, name);
         self.exec(m, &format!("tmux kill-session -t {}", quote(&exact(name))))
             .await?;
         self.journal
@@ -627,6 +632,7 @@ impl Sessions {
             quote(&name),
             quote(&format!("bash -lc {}", quote(&script)))
         );
+        self.drafts.forget(&m.name, &name);
         self.exec(m, &cmd).await.map(|_| name)
     }
 
@@ -949,6 +955,7 @@ impl Sessions {
 mod tests {
     use super::*;
     use crate::shell::Output;
+    use crate::takeover::{text_keys, Key};
     use crate::testing::FakeRunner;
 
     fn machine(local: bool) -> Machine {
@@ -2564,6 +2571,37 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, "duplicate session: hp-app");
+    }
+
+    #[tokio::test]
+    async fn starting_or_stopping_a_session_sets_aside_what_was_typed_under_its_name() {
+        let fake = Arc::new(FakeRunner::default());
+        fake.stub("tmux new", Output::ok_with("hp-app\n"));
+        fake.stub("kill-session", Output::ok_with(""));
+        let s = sessions(fake);
+        let notes = |s: &Sessions| {
+            s.drafts
+                .sent("hp", "hp-app", Some(9), text_keys("notes", false), false)
+        };
+        let enter = |s: &Sessions| s.drafts.sent("hp", "hp-app", Some(9), [Key::Enter], false);
+        notes(&s);
+        assert!(enter(&s), "notes then Enter is a message");
+        notes(&s);
+        s.stop(&machine(false), "hp-app").await.unwrap();
+        assert!(!enter(&s), "after a stop");
+        notes(&s);
+        let launch = Launch {
+            folder_path: "/r/app",
+            ticket: "-",
+            folder_label: "app",
+            agent: &claude(),
+            start: Start::New,
+            mcp_config: None,
+            read_only: false,
+            fence: None,
+        };
+        s.create(&machine(false), launch).await.unwrap();
+        assert!(!enter(&s), "after a start under the same name");
     }
 
     #[tokio::test]

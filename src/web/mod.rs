@@ -88,7 +88,6 @@ pub struct AppState {
     pub handoff: std::sync::Mutex<Vec<(String, Instant)>>,
     pub pairing: std::sync::Mutex<Vec<(String, Instant)>>,
     pub viewers: Viewers,
-    pub drafts: crate::takeover::Drafts,
     pub worktrees: crate::worktrees::Worktrees,
     pub pulls: Arc<crate::pulls::Pulls>,
     pub awake: Arc<crate::awake::Awake>,
@@ -259,7 +258,6 @@ impl AppState {
             handoff: std::sync::Mutex::new(Vec::new()),
             pairing: std::sync::Mutex::new(Vec::new()),
             viewers: Viewers::default(),
-            drafts: crate::takeover::Drafts::default(),
             worktrees,
             pulls,
             awake,
@@ -3108,6 +3106,7 @@ fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term
                         plan = Some(app.viewers.claim(&m.name, &name, &viewer))
                     }
                     term::Job::Input(bytes) => app.typed(&m.name, &name, reader.keys(&bytes)),
+                    term::Job::Ended => app.sessions.drafts.forget(&m.name, &name),
                 }
             }
             if let Some(plan) = plan.filter(|plan| applied.as_ref() != Some(plan)) {

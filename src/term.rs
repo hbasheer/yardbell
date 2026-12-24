@@ -140,6 +140,7 @@ pub enum Job {
     View(bool),
     Typed,
     Input(Vec<u8>),
+    Ended,
 }
 
 pub type Control = tokio::sync::mpsc::UnboundedSender<Job>;
@@ -209,6 +210,9 @@ pub async fn bridge<Tx, Rx>(
                     }
                 }
                 None => {
+                    if let Some(control) = &control {
+                        let _ = control.send(Job::Ended);
+                    }
                     let waiter = pty.clone();
                     let _ = tokio::task::spawn_blocking(move || waiter.wait()).await;
                     let _ = tx.send(exit_frame(exit_message)).await;

@@ -1607,16 +1607,18 @@ The mode sets who each session belongs to, and so where the AI may act:
   from Dispatch or a pipeline.
 - Yardbell sees what you send, not the agent's screen, so where a message and a prompt's answer
   look the same, the session stays with the AI. These send a message but leave it with the AI:
-  - anything typed while the session waits at a prompt, a line typed after Tab to amend included;
+  - anything typed in its terminal while the session waits at a prompt, a line typed after Tab to
+    amend included;
   - text typed before a prompt showed, once you press any key at the prompt;
   - a message of one character, or only of digits and y, n and a, such as `1`, `y` or `12`;
-  - text whose last change was Ctrl+W, Ctrl+K, Ctrl+U, Ctrl+D, Delete, Alt+Backspace, Alt+D or Esc,
-    or a paste taken away with Backspace, until you type more;
+  - text whose last change was Ctrl+W, Ctrl+K, Ctrl+U, Ctrl+D, Ctrl+L, Ctrl+S, Ctrl+_, Ctrl+G,
+    Delete, Alt+Backspace, Alt+D or Esc, or a paste taken away with Backspace, until you type more;
   - a message recalled with the arrow keys and sent as it was;
   - text typed and sent in the few seconds after a prompt closes, before Yardbell notices it closed.
-  Use **Take over** in the session's menu for any of these. One case goes the other way: with text
-  typed and not sent, Enter on a prompt's option in the few seconds before Yardbell notices the
-  prompt takes the session over.
+  Use **Take over** in the session's menu for any of these. Notes sent with Enter from a message
+  box, such as **Changes**, always take the session over, also while it waits at a prompt. One case
+  goes the other way: with text typed and not sent, Enter on a prompt's option in the few seconds
+  before Yardbell notices the prompt takes the session over.
 - **Pause the AI**, at the bottom of the sidebar while a project is in AI mode, or in Settings, holds
   every decision of the AI until you press **Resume the AI** on the banner. The sessions go on, and
   nothing is stopped or typed. A step, a question or a hand back the AI tries while it is paused is
