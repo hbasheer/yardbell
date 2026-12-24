@@ -120,12 +120,19 @@ pub struct List {
     pub deleted: Vec<Deleted>,
 }
 
-// A deleted step is kept with its place for a while, so an undo can still put it back.
+// A deleted step is kept with its place, so an undo can put it back for a day and the agent
+// listing it again does not bring it back for as long as steps are kept.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Deleted {
     pub step: Step,
     pub at: usize,
     pub deleted: String,
+}
+
+impl Deleted {
+    pub fn restorable(&self, now: DateTime<Local>) -> bool {
+        when(&self.deleted).is_some_and(|at| now - at < Duration::days(DELETED_DAYS))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,9 +302,10 @@ impl Step {
         self.changed = stamp(now);
     }
 
+    // A suggestion you edited is yours, so the next push does not take it away.
     fn undecided(&self) -> bool {
         let found = matches!(self.from, Origin::Commit { .. } | Origin::Change { .. });
-        found && self.status == Status::Suggested
+        found && self.status == Status::Suggested && !self.edited
     }
 
     fn open_before(&self) -> bool {
@@ -371,6 +379,10 @@ impl List {
 
     fn position(&self, text: &str) -> Option<usize> {
         self.steps.iter().position(|s| s.reads_as(text))
+    }
+
+    fn deleted_as(&self, text: &str) -> bool {
+        self.deleted.iter().any(|d| d.step.reads_as(text))
     }
 
     // Only a suggestion gives way. A step settled on another list never replaces one still open
@@ -640,6 +652,9 @@ next change."
                 };
                 named.push(text.clone());
                 let Some(i) = list.position(&text) else {
+                    if list.deleted_as(&text) {
+                        continue;
+                    }
                     let when = item.when.unwrap_or_else(|| rules::default_when(&text));
                     let words = Wording { text, masked, when };
                     let step = Step::new(words, from, Status::Open, now);
@@ -699,6 +714,7 @@ next change."
                 match list.position(&text) {
                     Some(i) if list.steps[i].undecided() => list.steps[i].head = head.to_string(),
                     Some(_) => {}
+                    None if list.deleted_as(&text) => {}
                     None => {
                         let when = found.when;
                         let words = Wording { text, masked, when };
@@ -894,7 +910,8 @@ next change."
     pub fn restore(&self, id: &str, now: DateTime<Local>) -> Result<Step, Error> {
         self.apply(now, |lists, said| {
             let gone = lists.iter().enumerate().find_map(|(l, list)| {
-                let d = list.deleted.iter().position(|d| d.step.id == id)?;
+                let mut deleted = list.deleted.iter();
+                let d = deleted.position(|d| d.step.id == id && d.restorable(now))?;
                 Some((l, d))
             });
             let Some((l, d)) = gone else {
@@ -1037,12 +1054,10 @@ next change."
     }
 
     pub fn prune(&self, now: DateTime<Local>) -> Result<(), Error> {
-        let older =
-            |stamp: &str, days| when(stamp).is_some_and(|at| now - at >= Duration::days(days));
-        let old = |stamp: &str| older(stamp, KEEP_DAYS);
+        let old = |stamp: &str| when(stamp).is_some_and(|at| now - at >= Duration::days(KEEP_DAYS));
         self.apply(now, |lists, _| {
             for list in lists.iter_mut() {
-                list.deleted.retain(|d| !older(&d.deleted, DELETED_DAYS));
+                list.deleted.retain(|d| !old(&d.deleted));
                 list.steps.retain(|s| {
                     let settled = matches!(s.status, Status::Done | Status::Dropped);
                     !settled || !old(&s.changed)
