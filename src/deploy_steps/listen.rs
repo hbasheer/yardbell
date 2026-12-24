@@ -162,7 +162,7 @@ impl Listen {
         let on_merged = |item: &&String| {
             let text = rules::masked(&rules::stated_of(item).text).0;
             let mut steps = merged.iter().flat_map(|l| &l.steps);
-            steps.any(|s| rules::same_step(&s.text, &text))
+            steps.any(|s| s.reads_as(&text))
         };
         let items: Vec<String> = items.iter().filter(|i| !on_merged(i)).cloned().collect();
         let from = Origin::Session {

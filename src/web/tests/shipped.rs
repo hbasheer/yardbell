@@ -679,3 +679,116 @@ async fn a_merged_head_never_read_is_read_once_by_its_address() {
     assert_eq!(w.asked("pulls/12/files"), 1, "once");
     assert_eq!(w.asked("commits(last: 100)"), 1);
 }
+
+fn note(repo: &str, number: u64, title: &str) -> crate::journal::PullNote {
+    let url = format!("https://github.com/{repo}/pull/{number}");
+    crate::journal::PullNote {
+        title: title.into(),
+        ..crate::journal::PullNote::at(&url).unwrap()
+    }
+}
+
+fn log_shipped(r: &Rig, note: &crate::journal::PullNote, at: DateTime<Local>, says: &str) {
+    let merged = crate::journal::stamp(at);
+    r.app.journal.record(Entry {
+        pull: Some(note.clone()),
+        ..Entry::by(Who::You, "pull.merged", "Merged").at(at)
+    });
+    r.app.journal.record(Entry {
+        pull: Some(note.clone()),
+        merged: merged.clone(),
+        outside: says.into(),
+        ..Entry::by(Who::Yardbell, "pull.shipped", "Shipped").at(at)
+    });
+}
+
+fn numbers(page: &Value) -> Vec<u64> {
+    let pulls = page["pulls"].as_array().unwrap();
+    pulls
+        .iter()
+        .map(|p| p["number"].as_u64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn shipped_is_filtered_by_words_repository_steps_and_release() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let now = Local::now();
+    let refunds = note("acme/site", 31, "Count refunds");
+    log_shipped(&r, &refunds, now - Duration::days(9), "Refunds count.");
+    let search = note("acme/site", 30, "Faster search");
+    log_shipped(
+        &r,
+        &search,
+        now - Duration::hours(2),
+        "Search answers in half the time.",
+    );
+    let inbox = note("commslayer/app", 12, "Fix the inbox");
+    log_shipped(
+        &r,
+        &inbox,
+        now - Duration::hours(1),
+        "The inbox keeps its place.",
+    );
+    let merged = crate::journal::stamp(now - Duration::hours(1));
+    let live = crate::journal::pulls::live(&inbox, &merged, "v1.0");
+    r.app.journal.record(live.at(now - Duration::minutes(30)));
+    let added = r.app.deploy_steps.add(
+        &Key::Pull {
+            url: pull_key(&search.url).unwrap(),
+        },
+        &Work::default(),
+        BACKFILL,
+        Some(When::After),
+        &Origin::You,
+        now,
+    );
+    added.unwrap();
+
+    let page = |query: &str| {
+        let (r, c) = (&r, c.clone());
+        let path = format!("/api/activity/shipped{query}");
+        async move {
+            let (status, body) = get_json(r, path, c).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+    };
+    let all = page("").await;
+    assert_eq!(numbers(&all), [12, 30]);
+    assert_eq!(all["repos"], json!(["acme/site", "commslayer/app"]));
+    let older = all["older"].as_str().unwrap().replace('+', "%2B");
+    assert!(all["pulls"][1]["deploy_steps"].is_object(), "{all}");
+
+    let cases: [(&str, &[u64]); 11] = [
+        ("?q=%2312", &[12]),
+        ("?q=30", &[30]),
+        ("?q=INBOX", &[12]),
+        ("?q=half%20the%20time", &[30]),
+        ("?q=acme", &[30]),
+        ("?q=nothing%20like%20it", &[]),
+        ("?repo=acme/site", &[30]),
+        ("?repo=Commslayer/App", &[12]),
+        ("?steps=1", &[30]),
+        ("?unreleased=1", &[30]),
+        ("?repo=commslayer/app&unreleased=1", &[]),
+    ];
+    for (query, shown) in cases {
+        let body = page(query).await;
+        assert_eq!(numbers(&body), shown, "{query}");
+        assert_eq!(body["older"], all["older"], "{query} still goes back");
+    }
+
+    let back = page(&format!("?before={older}&repo=acme/site&unreleased=1")).await;
+    assert_eq!(numbers(&back), [31]);
+    let back = page(&format!("?before={older}&steps=1")).await;
+    assert_eq!(numbers(&back), Vec::<u64>::new());
+    assert_eq!(back["repos"], all["repos"]);
+    let unknown = page("?repo=other/thing").await;
+    assert_eq!(
+        unknown["repos"],
+        json!(["acme/site", "commslayer/app", "other/thing"]),
+        "the repository asked for is offered"
+    );
+}

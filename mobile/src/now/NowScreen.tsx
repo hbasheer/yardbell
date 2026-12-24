@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { routeIfSignedOut } from '@/api/signedOut'
 import { NoticeBanner } from '@/changes/NoticeBanner'
 import type { Notice } from '@/changes/useChangesActions'
-import { undoDrop } from '@/deploy-steps/api'
+import { restoreStep, undoDrop } from '@/deploy-steps/api'
 import { decideStep, sendToSession } from '@/dispatch/api'
 import { pullRef } from '@/dispatch/cards/model'
 import { dispatchHref } from '@/dispatch/listModel'
@@ -40,7 +40,7 @@ const UNDO_MS = 8000
 
 class AskAgain extends Error {}
 
-type Dropped = { followups: string[] } | { step: string }
+type Dropped = { followups: string[] } | { step: string; deleted?: boolean }
 
 type Asking = { kind: 'merge'; card: Card } | { kind: 'sure'; card: Card; risk: Risky } | { kind: 'drop'; card: Card; run: Run }
 
@@ -101,12 +101,12 @@ function SendBackSheet({ visible, onSend, onClose }: { visible: boolean; onSend:
   )
 }
 
-function Dropped({ onUndo }: { onUndo: () => void }) {
+function Dropped({ deleted, onUndo }: { deleted: boolean; onUndo: () => void }) {
   useColorScheme()
   return (
     <View style={styles.dropped} accessibilityRole="alert">
-      <Text style={styles.droppedText}>Dropped</Text>
-      <Pressable onPress={onUndo} accessibilityRole="button" accessibilityLabel="Undo the drop" hitSlop={10}>
+      <Text style={styles.droppedText}>{deleted ? 'Deleted' : 'Dropped'}</Text>
+      <Pressable onPress={onUndo} accessibilityRole="button" accessibilityLabel={deleted ? 'Undo the delete' : 'Undo the drop'} hitSlop={10}>
         <Text style={styles.link}>Undo</Text>
       </Pressable>
     </View>
@@ -265,6 +265,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
     reload: load,
     dropped: (ids) => setDropped({ followups: ids }),
     droppedStep: (id) => setDropped({ step: id }),
+    deletedStep: (id) => setDropped({ step: id, deleted: true }),
     machines,
     agents
   }
@@ -309,7 +310,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
     setDropped(null)
     if (!was) return
     try {
-      if ('step' in was) await undoDrop(server, was.step)
+      if ('step' in was) await (was.deleted ? restoreStep : undoDrop)(server, was.step)
       else await undoFollowUps(server, was.followups)
     } catch (error) {
       if (!routeIfSignedOut(error, server.id)) setNotice({ kind: 'error', text: messageOf(error) })
@@ -394,7 +395,7 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
               <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} />
             </View>
           ) : null}
-          {dropped ? <Dropped onUndo={() => void undo()} /> : null}
+          {dropped ? <Dropped deleted={'step' in dropped && dropped.deleted === true} onUndo={() => void undo()} /> : null}
           {sectionsOf(cards).map((section) => (
             <View key={section.title}>
               <Text style={styles.heading} accessibilityRole="header">

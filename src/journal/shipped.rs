@@ -4,7 +4,7 @@ use crate::pipeline::record::PrRef;
 use crate::pulls::risk::Level;
 use chrono::{DateTime, Duration, Local, NaiveTime};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +33,36 @@ pub struct Merged {
 pub struct Shipped {
     pub pulls: Vec<Merged>,
     pub older: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Wanted {
+    pub words: String,
+    pub repo: String,
+    pub unreleased: bool,
+}
+
+impl Wanted {
+    pub fn keeps(&self, m: &Merged) -> bool {
+        let repo = self.repo.trim();
+        if !repo.is_empty() && !m.pull.repo.eq_ignore_ascii_case(repo) {
+            return false;
+        }
+        if self.unreleased && !m.release.is_empty() {
+            return false;
+        }
+        let words = self.words.trim().to_lowercase();
+        if words.is_empty() {
+            return true;
+        }
+        // A number finds that pull request whole, so #12 never also finds #123.
+        let number = words.trim_start_matches(['#', '!']);
+        if number.parse::<u64>().is_ok_and(|n| n == m.pull.number) {
+            return true;
+        }
+        let said = [&m.pull.title, &m.says, &m.pull.repo];
+        said.iter().any(|t| t.to_lowercase().contains(&words))
+    }
 }
 
 pub(super) fn merged_at(e: &Entry) -> Option<DateTime<Local>> {
@@ -113,6 +143,19 @@ impl Journal {
             pulls,
             older: self.merged_before(from).map(stamp),
         }
+    }
+
+    // Only as far back as one walk for older merges reads, so a long log stays quick to answer.
+    pub fn shipped_repos(&self) -> Vec<String> {
+        let Some(walk) = self.walk(None) else {
+            return Vec::new();
+        };
+        let entries = walk.take(SCAN).filter_map(|(_, entry)| entry);
+        let merges = entries.filter(|e| merged_at(e).is_some());
+        let repos: BTreeSet<String> = merges
+            .filter_map(|e| e.pull.map(|p| p.repo).filter(|r| !r.is_empty()))
+            .collect();
+        repos.into_iter().collect()
     }
 
     // The end of the day of the newest merge before this time. A release that came weeks later

@@ -1,5 +1,5 @@
 import * as Clipboard from 'expo-clipboard'
-import { Check, Copy } from 'lucide-react-native'
+import { Check, Copy, Pencil, Trash2, type LucideIcon } from 'lucide-react-native'
 import { useCallback, useEffect, useState } from 'react'
 import { Keyboard, Pressable, Text, View } from 'react-native'
 import { routeIfSignedOut } from '../api/signedOut'
@@ -10,13 +10,15 @@ import { BottomDrawer } from '../ui/BottomDrawer'
 import { PageField } from '../ui/PageField'
 import { SheetHeader } from '../ui/SheetHeader'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
-import { addStep, dropStep, keepStep, readList, tickStep, undoDrop } from './api'
+import { addStep, deleteStep, dropStep, editStep, keepStep, readList, restoreStep, tickStep, undoDrop } from './api'
 import { cut, failureText, fromWords, listTitle, ordered, readFailureText, type DeployList, type Step, type Target, type When } from './model'
 
 type Reload = (list?: DeployList) => unknown
-type Act = 'tick' | 'keep' | 'drop' | 'undo'
+type Act = 'tick' | 'keep' | 'drop' | 'undo' | 'delete' | 'restore'
+type Save = (step: Step, text: string, when: When | '') => Promise<boolean>
 
 const COPIED_MS = 2000
+const UNDO_MS = 8000
 
 const WHEN: { id: When | ''; label: string }[] = [
   { id: '', label: 'Yardbell picks' },
@@ -28,7 +30,83 @@ function send(server: PairedServer, what: Act, step: Step, done?: boolean) {
   if (what === 'tick') return tickStep(server, step.id, done ?? true)
   if (what === 'keep') return keepStep(server, step.id)
   if (what === 'drop') return dropStep(server, step.id)
+  if (what === 'delete') return deleteStep(server, step.id)
+  if (what === 'restore') return restoreStep(server, step.id)
   return undoDrop(server, step.id)
+}
+
+function WhenChoices({ value, onChange }: { value: When | ''; onChange: (when: When | '') => void }) {
+  useColorScheme()
+  return (
+    <View style={styles.choices} accessibilityRole="radiogroup" accessibilityLabel="When">
+      {WHEN.map((w) => (
+        <Pressable
+          key={w.id}
+          onPress={() => onChange(w.id)}
+          accessibilityRole="radio"
+          accessibilityState={{ checked: value === w.id }}
+          hitSlop={4}
+          style={({ pressed }) => [styles.choice, value === w.id && styles.chosen, pressed && styles.pressed]}
+        >
+          <Text style={[styles.choiceText, value === w.id && styles.chosenText]}>{w.label}</Text>
+        </Pressable>
+      ))}
+    </View>
+  )
+}
+
+function EditRow({ step, busy, save, onDone }: { step: Step; busy: boolean; save: Save; onDone: () => void }) {
+  useColorScheme()
+  const [text, setText] = useState(step.text)
+  const [when, setWhen] = useState<When | ''>(step.when)
+  const submit = async () => {
+    if (!(await save(step, text.trim(), when))) return
+    Keyboard.dismiss()
+    onDone()
+  }
+  return (
+    <View style={styles.row}>
+      <View style={styles.boxSpace} />
+      <View style={styles.editor}>
+        <PageField value={text} onChangeText={setText} placeholder="What to do in production" accessibilityLabel="Step" multiline autoFocus />
+        <WhenChoices value={when} onChange={setWhen} />
+        <View style={styles.buttons}>
+          <SmallButton label="Save" disabled={busy || !text.trim()} onPress={() => void submit()} />
+          <SmallButton label="Cancel" onPress={onDone} />
+        </View>
+      </View>
+    </View>
+  )
+}
+
+function IconButton({ icon: Icon, label, hint, disabled, onPress }: { icon: LucideIcon; label: string; hint?: string; disabled: boolean; onPress: () => void }) {
+  useColorScheme()
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityHint={hint}
+      accessibilityState={{ disabled }}
+      hitSlop={6}
+      style={({ pressed }) => [styles.iconButton, pressed && styles.pressed, disabled && styles.disabled]}
+    >
+      <Icon size={15} color={colors.textMuted} strokeWidth={2} />
+    </Pressable>
+  )
+}
+
+export function DeletedBar({ onUndo }: { onUndo: () => void }) {
+  useColorScheme()
+  return (
+    <View style={styles.undoBar} accessibilityRole="alert">
+      <Text style={styles.undoText}>Deleted</Text>
+      <Pressable onPress={onUndo} accessibilityRole="button" accessibilityLabel="Undo the delete" hitSlop={10}>
+        <Text style={styles.link}>Undo</Text>
+      </Pressable>
+    </View>
+  )
 }
 
 function TickBox({ step, disabled, onTick }: { step: Step; disabled: boolean; onTick: (done: boolean) => void }) {
@@ -48,11 +126,12 @@ function TickBox({ step, disabled, onTick }: { step: Step; disabled: boolean; on
   )
 }
 
-type RowProps = { step: Step; busy: boolean; act: (what: Act, step: Step, done?: boolean) => void; fail: (text: string) => void }
+type RowProps = { step: Step; busy: boolean; act: (what: Act, step: Step, done?: boolean) => void; save: Save; fail: (text: string) => void }
 
-function Row({ step, busy, act, fail }: RowProps) {
+function Row({ step, busy, act, save, fail }: RowProps) {
   useColorScheme()
   const [copied, setCopied] = useState(false)
+  const [editing, setEditing] = useState(false)
   useEffect(() => {
     if (!copied) return
     const later = setTimeout(() => setCopied(false), COPIED_MS)
@@ -66,6 +145,7 @@ function Row({ step, busy, act, fail }: RowProps) {
     Clipboard.setStringAsync(step.command)
       .then(() => setCopied(true))
       .catch(() => fail('Could not copy the command.'))
+  if (editing) return <EditRow step={step} busy={busy} save={save} onDone={() => setEditing(false)} />
   return (
     <View style={[styles.row, settled && styles.settled]}>
       {tickable ? <TickBox step={step} disabled={busy} onTick={(done) => act('tick', step, done)} /> : <View style={styles.boxSpace} />}
@@ -80,14 +160,16 @@ function Row({ step, busy, act, fail }: RowProps) {
           <Markdown text={notes ? `${step.text} ${notes}` : step.text} />
         </View>
         <Text style={styles.small}>{`${fromWords(step.from)}${status === 'dropped' ? ' · dropped' : ''}`}</Text>
-        {step.command || status !== 'done' ? (
-          <View style={styles.buttons}>
-            {step.command ? <SmallButton label={copied ? 'Copied' : 'Copy'} icon onPress={copy} /> : null}
-            {status === 'suggested' ? <SmallButton label="Keep" disabled={busy} onPress={() => act('keep', step)} /> : null}
-            {status === 'open' || status === 'suggested' ? <SmallButton label="Drop" disabled={busy} onPress={() => act('drop', step)} /> : null}
-            {status === 'dropped' ? <SmallButton label="Undo" disabled={busy} onPress={() => act('undo', step)} /> : null}
+        <View style={styles.buttons}>
+          {step.command ? <SmallButton label={copied ? 'Copied' : 'Copy'} icon onPress={copy} /> : null}
+          {status === 'suggested' ? <SmallButton label="Keep" disabled={busy} onPress={() => act('keep', step)} /> : null}
+          {status === 'open' || status === 'suggested' ? <SmallButton label="Drop" disabled={busy} onPress={() => act('drop', step)} /> : null}
+          {status === 'dropped' ? <SmallButton label="Undo" disabled={busy} onPress={() => act('undo', step)} /> : null}
+          <View style={styles.icons}>
+            {status !== 'dropped' ? <IconButton icon={Pencil} label="Edit step" disabled={busy} onPress={() => setEditing(true)} /> : null}
+            <IconButton icon={Trash2} label="Delete step" hint="Deletes the step. You can undo that" disabled={busy} onPress={() => act('delete', step)} />
           </View>
-        ) : null}
+        </View>
       </View>
     </View>
   )
@@ -111,13 +193,42 @@ function SmallButton({ label, onPress, disabled = false, icon = false }: { label
   )
 }
 
-type Props = { server: PairedServer; list: DeployList; reload: Reload; limit?: number; onDropped?: (id: string) => void }
+type Props = {
+  server: PairedServer
+  list: DeployList
+  reload: Reload
+  limit?: number
+  onDropped?: (id: string) => void
+  onDeleted?: (id: string) => void
+}
 
-export function DeploySteps({ server, list, reload, limit, onDropped }: Props) {
+export function useUndoDelete(server: PairedServer, reload: Reload, fail: (text: string) => void) {
+  const [deleted, setDeleted] = useState<string | null>(null)
+  useEffect(() => {
+    if (!deleted) return
+    const later = setTimeout(() => setDeleted(null), UNDO_MS)
+    return () => clearTimeout(later)
+  }, [deleted])
+  const undo = async () => {
+    const id = deleted
+    setDeleted(null)
+    if (!id) return
+    try {
+      const got = await restoreStep(server, id)
+      await reload(got.list)
+    } catch (caught) {
+      if (!routeIfSignedOut(caught, server.id)) fail(failureText(caught))
+    }
+  }
+  return { deleted, setDeleted, undo }
+}
+
+export function DeploySteps({ server, list, reload, limit, onDropped, onDeleted }: Props) {
   useColorScheme()
   const [all, setAll] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const own = useUndoDelete(server, reload, setError)
   const { todo, done } = ordered(list.steps)
   const { shown, more } = cut(todo, all ? undefined : limit)
 
@@ -127,13 +238,30 @@ export function DeploySteps({ server, list, reload, limit, onDropped }: Props) {
     try {
       const got = await send(server, what, step, ticked)
       if (what === 'drop') onDropped?.(step.id)
+      if (what === 'delete') (onDeleted ?? own.setDeleted)(step.id)
       await reload(got.list)
     } catch (caught) {
       if (!routeIfSignedOut(caught, server.id)) setError(failureText(caught))
     }
     setBusy(false)
   }
-  const row = (step: Step) => <Row key={step.id} step={step} busy={busy} act={(what, s, ticked) => void act(what, s, ticked)} fail={setError} />
+  const save: Save = async (step, text, when) => {
+    setBusy(true)
+    setError(null)
+    try {
+      const got = await editStep(server, step.id, text, when || undefined)
+      await reload(got.list)
+      return true
+    } catch (caught) {
+      if (!routeIfSignedOut(caught, server.id)) setError(failureText(caught))
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+  const row = (step: Step) => (
+    <Row key={step.id} step={step} busy={busy} act={(what, s, ticked) => void act(what, s, ticked)} save={save} fail={setError} />
+  )
 
   return (
     <View style={styles.list}>
@@ -148,6 +276,7 @@ export function DeploySteps({ server, list, reload, limit, onDropped }: Props) {
           <View style={styles.list}>{done.map(row)}</View>
         </Fold>
       ) : null}
+      {own.deleted ? <DeletedBar onUndo={() => void own.undo()} /> : null}
       {error ? <NoteLine text={error} tone="error" /> : null}
     </View>
   )
@@ -185,20 +314,7 @@ export function AddStep({ server, target, onAdded }: AddProps) {
         <PageField value={ticket} onChangeText={setTicket} placeholder="Ticket" accessibilityLabel="Ticket" autoCapitalize="characters" autoCorrect={false} />
       ) : null}
       <PageField value={text} onChangeText={setText} placeholder="What to do in production" accessibilityLabel="Step" multiline />
-      <View style={styles.choices} accessibilityRole="radiogroup">
-        {WHEN.map((w) => (
-          <Pressable
-            key={w.id}
-            onPress={() => setWhen(w.id)}
-            accessibilityRole="radio"
-            accessibilityState={{ checked: when === w.id }}
-            hitSlop={4}
-            style={({ pressed }) => [styles.choice, when === w.id && styles.chosen, pressed && styles.pressed]}
-          >
-            <Text style={[styles.choiceText, when === w.id && styles.chosenText]}>{w.label}</Text>
-          </Pressable>
-        ))}
-      </View>
+      <WhenChoices value={when} onChange={setWhen} />
       {error ? <NoteLine text={error} tone="error" /> : null}
       <CardButton label="Add a step" busy={busy} disabled={busy || !ready} onPress={() => void add()} />
     </View>
@@ -301,6 +417,19 @@ const styles = themedStyleSheet(() => ({
   small: { fontSize: typography.metaSize, lineHeight: 17, color: colors.textMuted },
   buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.lg },
   smallButton: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: 32 },
+  icons: { flexDirection: 'row', gap: spacing.sm, marginLeft: 'auto' },
+  iconButton: { minHeight: 32, minWidth: 32, alignItems: 'center', justifyContent: 'center' },
+  editor: { flex: 1, minWidth: 0, gap: spacing.sm },
+  undoBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.md,
+    minHeight: 44,
+    borderRadius: radii.control,
+    backgroundColor: colors.bgRaised
+  },
+  undoText: { fontSize: 14, color: colors.textSecondary },
   link: { fontSize: 13, fontWeight: '600', color: colors.accentBlue },
   more: { alignSelf: 'flex-start' },
   add: { gap: spacing.sm },

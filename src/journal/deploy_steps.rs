@@ -10,6 +10,9 @@ pub enum Change {
     Undone,
     Ticked,
     Unticked,
+    Edited,
+    Deleted,
+    Restored,
 }
 
 fn pull_of(list: &List) -> Option<&str> {
@@ -63,11 +66,22 @@ pub fn step(change: Change, list: &List, step: &Step) -> Entry {
         Change::Undone => ("deploy_step.undone", "Brought back a dropped deploy step"),
         Change::Ticked => ("deploy_step.ticked", "Ticked a deploy step as done"),
         Change::Unticked => ("deploy_step.unticked", "Unticked a deploy step"),
+        Change::Edited => ("deploy_step.edited", "Changed a deploy step"),
+        Change::Deleted => ("deploy_step.deleted", "Deleted a deploy step"),
+        Change::Restored => ("deploy_step.restored", "Brought back a deleted deploy step"),
     };
     let entry = of_list(Entry::acted(what, text).outside(step.text.clone()), list);
     match &step.from {
         Origin::Session { machine, name } => entry.session(machine, name),
         _ => entry,
+    }
+}
+
+pub fn edited(list: &List, was: &str, now: &Step) -> Entry {
+    let entry = step(Change::Edited, list, now);
+    match was == now.text {
+        true => entry,
+        false => entry.outside(format!("{} (was: {was})", now.text)),
     }
 }
 
@@ -108,6 +122,7 @@ mod tests {
             live_alerted: String::new(),
             changed: String::new(),
             steps: Vec::new(),
+            deleted: Vec::new(),
         }
     }
 
@@ -134,6 +149,8 @@ mod tests {
             added: String::new(),
             changed: String::new(),
             ticked: String::new(),
+            said_as: Vec::new(),
+            edited: false,
         }
     }
 
@@ -171,6 +188,21 @@ mod tests {
                 "deploy_step.unticked",
                 "Unticked a deploy step",
             ),
+            (
+                Change::Edited,
+                "deploy_step.edited",
+                "Changed a deploy step",
+            ),
+            (
+                Change::Deleted,
+                "deploy_step.deleted",
+                "Deleted a deploy step",
+            ),
+            (
+                Change::Restored,
+                "deploy_step.restored",
+                "Brought back a deleted deploy step",
+            ),
         ];
         for (change, what, text) in cases {
             let e = super::step(change, &list(pull()), &open);
@@ -197,6 +229,22 @@ mod tests {
         let e = super::step(Change::Added, &list(session), &suggested);
         assert_eq!(e.text, "Suggested a deploy step");
         assert_eq!((e.session.as_str(), e.pull), ("", None));
+    }
+
+    #[test]
+    fn an_edit_says_what_the_step_was() {
+        let open = step(Status::Open, Origin::You);
+        let e = edited(&list(pull()), "add the webhook secret", &open);
+        assert_eq!(
+            (e.what.as_str(), e.text.as_str()),
+            ("deploy_step.edited", "Changed a deploy step")
+        );
+        assert_eq!(
+            e.outside,
+            "add PAYMENTS_WEBHOOK_SECRET to production (was: add the webhook secret)"
+        );
+        let e = edited(&list(pull()), &open.text, &open);
+        assert_eq!(e.outside, "add PAYMENTS_WEBHOOK_SECRET to production");
     }
 
     #[test]

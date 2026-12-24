@@ -67,6 +67,7 @@ export type Acts = {
   reload: () => Promise<unknown>
   dropped: (ids: string[]) => void
   droppedStep: (id: string) => void
+  deletedStep: (id: string) => void
   machines?: string[]
   agents?: AgentChoice[]
 }
@@ -294,7 +295,7 @@ function DeployCard({ card, list, a }: { card: Card; list: DeployList; a: Acts }
       >
         <CardHead icon={Rocket} tint="warn" title={card.title} where={where} whereLines={2} />
       </Pressable>
-      <DeploySteps server={a.server} list={list} reload={a.reload} limit={5} onDropped={a.droppedStep} />
+      <DeploySteps server={a.server} list={list} reload={a.reload} limit={5} onDropped={a.droppedStep} onDeleted={a.deletedStep} />
       <AddStep server={a.server} target={{ list: list.id }} onAdded={a.reload} />
       {problem ? <NoteLine text={problem} tone="error" /> : null}
       {card.can_hide ? (

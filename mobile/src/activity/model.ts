@@ -33,7 +33,7 @@ export type Problem = { since: string; why: string; waiting: number; lost: numbe
 export type LogPage = { entries: Entry[]; cursor?: string | null; unread?: string[]; problem?: Problem | null; delete_number: number }
 export type Places = { machines: string[]; repositories: string[] }
 export type Merged = PullNote & { merged: string; says?: string; release?: string; deploy_steps?: ShippedSteps }
-export type Shipped = { pulls: Merged[]; older?: string | null; delete_number: number }
+export type Shipped = { pulls: Merged[]; older?: string | null; delete_number: number; repos?: string[] }
 export type Month = { month: string; bytes: number; unread: boolean }
 export type Months = { months: Month[]; before: string[] }
 export type Deleted = { ok: boolean; entries: number; months: number; unread: string[]; delete_number: number }
@@ -47,8 +47,10 @@ export type Numbers = {
   suggestions: { id: string; text: string; setting: string; href: string }[]
 }
 export type Filter = { who: string; kind: string; place: string; text: string; all: boolean }
+export type ShippedFilter = { text: string; repo: string; steps: boolean; unreleased: boolean }
 
 export const NO_FILTER: Filter = { who: '', kind: '', place: '', text: '', all: false }
+export const NO_SHIPPED_FILTER: ShippedFilter = { text: '', repo: '', steps: false, unreleased: false }
 
 export const WHO: [Who, string][] = [
   ['you', 'You'],
@@ -69,22 +71,42 @@ export const KINDS: [string, string][] = [
 
 export const activityHref = (serverId: string) => `/activity/${encodeURIComponent(serverId)}`
 
+const queryOf = (asked: [string, string][]) =>
+  asked
+    .filter(([, value]) => value)
+    .map(([name, value]) => `${name}=${encodeURIComponent(value)}`)
+    .join('&')
+
 export function logQuery(filter: Filter, cursor?: string | null): string {
-  const asked: [string, string][] = [
+  return queryOf([
     ['who', filter.who],
     ['kind', filter.kind],
     ['place', filter.place],
     ['q', filter.text.trim()],
     ['all', filter.all ? '1' : ''],
     ['cursor', cursor ?? '']
-  ]
-  return asked
-    .filter(([, value]) => value)
-    .map(([name, value]) => `${name}=${encodeURIComponent(value)}`)
-    .join('&')
+  ])
 }
 
 export const filtersOn = (filter: Filter) => [filter.who, filter.kind, filter.place].filter(Boolean).length
+
+export function shippedQuery(filter: ShippedFilter, before?: string | null): string {
+  return queryOf([
+    ['q', filter.text.trim()],
+    ['repo', filter.repo],
+    ['steps', filter.steps ? '1' : ''],
+    ['unreleased', filter.unreleased ? '1' : ''],
+    ['before', before ?? '']
+  ])
+}
+
+export const shippedFiltersOn = (filter: ShippedFilter) => [filter.repo, filter.steps, filter.unreleased].filter(Boolean).length
+
+// A week with nothing in it says so in its place, so Show older still reads on past it.
+export function emptyWeek(filtering: boolean, first: boolean): string {
+  const week = first ? 'the last 7 days' : 'this week'
+  return filtering ? `Nothing shipped matches in ${week}` : `Nothing merged in ${week}`
+}
 
 const FORGES: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab' }
 const ACTED: Record<Who, string> = {

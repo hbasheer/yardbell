@@ -1,6 +1,6 @@
 import { ApiClient, ServerError } from '../api/client'
 import type { PairedServer } from '../servers/store'
-import { logQuery, type Days, type Deleted, type Filter, type LogPage, type Months, type Numbers, type Places, type Shipped } from './model'
+import { logQuery, shippedQuery, type Days, type Deleted, type Filter, type LogPage, type Months, type Numbers, type Places, type Shipped, type ShippedFilter } from './model'
 
 const DELETE_TIMEOUT_MS = 120_000
 
@@ -22,8 +22,8 @@ export const readLog = (server: PairedServer, filter: Filter, cursor?: string | 
 
 export const readPlaces = (server: PairedServer) => read<Places>(server, '/api/activity/places')
 
-export const readShipped = (server: PairedServer, before?: string | null) =>
-  read<Shipped>(server, asked('/api/activity/shipped', before ? `before=${encodeURIComponent(before)}` : ''))
+export const readShipped = (server: PairedServer, filter: ShippedFilter, before?: string | null) =>
+  read<Shipped>(server, asked('/api/activity/shipped', shippedQuery(filter, before)))
 
 export const readNumbers = (server: PairedServer, days: Days) => read<Numbers>(server, `/api/activity/numbers?days=${days}`)
 
