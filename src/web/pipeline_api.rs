@@ -14,7 +14,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -596,7 +596,7 @@ async fn connector_preview(
         .iter()
         .filter(|i| crate::pipeline::triggers::item_matches(i, params))
         .filter(|i| states.is_empty() || crate::pipeline::triggers::in_a_state(states, &i.state))
-        .map(|i| json!({ "id": i.id, "title": i.title, "url": i.url, "state": i.state }))
+        .map(|i| json!({ "id": i.id, "item_id": i.item_id, "title": i.title, "url": i.url, "state": i.state }))
         .collect();
     let chosen: Vec<_> = c
         .params
@@ -639,8 +639,12 @@ async fn trigger_preview(
         } => connector_preview(&app, connector, params, states).await?,
         _ => return Err(bad("Only a ticket trigger has tickets to preview".into())),
     };
+    let source = match &req.trigger {
+        Trigger::Connector { connector, .. } => Some(connector.as_str()),
+        _ => None,
+    };
     let reply = if req.pipeline.is_some() {
-        without_running(&app, reply)
+        without_running(&app, reply, source)
     } else {
         reply
     };
@@ -648,18 +652,23 @@ async fn trigger_preview(
 }
 
 // A trigger never starts a ticket another pipeline already runs, so it does not wait for one.
-fn without_running(app: &AppState, mut reply: Value) -> Value {
-    let running: Vec<String> = app
+fn without_running(app: &AppState, mut reply: Value, source: Option<&str>) -> Value {
+    let running: HashSet<String> = app
         .pipelines
         .runs()
         .into_iter()
         .filter(|r| r.state.active())
-        .filter_map(|r| r.subject.ticket)
-        .flat_map(|t| [t.id, t.item_id])
-        .filter(|id| !id.is_empty())
+        .map(|r| r.key)
         .collect();
+    let key_of = |t: &Value| match source {
+        None => format!("ticket:{}", t["id"].as_str().unwrap_or_default()),
+        Some(source) => format!(
+            "ticket:{source}:{}",
+            t["item_id"].as_str().unwrap_or_default()
+        ),
+    };
     if let Some(waiting) = reply["waiting"].as_array_mut() {
-        waiting.retain(|t| !running.iter().any(|id| t["id"] == id.as_str()));
+        waiting.retain(|t| !running.contains(&key_of(t)));
     }
     reply
 }
