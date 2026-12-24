@@ -11,7 +11,7 @@ import { PageField } from '../ui/PageField'
 import { SheetHeader } from '../ui/SheetHeader'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '../ui/theme'
 import { addStep, deleteStep, dropStep, editStep, keepStep, readList, restoreStep, tickStep, undoDrop } from './api'
-import { cut, failureText, fromWords, listTitle, ordered, readFailureText, type DeployList, type Step, type Target, type When } from './model'
+import { cut, failureText, fromWords, listTitle, ordered, readFailureText, workTitle, type DeletedStep, type DeployList, type Step, type Target, type When } from './model'
 
 type Reload = (list?: DeployList) => unknown
 type Act = 'tick' | 'keep' | 'drop' | 'undo' | 'delete' | 'restore'
@@ -279,6 +279,42 @@ export function DeploySteps({ server, list, reload, limit, onDropped, onDeleted 
       {own.deleted ? <DeletedBar onUndo={() => void own.undo()} /> : null}
       {error ? <NoteLine text={error} tone="error" /> : null}
     </View>
+  )
+}
+
+type DeletedProps = { server: PairedServer; steps: DeletedStep[]; onRestored: () => unknown; fail: (text: string) => void }
+
+export function DeletedSteps({ server, steps, onRestored, fail }: DeletedProps) {
+  useColorScheme()
+  const [busy, setBusy] = useState(false)
+  if (!steps.length) return null
+  const restore = async (step: DeletedStep) => {
+    setBusy(true)
+    try {
+      await restoreStep(server, step.id)
+      await onRestored()
+    } catch (caught) {
+      if (!routeIfSignedOut(caught, server.id)) fail(failureText(caught))
+    }
+    setBusy(false)
+  }
+  return (
+    <Fold summary={`Deleted in the last day ${steps.length}`}>
+      <View style={styles.list}>
+        {steps.map((step) => (
+          <View key={step.id} style={[styles.row, styles.settled]}>
+            <View style={styles.boxSpace} />
+            <View style={styles.words}>
+              <Markdown text={step.text} />
+              <Text style={styles.small}>{workTitle(step.work)}</Text>
+              <View style={styles.buttons}>
+                <SmallButton label="Restore" disabled={busy} onPress={() => void restore(step)} />
+              </View>
+            </View>
+          </View>
+        ))}
+      </View>
+    </Fold>
   )
 }
 
