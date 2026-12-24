@@ -107,6 +107,7 @@ export type Run = BriefRun & {
   card?: Card
   started: string
   started_by?: string
+  driver?: 'ai' | 'you' | null
   steps?: Record<string, StepState>
   history?: { at: string; step?: string; outcome?: Outcome; note?: string; paused?: boolean }[]
   questions?: { asked: string; answer?: string }[]

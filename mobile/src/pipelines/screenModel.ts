@@ -341,7 +341,7 @@ export function heldText(run: Pick<Run, 'held'>): HeldBox | null {
 }
 
 export const startedLine = (run: Run, d: Definition) =>
-  `Started ${clock(run.started)} by ${run.started_by === 'you' ? 'you' : 'a trigger'} · ${stateWord(run, d)}`
+  `Started ${clock(run.started)} by ${run.started_by === 'you' || run.started_by === 'the AI' ? run.started_by : 'a trigger'} · ${stateWord(run, d)}`
 
 export type RunChip =
   | { kind: 'ticket' | 'pr' | 'draft'; label: string; url: string }
