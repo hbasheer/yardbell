@@ -51,7 +51,7 @@ fn place_of(cfg: &Config, home: &Added) -> String {
     format!("{name} on {}", home.machine)
 }
 
-fn linear_key(app: &AppState) -> Result<String, String> {
+pub(super) fn linear_key(app: &AppState) -> Result<String, String> {
     let secrets = app.secrets().map_err(|e| e.1)?;
     secrets.get(LINEAR_SECRET).map(str::to_string).ok_or_else(|| {
         format!(
@@ -381,7 +381,7 @@ fn source_word(source: Source) -> &'static str {
     }
 }
 
-fn item_of(app: &AppState, work: &Work) -> Result<Todo, String> {
+pub(super) fn item_of(app: &AppState, work: &Work) -> Result<Todo, String> {
     work.item
         .parse()
         .ok()
@@ -714,6 +714,9 @@ async fn starting(
             }
             app.taken
                 .started(&work.key, None, Some(&format!("{machine}:{name}")));
+            if let Some(path) = started["path"].as_str() {
+                app.taken.worked_in(&work.key, path);
+            }
             app.state.touch();
             Ok(started)
         }

@@ -3263,6 +3263,7 @@ async fn remove_machine(
 pub(crate) mod activity_api;
 mod agent_mode_api;
 pub(crate) mod ai_api;
+pub(crate) mod ai_cleanup;
 mod ai_pause_api;
 pub(crate) mod ai_takes;
 pub mod auto_merge;

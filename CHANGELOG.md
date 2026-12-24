@@ -5,6 +5,14 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **The AI cleans up after its own work** (TODO-7). Once the work it follows is done, a To do item
+  marked done or a Linear ticket in a done state, it may stop the session it started for that work
+  and remove the session's worktree, even if you typed in the session. Yardbell checks at that
+  moment that the session is idle and that nothing in it is uncommitted, untracked or only on that
+  branch, and refuses otherwise, so the AI asks you with a card. It no longer stops any other
+  session, also not your own, another conversation's or a working one of its own, and it removes no
+  other worktree. Both steps are in the Activity log.
+
 ## [0.11.125] - 2026-12-24
 
 - **New migrations are a deploy step.** A pull or merge request that adds a migration file gets a
