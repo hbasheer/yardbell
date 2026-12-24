@@ -14,6 +14,16 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **Dispatch's memory holds 32 KB.** Its cap goes from 8 KB to 32 KB, four times as many entries,
   and **Memory** under Dispatch in Settings measures against the new cap. Every entry is still part
   of each Dispatch turn, so a fuller memory makes each turn read more.
+- **Smaller fixes.** A deleted deploy step stays deleted when an agent or a commit lists it again,
+  and **Deleted in the last day** on the **Deploy steps** tab, on the web and the phone, has
+  **Restore** after its **Undo** is gone. A commit suggestion you edited keeps your words at the next
+  push. The AI's answer to a step that gave no result goes on a card after three tries, **Does at
+  once** lists every step the AI takes by itself, and news about work that is yours or in a Human
+  place no longer wakes it. A session started by hand in an AI place merges by itself again when it
+  is low risk. **Next for the AI** keeps its Linear tickets while Linear cannot be read, and **Not
+  this one** lasts while an item's project is Human. **Stop asking about this** says on the Activity
+  page when it cannot be kept, a **Send back** that fails keeps your line, and a run the AI started
+  says **by the AI** and has **Open the AI's conversation** on the phone too.
 
 ## [0.11.125] - 2026-12-24
 
@@ -73,18 +83,19 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **An older phone app says Started by you for an item the AI started.** It draws the item, and the
   words are right once the phone app updates.
 - **The AI acts within a fixed line.** Some steps it never takes, some wait for your tap on **Now**
-  as **The AI proposes ...**, and the rest it takes at once. Settings, **Agent mode** lists all three
-  under **When the AI acts**, and no setting or rule changes them. What your Dispatch rules deny, the
-  AI may not do either. Work in a Human place, and work you took over or typed into, is out of its
-  reach, also a session that outlives a run you took over. Taking work over closes the AI's open
-  questions about it.
+  on a step card marked **Proposed by the AI**, and the rest it takes at once. Settings, **Agent
+  mode** lists all three under **When the AI acts**, and no setting or rule changes them. What your
+  Dispatch rules deny, the AI may not do either. Work in a Human place, and work you took over or
+  typed into, is out of its reach, also a session that outlives a run you took over. Taking work
+  over closes the AI's open questions about it.
 - **The AI never merges.** Not with the **Merge** button, `merge_pull`, a merge command, a merge tool
   or a push to main, and not with **Let agents merge** on: sessions Yardbell starts in AI places keep
   the merge fence, which refuses a push to main there too, and a session that started without it,
   or with a fence that let pushes to main through, stays yours whatever **Let agents merge** says. A
-  Dispatch conversation that asks to merge a session the AI drives waits for your tap. It cannot start a pipeline with a step that merges,
-  a run it drives cannot merge from its own Dispatch turns, and **Merge low-risk pull requests by
-  themselves** leaves its work for your tap.
+  Dispatch conversation that asks to merge a session the AI drives waits for your tap. The AI
+  cannot start a pipeline that has a step that merges, by a tool or call named for a merge or a
+  command such as `gh pr merge` or a push to main, a run it drives cannot merge from its own Dispatch
+  turns, and **Merge low-risk pull requests by themselves** leaves its work for your tap.
 - **The AI asks you on Now.** **The AI asks** is the first group on **Now** on the web and the phone,
   with what the AI found, its **Advice** and **Why**, its choices as buttons and a box for your own
   words. Writing in its conversation answers too, and the AI goes on with your answer. The phone
