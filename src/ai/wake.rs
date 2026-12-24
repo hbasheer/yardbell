@@ -253,6 +253,7 @@ fn waits_until_later(q: &Queued, at: DateTime<Local>) -> bool {
 pub struct Wakes {
     file: PathBuf,
     stored: Mutex<Stored>,
+    stuck_at_start: Mutex<Vec<AiWork>>,
 }
 
 fn word<T: Serialize>(value: T) -> String {
@@ -402,13 +403,41 @@ impl Wakes {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         let keys: Vec<String> = stored.told.keys().cloned().collect();
+        let mut stuck = Vec::new();
         for key in keys {
             stored.put_back(&key, true, Local::now());
+            if let Some(q) = stored.queued.get(&key).filter(|q| q.tries == MAX_TRIES + 1) {
+                stuck.push(q.work.clone());
+            }
         }
         Wakes {
             file,
             stored: Mutex::new(stored),
+            stuck_at_start: Mutex::new(stuck),
         }
+    }
+
+    // A restart counts the turn it cut short as failed, and no turn ends to say the AI gave up,
+    // so the next round says it.
+    pub fn stuck_at_start(&self) -> Vec<AiWork> {
+        std::mem::take(&mut *self.stuck_at_start.lock().expect("wakes lock"))
+    }
+
+    pub fn holds_nothing(&self) -> bool {
+        let stored = self.stored.lock().expect("wakes lock");
+        stored.queued.is_empty() && stored.told.is_empty()
+    }
+
+    // With the AI working nowhere nothing is watched, so the look after it works somewhere again
+    // only remembers, as after an upgrade, instead of waking it for all that changed meanwhile.
+    pub fn rest(&self) {
+        self.change(|s| {
+            let had = s.looked || !s.marks.is_empty() || !s.looked_on.is_empty();
+            s.looked = false;
+            s.marks.clear();
+            s.looked_on.clear();
+            had
+        });
     }
 
     // Kept in memory even when the file cannot be written, so the wake still comes this run.
@@ -482,7 +511,7 @@ impl Wakes {
     pub fn let_go(&self, key: &str) {
         self.change(|s| {
             let had = s.queued.remove(key).is_some() | s.told.remove(key).is_some();
-            had | s.asked.remove(key).is_some()
+            had | s.asked.remove(key).is_some() | s.followed.remove(key)
         });
     }
 
@@ -556,6 +585,13 @@ impl Wakes {
             }
             s.looked = true;
             s.looked_on.extend(look.up.iter().map(|m| m.to_string()));
+            s.queued.retain(|key, q| {
+                let keeps_failing = q.tries > MAX_TRIES && gone(look, key);
+                if keeps_failing {
+                    tracing::warn!(work = %key, tries = q.tries, "the AI's turns kept failing on work that is over; its news is dropped");
+                }
+                !keeps_failing
+            });
             let queued: BTreeSet<String> = s.queued.keys().cloned().collect();
             s.followed
                 .retain(|key| !gone(look, key) || queued.contains(key));

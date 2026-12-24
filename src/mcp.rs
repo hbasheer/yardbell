@@ -1155,7 +1155,6 @@ async fn dispatch_group(
     if ai {
         ai_paused(app)?;
     }
-    // Every child of the AI's group waits for the person, and one outside an AI place never starts.
     let starts: Vec<ChildStart> = plan
         .children
         .iter()

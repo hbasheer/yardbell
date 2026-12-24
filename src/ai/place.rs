@@ -322,7 +322,7 @@ pub fn of_work(seen: &Seen, key: &str) -> Place {
 }
 
 // The machine resolves `..` through any symlink, so where such a path lands is not known here.
-fn plain(path: &str) -> Option<String> {
+pub(crate) fn plain(path: &str) -> Option<String> {
     let mut parts = Vec::new();
     for part in path.split('/') {
         match part {
@@ -369,9 +369,12 @@ pub fn of_call(
                 .flatten()
                 .rev()
                 .find(|f| f.starts_with('/'));
+            let relative = step.folders.as_ref().is_some_and(|f| !f.is_empty());
             match folder.map(|f| plain(f)) {
                 Some(None) => Place::Human,
                 Some(Some(f)) => of_mode(mode_at(seen.cfg, &step.machine, Some(&f))),
+                // tmux starts a relative path from a folder Yardbell cannot see.
+                None if relative => Place::Human,
                 None => of_mode(mode_at(seen.cfg, &step.machine, None)),
             }
         }

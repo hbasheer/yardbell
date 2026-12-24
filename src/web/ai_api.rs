@@ -54,6 +54,10 @@ pub(crate) fn due_now(app: &AppState) -> Vec<(AiWork, Vec<Event>)> {
     {
         tracing::warn!(error = %e, "could not let go of ended sessions' fence marks");
     }
+    if !crate::agent_mode::works_anywhere(&cfg) && app.wakes.holds_nothing() {
+        app.wakes.rest();
+        return Vec::new();
+    }
     let screens: HashMap<String, String> = view
         .sessions
         .iter()
@@ -79,6 +83,14 @@ pub(crate) fn due_now(app: &AppState) -> Vec<(AiWork, Vec<Event>)> {
 }
 
 async fn round(app: &Arc<AppState>) {
+    for work in app.wakes.stuck_at_start() {
+        let conversation = app
+            .dispatch
+            .ai_conversation_of(&work.key)
+            .unwrap_or_default();
+        app.journal
+            .record(journal::ai::stuck(&conversation, &work.title));
+    }
     super::ai_takes::forget_what_left(app);
     super::ai_takes::look(app, chrono::Local::now(), false).await;
     let due = due_now(app);
@@ -183,7 +195,6 @@ fn bad(message: &str) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, message.into())
 }
 
-// What the person said, in words for the log, and the answer as it is kept.
 fn said(ask: &Value, answer: Answer) -> Result<(String, Answer), ApiError> {
     match (answer.key, answer.text) {
         (Some(key), None) => {
@@ -270,13 +281,25 @@ fn remember_from(
     })
 }
 
+// News held for work that left the AI would wake it once that work is over, on work that was
+// never its own again. Work that is over already has no place, so its answer still goes on.
+pub(crate) fn wake_if_the_ais(app: &AppState, work: &AiWork, event: Event) {
+    if let Ok(cfg) = app.config() {
+        let place = crate::mcp::with_seen(app, &cfg, |seen| of_work(seen, &work.key));
+        if matches!(place, Place::Yours | Place::Human) {
+            return;
+        }
+    }
+    app.wakes.push(work, event);
+}
+
 // The card answers every ticket that joined it, so each of their works wakes too.
 fn wake_all(app: &AppState, conversation: &str, joined: &[String], event: &Event) {
     let works = std::iter::once(conversation)
         .chain(joined.iter().map(String::as_str))
         .filter_map(|c| app.dispatch.ai_work(c));
     for work in works {
-        app.wakes.push(&work, event.clone());
+        wake_if_the_ais(app, &work, event.clone());
     }
 }
 
@@ -446,7 +469,8 @@ async fn send_back(
     }
     app.dispatch
         .send_back(&conversation, line)
-        .map_err(refused)?;
+        .map_err(refused)?
+        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "It was already sent back.".into()))?;
     app.journal
         .record(journal::ai::sent_back(&conversation, line));
     let event = Event::SentBack {

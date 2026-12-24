@@ -186,7 +186,8 @@ impl AppState {
 
     pub(crate) fn taken_from_the_ai(&self, key: &str) {
         self.wakes.let_go(key);
-        let Some(id) = self.dispatch.ai_conversation_of(key) else {
+        // A session the AI only started for other work leaves that work's asks and summary open.
+        let Some(id) = self.dispatch.ai_owner_of(key) else {
             return;
         };
         if let Err(e) = self.dispatch.took_over(&id) {
