@@ -294,7 +294,7 @@ export function AgentModeSection() {
 
   const mode = (c: Choice): Mode | null => (c === 'inherit' ? null : c)
   const level = async (key: string, c: Choice, url: string, body: object, said: (n: number) => string) => {
-    if ((await send(key, c, url, body, said)) && c === 'ai') await offerWaiting()
+    if ((await send(key, c, url, body, said)) && c !== 'human') await offerWaiting()
   }
   const everywhere = (pending.everywhere as Choice) || ai.everywhere || 'human'
   const linearTo = (pending.linear as string | undefined) ?? ai.linear_to ?? ''
