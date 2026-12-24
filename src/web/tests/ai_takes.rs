@@ -1268,12 +1268,9 @@ async fn work_whose_turn_ended_without_a_start_waits_in_next() {
     let r = rig();
     let (id, _) = taken_item(&r).await;
     let key = format!("ticket:todo:{id}");
-    for _ in 0..3 {
-        let due = crate::web::ai_api::due_now(&r.app);
-        assert!(due.iter().any(|(w, _)| w.key == key), "{due:?}");
-        r.app.wakes.put_back(&key, true);
-    }
-    assert!(r.app.wakes.queued(&key).is_empty(), "its news was dropped");
+    let due = crate::web::ai_api::due_now(&r.app);
+    assert!(due.iter().any(|(w, _)| w.key == key), "{due:?}");
+    r.app.wakes.told(&key);
     assert!(look(&r.app, Local::now(), true).await.is_empty());
     assert!(matches!(
         r.app.taken.marks().get(&key),
@@ -1292,6 +1289,27 @@ async fn work_whose_turn_ended_without_a_start_waits_in_next() {
     let (status, body) = step_post(&r, &c, "/api/ai/next/start", json!({ "keys": [key] })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["started"], json!([key]), "{body}");
+}
+
+#[tokio::test]
+async fn work_whose_turn_keeps_failing_stays_the_ais_and_says_so_once() {
+    let r = rig();
+    let (id, _) = taken_item(&r).await;
+    let key = format!("ticket:todo:{id}");
+    let mut conversation = String::new();
+    for _ in 0..4 {
+        let at = Local::now() + chrono::Duration::hours(2);
+        let due = r.app.wakes.due_at(&r.app.dispatch, |_| true, at);
+        let (work, _) = due.iter().find(|(w, _)| w.key == key).expect("due again");
+        conversation = r.app.dispatch.ai_conversation(work);
+        crate::web::ai_api::turn_failed(&r.app, &conversation, work);
+    }
+    assert!(!r.app.wakes.queued(&key).is_empty(), "its news is kept");
+    assert!(look(&r.app, Local::now(), true).await.is_empty());
+    assert!(lines_of(&r, "ai.left").is_empty(), "it is not let go");
+    let stuck = lines_of(&r, "ai.stuck");
+    assert_eq!(stuck.len(), 1, "{stuck:?}");
+    assert_eq!(stuck[0].conversation, conversation);
 }
 
 #[tokio::test]

@@ -459,11 +459,15 @@ impl Wakes {
         stored.queued.contains_key(key) || stored.told.contains_key(key)
     }
 
-    // True only for the failure that first passes the tries, so the person is told once.
     pub fn put_back(&self, key: &str, failed: bool) -> bool {
+        self.put_back_at(key, failed, Local::now())
+    }
+
+    // True only for the failure that first passes the tries, so the person is told once.
+    pub fn put_back_at(&self, key: &str, failed: bool, at: DateTime<Local>) -> bool {
         let mut stuck = false;
         self.change(|s| {
-            let had = s.put_back(key, failed, Local::now());
+            let had = s.put_back(key, failed, at);
             stuck = failed && had && s.queued.get(key).is_some_and(|q| q.tries == MAX_TRIES + 1);
             had
         });
@@ -592,6 +596,15 @@ impl Wakes {
         dispatch: &Dispatch,
         may: impl Fn(&str) -> bool,
     ) -> Vec<(AiWork, Vec<Event>)> {
+        self.due_at(dispatch, may, Local::now())
+    }
+
+    pub fn due_at(
+        &self,
+        dispatch: &Dispatch,
+        may: impl Fn(&str) -> bool,
+        at: DateTime<Local>,
+    ) -> Vec<(AiWork, Vec<Event>)> {
         let mut waiting: Vec<(String, Queued)> = {
             let stored = self.stored.lock().expect("wakes lock");
             stored
@@ -600,7 +613,6 @@ impl Wakes {
                 .map(|(k, q)| (k.clone(), q.clone()))
                 .collect()
         };
-        let at = Local::now();
         waiting.retain(|(_, q)| !waits_until_later(q, at));
         waiting.sort_by_key(|(_, q)| q.order);
         let free = |id: &str| {
@@ -1261,10 +1273,23 @@ mod tests {
         }
         assert_eq!(wakes.due(&dispatch, |_| true).len(), 1);
         assert!(wakes.put_back(SESSION, true), "the person is told once");
-        assert_eq!(wakes.queued(SESSION), vec![answer]);
+        assert_eq!(wakes.queued(SESSION), vec![answer.clone()]);
         assert!(
             wakes.due(&dispatch, |_| true).is_empty(),
             "it waits before trying again"
+        );
+        let later = Local::now() + chrono::Duration::minutes(6);
+        let due = wakes.due_at(&dispatch, |_| true, later);
+        assert_eq!(due.len(), 1, "it comes back once the wait is over");
+        assert_eq!(due[0].1, vec![answer]);
+        assert!(!wakes.put_back_at(SESSION, true, later), "told only once");
+        let sooner = later + chrono::Duration::minutes(9);
+        assert!(wakes.due_at(&dispatch, |_| true, sooner).is_empty());
+        let after = later + chrono::Duration::minutes(11);
+        assert_eq!(
+            wakes.due_at(&dispatch, |_| true, after).len(),
+            1,
+            "the wait doubled"
         );
     }
 
