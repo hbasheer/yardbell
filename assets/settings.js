@@ -642,7 +642,7 @@ function renderSecrets() {
   $("inline-picks").innerHTML = s.inline.map((x, i) => `<label class="choice"><input type="checkbox" data-inline="${i}"${x.secret ? " checked" : ""}>${esc(x.label)}</label>`).join("");
 }
 
-let memory = { entries: [], history: [], bytes: 0, max_bytes: 8192, omitted: 0 };
+let memory = { entries: [], history: [], bytes: 0, max_bytes: 32768, omitted: 0 };
 let memoryEditing = null;
 
 function kb(bytes) {

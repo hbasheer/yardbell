@@ -1115,7 +1115,7 @@ holds even when Dispatch is set to go ahead without asking: only a rule for **Ch
 memory** (`remember`) can allow it or deny it, and refusing every step refuses it too.
 
 **Memory**, under Dispatch in Settings, lists the entries to add, edit or delete yourself, shows how
-much of the 8 KB cap is used, and keeps the history of changes with their dates, who made them and
+much of the 32 KB cap is used, and keeps the history of changes with their dates, who made them and
 why. A change that would take the memory over the cap is refused with a note to forget or shorten
 an entry first, and so is an entry over 500 characters. The memory is the file `memory.md` in
 Yardbell's state folder, under `dispatch/`, readable only by your account: a heading, then one
