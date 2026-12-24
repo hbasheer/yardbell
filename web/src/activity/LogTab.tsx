@@ -15,7 +15,7 @@ import {
   OctagonX,
   Pencil,
   Play,
-  Search,
+  Rocket,
   Settings,
   SquareCheck,
   SquareTerminal,
@@ -30,12 +30,12 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { follow } from '@/dashboard/DashboardPage'
 import { copy } from '@/lib/actions'
 import { cn } from '@/lib/class-names'
 import { api } from '@/pipelines/model'
+import { Choose, pillClass, SearchBox } from './FilterParts'
 import { aboutOf, actor, answerHref, byDay, dayName, dayOf, howWords, KINDS, linkOf, refreshed, refOf, standsOf, timeOf, titleOf, whenOf, WHO, type Entry, type Group, type Page, type Places, type Tickets } from './model'
 
 const REFRESH = 15000
@@ -68,6 +68,10 @@ const ICONS: [string, LucideIcon][] = [
   ['todo.done', SquareCheck],
   ['todo.reopened', Undo2],
   ['todo.deleted', Trash2],
+  ['deploy_step.edited', Pencil],
+  ['deploy_step.deleted', Trash2],
+  ['deploy_step.restored', Undo2],
+  ['deploy_step.', Rocket],
   ['log.deleted', Trash2],
   ['log.expired', Trash2],
   ['ai.remembered', BookMarked],
@@ -81,42 +85,9 @@ const failed = (what: string) => /\.(failed|merge_failed|gave_up|gap|stuck|red)$
 type Query = URLSearchParams
 type SetQuery = (change: Record<string, string | null>) => void
 
-const pillClass = (on: boolean) =>
-  cn(
-    'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
-    on ? 'border-foreground/25 bg-accent text-foreground' : 'border-border text-muted-foreground hover:text-foreground'
-  )
-
-function Choose({ label, any, value, choices, onPick }: { label: string; any: string; value: string; choices: [string, string][]; onPick: (value: string) => void }) {
-  const current = choices.find(([v]) => v === value)?.[1] || value
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger aria-label={`${label}: ${value ? current : any}`} className={pillClass(Boolean(value))}>
-        {value ? current : any}
-        <ChevronDown aria-hidden className="size-3 opacity-70" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-80 max-w-xs overflow-y-auto">
-        {[['', any], ...choices].map(([v, name]) => (
-          <DropdownMenuItem key={v} onSelect={() => onPick(v)}>
-            <Check className={cn('size-3.5', v !== value && 'invisible')} />
-            <span className="min-w-0 truncate">{name}</span>
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
 function Filters({ query, setQuery, places, byTicket }: { query: Query; setQuery: SetQuery; places: Places | null; byTicket: boolean }) {
-  const [text, setText] = useState(query.get('q') || '')
-  const typed = useRef(0)
   const kind = query.get('kind') || ''
   const all = query.get('all') === '1'
-  const search = (value: string) => {
-    setText(value)
-    clearTimeout(typed.current)
-    typed.current = window.setTimeout(() => setQuery({ q: value.trim() || null }), 250)
-  }
   const named = (names: string[] = []): [string, string][] => names.map((n) => [n, n])
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-border/60 px-3 py-2 md:px-5">
@@ -141,16 +112,7 @@ function Filters({ query, setQuery, places, byTicket }: { query: Query; setQuery
           </button>
         ))}
       </div>
-      <div className="relative w-56 max-w-full max-sm:w-full">
-        <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-        <input
-          value={text}
-          onChange={(e) => search(e.target.value)}
-          placeholder="Search the log…"
-          aria-label="Search the log"
-          className="h-7 w-full rounded-md border border-input bg-muted/55 pr-2 pl-7 text-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
-        />
-      </div>
+      <SearchBox value={query.get('q') || ''} label="Search the log" placeholder="Search the log…" onSearch={(q) => setQuery({ q })} />
       <div role="group" aria-label="Kind" className="flex flex-wrap items-center gap-1.5">
         {([['', 'All kinds'], ...KINDS] as [string, string][]).map(([v, name]) => (
           <button key={v} type="button" aria-pressed={kind === v} onClick={() => setQuery({ kind: v || null })} className={pillClass(kind === v)}>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Copy } from 'lucide-react'
+import { Copy, Pencil, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -12,14 +12,59 @@ import { inputClass } from '@/settings/ui'
 import { fromWords, listTitle, ordered, type DeployList, type Step, type Target, type When } from './model'
 
 type Reload = (list?: DeployList) => unknown
-type Act = 'tick' | 'keep' | 'drop' | 'undo'
+type Act = 'tick' | 'keep' | 'drop' | 'undo' | 'delete' | 'restore'
+type Save = (step: Step, text: string, when: When | '') => Promise<boolean>
 
 const UNDO_FOR = 8000
 
-function Row({ step, busy, act }: { step: Step; busy: boolean; act: (what: Act, step: Step, done?: boolean) => void }) {
+function WhenSelect({ value, onChange }: { value: When | ''; onChange: (when: When | '') => void }) {
+  return (
+    <select aria-label="When" value={value} onChange={(e) => onChange(e.target.value as When | '')} className={cn(inputClass, 'shrink-0')}>
+      <option value="">Yardbell picks</option>
+      <option value="before">Before the deploy</option>
+      <option value="after">After the deploy</option>
+    </select>
+  )
+}
+
+function EditRow({ step, busy, save, onDone }: { step: Step; busy: boolean; save: Save; onDone: () => void }) {
+  const [text, setText] = useState(step.text)
+  const [when, setWhen] = useState<When | ''>(step.when)
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (await save(step, text, when)) onDone()
+  }
+  return (
+    <li data-step={step.id} data-step-edit className="flex items-start gap-2">
+      <span aria-hidden className="size-3.5 shrink-0" />
+      <form
+        onSubmit={submit}
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape') return
+          e.preventDefault()
+          onDone()
+        }}
+        className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
+      >
+        <input aria-label="Step" autoFocus value={text} onChange={(e) => setText(e.target.value)} className={cn(inputClass, 'min-w-40 flex-1')} />
+        <WhenSelect value={when} onChange={setWhen} />
+        <Button type="submit" size="xs" variant="outline" disabled={busy || !text.trim()}>
+          Save
+        </Button>
+        <Button type="button" size="xs" variant="ghost" onClick={onDone}>
+          Cancel
+        </Button>
+      </form>
+    </li>
+  )
+}
+
+function Row({ step, busy, act, save }: { step: Step; busy: boolean; act: (what: Act, step: Step, done?: boolean) => void; save: Save }) {
+  const [editing, setEditing] = useState(false)
   const { status } = step
   const tickable = status === 'open' || status === 'done'
   const settled = status === 'done' || status === 'dropped'
+  if (editing) return <EditRow step={step} busy={busy} save={save} onDone={() => setEditing(false)} />
   return (
     <li data-step={step.id} className="flex items-start gap-2">
       {tickable ? (
@@ -68,6 +113,23 @@ function Row({ step, busy, act }: { step: Step; busy: boolean; act: (what: Act, 
             Undo
           </Button>
         )}
+        {status !== 'dropped' && (
+          <Button type="button" size="icon-xs" variant="ghost" disabled={busy} aria-label="Edit step" title="Edit step" onClick={() => setEditing(true)} className="text-muted-foreground">
+            <Pencil />
+          </Button>
+        )}
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          disabled={busy}
+          aria-label="Delete step"
+          title="Deletes the step. You can undo that"
+          onClick={() => act('delete', step)}
+          className="text-muted-foreground hover:text-destructive"
+        >
+          <Trash2 />
+        </Button>
       </span>
     </li>
   )
@@ -86,13 +148,27 @@ export function DeploySteps({ list, reload, shown }: { list: DeployList; reload:
     try {
       const got = await api<{ list?: DeployList }>('POST', `/api/deploy-steps/${what}`, what === 'tick' ? { id: step.id, done: ticked } : { id: step.id })
       if (what === 'drop') toast('Dropped', { duration: UNDO_FOR, action: { label: 'Undo', onClick: () => void act('undo', step) } })
+      if (what === 'delete') toast('Deleted', { duration: UNDO_FOR, action: { label: 'Undo', onClick: () => void act('restore', step) } })
       await reload(got.list)
     } catch (e) {
       toast.error((e as Error).message)
     }
     setBusy(false)
   }
-  const row = (step: Step) => <Row key={step.id} step={step} busy={busy} act={act} />
+  const save: Save = async (step, text, when) => {
+    setBusy(true)
+    try {
+      const got = await api<{ list?: DeployList }>('POST', '/api/deploy-steps/edit', { id: step.id, text, ...(when ? { when } : {}) })
+      await reload(got.list)
+      return true
+    } catch (e) {
+      toast.error((e as Error).message)
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+  const row = (step: Step) => <Row key={step.id} step={step} busy={busy} act={act} save={save} />
 
   return (
     <div data-deploy-steps className="grid gap-2 text-[13px] leading-relaxed">
@@ -139,11 +215,7 @@ export function AddStep({ target, onAdded }: { target: Target; onAdded: (list: D
   return (
     <form onSubmit={add} className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
       <input aria-label="Step" placeholder="Run a task, add an ENV key, turn on a flag" value={text} onChange={(e) => setText(e.target.value)} className={cn(inputClass, 'min-w-40 flex-1')} />
-      <select aria-label="When" value={when} onChange={(e) => setWhen(e.target.value as When | '')} className={cn(inputClass, 'shrink-0')}>
-        <option value="">Yardbell picks</option>
-        <option value="before">Before the deploy</option>
-        <option value="after">After the deploy</option>
-      </select>
+      <WhenSelect value={when} onChange={setWhen} />
       <Button type="submit" size="sm" variant="outline" disabled={busy || !text.trim()}>
         Add a step
       </Button>
@@ -175,7 +247,11 @@ export function DeployStepsDialog({ of, onClose }: { of: Opened | null; onClose:
   return (
     <Dialog open={of !== null} onOpenChange={(o) => !o && onClose()}>
       {of && (
-        <DialogContent aria-describedby={undefined} className="max-h-[85dvh] overflow-y-auto sm:max-w-xl">
+        <DialogContent
+          aria-describedby={undefined}
+          onEscapeKeyDown={(e) => (e.target as Element | null)?.closest?.('[data-step-edit]') && e.preventDefault()}
+          className="max-h-[85dvh] overflow-y-auto sm:max-w-xl"
+        >
           <div className="grid gap-0.5">
             <DialogTitle>Deploy steps</DialogTitle>
             {list && (
