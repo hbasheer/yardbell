@@ -23,15 +23,26 @@ import { DeleteSheet } from './DeleteSheet'
 import { DeployStepsTab } from './DeployStepsTab'
 import { FilterSheet } from './FilterSheet'
 import { LogTab } from './LogTab'
-import { cannotDelete, deleteConfirm, deletedText, filtersOn, NO_FILTER, type Filter, type Months } from './model'
+import { cannotDelete, deleteConfirm, deletedText, filtersOn, NO_FILTER, NO_SHIPPED_FILTER, shippedFiltersOn, type Filter, type Months, type ShippedFilter } from './model'
 import { NumbersTab } from './NumbersTab'
 import { messageOf } from './parts'
+import { ShippedFilterSheet } from './ShippedFilterSheet'
 import { ShippedTab } from './ShippedTab'
 
 const TYPED_MS = 300
 const NOTICE_MS = 6000
 
 type Tab = 'shipped' | 'log' | 'numbers' | 'deploy-steps'
+type Searched = 'shipped' | 'log'
+const SEARCH: Record<Searched, { search: string; filter: string }> = {
+  shipped: { search: 'Search what shipped', filter: 'Filter what shipped' },
+  log: { search: 'Search the log', filter: 'Filter the log' }
+}
+const NOT_SEARCHING: Record<Searched, boolean> = { shipped: false, log: false }
+const NOTHING_TYPED: Record<Searched, string> = { shipped: '', log: '' }
+
+const searchedIn = (tab: Tab): Searched | null => (tab === 'shipped' || tab === 'log' ? tab : null)
+
 const TABS: Segment<Tab>[] = [
   { id: 'shipped', label: 'Shipped' },
   { id: 'log', label: 'Log' },
@@ -49,9 +60,11 @@ export function ActivityScreen({ server, multipleServers }: { server: PairedServ
   const { state } = useServerState(server)
   const [tab, setTab] = useState<Tab>('shipped')
   const [filter, setFilter] = useState<Filter>(NO_FILTER)
-  const [typed, setTyped] = useState('')
-  const [searching, setSearching] = useState(false)
-  const [filtering, setFiltering] = useState(false)
+  const [shipped, setShipped] = useState<ShippedFilter>(NO_SHIPPED_FILTER)
+  const [repos, setRepos] = useState<string[]>([])
+  const [typed, setTyped] = useState(NOTHING_TYPED)
+  const [searching, setSearching] = useState(NOT_SEARCHING)
+  const [filtering, setFiltering] = useState<Searched | null>(null)
   const [moreOpen, setMoreOpen] = useState(false)
   const [picking, setPicking] = useState(false)
   const [asked, setAsked] = useState<{ before: string | null; months: Months } | null>(null)
@@ -62,7 +75,7 @@ export function ActivityScreen({ server, multipleServers }: { server: PairedServ
   const places = useQuery({
     queryKey: ['activity', server.id, 'places'],
     queryFn: () => readPlaces(server),
-    enabled: filtering,
+    enabled: filtering === 'log',
     meta: { serverId: server.id }
   })
   const months = useQuery({
@@ -72,7 +85,10 @@ export function ActivityScreen({ server, multipleServers }: { server: PairedServ
     meta: { serverId: server.id }
   })
   useEffect(() => {
-    const later = setTimeout(() => setFilter((f) => (f.text === typed ? f : { ...f, text: typed })), TYPED_MS)
+    const later = setTimeout(() => {
+      setFilter((f) => (f.text === typed.log ? f : { ...f, text: typed.log }))
+      setShipped((f) => (f.text === typed.shipped ? f : { ...f, text: typed.shipped }))
+    }, TYPED_MS)
     return () => clearTimeout(later)
   }, [typed])
   useEffect(() => {
@@ -81,13 +97,19 @@ export function ActivityScreen({ server, multipleServers }: { server: PairedServ
     return () => clearTimeout(later)
   }, [notice])
 
-  const toggleSearch = () => {
-    if (searching) setTyped('')
-    setSearching(!searching)
+  const searched = searchedIn(tab)
+  const type = (on: Searched, text: string) => setTyped((t) => ({ ...t, [on]: text }))
+  const toggleSearch = (on: Searched) => {
+    if (searching[on]) type(on, '')
+    setSearching((s) => ({ ...s, [on]: !s[on] }))
   }
   const clear = () => {
-    setTyped('')
+    type('log', '')
     setFilter({ ...NO_FILTER, all: filter.all })
+  }
+  const clearShipped = () => {
+    type('shipped', '')
+    setShipped(NO_SHIPPED_FILTER)
   }
   const ask = (before: string | null) => {
     if (!months.data) return
@@ -136,14 +158,14 @@ export function ActivityScreen({ server, multipleServers }: { server: PairedServ
         subtitle={multipleServers ? server.machine : undefined}
         trailing={
           <>
-            {tab === 'log' ? (
+            {searched ? (
               <>
-                <NavBarButton icon={Search} accessibilityLabel="Search the log" active={searching} onPress={toggleSearch} />
+                <NavBarButton icon={Search} accessibilityLabel={SEARCH[searched].search} active={searching[searched]} onPress={() => toggleSearch(searched)} />
                 <NavBarButton
                   icon={ListFilter}
-                  accessibilityLabel="Filter the log"
-                  onPress={() => setFiltering(true)}
-                  badge={{ count: filtersOn(filter), color: colors.accentBlue }}
+                  accessibilityLabel={SEARCH[searched].filter}
+                  onPress={() => setFiltering(searched)}
+                  badge={{ count: searched === 'log' ? filtersOn(filter) : shippedFiltersOn(shipped), color: colors.accentBlue }}
                 />
               </>
             ) : null}
@@ -156,19 +178,27 @@ export function ActivityScreen({ server, multipleServers }: { server: PairedServ
         }
       />
       <Segmented segments={TABS} value={tab} onChange={setTab} />
-      {tab === 'log' && searching ? (
+      {searched && searching[searched] ? (
         <View style={styles.search}>
-          <SearchField value={typed} onChangeText={setTyped} placeholder="Search the log" autoFocus onClear={() => setTyped('')} />
+          <SearchField
+            key={searched}
+            value={typed[searched]}
+            onChangeText={(text) => type(searched, text)}
+            placeholder={SEARCH[searched].search}
+            autoFocus
+            onClear={() => type(searched, '')}
+          />
         </View>
       ) : null}
       {notice ? <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} /> : null}
       <View style={styles.fill}>
-        {tab === 'shipped' ? <ShippedTab key={reloads} {...shared} /> : null}
+        {tab === 'shipped' ? <ShippedTab key={reloads} {...shared} filter={shipped} onClear={clearShipped} onRepos={setRepos} /> : null}
         {tab === 'log' ? <LogTab key={reloads} {...shared} state={state} filter={filter} onClear={clear} /> : null}
         {tab === 'numbers' ? <NumbersTab {...shared} /> : null}
         {tab === 'deploy-steps' ? <DeployStepsTab {...shared} /> : null}
       </View>
-      <FilterSheet visible={filtering} filter={filter} places={places.data} onChange={setFilter} onClose={() => setFiltering(false)} />
+      <FilterSheet visible={filtering === 'log'} filter={filter} places={places.data} onChange={setFilter} onClose={() => setFiltering(null)} />
+      <ShippedFilterSheet visible={filtering === 'shipped'} filter={shipped} repos={repos} onChange={setShipped} onClose={() => setFiltering(null)} />
       <PullDownMenu visible={moreOpen} anchorRef={moreRef} groups={[deletes]} onClose={() => setMoreOpen(false)} />
       <DeleteSheet visible={picking} before={months.data?.before ?? []} onPick={ask} onClose={() => setPicking(false)} />
       {asked ? (

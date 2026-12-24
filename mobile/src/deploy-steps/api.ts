@@ -35,8 +35,14 @@ export function tickStep(server: PairedServer, id: string, done: boolean): Promi
   return client(server).post<Changed>('/api/deploy-steps/tick', { id, done })
 }
 
+export function editStep(server: PairedServer, id: string, text: string, when?: When): Promise<Changed> {
+  return client(server).post<Changed>('/api/deploy-steps/edit', { id, text, ...(when ? { when } : {}) })
+}
+
 const change = (path: string) => (server: PairedServer, id: string) => client(server).post<Changed>(`/api/deploy-steps/${path}`, { id })
 
 export const keepStep = change('keep')
 export const dropStep = change('drop')
 export const undoDrop = change('undo')
+export const deleteStep = change('delete')
+export const restoreStep = change('restore')

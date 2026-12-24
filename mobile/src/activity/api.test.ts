@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { deleteLog, readMonths } from './api'
+import { deleteLog, readMonths, readShipped } from './api'
+import { NO_SHIPPED_FILTER } from './model'
 
 const server = { id: 'http://h:1', address: 'http://h:1', token: 'ybd_t', machine: 'M', deviceId: '1' }
 
@@ -15,6 +16,27 @@ const call = (fetchMock: ReturnType<typeof reply>) => {
 }
 
 afterEach(() => vi.unstubAllGlobals())
+
+describe('reading what shipped', () => {
+  const shipped = { pulls: [], older: '2026-12-12T10:00:00', delete_number: 1, repos: ['acme/app'] }
+
+  it('reads the newest week with no filters', async () => {
+    const f = reply(shipped)
+    expect(await readShipped(server, NO_SHIPPED_FILTER)).toEqual(shipped)
+    expect(call(f)).toEqual({ url: 'http://h:1/api/activity/shipped', method: 'GET', body: undefined })
+  })
+
+  it('keeps the filters when it reads an older week', async () => {
+    const f = reply(shipped)
+    await readShipped(server, { text: 'flag', repo: 'acme/app', steps: true, unreleased: false }, '2026-12-12T10:00:00')
+    expect(call(f).url).toBe('http://h:1/api/activity/shipped?q=flag&repo=acme%2Fapp&steps=1&before=2026-12-12T10%3A00%3A00')
+  })
+
+  it('asks for an update when the server has no such route', async () => {
+    reply({}, 404)
+    await expect(readShipped(server, NO_SHIPPED_FILTER)).rejects.toThrow('Update Yardbell on M to see its activity.')
+  })
+})
 
 describe('deleting the log', () => {
   const deleted = { ok: true, entries: 1234, months: 2, unread: [], delete_number: 7 }

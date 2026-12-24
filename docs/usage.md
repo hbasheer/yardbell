@@ -1860,7 +1860,8 @@ its session, or its title alone when there is neither.
   steps** or **Not live yet** (no release found yet) to keep only those. The address keeps the
   filters, a change starts again from the newest week, and **Show older** goes back with them. A week
   where nothing matches says **Nothing shipped matches in this week**, and **Show older** still goes
-  further. **Copy** copies what is shown.
+  further. **Copy** copies what is shown. In the phone app the search and filter buttons sit at the
+  top of **Shipped**, as on **Log**, and the filters stay until you leave Activity.
 
 **Deploy steps** lists every [deploy steps](#deploy-steps) list with a step to do or a suggestion,
 grouped by ticket. Each says whether it is **working**, **waiting for the merge**, **due** or **set
@@ -2031,7 +2032,9 @@ has to be brought back with **Undo** before you change it. The trash can deletes
 not, and **Undo** in the message that follows, for 8 seconds, puts it back where it was. A deleted
 step counts nowhere, and Yardbell forgets it after a day: a list whose steps are all deleted needs
 nothing, holds no merge and sends no alert. Delete does not stop a step from coming back when an
-agent lists it again or a new commit finds it again; **Drop** does.
+agent lists it again or a new commit finds it again; **Drop** does. The phone app has the same
+pencil and trash can on each step, with **Save** and **Cancel** under the words and **Undo** in a
+bar under the list, or at the top of **Now** for a step on a Now card.
 
 **At the merge.** A list comes due when its pull request is merged, in Yardbell, by itself or on
 GitHub and GitLab. While a pull request has steps to do, Yardbell asks GitHub or GitLab about it

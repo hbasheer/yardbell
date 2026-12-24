@@ -7,10 +7,10 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 - **Change or delete a deploy step.** Each step has a pencil to change its words and when, and a
   trash can to delete it, with **Undo** right after. An edited suggestion stays a suggestion, and the
-  log says what changed.
+  log says what changed. The phone app has both too.
 - **Filters on Shipped.** Search by words, a repository or a number such as `#12`, pick a
   repository, and keep only pull requests **With deploy steps** or **Not live yet**. **Show older**
-  and **Copy** follow the filters.
+  and **Copy** follow the filters, on the web and in the phone app.
 
 ## [0.11.125] - 2026-12-24
 
