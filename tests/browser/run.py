@@ -12676,7 +12676,7 @@ class Suite:
         return self.b.js(f"[...document.querySelectorAll('{box} button')].map((x) => x.textContent.trim())")
 
     def press_named(self, box, name):
-        self.b.js(f"[...document.querySelectorAll('{box} button')].find((x) => x.textContent.trim() === {json.dumps(name)}).click()")
+        self.b.js(f"[...document.querySelectorAll({json.dumps(box + ' button')})].find((x) => x.textContent.trim() === {json.dumps(name)}).click()")
 
     def line_of(self, run):
         return self.said(f'[data-id="{run}"] small') or self.said('nav[aria-label="Runs"] [aria-current=true] small')
