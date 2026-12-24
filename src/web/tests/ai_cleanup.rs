@@ -8,29 +8,29 @@ use crate::snapshot::Activity;
 use chrono::Local;
 use std::sync::{Arc, Mutex};
 
-const WORKTREE: &str = "/r/slots/slot2-worktrees/todo-work";
-const ASK: &str = "ask the person with ask_person";
-const MARK: &str = "5f0c9e1a7b2d4c83";
+pub(super) const WORKTREE: &str = "/r/slots/slot2-worktrees/todo-work";
+pub(super) const ASK: &str = "ask the person with ask_person";
+pub(super) const MARK: &str = "5f0c9e1a7b2d4c83";
 
-fn inspected(made: &str, lines: &str) -> Output {
+pub(super) fn inspected(made: &str, lines: &str) -> Output {
     Output::ok_with(&format!(
         "TOP\t{WORKTREE}\nMAIN\t/r/slots/slot2\nLINKED\nBRANCH\ttodo-work\n{made}{lines}"
     ))
 }
 
-fn clean() -> Output {
+pub(super) fn clean() -> Output {
     with("")
 }
 
-fn with(lines: &str) -> Output {
+pub(super) fn with(lines: &str) -> Output {
     inspected(&format!("MADE\t{MARK}\n"), lines)
 }
 
-fn shown(r: &Rig, name: &str, activity: Option<Activity>) {
+pub(super) fn shown(r: &Rig, name: &str, activity: Option<Activity>) {
     show(&r.app.state, name, activity)
 }
 
-fn show(state: &crate::state::State, name: &str, activity: Option<Activity>) {
+pub(super) fn show(state: &crate::state::State, name: &str, activity: Option<Activity>) {
     let mut snap = state.snapshot("hp").unwrap();
     snap.sessions.retain(|s| s.tmux.as_deref() != Some(name));
     if let Some(activity) = activity {
@@ -57,7 +57,7 @@ fn show(state: &crate::state::State, name: &str, activity: Option<Activity>) {
     });
 }
 
-fn session_of(r: &Rig, key: &str) -> (String, Option<String>) {
+pub(super) fn session_of(r: &Rig, key: &str) -> (String, Option<String>) {
     match r.app.taken.marks().get(key) {
         Some(Mark::Took {
             session: Some(session),
@@ -68,7 +68,7 @@ fn session_of(r: &Rig, key: &str) -> (String, Option<String>) {
     }
 }
 
-fn on_the_branch(r: &Rig, made: bool) {
+pub(super) fn on_the_branch(r: &Rig, made: bool) {
     let made = match made {
         true => format!("CREATED\nMADE\t{MARK}\n"),
         false => String::new(),
@@ -82,11 +82,11 @@ fn on_the_branch(r: &Rig, made: bool) {
 }
 
 // The AI starts its session in a new worktree, as it does for a To do item or a ticket.
-async fn started(r: &Rig, conversation: &str, key: &str) -> String {
+pub(super) async fn started(r: &Rig, conversation: &str, key: &str) -> String {
     started_in(r, conversation, key, true).await
 }
 
-async fn started_in(r: &Rig, conversation: &str, key: &str, made: bool) -> String {
+pub(super) async fn started_in(r: &Rig, conversation: &str, key: &str, made: bool) -> String {
     on_the_branch(r, made);
     let start = json!({
         "machine": "hp", "path": "/r/slots/slot2", "branch": "todo-work",
@@ -101,27 +101,27 @@ async fn started_in(r: &Rig, conversation: &str, key: &str, made: bool) -> Strin
     name
 }
 
-async fn an_ai_item(r: &Rig) -> (u64, String, String) {
+pub(super) async fn an_ai_item(r: &Rig) -> (u64, String, String) {
     let (id, conversation) = taken_item(r).await;
     let name = started(r, &conversation, &format!("ticket:todo:{id}")).await;
     (id, conversation, name)
 }
 
-fn done(r: &Rig, id: u64) {
+pub(super) fn done(r: &Rig, id: u64) {
     r.app.todos.done(id, Local::now()).unwrap();
 }
 
-async fn stop(r: &Rig, conversation: &str, name: &str) -> Value {
+pub(super) async fn stop(r: &Rig, conversation: &str, name: &str) -> Value {
     let stop = json!({ "machine": "hp", "name": name });
     dispatch_tool(r, Some(conversation), "stop_session", stop).await
 }
 
-async fn remove(r: &Rig, conversation: &str, path: &str) -> Value {
+pub(super) async fn remove(r: &Rig, conversation: &str, path: &str) -> Value {
     let remove = json!({ "machine": "hp", "path": path });
     dispatch_tool(r, Some(conversation), "remove_worktree", remove).await
 }
 
-fn refused(result: &Value, why: &str) {
+pub(super) fn refused(result: &Value, why: &str) {
     assert_eq!(result["isError"], true, "{result}");
     assert!(
         text(result).starts_with("Refused, not run:"),
@@ -130,7 +130,7 @@ fn refused(result: &Value, why: &str) {
     assert!(text(result).contains(why), "{why}: {result}");
 }
 
-fn the_ai_did(r: &Rig, tool: &str) -> Vec<crate::journal::Entry> {
+pub(super) fn the_ai_did(r: &Rig, tool: &str) -> Vec<crate::journal::Entry> {
     super::activity::logged(r)
         .into_iter()
         .filter(|e| e.what == "ai.acted" && e.tool == tool && e.who == Who::Ai)

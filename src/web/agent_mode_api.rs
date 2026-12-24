@@ -20,6 +20,24 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/runs/{id}/take-over", post(take_run))
         .route("/api/runs/{id}/hand-to-ai", post(hand_run))
         .route("/api/agent-mode", get(line).post(levels))
+        .route("/api/ai-rules", get(rules).post(save_rules))
+}
+
+async fn rules(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+    Ok(Json(app.config()?.ai_rules.view()).into_response())
+}
+
+// Behind the sign-in and the same-page check like every Settings route, and reached by no tool:
+// tools come in through /mcp, and change_settings refuses this area.
+async fn save_rules(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<crate::ai::rules::AiRules>,
+) -> Result<Response, ApiError> {
+    app.settings
+        .set_ai_rules(req.trimmed())
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    app.state.touch();
+    Ok(Json(app.config()?.ai_rules.view()).into_response())
 }
 
 async fn line() -> Json<serde_json::Value> {
@@ -185,6 +203,10 @@ impl AppState {
     }
 
     pub(crate) fn taken_from_the_ai(&self, key: &str) {
+        self.taken.person_took(
+            key.strip_prefix("session:"),
+            key.strip_prefix(agent_mode::run_key("").as_str()),
+        );
         self.wakes.let_go(key);
         let Some(id) = self.dispatch.ai_conversation_of(key) else {
             return;

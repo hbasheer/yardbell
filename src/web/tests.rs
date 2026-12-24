@@ -16,6 +16,7 @@ mod activity;
 mod agent_mode;
 mod ai;
 mod ai_cleanup;
+mod ai_rules;
 mod ai_takes;
 mod auto_merge;
 mod changes;

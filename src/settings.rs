@@ -498,8 +498,23 @@ impl Settings {
     }
 
     fn save(&self, cfg: &Config, backup: PathBuf, ssh: Option<PathBuf>) -> Result<(), String> {
+        self.write(cfg, backup, ssh, false)
+    }
+
+    fn write(
+        &self,
+        cfg: &Config,
+        backup: PathBuf,
+        ssh: Option<PathBuf>,
+        ai_rules: bool,
+    ) -> Result<(), String> {
+        let old = Config::load(&backup).map_err(|e| e.to_string());
+        let kept = old.as_ref().is_ok_and(|old| old.ai_rules == cfg.ai_rules);
+        if !ai_rules && !kept {
+            return Err(crate::ai::rules::ONLY_THE_PERSON.into());
+        }
         cfg.save(&self.cfg_path).map_err(|e| e.to_string())?;
-        if let Ok(old) = Config::load(&backup) {
+        if let Ok(old) = old {
             for entry in journal::settings::changed(&old, cfg) {
                 self.journal.record(entry);
             }
@@ -716,6 +731,20 @@ impl Settings {
         cfg.validate().map_err(|e| e.to_string())?;
         let backup = self.backup_config()?;
         self.save(&cfg, backup, None)
+    }
+
+    // The one way the AI's rules change: the person's own Settings, Agent mode.
+    pub fn set_ai_rules(&self, rules: crate::ai::rules::AiRules) -> Result<(), String> {
+        let mut cfg = self.load()?;
+        let lines = cfg.ai_rules.changes(&rules);
+        cfg.ai_rules = rules;
+        cfg.validate().map_err(|e| e.to_string())?;
+        let backup = self.backup_config()?;
+        self.write(&cfg, backup, None, true)?;
+        for line in lines {
+            self.log(crate::ai::rules::AREA, &line);
+        }
+        Ok(())
     }
 
     pub fn set_voice(&self, voice: crate::config::VoiceSettings) -> Result<(), String> {

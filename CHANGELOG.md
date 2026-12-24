@@ -23,6 +23,16 @@ and the project uses [Semantic Versioning](https://semver.org).
   other worktree, also not one that was there before its session started. The AI's sessions carry a
   short tag in their names, such as `hp-todo-5-k3x9qa`, so a session you start later on the same
   branch is never taken for one of the AI's. Both steps are in the Activity log.
+- **AI rules in Settings** (TODO-7). Settings, **Agent mode** lists the rules for when the AI may
+  stop sessions and remove worktrees, each with a checkbox: whether it may do either, also after you
+  typed in the session, only its own session and the worktree Yardbell made for it, only when the
+  work is finished, only when the session is idle, and only when nothing is unsaved. They all start
+  on, as the AI worked until now, and an older settings file keeps them on. The two that can cost
+  you work when off carry a warning. **Add rule** adds your own **Ask me first** or **Never** rule,
+  for a step, a machine and a folder, with a checkbox, a pencil and a trash can. Yardbell reads the
+  rules at the moment of each step and names the rule in a refusal. Only you change them: the AI,
+  Dispatch and outside tools may read them, and every change from them is refused. Each change you
+  make is in the Activity log.
 - **A worktree whose git cannot list its changes is not removed as clean.** When `git status` or
   `git log` fails in a worktree, Remove worktree says so instead of finding nothing to lose.
 

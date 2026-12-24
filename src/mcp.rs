@@ -268,7 +268,7 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "stop_session",
-            "End a tmux session and the agent in it. Yardbell's AI may stop only the session it started for the work it follows, once that work is done (a To do item marked done, a Linear ticket in a done state), the session is idle and its folder has no uncommitted or untracked changes and no commits that exist nowhere else; otherwise it asks the person with ask_person.",
+            "End a tmux session and the agent in it. For Yardbell's AI the person's AI rules decide (read_settings, area ai_rules); as they start, it may stop only the session it started for the work it follows, once that work is done (a To do item marked done, a Linear ticket in a done state), the session is idle and its folder has no uncommitted or untracked changes and no commits that exist nowhere else. A refusal names the rule; then it asks the person with ask_person.",
             json!({ "machine": machine, "name": session }),
             &["machine", "name"],
         ),
@@ -344,7 +344,7 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "remove_worktree",
-            "Remove a git worktree that Yardbell or anyone made, with git worktree remove and prune. It never removes a repository's main checkout, refuses while a session runs in it, and refuses when it has uncommitted changes or commits that no remote or other branch has; only the user can remove those, in Yardbell. delete_branch also deletes its branch when that is merged. Yardbell's AI may remove only the worktree Yardbell made for the session it started for the work it follows, once that session has ended and the work is done.",
+            "Remove a git worktree that Yardbell or anyone made, with git worktree remove and prune. It never removes a repository's main checkout, refuses while a session runs in it, and refuses when it has uncommitted changes or commits that no remote or other branch has; only the user can remove those, in Yardbell. delete_branch also deletes its branch when that is merged. For Yardbell's AI the person's AI rules decide as well (read_settings, area ai_rules); as they start, it may remove only the worktree Yardbell made for the session it started for the work it follows, once that session has ended and the work is done.",
             json!({
                 "machine": machine,
                 "path": { "type": "string", "description": "Absolute path of the worktree" },
@@ -415,7 +415,7 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "change_settings",
-            "Propose a change to one settings area. Read the area first with read_settings, edit the value it returns and send the whole area back as value. Leave every (hidden) as it is: it keeps the stored credential. The change is checked as Settings checks it, and any problem comes back to you to correct. From Dispatch it becomes a step the user approves unless the user's rules let it run; from another client it waits in the user's Proposals inbox; a change to the dispatch area always waits for the user. Once saved, Settings, Undo reverses it. security and about are read only, machines cannot be added or removed here, and pipelines.ended_on_now is the user's own choice on the Pipelines page: what you send for it is ignored.",
+            "Propose a change to one settings area. Read the area first with read_settings, edit the value it returns and send the whole area back as value. Leave every (hidden) as it is: it keeps the stored credential. The change is checked as Settings checks it, and any problem comes back to you to correct. From Dispatch it becomes a step the user approves unless the user's rules let it run; from another client it waits in the user's Proposals inbox; a change to the dispatch area always waits for the user. Once saved, Settings, Undo reverses it. security, about and ai_rules are read only, and no change is proposed for them: only the person changes the AI's rules, in Settings. machines cannot be added or removed here, and pipelines.ended_on_now is the user's own choice on the Pipelines page: what you send for it is ignored.",
             json!({
                 "area": { "type": "string", "enum": crate::mcp_change::CHANGEABLE },
                 "value": { "type": ["object", "array"], "description": "The whole area as read_settings returned it, with your edits" },
@@ -944,10 +944,14 @@ async fn ai_step(
     let cleans_up =
         crate::web::ai_cleanup::TOOLS.contains(&name) && verdict.approval != Approval::Deny;
     let judged = match cleans_up {
-        true => match crate::web::ai_cleanup::check(app, cfg, conversation, name, &input).await {
-            Ok(()) => Judged::Now,
-            Err(why) => Judged::Never(why),
-        },
+        true => {
+            use crate::web::ai_cleanup::{check, Cleared};
+            match check(app, cfg, conversation, name, &input, step).await {
+                Ok(Cleared::Now) => Judged::Now,
+                Ok(Cleared::Ask(why)) => Judged::Card(why),
+                Err(why) => Judged::Never(why),
+            }
+        }
         false => ai_judged(app, cfg, conversation, &verdict, name, &input, step),
     };
     if let Judged::Never(reason) = judged {
@@ -1490,6 +1494,12 @@ fn check_settings(app: &AppState, cfg: &Config, change: &SettingsChange) -> Resu
             return Err(bad(
                 "security is read only for tools. Change this in Settings, Security.".into(),
             ))
+        }
+        crate::ai::rules::AREA => {
+            return Err(bad(format!(
+                "ai_rules is read only for tools: {}. Do not propose it.",
+                crate::ai::rules::ONLY_THE_PERSON
+            )))
         }
         "about" => {
             return Err(bad(

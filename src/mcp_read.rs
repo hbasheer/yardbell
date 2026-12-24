@@ -9,7 +9,7 @@ use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-pub const AREAS: [&str; 14] = [
+pub const AREAS: [&str; 15] = [
     "dispatch",
     "triggers",
     "worktree_setup",
@@ -24,6 +24,7 @@ pub const AREAS: [&str; 14] = [
     "security",
     "about",
     "agent_mode",
+    "ai_rules",
 ];
 
 const HIDDEN: &str = "(hidden)";
@@ -71,7 +72,8 @@ pub fn tools() -> Vec<Value> {
         "read_settings",
         "One area of Yardbell's settings as Settings shows it, with what it may be set to. Areas: \
 dispatch, triggers, worktree_setup, agents, session_mcp_servers, phone, health_checks, machines, pipelines, \
-pull_requests, connectors, security, about, agent_mode. Secrets are never shown: a setting that uses one shows \
+pull_requests, connectors, security, about, agent_mode, ai_rules (the rules for when Yardbell's AI may stop \
+sessions and remove worktrees, which only the person changes). Secrets are never shown: a setting that uses one shows \
 ${secret:name}, and any other credential shows (hidden).",
         json!({ "area": { "type": "string", "enum": AREAS } }),
         &["area"],
@@ -371,6 +373,7 @@ async fn settings(app: &AppState, area: &str) -> Result<Value, ApiError> {
         "agent_mode" => {
             json!({ "mode": ["human", "ai"] })
         }
+        "ai_rules" => json!({}),
         _ => {
             return Err(bad(format!(
                 "there is no settings area {area:?}; the areas are {}",
@@ -420,6 +423,11 @@ async fn settings(app: &AppState, area: &str) -> Result<Value, ApiError> {
             "paused": app.ai_pause.is_on(),
             "change_in": "Settings, Agent mode. Only the person changes it.",
         }),
+        "ai_rules" => {
+            let mut rules = cfg.ai_rules.view();
+            rules["change_in"] = json!("Settings, Agent mode. Only the person changes them.");
+            rules
+        }
         _ => value_of(&cfg, area),
     };
     Ok(json!({ "area": area, "value": value, "choices": choices }))

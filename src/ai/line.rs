@@ -7,11 +7,12 @@ use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-pub const NEVER: [&str; 8] = [
+pub const NEVER: [&str; 9] = [
     "Merge, by any route: the Merge button, merge_pull, a merge command, a merge tool or a push to main",
     "Change merge settings: who may merge, one tap merge, risk and protected main",
     "Touch secrets, keys, logins or the passcode",
     "Change Dispatch's approval or rules",
+    "Change its own AI rules: only you change them, in Settings",
     "Pause or resume itself, or the emergency stop",
     "Change where AI mode applies",
     "Change phone notifications or the Activity log's settings",
@@ -38,7 +39,7 @@ pub const NOW: [&str; 8] = [
     "Answer an agent, and retry or send back a step at most twice",
     "Send high and medium review findings back, at most two rounds",
     "Push, move or review sessions in AI places",
-    "Stop the session it started for its work and remove that session's worktree, once the work is done, the session is idle and nothing in it is unsaved",
+    "Stop sessions and remove worktrees as your AI rules allow: as they start, only the session it started for its work and that session's worktree, once the work is done, the session is idle and nothing in it is unsaved",
     "Remember things in Dispatch's memory",
     "Ask you with a card on Now, and hand finished work back as Ready for you",
 ];

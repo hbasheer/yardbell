@@ -1003,6 +1003,8 @@ pub struct Config {
         skip_serializing_if = "crate::agent_mode::AgentMode::is_default"
     )]
     pub agent_mode: crate::agent_mode::AgentMode,
+    #[serde(default, skip_serializing_if = "crate::ai::rules::AiRules::is_default")]
+    pub ai_rules: crate::ai::rules::AiRules,
     pub machines: Vec<Machine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_ip: Option<String>,
@@ -1064,6 +1066,9 @@ impl Config {
                     "agent_mode names a machine that is not in machines: {name}"
                 ));
             }
+        }
+        if let Err(e) = self.ai_rules.validate(|m| self.machine(m).is_some()) {
+            return invalid(e);
         }
         if let Some(id) = &self.agent_mode.linear_to {
             if self.projects.get(id).is_none() {
@@ -2584,6 +2589,41 @@ mod tests {
             ask, "instructions: x\n",
             "asking is the default and not written"
         );
+    }
+
+    #[test]
+    fn an_older_file_without_ai_rules_gets_every_rule_on_and_saves_without_them() {
+        let cfg = load_str(BASE).unwrap();
+        assert!(cfg.ai_rules.is_default());
+        for rule in crate::ai::rules::BUILT_IN {
+            assert!(cfg.ai_rules.is_on(rule.key), "{}", rule.key);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yardbell.yml");
+        cfg.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("ai_rules"), "{text}");
+    }
+
+    #[test]
+    fn ai_rules_load_save_and_are_checked() {
+        let yaml = format!(
+            "{BASE}ai_rules:\n  idle: false\n  added:\n    - {{action: remove_worktree, machine: mini, approval: deny}}\n"
+        );
+        let cfg = load_str(&yaml).unwrap();
+        assert!(!cfg.ai_rules.idle);
+        assert!(cfg.ai_rules.own_only);
+        assert_eq!(cfg.ai_rules.added[0].machine, "mini");
+        assert!(cfg.ai_rules.added[0].on);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yardbell.yml");
+        cfg.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap().ai_rules, cfg.ai_rules);
+        let elsewhere = format!(
+            "{BASE}ai_rules:\n  added:\n    - {{action: stop_session, machine: hp, approval: deny}}\n"
+        );
+        let err = load_str(&elsewhere).unwrap_err().to_string();
+        assert!(err.contains("AI rule 1: there is no machine hp"), "{err}");
     }
 
     #[test]
