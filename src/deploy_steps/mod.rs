@@ -97,6 +97,11 @@ pub struct Step {
     pub added: String,
     pub changed: String,
     pub ticked: String,
+    // Earlier words of a step you edited, so the agent listing it again still finds that step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub said_as: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -266,6 +271,8 @@ impl Step {
             added: stamp(now),
             changed: stamp(now),
             ticked: String::new(),
+            said_as: Vec::new(),
+            edited: false,
         };
         step.reword(words.text, words.masked);
         step
@@ -276,6 +283,10 @@ impl Step {
         self.acts_on = rules::acts_on(&text).unwrap_or_default();
         self.text = text;
         self.masked = masked;
+    }
+
+    fn reads_as(&self, text: &str) -> bool {
+        rules::same_step(&self.text, text) || self.said_as.iter().any(|t| rules::same_step(t, text))
     }
 
     fn set(&mut self, status: Status, now: DateTime<Local>) {
@@ -359,9 +370,7 @@ impl List {
     }
 
     fn position(&self, text: &str) -> Option<usize> {
-        self.steps
-            .iter()
-            .position(|s| rules::same_step(&s.text, text))
+        self.steps.iter().position(|s| s.reads_as(text))
     }
 
     // Only a suggestion gives way. A step settled on another list never replaces one still open
@@ -641,14 +650,17 @@ next change."
                 let step = &mut list.steps[i];
                 match step.status {
                     Status::Suggested => {
-                        step.reword(text, masked);
+                        if !step.edited {
+                            step.reword(text, masked);
+                            step.when = item.when.unwrap_or(step.when);
+                        }
                         step.from = from.clone();
                         step.unlisted = false;
-                        step.when = item.when.unwrap_or(step.when);
                         step.set(Status::Open, now);
                         added.push(step.clone());
                     }
-                    Status::Open => step.when = item.when.unwrap_or(step.when),
+                    Status::Open if !step.edited => step.when = item.when.unwrap_or(step.when),
+                    Status::Open => {}
                     Status::Done | Status::Dropped => {}
                 }
             }
@@ -656,7 +668,7 @@ next change."
                 let left_out = step.from == *from
                     && step.status == Status::Open
                     && !step.kept
-                    && !named.iter().any(|t| rules::same_step(&step.text, t));
+                    && !named.iter().any(|t| step.reads_as(t));
                 if left_out {
                     step.unlisted = true;
                     step.set(Status::Suggested, now);
@@ -846,9 +858,14 @@ next change."
             }
             let was = step.text.clone();
             if step.text != text {
+                if !step.said_as.contains(&was) {
+                    step.said_as.push(was.clone());
+                }
                 step.reword(text, masked);
             }
             step.when = when;
+            step.kept = true;
+            step.edited = true;
             step.changed = stamp(now);
             let step = step.clone();
             said.push(lines::edited(list, &was, &step));
@@ -886,7 +903,13 @@ next change."
             };
             let list = &mut lists[l];
             let Deleted { step, at, .. } = list.deleted.remove(d);
-            if let Some(i) = list.position(&step.text) {
+            let again = |s: &Step| {
+                step.said_as
+                    .iter()
+                    .chain([&step.text])
+                    .any(|t| s.reads_as(t))
+            };
+            if let Some(i) = list.steps.iter().position(again) {
                 return Ok(list.steps[i].clone());
             }
             list.steps.insert(at.min(list.steps.len()), step.clone());

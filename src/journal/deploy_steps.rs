@@ -149,6 +149,8 @@ mod tests {
             added: String::new(),
             changed: String::new(),
             ticked: String::new(),
+            said_as: Vec::new(),
+            edited: false,
         }
     }
 

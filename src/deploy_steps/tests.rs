@@ -1243,6 +1243,81 @@ fn an_edit_rewords_a_step_and_keeps_its_status() {
     );
 }
 
+const TELL_SUPPORT: &str = "after: tell support the new prices are out";
+
+#[test]
+fn an_edit_outlasts_the_agent_listing_its_steps_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    let new = state(&s, &pull(1), &[TELL_SUPPORT, BACKFILL], &agent(), 0);
+    s.edit(&new[0].id, "post the new prices in #support", None, at(1))
+        .unwrap();
+    s.edit(&new[1].id, RUN_BACKFILL, Some(When::Before), at(1))
+        .unwrap();
+
+    let again = state(&s, &pull(1), &[TELL_SUPPORT, BACKFILL], &agent(), 2);
+    assert!(again.is_empty(), "nothing is added again");
+    assert_eq!(
+        shown(&list(&s, &pull(1))),
+        [
+            ("post the new prices in #support", When::After, Status::Open),
+            (RUN_BACKFILL, When::Before, Status::Open),
+        ]
+    );
+    assert!(list(&s, &pull(1)).steps.iter().all(|s| !s.unlisted));
+
+    state(&s, &pull(1), &[BACKFILL], &agent(), 3);
+    assert_eq!(
+        shown(&list(&store(&dir), &pull(1))),
+        [
+            ("post the new prices in #support", When::After, Status::Open),
+            (RUN_BACKFILL, When::Before, Status::Open),
+        ],
+        "a step you changed is yours, so the agent leaving it out does not set it aside"
+    );
+}
+
+#[test]
+fn a_changed_step_listed_again_while_deleted_is_not_put_back_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    let new = state(&s, &pull(1), &[TELL_SUPPORT], &agent(), 0);
+    let id = &new[0].id;
+    s.edit(id, "post the new prices in #support", None, at(1))
+        .unwrap();
+    s.delete(id, at(2)).unwrap();
+    let again = state(&s, &pull(1), &[TELL_SUPPORT], &agent(), 3);
+
+    assert_eq!(s.restore(id, at(4)), Ok(again[0].clone()));
+    assert_eq!(
+        texts(&list(&s, &pull(1))),
+        ["tell support the new prices are out"]
+    );
+}
+
+#[test]
+fn a_stated_suggestion_you_changed_keeps_your_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    let commit = found(
+        "tell support the new prices are out",
+        When::After,
+        "4f1c2d9",
+    );
+    let found = s
+        .suggested(&pull(1), &work(), &[commit], "aaa", at(0))
+        .unwrap();
+    s.edit(&found[0].id, "post the new prices in #support", None, at(1))
+        .unwrap();
+
+    let new = state(&s, &pull(1), &[TELL_SUPPORT], &agent(), 2);
+    assert_eq!(new.len(), 1);
+    assert_eq!(
+        shown(&list(&s, &pull(1))),
+        [("post the new prices in #support", When::After, Status::Open)]
+    );
+}
+
 #[test]
 fn a_deleted_step_comes_back_in_its_place_within_a_day() {
     let dir = tempfile::tempdir().unwrap();

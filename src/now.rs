@@ -1041,6 +1041,8 @@ mod tests {
             added: AT.into(),
             changed: AT.into(),
             ticked: String::new(),
+            said_as: Vec::new(),
+            edited: false,
         }
     }
 
