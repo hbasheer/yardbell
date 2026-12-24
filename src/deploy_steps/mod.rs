@@ -16,10 +16,12 @@ pub mod rules;
 mod tests;
 
 pub const KEEP_DAYS: i64 = 90;
+const DELETED_DAYS: i64 = 1;
 const ID_LEN: usize = 8;
-const GONE: &str = "This deploy step is not there any more";
+pub const GONE: &str = "This deploy step is not there any more";
 pub const GONE_LIST: &str = "This list of deploy steps is not there any more";
 const NO_WORDS: &str = "Write the step first";
+const TWICE: &str = "This list has that step already";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -109,6 +111,16 @@ pub struct List {
     pub live_alerted: String,
     pub changed: String,
     pub steps: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<Deleted>,
+}
+
+// A deleted step is kept with its place for a while, so an undo can still put it back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Deleted {
+    pub step: Step,
+    pub at: usize,
+    pub deleted: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,6 +307,7 @@ impl List {
             live_alerted: String::new(),
             changed: String::new(),
             steps: Vec::new(),
+            deleted: Vec::new(),
         }
     }
 
@@ -339,6 +352,10 @@ impl List {
             let suggested = s.status == Status::Suggested && !s.unlisted;
             s.when == When::Before && (s.status == Status::Open || suggested)
         })
+    }
+
+    fn kept(&self) -> bool {
+        !self.steps.is_empty() || !self.deleted.is_empty()
     }
 
     fn position(&self, text: &str) -> Option<usize> {
@@ -524,7 +541,7 @@ impl DeploySteps {
 
     // The lock is held until the file is written, so a later save can never land first. A change
     // that cannot be saved is taken back, so what is shown is what is on disk.
-    fn edit<T>(
+    fn apply<T>(
         &self,
         now: DateTime<Local>,
         f: impl FnOnce(&mut Vec<List>, &mut Vec<Entry>) -> Result<T, Error>,
@@ -539,7 +556,7 @@ impl DeploySteps {
                 return Err(e);
             }
         };
-        kept.lists.retain(|l| !l.steps.is_empty());
+        kept.lists.retain(List::kept);
         if kept.lists == before {
             return Ok(out);
         }
@@ -604,7 +621,7 @@ next change."
         from: &Origin,
         now: DateTime<Local>,
     ) -> Result<Vec<Step>, Error> {
-        self.edit(now, |lists, said| {
+        self.apply(now, |lists, said| {
             let list = live_or_new(lists, key, work);
             let mut added = Vec::new();
             let mut named = Vec::new();
@@ -660,7 +677,7 @@ next change."
         head: &str,
         now: DateTime<Local>,
     ) -> Result<Vec<Step>, Error> {
-        self.edit(now, |lists, said| {
+        self.apply(now, |lists, said| {
             let list = live_or_new(lists, key, work);
             let mut added = Vec::new();
             for found in found {
@@ -700,7 +717,7 @@ next change."
         now: DateTime<Local>,
     ) -> Result<Step, Error> {
         let words = cleaned(text).ok_or_else(|| Error::Refused(NO_WORDS.into()))?;
-        self.edit(now, |lists, said| {
+        self.apply(now, |lists, said| {
             let list = live_or_new(lists, key, work);
             Ok(put(list, said, words, when, from, now))
         })
@@ -717,7 +734,7 @@ next change."
         now: DateTime<Local>,
     ) -> Result<Step, Error> {
         let words = cleaned(text).ok_or_else(|| Error::Refused(NO_WORDS.into()))?;
-        self.edit(now, |lists, said| {
+        self.apply(now, |lists, said| {
             let list = lists.iter_mut().find(|l| l.id == id);
             let list = list.ok_or_else(|| Error::Missing(GONE_LIST.into()))?;
             Ok(put(list, said, words, when, from, now))
@@ -730,7 +747,7 @@ next change."
         now: DateTime<Local>,
         f: impl FnOnce(&mut Step) -> Result<Option<Change>, Error>,
     ) -> Result<Step, Error> {
-        self.edit(now, |lists, said| {
+        self.apply(now, |lists, said| {
             let (l, s) = locate(lists, id).ok_or_else(|| Error::Missing(GONE.into()))?;
             let change = f(&mut lists[l].steps[s])?;
             let step = lists[l].steps[s].clone();
@@ -799,6 +816,85 @@ next change."
         })
     }
 
+    // Without a when it is worked out from the new words, as for a step that is added.
+    pub fn edit<'a>(
+        &self,
+        id: &str,
+        text: impl Into<Said<'a>>,
+        when: Option<When>,
+        now: DateTime<Local>,
+    ) -> Result<Step, Error> {
+        let (text, masked) = cleaned(text).ok_or_else(|| Error::Refused(NO_WORDS.into()))?;
+        let when = when
+            .or_else(|| rules::when_in(&text))
+            .unwrap_or_else(|| rules::default_when(&text));
+        self.apply(now, |lists, said| {
+            let (l, s) = locate(lists, id).ok_or_else(|| Error::Missing(GONE.into()))?;
+            let list = &mut lists[l];
+            if list.steps[s].status == Status::Dropped {
+                return Err(Error::Refused(
+                    "This deploy step was dropped. Bring it back before you change it.".into(),
+                ));
+            }
+            let mut others = list.steps.iter().enumerate().filter(|(i, _)| *i != s);
+            if others.any(|(_, other)| rules::same_step(&other.text, &text)) {
+                return Err(Error::Refused(TWICE.into()));
+            }
+            let step = &mut list.steps[s];
+            if step.text == text && step.when == when {
+                return Ok(step.clone());
+            }
+            let was = step.text.clone();
+            if step.text != text {
+                step.reword(text, masked);
+            }
+            step.when = when;
+            step.changed = stamp(now);
+            let step = step.clone();
+            said.push(lines::edited(list, &was, &step));
+            Ok(step)
+        })
+    }
+
+    pub fn delete(&self, id: &str, now: DateTime<Local>) -> Result<List, Error> {
+        let of = self.apply(now, |lists, said| {
+            let (l, s) = locate(lists, id).ok_or_else(|| Error::Missing(GONE.into()))?;
+            let list = &mut lists[l];
+            let step = list.steps.remove(s);
+            said.push(lines::step(Change::Deleted, list, &step));
+            list.deleted.push(Deleted {
+                step,
+                at: s,
+                deleted: stamp(now),
+            });
+            Ok(list.id.clone())
+        })?;
+        let list = self.lock().lists.iter().find(|l| l.id == of).cloned();
+        list.ok_or_else(|| Error::Missing(GONE_LIST.into()))
+    }
+
+    // A step said again since it was deleted is on its list already, so that one stays.
+    pub fn restore(&self, id: &str, now: DateTime<Local>) -> Result<Step, Error> {
+        self.apply(now, |lists, said| {
+            let gone = lists.iter().enumerate().find_map(|(l, list)| {
+                let d = list.deleted.iter().position(|d| d.step.id == id)?;
+                Some((l, d))
+            });
+            let Some((l, d)) = gone else {
+                let (l, s) = locate(lists, id).ok_or_else(|| Error::Missing(GONE.into()))?;
+                return Ok(lists[l].steps[s].clone());
+            };
+            let list = &mut lists[l];
+            let Deleted { step, at, .. } = list.deleted.remove(d);
+            if let Some(i) = list.position(&step.text) {
+                return Ok(list.steps[i].clone());
+            }
+            list.steps.insert(at.min(list.steps.len()), step.clone());
+            said.push(lines::step(Change::Restored, list, &step));
+            Ok(step)
+        })
+    }
+
     // A due list stays where it is, so its steps come due there. A set-aside list stays set aside
     // with its settled steps and hands over only those still to decide. Any other list keyed
     // `from` joins, its session ended or not; the first becomes the new key's list when it has
@@ -813,10 +909,11 @@ next change."
         if from == to {
             return Ok(());
         }
-        self.edit(now, |lists, _| {
+        self.apply(now, |lists, _| {
             let mut whole: Option<List> = None;
             let mut set_aside_work: Option<Work> = None;
             let mut steps = Vec::new();
+            let mut gone = Vec::new();
             let mut i = 0;
             while i < lists.len() {
                 let list = &mut lists[i];
@@ -833,10 +930,11 @@ next change."
                 } else {
                     let mut moving = lists.remove(i);
                     steps.append(&mut moving.steps);
+                    gone.append(&mut moving.deleted);
                     whole.get_or_insert(moving);
                 }
             }
-            if steps.is_empty() {
+            if steps.is_empty() && gone.is_empty() {
                 return Ok(());
             }
             let j = live_at(lists, to).unwrap_or_else(|| {
@@ -857,12 +955,13 @@ next change."
             for step in steps {
                 target.fold(step);
             }
+            target.deleted.append(&mut gone);
             Ok(())
         })
     }
 
     pub fn session_ended(&self, key: &Key, now: DateTime<Local>) -> Result<(), Error> {
-        self.edit(now, |lists, _| {
+        self.apply(now, |lists, _| {
             if let Some(i) = live_at(lists, key) {
                 lists[i].session_ended = stamp(now);
             }
@@ -877,7 +976,7 @@ next change."
             "" => stamp(now),
             at => at.to_string(),
         };
-        self.edit(now, |lists, _| {
+        self.apply(now, |lists, _| {
             for list in lists
                 .iter_mut()
                 .filter(|l| l.key == key && l.merged.is_empty())
@@ -890,7 +989,7 @@ next change."
 
     pub fn closed(&self, pull: &str, now: DateTime<Local>) -> Result<(), Error> {
         let key = pull_url(pull);
-        self.edit(now, |lists, _| {
+        self.apply(now, |lists, _| {
             let open = lists
                 .iter_mut()
                 .filter(|l| l.key == key && l.merged.is_empty() && l.closed.is_empty());
@@ -903,7 +1002,7 @@ next change."
 
     pub fn reopened(&self, pull: &str, now: DateTime<Local>) -> Result<(), Error> {
         let key = pull_url(pull);
-        self.edit(now, |lists, _| {
+        self.apply(now, |lists, _| {
             let aside = lists
                 .iter_mut()
                 .filter(|l| l.key == key && l.stage() == Stage::SetAside);
@@ -915,9 +1014,12 @@ next change."
     }
 
     pub fn prune(&self, now: DateTime<Local>) -> Result<(), Error> {
-        let old = |stamp: &str| when(stamp).is_some_and(|at| now - at >= Duration::days(KEEP_DAYS));
-        self.edit(now, |lists, _| {
+        let older =
+            |stamp: &str, days| when(stamp).is_some_and(|at| now - at >= Duration::days(days));
+        let old = |stamp: &str| older(stamp, KEEP_DAYS);
+        self.apply(now, |lists, _| {
             for list in lists.iter_mut() {
+                list.deleted.retain(|d| !older(&d.deleted, DELETED_DAYS));
                 list.steps.retain(|s| {
                     let settled = matches!(s.status, Status::Done | Status::Dropped);
                     !settled || !old(&s.changed)
@@ -931,7 +1033,7 @@ next change."
     // Every due list is stamped, also one with nothing open yet, so a step stated after the
     // merge shows on its card without an alert of its own.
     pub fn take_alerts(&self, now: DateTime<Local>) -> Result<Vec<List>, Error> {
-        self.edit(now, |lists, _| {
+        self.apply(now, |lists, _| {
             let mut told = Vec::new();
             for list in lists
                 .iter_mut()
@@ -956,7 +1058,7 @@ next change."
             return Ok(None);
         }
         let key = pull_url(pull);
-        self.edit(now, |lists, _| {
+        self.apply(now, |lists, _| {
             let Some(list) = lists.iter_mut().find(|l| l.key == key) else {
                 return Ok(None);
             };

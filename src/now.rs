@@ -1062,6 +1062,7 @@ mod tests {
             live_alerted: String::new(),
             changed: AT.into(),
             steps,
+            deleted: Vec::new(),
         }
     }
 

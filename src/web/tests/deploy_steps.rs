@@ -750,3 +750,125 @@ async fn a_tap_merge_makes_its_deploy_steps_due() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(r.app.deploy_steps.list_of(&key).unwrap().is_due());
 }
+
+#[tokio::test]
+async fn edit_delete_and_restore_each_say_so() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    with_request(&r);
+    add(
+        &r,
+        &c,
+        on_session("add FOO_API_KEY to production", "before"),
+    )
+    .await;
+    let list = add(&r, &c, on_session("turn on bulk_export", "after")).await;
+    let id = step_of(&list, "turn on bulk_export")["id"].clone();
+    let post = |path: &'static str, body: Value| {
+        let (r, c) = (&r, &c);
+        async move {
+            let (status, said) = step_post(r, c, path, body).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {said}");
+            said["list"].clone()
+        }
+    };
+
+    let edit = json!({ "id": id, "text": "turn on bulk_export for everyone", "when": "before" });
+    let edited = post("/api/deploy-steps/edit", edit).await;
+    let step = step_of(&edited, "turn on bulk_export for everyone");
+    assert_eq!((&step["id"], &step["when"]), (&id, &json!("before")));
+    assert_eq!(step["status"], "open");
+    let line = super::activity::one(&r, "deploy_step.edited");
+    assert_eq!(
+        line.outside,
+        "turn on bulk_export for everyone (was: turn on bulk_export)"
+    );
+    let picks = json!({ "id": id, "text": "turn on bulk_export for everyone" });
+    let picked = post("/api/deploy-steps/edit", picks).await;
+    assert_eq!(
+        step_of(&picked, "turn on bulk_export for everyone")["when"],
+        "after",
+        "without a when Yardbell picks it from the words"
+    );
+
+    let deleted = post("/api/deploy-steps/delete", json!({ "id": id })).await;
+    assert_eq!(texts(&deleted), ["add FOO_API_KEY to production"]);
+    assert_eq!(deleted["all"], 1);
+    assert!(deleted.get("deleted").is_none(), "{deleted}");
+    let line = super::activity::one(&r, "deploy_step.deleted");
+    assert_eq!(line.outside, "turn on bulk_export for everyone");
+
+    let back = post("/api/deploy-steps/restore", json!({ "id": id })).await;
+    assert_eq!(
+        texts(&back),
+        [
+            "add FOO_API_KEY to production",
+            "turn on bulk_export for everyone"
+        ]
+    );
+    super::activity::one(&r, "deploy_step.restored");
+
+    let only = step_of(&back, "add FOO_API_KEY to production")["id"].clone();
+    post("/api/deploy-steps/delete", json!({ "id": id })).await;
+    let empty = post("/api/deploy-steps/delete", json!({ "id": only })).await;
+    assert_eq!((&empty["steps"], &empty["all"]), (&json!([]), &json!(0)));
+    let (_, tab) = get(&r, &c, "/api/deploy-steps").await;
+    assert_eq!(tab["tickets"], json!([]), "{tab}");
+    post("/api/deploy-steps/restore", json!({ "id": only })).await;
+
+    let cases = [
+        (
+            "/api/deploy-steps/edit",
+            json!({ "id": only, "text": "  " }),
+            StatusCode::BAD_REQUEST,
+            "Write the step first",
+        ),
+        (
+            "/api/deploy-steps/edit",
+            json!({ "id": "zzzz9999", "text": "tell support" }),
+            StatusCode::NOT_FOUND,
+            "This deploy step is not there any more",
+        ),
+        (
+            "/api/deploy-steps/delete",
+            json!({ "id": "zzzz9999" }),
+            StatusCode::NOT_FOUND,
+            "This deploy step is not there any more",
+        ),
+        (
+            "/api/deploy-steps/restore",
+            json!({ "id": "zzzz9999" }),
+            StatusCode::NOT_FOUND,
+            "This deploy step is not there any more",
+        ),
+    ];
+    for (path, body, status, error) in cases {
+        let said = refused(&r, &c, path, body.clone()).await;
+        assert_eq!(said, (status, error.to_string()), "{path} {body}");
+    }
+}
+
+#[tokio::test]
+async fn an_edit_of_the_shown_words_keeps_a_saved_secret() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    with_request(&r);
+    let text = format!("door code {SECRET}");
+    let list = add(&r, &c, on_session(&text, "before")).await;
+    let id = step_of(&list, &text)["id"].clone();
+    let mut secrets = r.app.secrets().unwrap();
+    secrets.set("door", SECRET, chrono::Utc::now()).unwrap();
+    secrets.save().unwrap();
+
+    let edit = json!({ "id": id, "text": "door code (hidden)", "when": "after" });
+    let (status, said) = step_post(&r, &c, "/api/deploy-steps/edit", edit).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(said["list"]["steps"][0]["text"], "door code (hidden)");
+    assert_eq!(said["list"]["steps"][0]["when"], "after");
+    let (_, step) = r.app.deploy_steps.find(id.as_str().unwrap()).unwrap();
+    assert_eq!(
+        (step.text.as_str(), step.when),
+        (text.as_str(), When::After)
+    );
+    assert!(!said.to_string().contains(SECRET), "{said}");
+}

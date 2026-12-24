@@ -1151,3 +1151,229 @@ fn a_failed_change_says_nothing_in_the_journal() {
         .is_err());
     assert_eq!(lines(&journal), vec![]);
 }
+
+fn texts(list: &List) -> Vec<&str> {
+    list.steps.iter().map(|s| s.text.as_str()).collect()
+}
+
+#[test]
+fn an_edit_rewords_a_step_and_keeps_its_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    let new = state(&s, &pull(1), &[SECRET, BACKFILL], &agent(), 0);
+    let id = new[0].id.clone();
+
+    let edited = s
+        .edit(&id, "run `bin/rails payments:backfill` once", None, at(1))
+        .unwrap();
+    assert_eq!(edited.id, id);
+    assert_eq!(edited.text, "run `bin/rails payments:backfill` once");
+    assert_eq!(edited.command, "bin/rails payments:backfill");
+    assert_eq!(edited.acts_on, "task:payments:backfill");
+    assert_eq!((edited.when, edited.status), (When::After, Status::Open));
+    assert_eq!(edited.changed, at(1).to_rfc3339());
+    assert!(!edited.masked);
+
+    let moved = s
+        .edit(&id, &edited.text, Some(When::Before), at(2))
+        .unwrap();
+    assert_eq!(moved.when, When::Before);
+    let same = s.edit(&id, &moved.text, Some(When::Before), at(3)).unwrap();
+    assert_eq!(same, moved, "an edit that changes nothing is no change");
+
+    let secret = s
+        .edit(
+            &id,
+            "add PAYMENTS_TOKEN=abc123def to production",
+            None,
+            at(4),
+        )
+        .unwrap();
+    assert_eq!(secret.text, "add PAYMENTS_TOKEN to production");
+    assert!(secret.masked);
+    assert_eq!(secret.when, When::Before, "an ENV value goes first");
+    let kept = s.edit(&id, &secret.text, Some(When::After), at(5)).unwrap();
+    assert_eq!(kept.when, When::After);
+    assert!(kept.masked, "a value taken out before stays taken out");
+
+    assert_eq!(
+        s.edit(&id, "  ", None, at(6)),
+        Err(Error::Refused("Write the step first".into()))
+    );
+    assert_eq!(
+        s.edit(&id, "rake orders:backfill", None, at(6)),
+        Err(Error::Refused("This list has that step already".into()))
+    );
+    assert_eq!(
+        s.edit("zzzz9999", "tell support", None, at(6)),
+        Err(Error::Missing(
+            "This deploy step is not there any more".into()
+        ))
+    );
+
+    let client = s
+        .add(
+            &pull(1),
+            &work(),
+            "tell support",
+            None,
+            &Origin::Client,
+            at(7),
+        )
+        .unwrap();
+    let reworded = s
+        .edit(&client.id, "tell support in the morning", None, at(8))
+        .unwrap();
+    assert_eq!(reworded.status, Status::Suggested);
+
+    s.drop_step(&client.id, at(9)).unwrap();
+    assert_eq!(
+        s.edit(&client.id, "tell support at noon", None, at(10)),
+        Err(Error::Refused(
+            "This deploy step was dropped. Bring it back before you change it.".into()
+        ))
+    );
+    assert_eq!(
+        texts(&list(&store(&dir), &pull(1))),
+        [
+            "add PAYMENTS_TOKEN to production",
+            RUN_BACKFILL,
+            "tell support in the morning"
+        ]
+    );
+}
+
+#[test]
+fn a_deleted_step_comes_back_in_its_place_within_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    state(
+        &s,
+        &pull(1),
+        &[SECRET, BACKFILL, "after: tell support"],
+        &agent(),
+        0,
+    );
+    let id = id_of(&s, &pull(1), RUN_BACKFILL);
+    s.tick(&id, true, at(1)).unwrap();
+
+    let now = Local::now();
+    let left = s.delete(&id, now).unwrap();
+    assert_eq!(texts(&left), [ADD_SECRET, "tell support"]);
+    assert_eq!(texts(&list(&s, &pull(1))), [ADD_SECRET, "tell support"]);
+    assert_eq!(s.find(&id), None);
+    assert_eq!(list(&s, &pull(1)).done_of(), (0, 2));
+
+    let s = store(&dir);
+    let back = s.restore(&id, now).unwrap();
+    assert_eq!((back.id.as_str(), back.status), (id.as_str(), Status::Done));
+    assert_eq!(
+        texts(&list(&s, &pull(1))),
+        [ADD_SECRET, RUN_BACKFILL, "tell support"]
+    );
+    assert_eq!(s.restore(&id, at(4)), Ok(back), "back already");
+
+    s.delete(&id, at(5)).unwrap();
+    s.prune(at(5) + Duration::days(1) - Duration::minutes(1))
+        .unwrap();
+    assert!(s.restore(&id, at(6)).is_ok(), "kept for a day");
+    s.delete(&id, at(7)).unwrap();
+    s.prune(at(7) + Duration::days(1)).unwrap();
+    assert_eq!(
+        s.restore(&id, at(8)),
+        Err(Error::Missing(
+            "This deploy step is not there any more".into()
+        ))
+    );
+    assert_eq!(
+        s.delete(&id, at(8)),
+        Err(Error::Missing(
+            "This deploy step is not there any more".into()
+        ))
+    );
+}
+
+#[test]
+fn a_list_whose_steps_are_all_deleted_holds_nothing_until_one_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    let new = state(&s, &pull(1), &[SECRET], &agent(), 0);
+    let id = new[0].id.clone();
+    s.merged(&url(1), "", at(1)).unwrap();
+    s.delete(&id, at(2)).unwrap();
+
+    let empty = list(&s, &pull(1));
+    assert!(empty.steps.is_empty());
+    assert_eq!((empty.counts(), empty.needs_you()), ((0, 0), false));
+    assert!(!s.holds_merge(&url(1)));
+    assert_eq!(s.due(), vec![]);
+    assert_eq!(s.take_alerts(at(3)), Ok(vec![]));
+    assert_eq!(s.take_live_alert(&url(1), "v1.4.0", at(3)), Ok(None));
+
+    s.restore(&id, at(4)).unwrap();
+    assert!(s.holds_merge(&url(1)));
+    assert_eq!(s.due().len(), 1);
+
+    s.delete(&id, at(5)).unwrap();
+    s.prune(at(5) + Duration::days(1)).unwrap();
+    assert_eq!(s.lists(), vec![], "a list with nothing left goes");
+}
+
+#[test]
+fn a_step_deleted_before_its_list_joins_a_pull_request_comes_back_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    let key = session_key("eng-12-payments");
+    let new = state(&s, &key, &[SECRET], &agent(), 0);
+    s.delete(&new[0].id, at(1)).unwrap();
+    s.joined(&key, &pull(1), &work(), at(2)).unwrap();
+    assert_eq!(s.list_of(&key), None);
+    s.restore(&new[0].id, at(3)).unwrap();
+    assert_eq!(texts(&list(&s, &pull(1))), [ADD_SECRET]);
+}
+
+#[test]
+fn edits_deletes_and_restores_are_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = Journal::start(dir.path().join("activity"), Box::new(Vec::new));
+    let s = store(&dir).with_journal(journal.clone());
+    let new = state(&s, &pull(1), &["after: tell support"], &agent(), 0);
+    let id = &new[0].id;
+    s.edit(id, "tell support", Some(When::After), at(1))
+        .unwrap();
+    s.edit(id, "tell support in the morning", None, at(1))
+        .unwrap();
+    s.edit(id, "tell support in the morning", Some(When::Before), at(1))
+        .unwrap();
+    s.delete(id, at(2)).unwrap();
+    s.restore(id, at(3)).unwrap();
+    let line = |what: &str, text: &str, outside: &str| {
+        (what.to_string(), text.to_string(), outside.to_string())
+    };
+    assert_eq!(
+        lines(&journal),
+        [
+            line("deploy_step.added", "Added a deploy step", "tell support"),
+            line(
+                "deploy_step.edited",
+                "Changed a deploy step",
+                "tell support in the morning (was: tell support)"
+            ),
+            line(
+                "deploy_step.edited",
+                "Changed a deploy step",
+                "tell support in the morning"
+            ),
+            line(
+                "deploy_step.deleted",
+                "Deleted a deploy step",
+                "tell support in the morning"
+            ),
+            line(
+                "deploy_step.restored",
+                "Brought back a deleted deploy step",
+                "tell support in the morning"
+            ),
+        ]
+    );
+}
