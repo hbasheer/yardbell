@@ -2,7 +2,7 @@ use super::{ApiError, AppState};
 use crate::config::ActivityLog;
 use crate::journal::numbers::{numbers as counted, suggestions};
 use crate::journal::read::{is_month, time};
-use crate::journal::shipped::day_from;
+use crate::journal::shipped::{day_from, Wanted};
 use crate::journal::{actor, stamp, Cursor, Delete, Deleted, Filter, Journal, Month, Who};
 use crate::mcp_read::{saved_values, sweep};
 use axum::body::Body;
@@ -81,10 +81,18 @@ struct TicketsQuery {
     log: LogQuery,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct ShippedQuery {
-    #[serde(default)]
     before: String,
+    q: String,
+    repo: String,
+    steps: String,
+    unreleased: String,
+}
+
+fn on(flag: &str) -> bool {
+    matches!(flag, "1" | "true")
 }
 
 #[derive(Deserialize)]
@@ -201,15 +209,30 @@ async fn shipped(
             .ok_or_else(|| bad(format!("{text:?} is not a time")))?
             .with_timezone(&Local),
     };
+    let wanted = Wanted {
+        words: q.q,
+        repo: q.repo.trim().to_string(),
+        unreleased: on(&q.unreleased),
+    };
     let journal = app.journal.clone();
-    let (number, shipped) = reading(move || {
+    let (number, mut shipped, mut repos) = reading(move || {
         journal.flush();
         let number = journal.delete_number();
-        (number, journal.shipped(end))
+        (number, journal.shipped(end), journal.shipped_repos())
     })
     .await?;
+    let steps = on(&q.steps);
+    shipped.pulls.retain(|p| {
+        wanted.keeps(p) && (!steps || super::deploy_steps_api::has_steps(&app, &p.pull.url))
+    });
+    let asked = &wanted.repo;
+    if !asked.is_empty() && !repos.iter().any(|r| r.eq_ignore_ascii_case(asked)) {
+        repos.push(asked.clone());
+        repos.sort();
+    }
     let mut answer = json!(shipped);
     super::deploy_steps_api::on_shipped(&app, &mut answer);
+    answer["repos"] = json!(repos);
     answer["delete_number"] = json!(number);
     Ok(Json(answer).into_response())
 }
