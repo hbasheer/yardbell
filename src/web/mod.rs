@@ -88,6 +88,7 @@ pub struct AppState {
     pub handoff: std::sync::Mutex<Vec<(String, Instant)>>,
     pub pairing: std::sync::Mutex<Vec<(String, Instant)>>,
     pub viewers: Viewers,
+    pub drafts: crate::takeover::Drafts,
     pub worktrees: crate::worktrees::Worktrees,
     pub pulls: Arc<crate::pulls::Pulls>,
     pub awake: Arc<crate::awake::Awake>,
@@ -258,6 +259,7 @@ impl AppState {
             handoff: std::sync::Mutex::new(Vec::new()),
             pairing: std::sync::Mutex::new(Vec::new()),
             viewers: Viewers::default(),
+            drafts: crate::takeover::Drafts::default(),
             worktrees,
             pulls,
             awake,
@@ -1584,7 +1586,7 @@ async fn session_keys(
     let cfg = app.config()?;
     let m = find_machine(&cfg, &machine)?;
     app.state.hand_on(&m.name, &name);
-    app.typed_in(&cfg, &m.name, &name);
+    app.answered(&m.name, &name, &req.keys);
     app.sessions
         .send_keys(&m, &name, &req.keys)
         .await
@@ -1632,7 +1634,7 @@ async fn session_text(
         ));
     }
     app.state.hand_on(&m.name, &name);
-    app.typed_in(&cfg, &m.name, &name);
+    app.sent_text(&m.name, &name, &req.text, req.enter);
     app.sessions
         .paste(&m, &name, &req.text, req.enter)
         .await
@@ -3089,11 +3091,11 @@ fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<term::Job>();
     tokio::spawn(async move {
         let mut applied: Option<Plan> = None;
+        let mut reader = crate::takeover::Reader::default();
         while let Some(first) = rx.recv().await {
             let mut lines = 0;
             let mut bottom = Vec::new();
             let mut plan = None;
-            let mut typed = false;
             for job in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
                 match job {
                     term::Job::Lines(n) => lines += n,
@@ -3103,15 +3105,9 @@ fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term
                     }
                     term::Job::Typed => {
                         app.state.hand_on(&m.name, &name);
-                        typed = true;
                         plan = Some(app.viewers.claim(&m.name, &name, &viewer))
                     }
-                }
-            }
-            // Read for each burst of typing, since the project can change mode while the terminal is open.
-            if typed {
-                if let Ok(cfg) = app.config() {
-                    app.typed_in(&cfg, &m.name, &name);
+                    term::Job::Input(bytes) => app.typed(&m.name, &name, reader.keys(&bytes)),
                 }
             }
             if let Some(plan) = plan.filter(|plan| applied.as_ref() != Some(plan)) {

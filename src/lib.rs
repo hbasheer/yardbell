@@ -60,6 +60,7 @@ pub mod snapshot;
 pub mod ssh;
 pub mod state;
 pub mod stop;
+pub mod takeover;
 pub mod term;
 #[cfg(test)]
 pub mod testing;

@@ -245,15 +245,15 @@ async fn the_ai_count_is_above_zero_when_only_everywhere_is_ai() {
 }
 
 #[tokio::test]
-async fn typing_takes_over_on_an_ai_machine_outside_a_project() {
+async fn a_sent_message_takes_over_on_an_ai_machine_outside_a_project() {
     let r = rig();
     with_levels(&r, |am| {
         am.machines.insert("hp".into(), Mode::Ai);
     });
     let c = cookie(&r.app).await;
-    r.fake.stub("send-keys", Output::ok_with(""));
-    let url = format!("/sessions/hp/{SLOT}/keys");
-    let (status, _, body) = post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+    r.fake.stub("load-buffer", Output::ok_with(""));
+    let url = format!("/sessions/hp/{SLOT}/text");
+    let (status, _, body) = post_json(&r.app, &c, &url, SENT).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(driver_of(&state(&r).await, SLOT), "you");
 }
@@ -715,15 +715,17 @@ async fn running_sessions_stay_yours_when_a_project_turns_ai() {
     );
 }
 
+const SENT: &str = r#"{"text":"go on","enter":true}"#;
+
 #[tokio::test]
-async fn typing_takes_over_and_journals_it_once() {
+async fn a_sent_message_takes_over_and_journals_it_once() {
     let r = rig();
     ai_slots(&r).await;
     let c = cookie(&r.app).await;
-    r.fake.stub("send-keys", Output::ok_with(""));
-    let url = format!("/sessions/hp/{SLOT}/keys");
+    r.fake.stub("load-buffer", Output::ok_with(""));
+    let text = format!("/sessions/hp/{SLOT}/text");
     for _ in 0..3 {
-        let (status, _, body) = post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+        let (status, _, body) = post_json(&r.app, &c, &text, SENT).await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
     assert_eq!(driver_of(&state(&r).await, SLOT), "you");
@@ -738,9 +740,7 @@ async fn typing_takes_over_and_journals_it_once() {
         .hands
         .hand_to_ai(&format!("session:hp:{SLOT}"), "", chrono::Local::now())
         .unwrap();
-    r.fake.stub("load-buffer", Output::ok_with(""));
-    let text = format!("/sessions/hp/{SLOT}/text");
-    let (status, _, body) = post_json(&r.app, &c, &text, r#"{"text":"go on"}"#).await;
+    let (status, _, body) = post_json(&r.app, &c, &text, SENT).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(driver_of(&state(&r).await, SLOT), "you");
     assert_eq!(mode_lines(&r).len(), 2);
@@ -763,19 +763,20 @@ async fn typing_where_nothing_changes_writes_nothing() {
     let r = rig();
     with_projects(&r, &["/r/slots"]);
     let c = cookie(&r.app).await;
-    let url = format!("/sessions/hp/{SLOT}/keys");
-    post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+    r.fake.stub("load-buffer", Output::ok_with(""));
+    let url = format!("/sessions/hp/{SLOT}/text");
+    post_json(&r.app, &c, &url, SENT).await;
     assert!(!hands_file(&r).exists(), "a Human project writes nothing");
 
     ai_slots(&r).await;
-    post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+    post_json(&r.app, &c, &url, SENT).await;
     let first = std::fs::metadata(hands_file(&r))
         .unwrap()
         .modified()
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     for _ in 0..5 {
-        post_json(&r.app, &c, &url, r#"{"keys":"Enter"}"#).await;
+        post_json(&r.app, &c, &url, SENT).await;
     }
     let after = std::fs::metadata(hands_file(&r))
         .unwrap()
@@ -1003,20 +1004,158 @@ async fn dispatch_reads_the_pause() {
     assert_eq!(answer(&result)["value"]["paused"], true, "{result}");
 }
 
-#[tokio::test]
-async fn a_terminal_reads_the_mode_when_typed_in_not_when_opened() {
-    let r = rig();
-    with_projects(&r, &["/r/slots"]);
-    r.fake.stub("tmux", Output::ok_with(""));
+fn viewer(r: &Rig) -> crate::web::term::Control {
     let m = r.app.config().unwrap().machine("hp").unwrap().clone();
-    let terminal = crate::web::control(r.app.clone(), m, SLOT.into(), "v".into());
-    ai_slots(&r).await;
-    terminal.send(crate::web::term::Job::Typed).unwrap();
+    crate::web::control(r.app.clone(), m, SLOT.into(), "v".into())
+}
+
+async fn typed(terminal: &crate::web::term::Control, frames: &[&str]) {
+    for f in frames {
+        terminal.send(crate::web::term::Job::Typed).unwrap();
+        terminal
+            .send(crate::web::term::Job::Input(f.as_bytes().to_vec()))
+            .unwrap();
+    }
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+}
+
+fn asking(r: &Rig) {
+    let mut snap = r.app.state.snapshot("hp").unwrap();
+    snap.sessions[0].activity = crate::snapshot::Activity::Blocked;
+    r.app.state.update(MachineStatus {
+        name: "hp".into(),
+        up: true,
+        reason: None,
+        snapshot: Some(snap),
+        checked_at: chrono::Local::now(),
+    });
+}
+
+#[tokio::test]
+async fn opening_focusing_and_scrolling_a_terminal_keep_it_with_the_ai() {
+    let r = rig();
+    r.fake.stub("tmux", Output::ok_with(""));
+    let terminal = viewer(&r);
+    ai_slots(&r).await;
+    terminal.send(crate::web::term::Job::View(true)).unwrap();
+    terminal.send(crate::web::term::Job::Typed).unwrap();
+    terminal.send(crate::web::term::Job::Lines(-3)).unwrap();
+    typed(
+        &terminal,
+        &[
+            "\x1b[?1;2c",
+            "\x1b[>0;276;0c",
+            "\x1b]10;rgb:1f1f/2323/2828\x1b\\",
+            "\x1b]11;rgb:ffff/ffff/ffff\x1b\\",
+            "\x1b[I",
+            "\x1b[<0;12;5M",
+            "\x1b[<0;12;5m",
+            "\r",
+        ],
+    )
+    .await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+    assert!(mode_lines(&r).is_empty());
+}
+
+#[tokio::test]
+async fn keys_that_act_without_a_message_keep_it_with_the_ai() {
+    let r = rig();
+    r.fake.stub("tmux", Output::ok_with(""));
+    let terminal = viewer(&r);
+    ai_slots(&r).await;
+    typed(&terminal, &["\x03", "\r", "\x1b", "\r", "\x1b[B", "\r"]).await;
+    assert_eq!(
+        driver_of(&state(&r).await, SLOT),
+        "ai",
+        "Ctrl+C, Esc, arrows"
+    );
+    asking(&r);
+    typed(&terminal, &["1", "y", "\r"]).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai", "a prompt's answer");
+    assert!(mode_lines(&r).is_empty());
+}
+
+#[tokio::test]
+async fn a_phone_answer_keeps_it_with_the_ai_and_still_reaches_the_session() {
+    let r = rig();
+    ai_slots(&r).await;
+    let c = cookie(&r.app).await;
+    r.fake.stub("send-keys", Output::ok_with(""));
+    let url = format!("/sessions/hp/{SLOT}/keys");
+    for keys in ["1", "y"] {
+        let body = json!({ "keys": keys }).to_string();
+        let (status, _, body) = post_json(&r.app, &c, &url, &body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let sent: Vec<String> = r
+        .fake
+        .calls()
+        .iter()
+        .map(|c| c.join(" "))
+        .filter(|c| c.contains("send-keys"))
+        .collect();
+    assert!(
+        sent[0].contains("-l '1'") && sent[1].contains("-l 'y'"),
+        "{sent:?}"
+    );
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+}
+
+#[tokio::test]
+async fn text_typed_and_not_sent_keeps_it_with_the_ai_until_enter() {
+    let r = rig();
+    r.fake.stub("tmux", Output::ok_with(""));
+    let terminal = viewer(&r);
+    ai_slots(&r).await;
+    typed(&terminal, &["f", "i", "x", " it"]).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+    typed(&terminal, &["\r"]).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+    let lines = mode_lines(&r);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].text, format!("Took over {SLOT} by typing in it"));
+}
+
+#[tokio::test]
+async fn pasted_text_sent_with_enter_takes_over() {
+    let r = rig();
+    r.fake.stub("tmux", Output::ok_with(""));
+    let terminal = viewer(&r);
+    ai_slots(&r).await;
+    typed(&terminal, &["\x1b[200~fix the\rlogin test\x1b[201~"]).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai", "a paste alone");
+    typed(&terminal, &["\r"]).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn notes_pasted_from_a_message_box_and_sent_from_the_terminal_take_over() {
+    let r = rig();
+    r.fake.stub("tmux", Output::ok_with(""));
+    r.fake.stub("load-buffer", Output::ok_with(""));
+    let terminal = viewer(&r);
+    ai_slots(&r).await;
+    let c = cookie(&r.app).await;
+    let url = format!("/sessions/hp/{SLOT}/text");
+    let (status, _, body) = post_json(&r.app, &c, &url, r#"{"text":"go on"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai", "pasted, not sent");
+    typed(&terminal, &["\r"]).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn a_terminal_reads_the_mode_at_each_message() {
+    let r = rig();
+    r.fake.stub("tmux", Output::ok_with(""));
+    let terminal = viewer(&r);
+    ai_slots(&r).await;
+    typed(&terminal, &["echo hi\r"]).await;
     assert_eq!(
         driver_of(&state(&r).await, SLOT),
         "you",
-        "typing after the switch to AI"
+        "a message after the switch to AI"
     );
     assert_eq!(mode_lines(&r).len(), 1);
 
@@ -1031,11 +1170,70 @@ async fn a_terminal_reads_the_mode_when_typed_in_not_when_opened() {
         .hands
         .hand_to_ai(&format!("session:hp:{SLOT}"), "", chrono::Local::now())
         .unwrap();
-    terminal.send(crate::web::term::Job::Typed).unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    typed(&terminal, &["echo hi\r"]).await;
     assert_eq!(
         mode_lines(&r).len(),
         1,
-        "typing in a Human project writes nothing"
+        "a message in a Human project writes nothing"
     );
+}
+
+// The whole path from the page: every frame reaches the terminal byte for byte, and only the
+// message takes the session over.
+#[tokio::test]
+async fn a_terminal_gets_every_byte_and_only_a_message_takes_over() {
+    use axum::extract::ws::Message;
+    use futures::SinkExt;
+    let r = rig();
+    r.fake.stub("tmux", Output::ok_with(""));
+    ai_slots(&r).await;
+    let frames = [
+        r#"{"t":"resize","rows":30,"cols":90}"#,
+        r#"{"t":"view","on":true}"#,
+        r#"{"t":"focus"}"#,
+        r#"{"t":"scroll","lines":-2}"#,
+        r#"{"t":"in","d":"\u001b[?1;2c"}"#,
+        r#"{"t":"in","d":"\u001b]11;rgb:ffff/ffff/ffff\u001b\\"}"#,
+        r#"{"t":"in","d":"\u0003"}"#,
+        r#"{"t":"in","d":"\u001b"}"#,
+        r#"{"t":"in","d":"hi"}"#,
+    ];
+    let want = "\x1b[?1;2c\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x03\x1bhi\r";
+    let dir = tempfile::tempdir().unwrap();
+    let got = dir.path().join("got");
+    let script = format!(
+        "stty raw -echo; head -c {} > {}; sleep 5",
+        want.len(),
+        got.display()
+    );
+    let pty = crate::web::term::spawn(&["bash".into(), "-c".into(), script], 24, 80).unwrap();
+    let (mut client, server_rx) = futures::channel::mpsc::unbounded::<Message>();
+    let (server_tx, _out) = futures::channel::mpsc::unbounded::<Message>();
+    let bridge = tokio::spawn(crate::web::term::bridge(
+        server_tx,
+        server_rx,
+        pty,
+        crate::web::term::EXIT_MESSAGE,
+        Some(viewer(&r)),
+    ));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    for f in frames {
+        client.send(Message::Text(f.into())).await.unwrap();
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+    client
+        .send(Message::Text(r#"{"t":"in","d":"\r"}"#.into()))
+        .await
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::fs::metadata(&got).map_or(true, |m| m.len() < want.len() as u64)
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(std::fs::read(&got).unwrap(), want.as_bytes());
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+    drop(client);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), bridge).await;
 }

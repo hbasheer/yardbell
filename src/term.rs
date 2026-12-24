@@ -139,6 +139,7 @@ pub enum Job {
     Bottom(tokio::sync::oneshot::Sender<()>),
     View(bool),
     Typed,
+    Input(Vec<u8>),
 }
 
 pub type Control = tokio::sync::mpsc::UnboundedSender<Job>;
@@ -219,10 +220,12 @@ pub async fn bridge<Tx, Rx>(
                 Some(Message::Text(text)) => match serde_json::from_str::<ClientFrame>(&text) {
                     Ok(ClientFrame::Input { d }) => {
                         leave_scrollback(&control, &mut scrolled_back).await;
+                        let bytes = d.into_bytes();
                         if let Some(control) = &control {
                             let _ = control.send(Job::Typed);
+                            let _ = control.send(Job::Input(bytes.clone()));
                         }
-                        let _ = in_tx.send(d.into_bytes());
+                        let _ = in_tx.send(bytes);
                     }
                     Ok(ClientFrame::Resize { rows, cols }) => {
                         let _ = pty.resize(rows.max(1), cols.max(1));
@@ -247,6 +250,9 @@ pub async fn bridge<Tx, Rx>(
                 },
                 Some(Message::Binary(bytes)) => {
                     leave_scrollback(&control, &mut scrolled_back).await;
+                    if let Some(control) = &control {
+                        let _ = control.send(Job::Input(bytes.to_vec()));
+                    }
                     let _ = in_tx.send(bytes.to_vec());
                 }
                 Some(Message::Close(_)) | None => break,
