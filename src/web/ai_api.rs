@@ -114,10 +114,7 @@ async fn round(app: &Arc<AppState>) {
                         failed |= event["role"] == "error" && event["text"] != "stopped";
                     }
                     match failed {
-                        true if app.wakes.put_back(&work.key, true) => {
-                            app.journal.record(journal::ai::stuck(&id, &work.title));
-                        }
-                        true => {}
+                        true => turn_failed(&app, &id, &work),
                         false => app.wakes.told(&work.key),
                     }
                     app.state.touch();
@@ -130,6 +127,13 @@ async fn round(app: &Arc<AppState>) {
         }
     }
     app.state.touch();
+}
+
+pub(crate) fn turn_failed(app: &AppState, conversation: &str, work: &AiWork) {
+    if app.wakes.put_back(&work.key, true) {
+        app.journal
+            .record(journal::ai::stuck(conversation, &work.title));
+    }
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
