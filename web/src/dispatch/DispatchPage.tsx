@@ -56,7 +56,6 @@ const LONG_WORDS = 900
 
 const conversationOfUrl = () => new URLSearchParams(location.search).get('c')
 
-// Renders one of the old pages' cards with its own code.
 function AskBlock({ e }: { e: Event }) {
   const said = e.answer?.label || e.answer?.text
   const lines = ([['', e.found], ['Advice', e.advice], ['Why', e.why]] as const).filter(([, text]) => text)
@@ -105,6 +104,7 @@ function ReadyBlock({ e }: { e: Event }) {
   )
 }
 
+// Renders one of the old pages' cards with its own code.
 export function Lit({ legacy, tpl }: { legacy: Legacy; tpl: unknown }) {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
