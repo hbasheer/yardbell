@@ -6,6 +6,9 @@ use serde::Serialize;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(120);
 const LISTED: usize = 200;
+// Kept in git's own folder for a worktree, which git makes anew whenever the worktree is made
+// again, so a worktree with the same path is never taken for the one Yardbell marked.
+pub const MARK: &str = "yardbell-made";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Inspection {
@@ -18,6 +21,8 @@ pub struct Inspection {
     // Commits on this branch that no remote branch and no other local branch has.
     pub unpushed: Vec<String>,
     pub merged_into: String,
+    #[serde(skip)]
+    pub made: Option<String>,
 }
 
 impl Inspection {
@@ -91,11 +96,14 @@ pub fn inspect_script(path: &str) -> String {
          main=$(git worktree list --porcelain | sed -n '1s/^worktree //p'); \
          printf 'TOP\\t%s\\nMAIN\\t%s\\n' \"$top\" \"$main\"; \
          [ \"$gd\" != \"$cd_\" ] && echo LINKED; \
+         [ -f \"$gd/{MARK}\" ] && printf 'MADE\\t%s\\n' \"$(cat \"$gd/{MARK}\")\"; \
          b=$(git branch --show-current); printf 'BRANCH\\t%s\\n' \"$b\"; \
          st=$(git status --porcelain=v1 --untracked-files=all 2>/dev/null) || {{ printf 'FAILED\\tgit status\\n'; exit 0; }}; \
          [ -z \"$st\" ] || printf '%s\\n' \"$st\" | head -{LISTED} | sed 's/^/DIRTY\\t/'; \
          if [ -n \"$b\" ]; then \
-         ah=$(git log --format='AHEAD%x09%h %s' HEAD --not --remotes --exclude=\"$b\" --branches 2>/dev/null) || {{ printf 'FAILED\\tgit log\\n'; exit 0; }}; \
+         ah=$(git log --format='AHEAD%x09%h %s' HEAD --not --remotes --exclude=\"$b\" --branches 2>/dev/null) \
+         || git status --porcelain=v2 --branch 2>/dev/null | grep -qxF '# branch.oid (initial)' \
+         || {{ printf 'FAILED\\tgit log\\n'; exit 0; }}; \
          [ -z \"$ah\" ] || printf '%s\\n' \"$ah\" | head -{LISTED}; \
          base=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null); \
          [ -n \"$base\" ] || base=$(git -C \"$main\" branch --show-current 2>/dev/null); \
@@ -123,6 +131,7 @@ pub fn parse_inspection(out: &str) -> Result<Inspection, String> {
         dirty: fields(out, "DIRTY").map(str::to_string).collect(),
         unpushed: fields(out, "AHEAD").map(str::to_string).collect(),
         merged_into: field(out, "MERGED").unwrap_or_default().to_string(),
+        made: field(out, "MADE").map(str::to_string),
     })
 }
 

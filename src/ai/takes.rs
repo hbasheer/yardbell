@@ -63,8 +63,8 @@ pub enum Mark {
         session: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
-        #[serde(default)]
-        made: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree_mark: Option<String>,
     },
 }
 
@@ -353,7 +353,7 @@ impl Taken {
                     run: None,
                     session: None,
                     path: None,
-                    made: false,
+                    worktree_mark: None,
                 },
             );
         })
@@ -377,11 +377,16 @@ impl Taken {
         })
     }
 
-    pub fn worked_in(&self, key: &str, folder: &str, created: bool) {
+    pub fn worked_in(&self, key: &str, folder: &str, made: Option<&str>) {
         self.change(|stored| {
-            if let Some(Mark::Took { path, made, .. }) = stored.marks.get_mut(key) {
+            if let Some(Mark::Took {
+                path,
+                worktree_mark,
+                ..
+            }) = stored.marks.get_mut(key)
+            {
                 *path = Some(folder.into());
-                *made = created;
+                *worktree_mark = made.map(str::to_string);
             }
         })
     }

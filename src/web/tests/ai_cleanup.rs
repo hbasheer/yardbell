@@ -10,21 +10,28 @@ use std::sync::{Arc, Mutex};
 
 const WORKTREE: &str = "/r/slots/slot2-worktrees/todo-work";
 const ASK: &str = "ask the person with ask_person";
+const MARK: &str = "5f0c9e1a7b2d4c83";
+
+fn inspected(made: &str, lines: &str) -> Output {
+    Output::ok_with(&format!(
+        "TOP\t{WORKTREE}\nMAIN\t/r/slots/slot2\nLINKED\nBRANCH\ttodo-work\n{made}{lines}"
+    ))
+}
 
 fn clean() -> Output {
-    Output::ok_with(&format!(
-        "TOP\t{WORKTREE}\nMAIN\t/r/slots/slot2\nLINKED\nBRANCH\ttodo-work\n"
-    ))
+    with("")
 }
 
 fn with(lines: &str) -> Output {
-    Output::ok_with(&format!(
-        "TOP\t{WORKTREE}\nMAIN\t/r/slots/slot2\nLINKED\nBRANCH\ttodo-work\n{lines}"
-    ))
+    inspected(&format!("MADE\t{MARK}\n"), lines)
 }
 
 fn shown(r: &Rig, name: &str, activity: Option<Activity>) {
-    let mut snap = r.app.state.snapshot("hp").unwrap();
+    show(&r.app.state, name, activity)
+}
+
+fn show(state: &crate::state::State, name: &str, activity: Option<Activity>) {
+    let mut snap = state.snapshot("hp").unwrap();
     snap.sessions.retain(|s| s.tmux.as_deref() != Some(name));
     if let Some(activity) = activity {
         snap.sessions.push(crate::snapshot::Session {
@@ -41,7 +48,7 @@ fn shown(r: &Rig, name: &str, activity: Option<Activity>) {
             resets: None,
         });
     }
-    r.app.state.update(MachineStatus {
+    state.update(MachineStatus {
         name: "hp".into(),
         up: true,
         reason: None,
@@ -62,7 +69,10 @@ fn session_of(r: &Rig, key: &str) -> (String, Option<String>) {
 }
 
 fn on_the_branch(r: &Rig, made: bool) {
-    let made = if made { "CREATED\n" } else { "" };
+    let made = match made {
+        true => format!("CREATED\nMADE\t{MARK}\n"),
+        false => String::new(),
+    };
     r.fake.stub("yardbell/tasks", Output::ok_with(""));
     r.fake.restub(
         "worktree add",
@@ -141,8 +151,6 @@ async fn the_ai_stops_its_own_idle_session_once_its_item_is_done() {
     assert_eq!(acted[0].session, name);
 }
 
-// TODO-5: the AI started the session, the person typed in it, the item was done with no code
-// changes. Typing still hands the session over for everything but its clean-up.
 #[tokio::test]
 async fn the_ai_stops_its_session_the_person_typed_in_once_the_item_is_done() {
     let r = rig();
@@ -557,16 +565,30 @@ async fn whether_the_session_is_idle_is_read_after_the_git_check() {
     let r = rig();
     let (id, conversation, name) = an_ai_item(&r).await;
     done(&r, id);
-    shown(&r, &name, Some(Activity::Active));
-    r.fake
-        .stub("status --porcelain", with("DIRTY\t M src/inbox.rs\n"));
-    refused(
-        &stop(&r, &conversation, &name).await,
-        "1 uncommitted change",
-    );
-    r.fake.restub("status --porcelain", clean());
+    r.fake.stub("status --porcelain", clean());
+    let (state, typed) = (r.app.state.clone(), name.clone());
+    r.fake.when("status --porcelain", move || {
+        show(&state, &typed, Some(Activity::Active))
+    });
     refused(&stop(&r, &conversation, &name).await, "is not idle");
     assert!(!ran(&r, "kill-session"));
+}
+
+#[tokio::test]
+async fn a_worktree_made_again_at_the_same_path_is_never_the_ais() {
+    for again in ["", "MADE\t9d3e7a2c1b0f6e54\n"] {
+        let r = rig();
+        let (id, conversation, name) = an_ai_item(&r).await;
+        done(&r, id);
+        r.fake.stub("status --porcelain", clean());
+        let stopped = stop(&r, &conversation, &name).await;
+        assert_eq!(stopped["isError"], false, "{stopped}");
+        shown(&r, &name, None);
+        r.fake.restub("status --porcelain", inspected(again, ""));
+        r.fake.stub("worktree remove", Output::ok_with("REMOVED\n"));
+        refused(&remove(&r, &conversation, WORKTREE).await, "made again");
+        assert!(!ran(&r, "git worktree remove"));
+    }
 }
 
 #[tokio::test]

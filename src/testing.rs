@@ -1,12 +1,15 @@
 use crate::shell::{Output, Runner};
 use futures::future::BoxFuture;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+type Hook = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 pub struct FakeRunner {
     stubs: Mutex<Vec<(String, Output)>>,
+    hooks: Mutex<Vec<(String, Hook)>>,
     calls: Mutex<Vec<Vec<String>>>,
     inputs: Mutex<Vec<Option<String>>>,
     spawned: Mutex<Vec<(u32, Vec<String>, bool)>>,
@@ -15,6 +18,13 @@ pub struct FakeRunner {
 impl FakeRunner {
     pub fn stub(&self, pattern: &str, out: Output) {
         self.stubs.lock().unwrap().push((pattern.into(), out));
+    }
+
+    pub fn when(&self, pattern: &str, then: impl Fn() + Send + Sync + 'static) {
+        self.hooks
+            .lock()
+            .unwrap()
+            .push((pattern.into(), Arc::new(then)));
     }
 
     pub fn restub(&self, pattern: &str, out: Output) {
@@ -44,6 +54,17 @@ impl FakeRunner {
 
     fn lookup(&self, argv: &[String]) -> Output {
         let joined = argv.join(" ");
+        let hooks: Vec<Hook> = self
+            .hooks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(pattern, _)| joined.contains(pattern.as_str()))
+            .map(|(_, then)| then.clone())
+            .collect();
+        for then in hooks {
+            then();
+        }
         self.stubs
             .lock()
             .unwrap()

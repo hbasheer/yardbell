@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::snapshot::Activity;
 use crate::state::SessionView;
 use crate::todos::By;
+use crate::worktrees::cleanup::Inspection;
 use serde_json::Value;
 
 pub(crate) const TOOLS: [&str; 2] = ["stop_session", "remove_worktree"];
@@ -21,7 +22,7 @@ struct Own {
     machine: String,
     name: String,
     path: String,
-    made: bool,
+    made: Option<String>,
 }
 
 fn own(app: &AppState, conversation: &str) -> Result<Own, String> {
@@ -34,7 +35,7 @@ fn own(app: &AppState, conversation: &str) -> Result<Own, String> {
         work,
         session: Some(session),
         path,
-        made,
+        worktree_mark: made,
         ..
     }) = app.taken.marks().remove(&ai.key)
     else {
@@ -134,7 +135,7 @@ async fn nothing_unsaved(
     cfg: &Config,
     own: &Own,
     path: &str,
-) -> Result<String, String> {
+) -> Result<Inspection, String> {
     let m = cfg
         .machine(&own.machine)
         .ok_or_else(|| format!("{} is no longer a machine", own.machine))?;
@@ -148,7 +149,7 @@ async fn nothing_unsaved(
             ins.loss()
         ));
     }
-    Ok(ins.path)
+    Ok(ins)
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -199,12 +200,12 @@ async fn may_remove(app: &AppState, cfg: &Config, own: Own, input: &Value) -> Re
     if !same(&path, worked) {
         return Err(not_its(&path));
     }
-    if !own.made {
+    let Some(made) = own.made.as_deref() else {
         return Err(format!(
             "{name} started in {worked}, which was there before, so it is not the AI's to remove; {ASK}",
             name = own.name
         ));
-    }
+    };
     finished(app, &own).await?;
     if session(app, cfg, &own).await?.is_some() {
         return Err(format!(
@@ -213,9 +214,15 @@ async fn may_remove(app: &AppState, cfg: &Config, own: Own, input: &Value) -> Re
         ));
     }
     ai_place(cfg, &own, worked)?;
-    let top = nothing_unsaved(app, cfg, &own, worked).await?;
-    if !same(&top, worked) {
-        return Err(not_its(&top));
+    let ins = nothing_unsaved(app, cfg, &own, worked).await?;
+    if !same(&ins.path, worked) {
+        return Err(not_its(&ins.path));
+    }
+    if ins.made.as_deref() != Some(made) {
+        return Err(format!(
+            "{worked} is not the worktree Yardbell made for {name}: it was removed and made again since; {ASK}",
+            name = own.name
+        ));
     }
     Ok(())
 }

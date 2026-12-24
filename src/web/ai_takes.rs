@@ -727,8 +727,8 @@ async fn starting(
             app.taken
                 .started(&work.key, None, Some(&format!("{machine}:{name}")));
             if let Some(path) = started["path"].as_str() {
-                let made = started["created"].as_bool().unwrap_or(false);
-                app.taken.worked_in(&work.key, path, made);
+                app.taken
+                    .worked_in(&work.key, path, started["made"].as_str());
             }
             app.state.touch();
             Ok(started)
