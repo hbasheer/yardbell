@@ -359,8 +359,43 @@ function sessionCard(e, index, earlier = []) {
   </div>`;
 }
 
+const HANDED = [["changes", "What changed"], ["tested", "Tested"], ["check", "What to check"], ["risk", "Risk"], ["decided", "Decided on the way"]];
+
+const labelled = (lines) => lines.filter(([, text]) => text).map(([label, text]) => html`<div class="msg md">${markdown(label ? `**${label}:** ${text}` : text)}</div>`);
+
+function askCard(e) {
+  const said = e.answer?.label || e.answer?.text;
+  const status = e.status === "closed" ? e.closed?.why || "Closed"
+    : e.status === "dismissed" ? "You asked not to be asked about this."
+    : e.status === "answered" && said ? `You answered: ${said}`
+    : "Waiting for your answer on Now";
+  return html`<div class="session-card ${e.status === "open" || e.status === "joined" ? "blocked" : "answered"}" data-ask=${e.id}>
+    <header class="session-card-head">
+      <div class="session-card-id">
+        ${e.about ? html`<span class="session-card-where">${e.about}</span>` : nothing}
+        <strong>${e.question}</strong>
+      </div>
+      <span class="badge">The AI asks</span>
+    </header>
+    ${labelled([["", e.found], ["Advice", e.advice], ["Why", e.why]])}
+    <span class="session-card-answer">${status}</span>
+  </div>`;
+}
+
+function readyCard(e) {
+  return html`<div class="session-card done" data-ready>
+    <header class="session-card-head"><div class="session-card-id"><strong>Handed back</strong></div><span class="badge">The AI</span></header>
+    ${labelled(HANDED.map(([field, label]) => [label, e[field]]))}
+    ${e.sent_back?.line ? html`<span class="session-card-answer">You sent it back: ${e.sent_back.line}</span>` : nothing}
+  </div>`;
+}
+
 function block(b) {
   switch (b.kind) {
+    case "ask":
+      return askCard(b.event);
+    case "ready":
+      return readyCard(b.event);
     case "tools":
       return html`<div class="tool-group">${b.chips.map(chip)}</div>`;
     case "action":
