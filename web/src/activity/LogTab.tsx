@@ -3,6 +3,7 @@ import {
   ArrowUpDown,
   BellOff,
   BookMarked,
+  BookmarkX,
   Bot,
   Check,
   ChevronDown,
@@ -10,7 +11,9 @@ import {
   GitBranch,
   GitMerge,
   GitPullRequest,
+  Hourglass,
   ListPlus,
+  MessageCircleQuestion,
   MessageSquare,
   OctagonX,
   Pencil,
@@ -77,7 +80,14 @@ const ICONS: [string, LucideIcon][] = [
   ['ai.remembered', BookMarked],
   ['ai.used_answer', BookMarked],
   ['ai.dismissed', BellOff],
-  ['ai.forgot', Trash2]
+  ['ai.not_asked', BellOff],
+  ['ai.not_remembered', BookmarkX],
+  ['ai.answer_edited', Pencil],
+  ['ai.joined', Hourglass],
+  ['ai.asked', MessageCircleQuestion],
+  ['ai.forgot', Trash2],
+  ['ai.stuck', TriangleAlert],
+  ['ai.', Bot]
 ]
 const iconOf = (what: string) => ICONS.find(([start]) => what.startsWith(start))?.[1] || TriangleAlert
 const failed = (what: string) => /\.(failed|merge_failed|gave_up|gap|stuck|red)$/.test(what)
