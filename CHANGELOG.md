@@ -11,6 +11,9 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **Filters on Shipped.** Search by words, a repository or a number such as `#12`, pick a
   repository, and keep only pull requests **With deploy steps** or **Not live yet**. **Show older**
   and **Copy** follow the filters, on the web and in the phone app.
+- **Dispatch's memory holds 32 KB.** Its cap goes from 8 KB to 32 KB, four times as many entries,
+  and **Memory** under Dispatch in Settings measures against the new cap. Every entry is still part
+  of each Dispatch turn, so a fuller memory makes each turn read more.
 
 ## [0.11.125] - 2026-12-24
 

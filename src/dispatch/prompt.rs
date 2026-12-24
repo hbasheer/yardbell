@@ -495,9 +495,9 @@ mod tests {
         let empty = memory_section(&[], 0);
         assert!(empty.ends_with("<dispatch_memory>\n(empty)\n</dispatch_memory>"));
         let cut = memory_section(&["one".into()], 2);
-        assert!(cut.ends_with(
-            "</dispatch_memory>\n2 more entries are left out because the memory is over its cap of 8192 bytes. \
+        assert!(cut.ends_with(&format!(
+            "</dispatch_memory>\n2 more entries are left out because the memory is over its cap of {MAX_BYTES} bytes. \
 Tell the user they can shorten it in Yardbell's Settings, under Dispatch, Memory."
-        ));
+        )));
     }
 }

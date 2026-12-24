@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub const MAX_BYTES: usize = 8 * 1024;
+pub const MAX_BYTES: usize = 32 * 1024;
 pub const MAX_ENTRY_CHARS: usize = 500;
 const MAX_REASON_CHARS: usize = 300;
 const HISTORY_KEPT: usize = 200;
@@ -417,37 +417,32 @@ mod tests {
     fn a_full_memory_refuses_to_grow_but_can_shrink() {
         let dir = tempfile::tempdir().unwrap();
         let memory = Memory::new(dir.path());
+        let entry = |n: usize| format!("{n:04} {}", "a".repeat(100));
         let mut n = 0;
         loop {
-            let entry = format!("{n:03} {}", "a".repeat(400));
-            match memory.apply(&add(&entry), By::You) {
+            match memory.apply(&add(&entry(n)), By::You) {
                 Ok(_) => n += 1,
                 Err(e) => {
                     assert!(
                         e.starts_with("memory is full: this change would make it ")
-                            && e.ends_with(
-                                "over its cap of 8192. Forget or shorten an entry first"
-                            ),
+                            && e.ends_with(&format!(
+                                "over its cap of {MAX_BYTES}. Forget or shorten an entry first"
+                            )),
                         "{e}"
                     );
                     break;
                 }
             }
         }
-        assert_eq!(n, 20);
+        assert_eq!(n, (MAX_BYTES - HEADING.len()) / (entry(0).len() + 3));
         let size = std::fs::metadata(memory.file()).unwrap().len() as usize;
         assert!(size <= MAX_BYTES, "{size}");
         let first = memory.entries().unwrap()[0].clone();
-        assert!(memory
-            .apply(
-                &change(
-                    Kind::Replace,
-                    &first,
-                    &format!("{first} {}", "c".repeat(60))
-                ),
-                By::You
-            )
-            .is_err());
+        let longer = format!("{first} {}", "c".repeat(MAX_BYTES - size));
+        let refused = memory
+            .apply(&change(Kind::Replace, &first, &longer), By::You)
+            .unwrap_err();
+        assert!(refused.starts_with("memory is full"), "{refused}");
         memory
             .apply(&change(Kind::Replace, &first, "short"), By::You)
             .unwrap();
@@ -461,14 +456,17 @@ mod tests {
     fn a_hand_edited_memory_over_the_cap_is_cut_for_the_prompt() {
         let dir = tempfile::tempdir().unwrap();
         let memory = Memory::new(dir.path());
-        let entries: Vec<String> = (0..30)
-            .map(|n| format!("{n:02} {}", "b".repeat(400)))
+        let entries: Vec<String> = (0..MAX_BYTES / 400 + 5)
+            .map(|n| format!("{n:04} {}", "b".repeat(400)))
             .collect();
+        assert!(render(&entries).len() > MAX_BYTES);
         std::fs::write(memory.file(), render(&entries)).unwrap();
         let (kept, omitted) = memory.for_prompt();
-        assert_eq!(kept.len() + omitted, 30);
+        assert_eq!(kept.len() + omitted, entries.len());
         assert!(omitted > 0);
+        assert_eq!(kept, entries[..kept.len()]);
         assert!(render(&kept).len() <= MAX_BYTES);
+        assert!(render(&entries[..kept.len() + 1]).len() > MAX_BYTES);
         assert_eq!(memory.view()["omitted"], omitted);
         assert!(memory.apply(&add("one more"), By::You).is_err());
         memory
