@@ -344,7 +344,7 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "remove_worktree",
-            "Remove a git worktree that Yardbell or anyone made, with git worktree remove and prune. It never removes a repository's main checkout, refuses while a session runs in it, and refuses when it has uncommitted changes or commits that no remote or other branch has; only the user can remove those, in Yardbell. delete_branch also deletes its branch when that is merged. Yardbell's AI may remove only the worktree of the session it started for the work it follows, once that session has ended and the work is done.",
+            "Remove a git worktree that Yardbell or anyone made, with git worktree remove and prune. It never removes a repository's main checkout, refuses while a session runs in it, and refuses when it has uncommitted changes or commits that no remote or other branch has; only the user can remove those, in Yardbell. delete_branch also deletes its branch when that is merged. Yardbell's AI may remove only the worktree Yardbell made for the session it started for the work it follows, once that session has ended and the work is done.",
             json!({
                 "machine": machine,
                 "path": { "type": "string", "description": "Absolute path of the worktree" },

@@ -11,7 +11,11 @@ and the project uses [Semantic Versioning](https://semver.org).
   moment that the session is idle and that nothing in it is uncommitted, untracked or only on that
   branch, and refuses otherwise, so the AI asks you with a card. It no longer stops any other
   session, also not your own, another conversation's or a working one of its own, and it removes no
-  other worktree. Both steps are in the Activity log.
+  other worktree, also not one that was there before its session started. The AI's sessions carry a
+  short tag in their names, such as `hp-todo-5-k3x9qa`, so a session you start later on the same
+  branch is never taken for one of the AI's. Both steps are in the Activity log.
+- **A worktree whose git cannot list its changes is not removed as clean.** When `git status` or
+  `git log` fails in a worktree, Remove worktree says so instead of finding nothing to lose.
 
 ## [0.11.125] - 2026-12-24
 

@@ -251,3 +251,24 @@ async fn cleanup_counts_only_work_that_would_be_lost() {
     assert!(app.join("app.txt").exists());
     assert_eq!(git(&app, &["branch", "--list", "eng-9"]), "eng-9");
 }
+
+#[tokio::test]
+async fn a_folder_whose_changes_git_cannot_list_is_never_clean() {
+    let r = rig();
+    let app = r.root.as_path().join("app");
+    let path = repo(&app);
+    let m = local("here", r.root.as_path().to_str().unwrap());
+    let pick = crate::folders::Pick {
+        branch: "eng-10".into(),
+        new_branch: true,
+        base: "main".into(),
+    };
+    let wt = r.folders.prepare(&m, &path, &pick, "main").await.unwrap();
+    write(&Path::new(&wt.path).join("y.txt"), "y\n");
+    let index = git(Path::new(&wt.path), &["rev-parse", "--git-path", "index"]);
+    std::fs::write(Path::new(&wt.path).join(index), "not an index").unwrap();
+    let err = r.worktrees.inspect(&m, &wt.path).await.unwrap_err();
+    assert!(err.contains("git status failed"), "{err}");
+    let err = r.worktrees.inspect(&m, &path).await;
+    assert!(err.is_ok(), "the main checkout still reads: {err:?}");
+}

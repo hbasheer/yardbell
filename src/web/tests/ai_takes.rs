@@ -77,7 +77,7 @@ pub(super) fn standing(assignee: &str, state: &str) -> Value {
     })
 }
 
-fn set_mode(r: &Rig, project: &str, mode: Mode) {
+pub(super) fn set_mode(r: &Rig, project: &str, mode: Mode) {
     let yml = r._dir.path().join("yardbell.yml");
     let mut cfg = Config::load(&yml).unwrap();
     cfg.projects.set_mode(project, Some(mode)).unwrap();

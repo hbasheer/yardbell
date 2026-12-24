@@ -1672,7 +1672,10 @@ The AI acts within a fixed line, the same in every AI place. Settings, **Agent m
 Yardbell checks, at that moment, that the AI started that session for the work its conversation
 follows, that the work is done (a To do item marked done, a Linear ticket in a done state in Linear),
 that the session is idle, and that its folder has no uncommitted or untracked changes and no commits
-that exist nowhere else. This holds even after you typed in the session, which otherwise makes it
+that exist nowhere else. It removes only a worktree Yardbell made for that session, never a folder
+the session started in that was there before. The AI's sessions carry a short tag in their names,
+such as `hp-todo-5-k3x9qa`, so a session you start later on the same branch is never taken for one
+of the AI's. This holds even after you typed in the session, which otherwise makes it
 yours. Your own sessions, another conversation's, a working one, unfinished work or unsaved work it
 leaves alone and asks you about with a card instead, and so it does whenever Yardbell cannot tell,
 for example when Linear or the machine cannot be read. The stop and the removal are in the Activity

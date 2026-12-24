@@ -92,20 +92,29 @@ pub fn inspect_script(path: &str) -> String {
          printf 'TOP\\t%s\\nMAIN\\t%s\\n' \"$top\" \"$main\"; \
          [ \"$gd\" != \"$cd_\" ] && echo LINKED; \
          b=$(git branch --show-current); printf 'BRANCH\\t%s\\n' \"$b\"; \
-         git status --porcelain=v1 --untracked-files=all 2>/dev/null | head -{LISTED} | sed 's/^/DIRTY\\t/'; \
+         st=$(git status --porcelain=v1 --untracked-files=all 2>/dev/null) || {{ printf 'FAILED\\tgit status\\n'; exit 0; }}; \
+         [ -z \"$st\" ] || printf '%s\\n' \"$st\" | head -{LISTED} | sed 's/^/DIRTY\\t/'; \
          if [ -n \"$b\" ]; then \
-         git log --format='AHEAD%x09%h %s' HEAD --not --remotes --exclude=\"$b\" --branches 2>/dev/null | head -{LISTED}; \
+         ah=$(git log --format='AHEAD%x09%h %s' HEAD --not --remotes --exclude=\"$b\" --branches 2>/dev/null) || {{ printf 'FAILED\\tgit log\\n'; exit 0; }}; \
+         [ -z \"$ah\" ] || printf '%s\\n' \"$ah\" | head -{LISTED}; \
          base=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null); \
          [ -n \"$base\" ] || base=$(git -C \"$main\" branch --show-current 2>/dev/null); \
          [ -n \"$base\" ] && [ \"$base\" != \"$b\" ] && git merge-base --is-ancestor HEAD \"$base\" 2>/dev/null && printf 'MERGED\\t%s\\n' \"$base\"; \
-         else git log --format='AHEAD%x09%h %s' HEAD --not --remotes --branches 2>/dev/null | head -{LISTED}; fi; \
+         else ah=$(git log --format='AHEAD%x09%h %s' HEAD --not --remotes --branches 2>/dev/null) || {{ printf 'FAILED\\tgit log\\n'; exit 0; }}; \
+         [ -z \"$ah\" ] || printf '%s\\n' \"$ah\" | head -{LISTED}; fi; \
          true",
         path = quote(path),
     )
 }
 
+// A git that fails to list changes or commits must not read as a folder with nothing to lose.
 pub fn parse_inspection(out: &str) -> Result<Inspection, String> {
     let path = field(out, "TOP").ok_or("git did not describe that folder")?;
+    if let Some(what) = field(out, "FAILED") {
+        return Err(format!(
+            "{what} failed in {path}, so Yardbell cannot tell what it would lose"
+        ));
+    }
     Ok(Inspection {
         path: path.to_string(),
         main: field(out, "MAIN").unwrap_or_default().to_string(),

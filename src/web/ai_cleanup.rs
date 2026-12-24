@@ -17,11 +17,11 @@ const LINEAR_DONE: &str = "completed";
 // The session the AI started for the work its conversation follows. Who typed in it last does not
 // matter here: typing hands a session over for everything but its clean-up.
 struct Own {
-    key: String,
     work: Work,
     machine: String,
     name: String,
-    path: Option<String>,
+    path: String,
+    made: bool,
 }
 
 fn own(app: &AppState, conversation: &str) -> Result<Own, String> {
@@ -34,6 +34,7 @@ fn own(app: &AppState, conversation: &str) -> Result<Own, String> {
         work,
         session: Some(session),
         path,
+        made,
         ..
     }) = app.taken.marks().remove(&ai.key)
     else {
@@ -42,12 +43,17 @@ fn own(app: &AppState, conversation: &str) -> Result<Own, String> {
     let Some((machine, name)) = session.split_once(':').filter(|_| of == conversation) else {
         return Err(none());
     };
+    // Before Yardbell kept the folder with the session, it also did not tag the AI's session
+    // names, so such a name may now be a session the person started.
+    let path = path.ok_or_else(|| {
+        format!("Yardbell did not keep where {name} works, so it cannot tell that it is still the AI's; {ASK}")
+    })?;
     let own = Own {
-        key: ai.key,
         work: *work,
         machine: machine.into(),
         name: name.into(),
         path,
+        made,
     };
     if own.work.source == Source::Todo {
         let item = item_of(app, &own.work)?;
@@ -159,6 +165,9 @@ async fn may_stop(app: &AppState, cfg: &Config, own: Own, input: &Value) -> Resu
         ));
     }
     finished(app, &own).await?;
+    ai_place(cfg, &own, &own.path)?;
+    nothing_unsaved(app, cfg, &own, &own.path).await?;
+    // Read last: the git check takes a while over ssh, and the person may type in the meantime.
     let s = session(app, cfg, &own)
         .await?
         .ok_or_else(|| format!("{} is not running on {}", own.name, own.machine))?;
@@ -167,16 +176,6 @@ async fn may_stop(app: &AppState, cfg: &Config, own: Own, input: &Value) -> Resu
             "{} is not idle, so only the person may stop it; {ASK}",
             own.name
         ));
-    }
-    let path = match own.path.as_deref() {
-        Some(path) => path.to_string(),
-        None if s.cwd.starts_with('/') => s.cwd.clone(),
-        None => return Err(format!("Yardbell cannot tell where {} works", own.name)),
-    };
-    ai_place(cfg, &own, &path)?;
-    nothing_unsaved(app, cfg, &own, &path).await?;
-    if own.path.is_none() {
-        app.taken.worked_in(&own.key, &path);
     }
     Ok(())
 }
@@ -196,14 +195,15 @@ async fn may_remove(app: &AppState, cfg: &Config, own: Own, input: &Value) -> Re
         .machine(&own.machine)
         .ok_or_else(|| format!("{} is no longer a machine", own.machine))?;
     let path = asked.at.resolve(app, m).map_err(|e| e.1)?;
-    let worked = own.path.clone().ok_or_else(|| {
-        format!(
-            "Yardbell does not know which worktree {} worked in; {ASK}",
-            own.name
-        )
-    })?;
-    if !same(&path, &worked) {
+    let worked = &own.path;
+    if !same(&path, worked) {
         return Err(not_its(&path));
+    }
+    if !own.made {
+        return Err(format!(
+            "{name} started in {worked}, which was there before, so it is not the AI's to remove; {ASK}",
+            name = own.name
+        ));
     }
     finished(app, &own).await?;
     if session(app, cfg, &own).await?.is_some() {
@@ -212,9 +212,9 @@ async fn may_remove(app: &AppState, cfg: &Config, own: Own, input: &Value) -> Re
             own.name
         ));
     }
-    ai_place(cfg, &own, &worked)?;
-    let top = nothing_unsaved(app, cfg, &own, &worked).await?;
-    if !same(&top, &worked) {
+    ai_place(cfg, &own, worked)?;
+    let top = nothing_unsaved(app, cfg, &own, worked).await?;
+    if !same(&top, worked) {
         return Err(not_its(&top));
     }
     Ok(())

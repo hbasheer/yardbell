@@ -1,6 +1,6 @@
 use super::agent_mode::SLOT;
 use super::ai::text;
-use super::ai_takes::{said_with, standing, taken_item, taken_ticket};
+use super::ai_takes::{said_with, set_mode, standing, taken_item, taken_ticket};
 use super::*;
 use crate::ai::takes::Mark;
 use crate::journal::Who;
@@ -61,14 +61,23 @@ fn session_of(r: &Rig, key: &str) -> (String, Option<String>) {
     }
 }
 
-// The AI starts its session in a new worktree, as it does for a To do item or a ticket.
-async fn started(r: &Rig, conversation: &str, key: &str) -> String {
+fn on_the_branch(r: &Rig, made: bool) {
+    let made = if made { "CREATED\n" } else { "" };
     r.fake.stub("yardbell/tasks", Output::ok_with(""));
-    r.fake.stub(
+    r.fake.restub(
         "worktree add",
-        Output::ok_with(&format!("PATH\t{WORKTREE}\nCREATED\n")),
+        Output::ok_with(&format!("PATH\t{WORKTREE}\n{made}")),
     );
     r.fake.stub("for-each-ref", Output::ok_with("CUR\tmain\n"));
+}
+
+// The AI starts its session in a new worktree, as it does for a To do item or a ticket.
+async fn started(r: &Rig, conversation: &str, key: &str) -> String {
+    started_in(r, conversation, key, true).await
+}
+
+async fn started_in(r: &Rig, conversation: &str, key: &str, made: bool) -> String {
+    on_the_branch(r, made);
     let start = json!({
         "machine": "hp", "path": "/r/slots/slot2", "branch": "todo-work",
         "new_branch": true, "base": "main", "prompt": "Fix the inbox",
@@ -254,6 +263,7 @@ async fn the_ai_refuses_when_it_cannot_tell() {
         Output::failed(128, "fatal: not a git repository"),
     );
     refused(&stop(&r, &conversation, &name).await, "cannot tell");
+    r.fake.restub("status --porcelain", clean());
     shown(&r, &name, None);
     refused(
         &stop(&r, &conversation, &name).await,
@@ -364,4 +374,212 @@ async fn the_ai_stops_its_tickets_session_only_once_linear_says_done() {
     let result = stop(&r, &conversation, &name).await;
     assert_eq!(result["isError"], false, "{result}");
     assert!(ran(&r, &format!("kill-session -t '={name}'")));
+}
+
+#[tokio::test]
+async fn the_ai_removes_no_worktree_that_was_there_before_its_session() {
+    let r = rig();
+    let (id, conversation) = taken_item(&r).await;
+    let name = started_in(&r, &conversation, &format!("ticket:todo:{id}"), false).await;
+    done(&r, id);
+    r.fake.stub("status --porcelain", clean());
+    let stopped = stop(&r, &conversation, &name).await;
+    assert_eq!(stopped["isError"], false, "{stopped}");
+    shown(&r, &name, None);
+    r.fake.stub("worktree remove", Output::ok_with("REMOVED\n"));
+    let result = remove(&r, &conversation, WORKTREE).await;
+    refused(&result, "which was there before");
+    assert!(text(&result).contains(ASK), "{result}");
+    assert!(!ran(&r, "worktree remove"));
+}
+
+#[tokio::test]
+async fn the_ai_removes_no_folder_it_started_in_without_a_branch() {
+    let r = rig();
+    let (id, conversation) = taken_item(&r).await;
+    r.fake.stub("yardbell/tasks", Output::ok_with(""));
+    let start = json!({ "machine": "hp", "path": "/r/slots/slot2", "prompt": "Fix the inbox" });
+    let result = dispatch_tool(&r, Some(&conversation), "start_session", start).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let (name, path) = session_of(&r, &format!("ticket:todo:{id}"));
+    assert_eq!(path.as_deref(), Some("/r/slots/slot2"));
+    done(&r, id);
+    r.fake.stub(
+        "status --porcelain",
+        Output::ok_with("TOP\t/r/slots/slot2\nMAIN\t/r/main\nLINKED\nBRANCH\tslot2\n"),
+    );
+    r.fake.stub("worktree remove", Output::ok_with("REMOVED\n"));
+    shown(&r, &name, None);
+    refused(
+        &remove(&r, &conversation, "/r/slots/slot2").await,
+        "which was there before",
+    );
+    assert!(!ran(&r, "worktree remove"));
+}
+
+#[tokio::test]
+async fn a_session_the_person_starts_later_on_the_same_branch_is_never_the_ais() {
+    let r = rig();
+    let (id, conversation, name) = an_ai_item(&r).await;
+    done(&r, id);
+    r.fake.stub("status --porcelain", clean());
+    shown(&r, &name, None);
+    on_the_branch(&r, false);
+    let (status, body) = post_session(
+        &r,
+        r#"{"machine":"hp","path":"/r/slots/slot2","branch":"todo-work","prompt":"mine"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let theirs: Value = serde_json::from_str(&body).unwrap();
+    let theirs = theirs["name"].as_str().unwrap().to_string();
+    assert_ne!(theirs, name, "the AI's session name is its own");
+    shown(&r, &theirs, Some(Activity::Idle));
+    refused(
+        &stop(&r, &conversation, &theirs).await,
+        "is not the session the AI started for",
+    );
+    refused(
+        &stop(&r, &conversation, &name).await,
+        "is not running on hp",
+    );
+    assert!(!ran(&r, "kill-session"));
+}
+
+#[tokio::test]
+async fn a_session_started_before_its_folder_was_kept_is_left_to_the_person() {
+    let r = rig();
+    let (id, conversation) = taken_item(&r).await;
+    let key = format!("ticket:todo:{id}");
+    r.app.taken.started(&key, None, Some("hp:hp-old"));
+    r.app
+        .todos
+        .start_session(
+            id,
+            crate::todos::By::Ai,
+            "hp",
+            "hp-old",
+            false,
+            Local::now(),
+        )
+        .unwrap();
+    shown(&r, "hp-old", Some(Activity::Idle));
+    r.fake.stub("kill-session", Output::ok_with(""));
+    r.fake.stub("status --porcelain", clean());
+    done(&r, id);
+    let result = stop(&r, &conversation, "hp-old").await;
+    refused(&result, "did not keep where hp-old works");
+    assert!(text(&result).contains(ASK), "{result}");
+    assert_eq!(session_of(&r, &key).1, None, "nothing is filled in");
+    shown(&r, "hp-old", None);
+    refused(
+        &remove(&r, &conversation, WORKTREE).await,
+        "did not keep where hp-old works",
+    );
+    assert!(!ran(&r, "kill-session"));
+}
+
+#[tokio::test]
+async fn a_deny_rule_binds_the_ais_stop_and_removal() {
+    let r = rig();
+    let (id, conversation, name) = an_ai_item(&r).await;
+    done(&r, id);
+    r.fake.stub("status --porcelain", clean());
+    set_rules(
+        &r,
+        "allow",
+        json!([
+            { "action": "stop_session", "approval": "deny" },
+            { "action": "remove_worktree", "approval": "deny" },
+        ]),
+    );
+    refused(
+        &stop(&r, &conversation, &name).await,
+        "your Dispatch rules refuse it",
+    );
+    shown(&r, &name, None);
+    refused(
+        &remove(&r, &conversation, WORKTREE).await,
+        "your Dispatch rules refuse it",
+    );
+    let barred: Vec<_> = super::activity::logged(&r)
+        .into_iter()
+        .filter(|e| e.what == "step.rejected" && e.why == "rule")
+        .collect();
+    assert_eq!(barred.len(), 2, "{barred:?}");
+    assert!(!ran(&r, "kill-session"));
+    assert!(!ran(&r, "worktree remove"));
+}
+
+#[tokio::test]
+async fn the_ai_cleans_up_nothing_in_a_place_switched_to_human() {
+    let r = rig();
+    let (id, conversation, name) = an_ai_item(&r).await;
+    done(&r, id);
+    r.fake.stub("status --porcelain", clean());
+    set_mode(&r, "hp:/r/slots", crate::agent_mode::Mode::Human);
+    refused(
+        &stop(&r, &conversation, &name).await,
+        "this is in a Human place",
+    );
+    shown(&r, &name, None);
+    refused(
+        &remove(&r, &conversation, WORKTREE).await,
+        "this is in a Human place",
+    );
+    assert!(!ran(&r, "kill-session"));
+}
+
+#[tokio::test]
+async fn an_item_the_person_started_again_is_not_the_ais_to_clean_up() {
+    let r = rig();
+    let (id, conversation, name) = an_ai_item(&r).await;
+    r.app.todos.reopen(id).unwrap();
+    r.app
+        .todos
+        .start_session(
+            id,
+            crate::todos::By::You,
+            "hp",
+            "hp-mine",
+            false,
+            Local::now(),
+        )
+        .unwrap();
+    done(&r, id);
+    r.fake.stub("status --porcelain", clean());
+    refused(&stop(&r, &conversation, &name).await, "was started again");
+    assert!(!ran(&r, "kill-session"));
+}
+
+#[tokio::test]
+async fn whether_the_session_is_idle_is_read_after_the_git_check() {
+    let r = rig();
+    let (id, conversation, name) = an_ai_item(&r).await;
+    done(&r, id);
+    shown(&r, &name, Some(Activity::Active));
+    r.fake
+        .stub("status --porcelain", with("DIRTY\t M src/inbox.rs\n"));
+    refused(
+        &stop(&r, &conversation, &name).await,
+        "1 uncommitted change",
+    );
+    r.fake.restub("status --porcelain", clean());
+    refused(&stop(&r, &conversation, &name).await, "is not idle");
+    assert!(!ran(&r, "kill-session"));
+}
+
+#[tokio::test]
+async fn the_ai_stops_nothing_when_git_cannot_list_the_work() {
+    for failed in ["git status", "git log"] {
+        let r = rig();
+        let (id, conversation, name) = an_ai_item(&r).await;
+        done(&r, id);
+        r.fake
+            .stub("status --porcelain", with(&format!("FAILED\t{failed}\n")));
+        let result = stop(&r, &conversation, &name).await;
+        refused(&result, &format!("{failed} failed"));
+        assert!(text(&result).contains(ASK), "{result}");
+        assert!(!ran(&r, "kill-session"), "{failed}");
+    }
 }
