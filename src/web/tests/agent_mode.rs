@@ -732,7 +732,10 @@ async fn a_sent_message_takes_over_and_journals_it_once() {
     let lines = mode_lines(&r);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0].what, "mode.taken");
-    assert_eq!(lines[0].text, format!("Took over {SLOT} by typing in it"));
+    assert_eq!(
+        lines[0].text,
+        format!("Took over {SLOT} by sending it a message")
+    );
     assert_eq!(lines[0].who, crate::journal::Who::You);
     assert_eq!(lines[0].session, SLOT);
 
@@ -1020,8 +1023,12 @@ async fn typed(terminal: &crate::web::term::Control, frames: &[&str]) {
 }
 
 fn asking(r: &Rig) {
+    seen_as(r, |s| s.activity = crate::snapshot::Activity::Blocked);
+}
+
+fn seen_as(r: &Rig, change: impl FnOnce(&mut crate::snapshot::Session)) {
     let mut snap = r.app.state.snapshot("hp").unwrap();
-    snap.sessions[0].activity = crate::snapshot::Activity::Blocked;
+    change(&mut snap.sessions[0]);
     r.app.state.update(MachineStatus {
         name: "hp".into(),
         up: true,
@@ -1114,7 +1121,33 @@ async fn text_typed_and_not_sent_keeps_it_with_the_ai_until_enter() {
     assert_eq!(driver_of(&state(&r).await, SLOT), "you");
     let lines = mode_lines(&r);
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(lines[0].text, format!("Took over {SLOT} by typing in it"));
+    assert_eq!(
+        lines[0].text,
+        format!("Took over {SLOT} by sending it a message")
+    );
+}
+
+#[tokio::test]
+async fn text_left_in_an_ended_session_does_not_count_in_a_new_one_of_the_same_name() {
+    let r = rig();
+    r.fake.stub("tmux", Output::ok_with(""));
+    r.fake.stub("load-buffer", Output::ok_with(""));
+    let terminal = viewer(&r);
+    ai_slots(&r).await;
+    typed(&terminal, &["fix it"]).await;
+    let c = cookie(&r.app).await;
+    let url = format!("/sessions/hp/{SLOT}/text");
+    post_json(&r.app, &c, &url, r#"{"text":"and the notes"}"#).await;
+    seen_as(&r, |s| s.pid = 31);
+    let again = viewer(&r);
+    typed(&again, &["\r"]).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai", "Enter alone");
+    typed(&again, &["go\r"]).await;
+    assert_eq!(
+        driver_of(&state(&r).await, SLOT),
+        "you",
+        "a message to the new one"
+    );
 }
 
 #[tokio::test]

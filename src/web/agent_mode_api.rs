@@ -197,29 +197,31 @@ impl AppState {
     }
 
     pub fn typed(&self, machine: &str, name: &str, keys: Vec<Key>) {
-        let asking = || self.asking(machine, name);
-        self.sent_if(machine, name, self.drafts.sent(machine, name, keys, asking));
+        let seen = self.state.session(machine, name);
+        let agent = seen.as_ref().map(|s| s.pid);
+        let asking = seen.is_some_and(|s| s.activity == Activity::Blocked);
+        let sent = self.drafts.sent(machine, name, agent, keys, asking);
+        self.sent_if(machine, name, sent);
     }
 
     pub fn sent_text(&self, machine: &str, name: &str, text: &str, enter: bool) {
+        let keys = takeover::text_keys(text, enter);
         let sent = self
             .drafts
-            .sent(machine, name, takeover::text_keys(text, enter), || false);
+            .sent(machine, name, self.agent(machine, name), keys, false);
         self.sent_if(machine, name, sent);
     }
 
     pub fn answered(&self, machine: &str, name: &str, keys: &str) {
         let answers = keys.chars().map(|_| Key::Answer);
-        let sent = self.drafts.sent(machine, name, answers, || false);
+        let sent = self
+            .drafts
+            .sent(machine, name, self.agent(machine, name), answers, false);
         self.sent_if(machine, name, sent);
     }
 
-    fn asking(&self, machine: &str, name: &str) -> bool {
-        self.state.snapshot(machine).is_some_and(|snap| {
-            snap.sessions
-                .iter()
-                .any(|s| s.tmux.as_deref() == Some(name) && s.activity == Activity::Blocked)
-        })
+    fn agent(&self, machine: &str, name: &str) -> Option<u32> {
+        self.state.session(machine, name).map(|s| s.pid)
     }
 
     // Read at each message, since the project can change mode while a terminal is open.

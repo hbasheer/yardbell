@@ -27,10 +27,17 @@ fn step(drafted: usize, key: Key) -> (usize, bool) {
 }
 
 // What has been typed into each session and not sent yet, from every terminal and message box,
-// so text pasted from one and sent from another still counts.
+// so text pasted from one and sent from another still counts. It belongs to the agent that was
+// running then: a new session under the same name starts with nothing typed.
 #[derive(Default)]
 pub struct Drafts {
-    sessions: Mutex<HashMap<(String, String), usize>>,
+    sessions: Mutex<HashMap<(String, String), Draft>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Draft {
+    agent: Option<u32>,
+    chars: usize,
 }
 
 impl Drafts {
@@ -41,15 +48,19 @@ impl Drafts {
         &self,
         machine: &str,
         session: &str,
+        agent: Option<u32>,
         keys: impl IntoIterator<Item = Key>,
-        asking: impl FnOnce() -> bool,
+        asking: bool,
     ) -> bool {
         let id = (machine.to_string(), session.to_string());
         let mut all = self.sessions.lock().expect("drafts lock");
-        let mut drafted = all.get(&id).copied().unwrap_or(0);
+        let mut drafted = all
+            .get(&id)
+            .filter(|d| d.agent == agent)
+            .map_or(0, |d| d.chars);
         let mut sent = false;
         let mut keys = keys.into_iter().peekable();
-        let answer = (drafted == 0 && keys.peek() == Some(&Key::Text) && asking())
+        let answer = (drafted == 0 && asking && keys.peek() == Some(&Key::Text))
             .then(|| keys.next().map(|_| Key::Answer))
             .flatten();
         for key in answer.into_iter().chain(keys) {
@@ -59,7 +70,7 @@ impl Drafts {
         }
         match drafted {
             0 => all.remove(&id),
-            n => all.insert(id, n),
+            chars => all.insert(id, Draft { agent, chars }),
         };
         sent
     }
@@ -253,7 +264,7 @@ mod tests {
         let mut reader = Reader::default();
         let mut sent = false;
         for f in frames {
-            sent |= drafts.sent("hp", "hp-app", reader.keys(f.as_bytes()), || asking);
+            sent |= drafts.sent("hp", "hp-app", Some(9), reader.keys(f.as_bytes()), asking);
         }
         sent
     }
@@ -349,12 +360,28 @@ mod tests {
     #[test]
     fn a_draft_is_kept_across_senders_and_per_session() {
         let drafts = Drafts::default();
-        let no = || false;
-        assert!(!drafts.sent("hp", "hp-app", text_keys("notes", false), no));
-        assert!(!drafts.sent("hp", "hp-other", [Key::Enter], no));
-        assert!(drafts.sent("hp", "hp-app", [Key::Enter], no));
-        assert!(!drafts.sent("hp", "hp-app", [Key::Enter], no));
-        assert!(drafts.sent("hp", "hp-app", text_keys("go", true), no));
+        let agent = Some(9);
+        assert!(!drafts.sent("hp", "hp-app", agent, text_keys("notes", false), false));
+        assert!(!drafts.sent("hp", "hp-other", agent, [Key::Enter], false));
+        assert!(drafts.sent("hp", "hp-app", agent, [Key::Enter], false));
+        assert!(!drafts.sent("hp", "hp-app", agent, [Key::Enter], false));
+        assert!(drafts.sent("hp", "hp-app", agent, text_keys("go", true), false));
         assert!(drafts.sessions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_session_under_the_same_name_starts_with_nothing_typed() {
+        let drafts = Drafts::default();
+        assert!(!drafts.sent("hp", "hp-app", Some(9), text_keys("notes", false), false));
+        assert!(!drafts.sent("hp", "hp-app", Some(31), [Key::Enter], false));
+        assert!(
+            !drafts.sent("hp", "hp-app", Some(9), [Key::Enter], false),
+            "the old text is gone"
+        );
+        assert!(!drafts.sent("hp", "hp-app", Some(9), text_keys("notes", false), false));
+        assert!(
+            !drafts.sent("hp", "hp-app", None, [Key::Enter], false),
+            "a session not seen"
+        );
     }
 }
