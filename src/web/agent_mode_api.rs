@@ -187,12 +187,29 @@ impl AppState {
     pub(crate) fn taken_from_the_ai(&self, key: &str) {
         self.wakes.let_go(key);
         // A session the AI only started for other work leaves that work's asks and summary open.
-        let Some(id) = self.dispatch.ai_owner_of(key) else {
+        let Some(id) = self
+            .dispatch
+            .ai_owner_of(key)
+            .or_else(|| self.took_by_session(key))
+        else {
             return;
         };
         if let Err(e) = self.dispatch.took_over(&id) {
             tracing::warn!(error = %e.message(), work = %key, "could not close the AI's questions on work taken over");
         }
+    }
+
+    // The session the AI started to work a ticket is that ticket's work, unlike a helper session.
+    fn took_by_session(&self, key: &str) -> Option<String> {
+        let session = key.strip_prefix("session:")?;
+        self.taken.marks().into_values().find_map(|m| match m {
+            crate::ai::takes::Mark::Took {
+                conversation,
+                session: Some(s),
+                ..
+            } if s == session => Some(conversation),
+            _ => None,
+        })
     }
 
     // Typing that reaches a session through Yardbell takes it from the AI; any other typing

@@ -255,7 +255,11 @@ fn remember_from(
     let question = ask["question"].as_str().unwrap_or_default();
     let Some(key) = ask["key"].as_str().filter(|k| !k.is_empty()) else {
         let why = "it was asked before Yardbell remembered answers";
-        return dismissed.then(|| journal::ai::not_remembered(conversation, question, why, true));
+        let about = ask["about"]
+            .as_str()
+            .filter(|a| !a.is_empty())
+            .unwrap_or(question);
+        return dismissed.then(|| journal::ai::not_remembered(conversation, about, why, true));
     };
     let about = ask["about"].as_str().unwrap_or(key);
     let Ok(scope) = serde_json::from_value::<Scope>(ask["scope"].clone()) else {

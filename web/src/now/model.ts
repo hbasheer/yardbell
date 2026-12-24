@@ -61,7 +61,7 @@ export type Given = { started: string[]; left: { why: string }[] }
 export function startedWords(started: string[], items: NextItem[]): string {
   const unplaced = items.filter((n) => !n.place && started.includes(n.key))
   const taken = started.length - unplaced.length
-  const them = unplaced.length ? `${taken}` : taken === 1 ? 'it' : `these ${taken}`
+  const them = unplaced.length ? (taken === 1 ? 'one of them' : `${taken} of them`) : taken === 1 ? 'it' : `these ${taken}`
   return [
     ...(taken ? [`The AI takes ${them} now.`] : []),
     ...unplaced.map((n) => `${n.id} has no project yet, so the AI first proposes one.`)
