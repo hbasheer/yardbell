@@ -344,3 +344,32 @@ async fn a_branch_with_no_commits_yet_has_none_to_lose_but_its_files_still_count
     let err = r.worktrees.inspect(&m, at).await.unwrap_err();
     assert!(err.contains("git log failed"), "{err}");
 }
+
+#[tokio::test]
+async fn a_linked_worktree_with_no_commits_yet_is_kept_while_it_has_files_and_removed_once_clean() {
+    let r = rig();
+    let app = r.root.as_path().join("app");
+    let path = repo(&app);
+    let m = local("here", r.root.as_path().to_str().unwrap());
+    let at = r.root.as_path().join("app-worktrees").join("eng-12");
+    let wt = at.to_str().unwrap();
+    git(&app, &["worktree", "add", "-q", "--detach", wt]);
+    git(&at, &["switch", "-q", "--orphan", "eng-12"]);
+
+    write(&at.join("notes.txt"), "n\n");
+    let ins = r.worktrees.inspect(&m, wt).await.unwrap();
+    assert!(ins.linked, "{ins:?}");
+    assert_eq!(ins.main, path);
+    assert_eq!(ins.branch, "eng-12");
+    assert_eq!(ins.dirty, ["?? notes.txt"]);
+    let refused = r.worktrees.remove(&m, &ins, false, true).await.unwrap_err();
+    assert!(matches!(refused, RemoveError::AtRisk(_)), "{refused:?}");
+    assert!(at.join("notes.txt").exists());
+
+    std::fs::remove_file(at.join("notes.txt")).unwrap();
+    let ins = r.worktrees.inspect(&m, wt).await.unwrap();
+    assert!(!ins.at_risk(), "{ins:?}");
+    r.worktrees.remove(&m, &ins, false, true).await.unwrap();
+    assert!(!at.exists());
+    assert!(app.join("app.txt").exists());
+}
