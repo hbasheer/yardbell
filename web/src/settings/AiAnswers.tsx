@@ -52,6 +52,11 @@ export function AiAnswersSection() {
         </p>
       )}
       {!listed && !error && <p className="text-sm text-muted-foreground">Reading the remembered answers…</p>}
+      {listed && editing && !listed.answers.some((r) => r.id === editing) && (
+        <p role="status" className="text-sm text-muted-foreground">
+          That answer is no longer remembered. It was changed, undone or deleted since.
+        </p>
+      )}
       {listed && !listed.answers.length && (
         <div className="rounded-xl border border-dashed border-border">
           <EmptyState icon={BookMarked} title="Nothing remembered yet." />
@@ -178,7 +183,7 @@ function Editor({ r, scopes, onCancel, onSaved }: { r: Remembered; scopes: Liste
         className={areaClass}
       />
       <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        For
+        Where it applies
         <select aria-label="Where it applies" value={where} onChange={(e) => setWhere(e.target.value)} className={cn(inputClass, 'w-56')}>
           {options.map((s) => (
             <option key={scopeKey(s.scope)} value={scopeKey(s.scope)}>
