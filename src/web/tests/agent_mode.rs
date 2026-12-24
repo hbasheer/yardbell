@@ -1364,21 +1364,11 @@ async fn a_session_yardbell_starts_has_no_unsent_text_of_an_older_one() {
     assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
 }
 
-#[tokio::test]
-async fn a_terminal_that_ends_with_its_session_leaves_no_unsent_text() {
+async fn end_a_terminal(r: &Rig, keys: &[&str]) {
     use axum::extract::ws::Message;
     use futures::{SinkExt, StreamExt};
-    let (r, _terminal) = ai_terminal().await;
-    let pty = crate::web::term::spawn(
-        &[
-            "bash".into(),
-            "-c".into(),
-            "stty raw -echo; head -c 5 >/dev/null".into(),
-        ],
-        24,
-        80,
-    )
-    .unwrap();
+    let script = format!("stty raw -echo; head -c {} >/dev/null", keys.len());
+    let pty = crate::web::term::spawn(&["bash".into(), "-c".into(), script], 24, 80).unwrap();
     let (mut client, server_rx) = futures::channel::mpsc::unbounded::<Message>();
     let (server_tx, mut out) = futures::channel::mpsc::unbounded::<Message>();
     let bridge = tokio::spawn(crate::web::term::bridge(
@@ -1386,10 +1376,10 @@ async fn a_terminal_that_ends_with_its_session_leaves_no_unsent_text() {
         server_rx,
         pty,
         crate::web::term::EXIT_MESSAGE,
-        Some(viewer(&r)),
+        Some(viewer(r)),
     ));
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    for key in ["n", "o", "t", "e", "s"] {
+    for key in keys {
         let frame = json!({ "t": "in", "d": key }).to_string();
         client.send(Message::Text(frame.into())).await.unwrap();
     }
@@ -1399,9 +1389,48 @@ async fn a_terminal_that_ends_with_its_session_leaves_no_unsent_text() {
         .expect("the terminal to end");
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), bridge).await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+}
+
+fn session_is(r: &Rig, has_session: Output) {
+    r.fake.stub("has-session", has_session);
+    r.fake.restub("tmux", Output::ok_with(""));
+}
+
+#[tokio::test]
+async fn a_terminal_that_ends_with_its_session_leaves_no_unsent_text() {
+    let (r, _terminal) = ai_terminal().await;
+    session_is(&r, Output::ok_with("gone"));
+    end_a_terminal(&r, &["n", "o", "t", "e", "s"]).await;
     let again = viewer(&r);
     typed(&again, &["\r"]).await;
     assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+}
+
+#[tokio::test]
+async fn one_terminal_ending_while_the_session_lives_keeps_what_another_typed() {
+    let (r, other) = ai_terminal().await;
+    keyed(&other, "fix it").await;
+    end_a_terminal(&r, &[]).await;
+    typed(&other, &["\r"]).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
+#[tokio::test]
+async fn text_typed_before_a_reconnect_still_counts_after_it() {
+    for (what, has_session) in [
+        ("the session lives", Output::ok_with("")),
+        (
+            "the machine cannot be reached",
+            Output::failed(255, "ssh: connect to host hp: timed out"),
+        ),
+    ] {
+        let (r, _terminal) = ai_terminal().await;
+        session_is(&r, has_session);
+        end_a_terminal(&r, &["n", "o", "t", "e", "s"]).await;
+        let again = viewer(&r);
+        typed(&again, &["\r"]).await;
+        assert_eq!(driver_of(&state(&r).await, SLOT), "you", "{what}");
+    }
 }
 
 #[tokio::test]

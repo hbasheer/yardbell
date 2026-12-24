@@ -3094,6 +3094,7 @@ fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term
             let mut lines = 0;
             let mut bottom = Vec::new();
             let mut plan = None;
+            let mut ended = false;
             for job in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
                 match job {
                     term::Job::Lines(n) => lines += n,
@@ -3106,8 +3107,12 @@ fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term
                         plan = Some(app.viewers.claim(&m.name, &name, &viewer))
                     }
                     term::Job::Input(bytes) => app.typed(&m.name, &name, reader.keys(&bytes)),
-                    term::Job::Ended => app.sessions.drafts.forget(&m.name, &name),
+                    term::Job::Ended => ended = true,
                 }
+            }
+            // A detach or a dropped ssh link ends a terminal while its session goes on.
+            if ended && app.sessions.is_gone(&m, &name).await {
+                app.sessions.drafts.forget(&m.name, &name);
             }
             if let Some(plan) = plan.filter(|plan| applied.as_ref() != Some(plan)) {
                 if let Err(e) = app.sessions.size_viewers(&m, &name, &plan).await {

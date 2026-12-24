@@ -593,9 +593,9 @@ impl Sessions {
     }
 
     pub async fn stop(&self, m: &Machine, name: &str) -> Result<(), String> {
-        self.drafts.forget(&m.name, name);
         self.exec(m, &format!("tmux kill-session -t {}", quote(&exact(name))))
             .await?;
+        self.drafts.forget(&m.name, name);
         self.journal
             .record(journal::sessions::stopped(&m.name, name));
         Ok(())
@@ -2602,6 +2602,20 @@ mod tests {
         };
         s.create(&machine(false), launch).await.unwrap();
         assert!(!enter(&s), "after a start under the same name");
+    }
+
+    #[tokio::test]
+    async fn a_stop_that_fails_keeps_what_was_typed() {
+        let fake = Arc::new(FakeRunner::default());
+        fake.stub(
+            "kill-session",
+            Output::failed(255, "ssh: connect to host hp: timed out"),
+        );
+        let s = sessions(fake);
+        s.drafts
+            .sent("hp", "hp-app", Some(9), text_keys("notes", false), false);
+        assert!(s.stop(&machine(false), "hp-app").await.is_err());
+        assert!(s.drafts.sent("hp", "hp-app", Some(9), [Key::Enter], false));
     }
 
     #[tokio::test]
