@@ -252,11 +252,20 @@ fn remember_from(
     choice: Option<String>,
     dismissed: bool,
 ) -> Option<Entry> {
-    let key = ask["key"].as_str().filter(|k| !k.is_empty())?;
+    let question = ask["question"].as_str().unwrap_or_default();
+    let Some(key) = ask["key"].as_str().filter(|k| !k.is_empty()) else {
+        let why = "it was asked before Yardbell remembered answers";
+        return dismissed.then(|| journal::ai::not_remembered(conversation, question, why, true));
+    };
     let about = ask["about"].as_str().unwrap_or(key);
     let Ok(scope) = serde_json::from_value::<Scope>(ask["scope"].clone()) else {
         let why = "Yardbell could not tell where this work is";
-        return Some(journal::ai::not_remembered(conversation, about, why));
+        return Some(journal::ai::not_remembered(
+            conversation,
+            about,
+            why,
+            dismissed,
+        ));
     };
     let words = scope.words(cfg);
     let given = Remembered {
@@ -264,7 +273,7 @@ fn remember_from(
         about: about.to_string(),
         key: key.to_string(),
         scope,
-        question: ask["question"].as_str().unwrap_or_default().to_string(),
+        question: question.to_string(),
         answer: answer.to_string(),
         choice,
         dismissed,
@@ -277,7 +286,9 @@ fn remember_from(
     Some(match app.answers.remember(given) {
         Ok(r) if dismissed => journal::ai::dismissed(&r, &words),
         Ok(r) => journal::ai::remembered(&r, &words),
-        Err(refused) => journal::ai::not_remembered(conversation, about, &refused.message()),
+        Err(refused) => {
+            journal::ai::not_remembered(conversation, about, &refused.message(), dismissed)
+        }
     })
 }
 
@@ -319,6 +330,12 @@ async fn answer(
     let question = answered["question"].as_str().unwrap_or_default();
     app.journal
         .record(journal::ai::answered(&conversation, question, &words));
+    // Stored before the card's joined asks settle and the AI wakes, so an ask on the same subject
+    // finds the answer instead of opening a second card.
+    if let Some(entry) = remember_from(&app, &cfg, &conversation, &answered, &words, choice, false)
+    {
+        app.journal.record(entry);
+    }
     let settled = json!({ "status": answered["status"], "answer": answered["answer"] });
     let joined = app.dispatch.settle_joined(&conversation, &ask, &settled);
     let woken = Event::Answered {
@@ -326,10 +343,6 @@ async fn answer(
         answer: words.clone(),
     };
     wake_all(&app, &conversation, &joined, &woken);
-    if let Some(entry) = remember_from(&app, &cfg, &conversation, &answered, &words, choice, false)
-    {
-        app.journal.record(entry);
-    }
     app.state.touch();
     Ok(Json(json!({ "ok": true, "ask": answered })).into_response())
 }
