@@ -54,7 +54,7 @@ export type LeftPull = { pull: PullNote; machine: string; branch: string; ticket
 export type Without = { machine: string; branch: string; ticket: string; session: string; why?: string }
 export type OpenPulls = { pulls: Opened[]; left: LeftPull[]; without: Without[]; enabled: boolean }
 export type Merged = PullNote & { merged: string; says?: string; release?: string; release_url?: string; deploy_steps?: ShippedSteps }
-export type Shipped = { pulls: Merged[]; older?: string | null; delete_number: number }
+export type Shipped = { pulls: Merged[]; older?: string | null; repos?: string[]; delete_number: number }
 export type Share = { label: string; count: number }
 export type Numbers = {
   numbers: { id: string; value: string; label: string; detail: string }[]

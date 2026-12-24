@@ -779,7 +779,7 @@ function memoryFixtures() {
 
 const memoryView = (m) => {
   const bytes = m.entries.reduce((n, e) => n + Buffer.byteLength(e) + 3, 0)
-  return { entries: m.entries, bytes, max_bytes: 8192, max_entry_chars: 500, omitted: 0, file: '/home/dev/.local/share/yardbell/dispatch/memory.md', history: m.history, error: null }
+  return { entries: m.entries, bytes, max_bytes: 32768, max_entry_chars: 500, omitted: 0, file: '/home/dev/.local/share/yardbell/dispatch/memory.md', history: m.history, error: null }
 }
 
 function memoryApi(fx, path, method, body, json, res) {

@@ -7,15 +7,19 @@ import {
   deleteConfirm,
   deletedText,
   details,
+  emptyWeek,
   entriesText,
   logQuery,
   monthName,
   monthNames,
   NO_FILTER,
+  NO_SHIPPED_FILTER,
   onDay,
   refreshed,
   shippedAgain,
+  shippedFiltersOn,
   shippedOlder,
+  shippedQuery,
   shippedText,
   targetOf,
   withOlder,
@@ -90,6 +94,29 @@ describe('asking for the log', () => {
     expect(logQuery(NO_FILTER)).toBe('')
     const filter = { who: 'outside tool', kind: 'pulls', place: 'acme/app', text: ' red tests ', all: true }
     expect(logQuery(filter, '2026-12:50')).toBe('who=outside%20tool&kind=pulls&place=acme%2Fapp&q=red%20tests&all=1&cursor=2026-12%3A50')
+  })
+})
+
+describe('asking for what shipped', () => {
+  it('sends only what was chosen, with the week to read before', () => {
+    expect(shippedQuery(NO_SHIPPED_FILTER)).toBe('')
+    expect(shippedQuery(NO_SHIPPED_FILTER, '2026-12-12T10:00:00+03:00')).toBe('before=2026-12-12T10%3A00%3A00%2B03%3A00')
+    const filter = { text: ' #12 ', repo: 'acme/app', steps: true, unreleased: true }
+    expect(shippedQuery(filter, '2026-12-12T10:00:00')).toBe('q=%2312&repo=acme%2Fapp&steps=1&unreleased=1&before=2026-12-12T10%3A00%3A00')
+    expect(shippedQuery({ ...NO_SHIPPED_FILTER, text: '   ' })).toBe('')
+  })
+
+  it('counts the filters that are on, apart from the words searched for', () => {
+    expect(shippedFiltersOn(NO_SHIPPED_FILTER)).toBe(0)
+    expect(shippedFiltersOn({ ...NO_SHIPPED_FILTER, text: 'flag' })).toBe(0)
+    expect(shippedFiltersOn({ text: '', repo: 'acme/app', steps: true, unreleased: true })).toBe(3)
+  })
+
+  it('says a week has nothing that matches, or nothing at all', () => {
+    expect(emptyWeek(true, true)).toBe('Nothing shipped matches in the last 7 days')
+    expect(emptyWeek(true, false)).toBe('Nothing shipped matches in this week')
+    expect(emptyWeek(false, true)).toBe('Nothing merged in the last 7 days')
+    expect(emptyWeek(false, false)).toBe('Nothing merged in this week')
   })
 })
 

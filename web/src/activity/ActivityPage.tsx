@@ -55,7 +55,7 @@ export function ActivityPage({ sessions, collapsed, onOpenSession }: Props) {
         </div>
       </header>
       {tab === 'open' && <OpenTab onOpenSession={onOpenSession} />}
-      {tab === 'shipped' && <ShippedTab key={reloads} />}
+      {tab === 'shipped' && <ShippedTab key={reloads} query={query} setQuery={setQuery} />}
       {tab === 'deploy-steps' && <DeployStepsTab />}
       {tab === 'log' && <LogTab key={reloads} query={query} setQuery={setQuery} live={live} onOpenSession={onOpenSession} />}
       {tab === 'numbers' && (

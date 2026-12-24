@@ -11826,6 +11826,105 @@ class Suite:
             shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
         self.check_errors("what shipped after another delete")
 
+    def test_activity_shipped_filters(self):
+        b = self.b
+        day = 24 * 60
+
+        def merged(days, number, title, repo, says="", release=""):
+            pull = {"forge": "github", "number": number, "url": f"https://github.com/{repo}/pull/{number}", "title": title, "repo": repo}
+            at = ago_stamp(days * day)
+            yield days * day, {"who": "you", "what": "pull.merged", "text": f"Merged #{number}", "pull": pull, "how": "one_tap"}
+            if says:
+                yield days * day, {"who": "outside tool", "what": "pull.shipped", "text": "x", "outside": says, "pull": pull, "merged": at}
+            if release:
+                yield days * day, {"who": "outside tool", "what": "pull.live", "text": "x", "release": release, "pull": pull, "merged": at}
+
+        self.seed_log(
+            *merged(3, 75, "Dedup imports", "acme/quokka", "An import that runs twice shows each entry once.", "v2.7.3"),
+            *merged(3, 12, "Add tabs", "acme/numbat"),
+            *merged(2, 123, "Keep the tab open", "acme/numbat", "The tab stays where you left it."),
+            *merged(12, 60, "Old quokka change", "acme/quokka"),
+        )
+        shown = "[...document.querySelectorAll('main li[data-pull]')].map((x) => x.dataset.pull).join(' ')"
+        box = "main input[aria-label='Search what shipped']"
+        asked = "window.__asked.filter((u) => u.startsWith('/api/activity/shipped'))"
+        no_match = lambda week: f"document.querySelector('main').innerText.includes({json.dumps(f'Nothing shipped matches in {week}')})"
+
+        def search(text):
+            b.js(f"document.querySelector({json.dumps(box)}).select()")
+            b.click(box)
+            b.js(f"document.querySelector({json.dumps(box)}).select()")
+            b.key("Backspace")
+            if text:
+                b.type(text)
+
+        def pick_repo(name, opened=False):
+            if not opened:
+                b.click("[aria-label^='Repository:']")
+            item = f"[...document.querySelectorAll('[role=menuitem]')].find((x) => x.textContent === {json.dumps(name)})"
+            b.wait(item, f"{name} in the Repository menu")
+            b.js(f"{item}.click()")
+
+        try:
+            b.goto(self.url("/ui/activity?tab=shipped"))
+            b.wait(f"{shown} === '#123 #12 #75'", "what shipped")
+            b.js("""window.__asked = []; const real = window.fetch;
+              window.fetch = (url, init) => { window.__asked.push(String(url)); return real(url, init); }; true""")
+
+            search("#12")
+            b.wait(f"{shown} === '#12' && new URLSearchParams(location.search).get('search') === '#12'", "only #12, not #123")
+            if not any("q=%2312" in u for u in b.js(asked)):
+                raise Failure(f"the search was not asked of the server: {b.js(asked)}")
+            b.js("window.__copied = []; navigator.clipboard.writeText = async (t) => { window.__copied.push(t); }; true")
+            b.click("[aria-label='Copy the last 7 days']")
+            b.wait("window.__copied.length === 1", "the copied week")
+            copied = b.js("window.__copied[0]")
+            if "#12 Add tabs" not in copied or "#75" in copied or "#123" in copied:
+                raise Failure(f"the copied week is not what is shown: {copied}")
+
+            search("TAB STAYS")
+            b.wait(f"{shown} === '#123'", "a match in what the pull request says")
+            search("quokka")
+            b.wait(f"{shown} === '#75' && {self.SHOW_OLDER}", "a match on the repository, with older weeks")
+            b.js(f"{self.SHOW_OLDER}.click()")
+            b.wait(f"{shown} === '#75 #60'", "an older match")
+            older = [u for u in b.js(asked) if "before=" in u]
+            if not older or "q=quokka" not in older[-1]:
+                raise Failure(f"Show older dropped the search: {older}")
+
+            search("")
+            b.wait(f"{shown} === '#123 #12 #75' && !new URLSearchParams(location.search).has('search')", "everything again, from the newest week")
+            b.click("[aria-label^='Repository:']")
+            b.wait("document.querySelectorAll('[role=menuitem]').length === 3", "the Repository menu")
+            offered = b.js("[...document.querySelectorAll('[role=menuitem]')].map((x) => x.textContent)")
+            if offered != ["All repositories", "acme/numbat", "acme/quokka"]:
+                raise Failure(f"the Repository menu offers {offered}")
+            pick_repo("acme/numbat", opened=True)
+            b.wait(f"{shown} === '#123 #12' && document.querySelector(\"[aria-label^='Repository:']\").textContent === 'acme/numbat'", "only acme/numbat")
+
+            pick_repo("acme/quokka")
+            b.wait(f"{shown} === '#75'", "only acme/quokka")
+            self.press_named("main", "Not live yet")
+            b.wait(f"{shown} === '' && {no_match('the last 7 days')} && {self.SHOW_OLDER}", "nothing live-less this week, and older weeks")
+            b.js(f"{self.SHOW_OLDER}.click()")
+            b.wait(f"{shown} === '#60'", "the older change, not live yet")
+            if b.js("document.querySelector('main button[aria-pressed=true]')?.textContent") != "Not live yet":
+                raise Failure("the Not live yet chip is not pressed")
+
+            self.press_named("main", "Not live yet")
+            self.press_named("main", "With deploy steps")
+            b.wait(f"{shown} === '' && {no_match('the last 7 days')} && {self.SHOW_OLDER}", "no pull request with deploy steps this week")
+            b.js(f"{self.SHOW_OLDER}.click()")
+            b.wait(f"{no_match('this week')} && !{self.SHOW_OLDER}", "an older week that does not match either")
+            last = b.js(asked)[-1]
+            if "steps=1" not in last or "repo=acme%2Fquokka" not in last or "unreleased" in last:
+                raise Failure(f"the last read asked {last}")
+            if not any("unreleased=1" in u for u in b.js(asked)):
+                raise Failure(f"Not live yet was not asked of the server: {b.js(asked)}")
+        finally:
+            shutil.rmtree(os.path.join(self.y.state, "activity"), ignore_errors=True)
+        self.check_errors("the filters on Shipped")
+
     EXPORT = "[aria-label='Export the log']"
     MENU = "(document.querySelector('[role=menu]')?.innerText || '')"
 
@@ -14141,7 +14240,7 @@ class Suite:
         return self.b.js(f"[...document.querySelectorAll({json.dumps(box + ' li[data-step]')})].map((x) => x.dataset.step)")
 
     def step_buttons(self, box, step):
-        return self.buttons(f'{box} li[data-step="{step}"]')
+        return self.b.js(f"[...document.querySelectorAll('{box} li[data-step=\"{step}\"] button')].map((x) => x.textContent.trim() || x.getAttribute('aria-label'))")
 
     def test_merge_question_names_deploy_steps(self):
         b = self.b
@@ -14201,7 +14300,8 @@ class Suite:
             raise Failure(f"the card is under {group!r}")
         if self.deploy_rows(box) != ["s2", "s1", "s4", "s3"]:
             raise Failure(f"the rows are {self.deploy_rows(box)}")
-        for id, want in (("s2", ["Drop"]), ("s1", ["Copy", "Drop"]), ("s4", ["Keep", "Drop"]), ("s3", ["Keep", "Drop"])):
+        icons = ["Edit step", "Delete step"]
+        for id, want in (("s2", ["Drop", *icons]), ("s1", ["Copy", "Drop", *icons]), ("s4", ["Keep", "Drop", *icons]), ("s3", ["Keep", "Drop", *icons])):
             if self.step_buttons(box, id) != want:
                 raise Failure(f"{id} offers {self.step_buttons(box, id)}, not {want}")
         boxes = b.js(f"[...{self.shown(box)}.querySelectorAll('li[data-step]')].map((x) => Boolean(x.querySelector('input[type=checkbox]')))")
@@ -14312,6 +14412,11 @@ class Suite:
                     raise Failure(f"the list does not say {want!r}: {text}")
             if "mail_abc123" in text:
                 raise Failure(f"the list shows the value: {text}")
+            b.click(f'{dialog} li[data-step="{after}"] button[aria-label="Edit step"]')
+            b.wait(f"document.activeElement === document.querySelector('{dialog} li[data-step-edit] input')", "the step to edit in the dialog")
+            b.key("Escape")
+            b.wait(f"!document.querySelector('{dialog} li[data-step-edit]') && document.querySelector('{dialog} li[data-step=\"{after}\"]')",
+                   "the edit cancelled with the dialog still open")
             b.click(f'{dialog} li[data-step="{after}"] input[type=checkbox]')
             b.wait(f"document.querySelector('{mark}')?.textContent === '1 deploy step'", "one step left after the tick", timeout=20)
             b.wait(f"document.querySelector('{dialog} button[data-done-steps]')?.textContent.trim() === 'Done 1'", "the ticked step under Done")
@@ -14352,6 +14457,69 @@ class Suite:
             self.drop_deploy_steps(b.js("""fetch('/api/deploy-steps').then((r) => r.json())
               .then((tab) => tab.tickets.filter((t) => t.ticket === 'OPS-77').flatMap((t) => t.lists.flatMap((l) => l.steps.map((s) => s.id))))"""))
         self.check_errors("the Deploy steps tab")
+
+    def test_activity_deploy_steps_edit_and_delete(self):
+        b = self.b
+        section = 'main section[data-ticket="OPS-78"]'
+        added = []
+        for text in ("Run the cleanup task", "Turn on the beta flag"):
+            got = self.api("POST", "/api/deploy-steps/add", {"ticket": "OPS-78", "text": text, "when": "after"})["list"]
+            added, list_id = got["steps"], got["id"]
+        cleanup, flag = (next(s["id"] for s in added if s["text"] == t) for t in ("Run the cleanup task", "Turn on the beta flag"))
+        row = lambda id: f'{section} li[data-step="{id}"]'
+        editor = f'{section} li[data-step-edit] input[aria-label=Step]'
+        try:
+            b.goto(self.url("/ui/activity?tab=deploy-steps"))
+            b.wait(f"document.querySelectorAll('{section} li[data-step]').length === 2", "the two steps of OPS-78")
+            for id in (cleanup, flag):
+                labels = b.js(f"[...document.querySelectorAll('{row(id)} button')].map((x) => x.getAttribute('aria-label'))")
+                if "Edit step" not in labels or "Delete step" not in labels:
+                    raise Failure(f"a step row has the buttons {labels}")
+            if b.js(f"document.querySelector('{row(cleanup)} button[aria-label=\"Delete step\"]').textContent.trim()"):
+                raise Failure("Delete step is not an icon only")
+
+            b.click(f"{row(cleanup)} button[aria-label='Edit step']")
+            b.wait(f"document.activeElement === document.querySelector('{editor}')", "the step's words to edit")
+            if b.js(f"document.querySelector('{editor}').value") != "Run the cleanup task":
+                raise Failure(f"the editor starts with {b.js(f'document.querySelector({json.dumps(editor)}).value')!r}")
+            b.js(f"document.querySelector('{editor}').select()")
+            b.type("Never mind")
+            b.key("Escape")
+            b.wait(f"!document.querySelector('{editor}') && document.querySelector('{row(cleanup)}').textContent.includes('Run the cleanup task')", "the step as it was")
+
+            b.click(f"{row(cleanup)} button[aria-label='Edit step']")
+            b.wait(f"document.activeElement === document.querySelector('{editor}')", "the editor again")
+            b.js(f"document.querySelector('{editor}').select()")
+            b.type("Run the cleanup task twice")
+            self.pick_option(f"{section} li[data-step-edit] select[aria-label=When]", "before")
+            b.click(editor)
+            b.key("Enter")
+            b.wait(f"!document.querySelector('{editor}') && document.querySelector('{row(cleanup)}')?.textContent.includes('Run the cleanup task twice')", "the changed step")
+            said = self.said(row(cleanup))
+            if "Before the deploy" not in said:
+                raise Failure(f"the changed step reads {said}")
+            step = next(s for s in self.api("GET", f"/api/deploy-steps/{list_id}")["steps"] if s["id"] == cleanup)
+            if (step["text"], step["when"], step["status"]) != ("Run the cleanup task twice", "before", "open"):
+                raise Failure(f"the server keeps {step}")
+
+            b.click(f"{row(flag)} button[aria-label='Delete step']")
+            b.wait(f"!document.querySelector('{row(flag)}')", "the deleted step gone")
+            undo = "[...document.querySelectorAll('[data-sonner-toast]')].find((x) => x.textContent.includes('Deleted'))?.querySelector('button')"
+            b.wait(undo, "a way to take it back")
+            b.js(f"{undo}.click()")
+            b.wait(f"document.querySelector('{row(flag)}')?.textContent.includes('Turn on the beta flag')", "the deleted step back")
+
+            kinds = [e["what"] for e in self.api("GET", "/api/activity?all=1")["entries"]]
+            for want in ("deploy_step.edited", "deploy_step.deleted", "deploy_step.restored"):
+                if want not in kinds:
+                    raise Failure(f"the log has no {want}: {kinds}")
+        finally:
+            for id in (cleanup, flag):
+                try:
+                    self.api("POST", "/api/deploy-steps/delete", {"id": id})
+                except Failure:
+                    pass
+        self.check_errors("editing and deleting deploy steps")
 
     def check_errors(self, where):
         if self.b.errors:

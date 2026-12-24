@@ -5,6 +5,15 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Change or delete a deploy step.** Each step has a pencil to change its words and when, and a
+  trash can to delete it, with **Undo** right after. An edited suggestion stays a suggestion, and the
+  log says what changed. The phone app has both too.
+- **Filters on Shipped.** Search by words, a repository or a number such as `#12`, pick a
+  repository, and keep only pull requests **With deploy steps** or **Not live yet**. **Show older**
+  and **Copy** follow the filters, on the web and in the phone app.
+- **Dispatch's memory holds 32 KB.** Its cap goes from 8 KB to 32 KB, four times as many entries,
+  and **Memory** under Dispatch in Settings measures against the new cap. Every entry is still part
+  of each Dispatch turn, so a fuller memory makes each turn read more.
 - **The AI cleans up after its own work** (TODO-7). Once the work it follows is done, a To do item
   marked done or a Linear ticket in a done state, it may stop the session it started for that work
   and remove the session's worktree, even if you typed in the session. Yardbell checks at that

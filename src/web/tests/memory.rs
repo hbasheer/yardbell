@@ -278,7 +278,7 @@ async fn the_person_edits_memory_from_settings() {
     .await;
     assert_eq!(status, StatusCode::OK, "{view}");
     assert_eq!(view["entries"], json!(["Never open PRs on Fridays"]));
-    assert_eq!(view["max_bytes"], 8192);
+    assert_eq!(view["max_bytes"], 32 * 1024);
     assert_eq!(view["history"][0]["by"], "you");
     let (status, body) = step_post(
         &r,

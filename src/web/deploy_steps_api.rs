@@ -2,7 +2,8 @@ use super::activity_api::reading;
 use super::{ApiError, AppState};
 use crate::deploy_steps::capture::{pull_work, session_key, Place};
 use crate::deploy_steps::{
-    rules, DeploySteps, Error, Key, List, Origin, Stage, Status, Step, When, Work, GONE_LIST,
+    rules, DeploySteps, Error, Key, List, Origin, Said, Stage, Status, Step, When, Work, GONE,
+    GONE_LIST,
 };
 use crate::mcp_read::{saved_values, scrubbed};
 use crate::now::{Card, Kind};
@@ -41,6 +42,9 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/deploy-steps/keep", post(keep))
         .route("/api/deploy-steps/drop", post(drop_step))
         .route("/api/deploy-steps/undo", post(undo))
+        .route("/api/deploy-steps/edit", post(edit))
+        .route("/api/deploy-steps/delete", post(delete))
+        .route("/api/deploy-steps/restore", post(restore))
 }
 
 fn bad(message: &str) -> ApiError {
@@ -87,6 +91,7 @@ fn suggested(list: &List) -> usize {
 }
 
 pub(crate) fn view(mut list: List, saved: &[String]) -> ListView {
+    list.deleted.clear();
     list.steps.sort_by_key(rank);
     for step in &mut list.steps {
         step.text = scrubbed(&step.text, saved);
@@ -271,16 +276,23 @@ struct Shown {
     when: When,
 }
 
+fn shipped_list(app: &AppState, url: &str) -> Option<List> {
+    let url = rules::pull_key(url)?;
+    let list = app.deploy_steps.list_of(&Key::Pull { url })?;
+    counts(&list).is_some().then_some(list)
+}
+
+pub(crate) fn has_steps(app: &AppState, url: &str) -> bool {
+    shipped_list(app, url).is_some()
+}
+
 pub(crate) fn on_shipped(app: &AppState, answer: &mut Value) {
     let saved = OnceCell::new();
     for pull in answer["pulls"].as_array_mut().into_iter().flatten() {
-        let url = pull["url"].as_str().and_then(rules::pull_key);
-        let Some(list) = url.and_then(|url| app.deploy_steps.list_of(&Key::Pull { url })) else {
+        let url = pull["url"].as_str().unwrap_or_default();
+        let Some(list) = shipped_list(app, url) else {
             continue;
         };
-        if counts(&list).is_none() {
-            continue;
-        }
         let saved = saved.get_or_init(|| saved_values(app));
         let shown = view(list, saved);
         let open: Vec<Shown> = shown
@@ -484,6 +496,10 @@ fn answer(app: &AppState, step: &Step) -> Result<Response, ApiError> {
         .deploy_steps
         .find(&step.id)
         .ok_or_else(|| missing(GONE_LIST.into()))?;
+    answer_list(app, list)
+}
+
+fn answer_list(app: &AppState, list: List) -> Result<Response, ApiError> {
     app.state.touch();
     Ok(Json(json!({ "list": view(list, &saved_values(app)) })).into_response())
 }
@@ -553,5 +569,50 @@ async fn undo(
     Json(req): Json<Id>,
 ) -> Result<Response, ApiError> {
     let back = app.deploy_steps.undo_drop(&req.id, Local::now());
+    answer(&app, &back.map_err(refused)?)
+}
+
+#[derive(Deserialize)]
+struct Edit {
+    id: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    when: Option<When>,
+}
+
+// The page shows the words with the saved secrets swept out, so words sent back unchanged keep
+// the step's own.
+async fn edit(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<Edit>,
+) -> Result<Response, ApiError> {
+    let store = &app.deploy_steps;
+    let (_, step) = store.find(&req.id).ok_or_else(|| missing(GONE.into()))?;
+    let shown = scrubbed(&step.text, &saved_values(&app));
+    let said = match req.text.trim() == shown.trim() {
+        true => Said {
+            text: &step.text,
+            masked: step.masked,
+        },
+        false => Said::from(&req.text),
+    };
+    let edited = store.edit(&req.id, said, req.when, Local::now());
+    answer(&app, &edited.map_err(refused)?)
+}
+
+async fn delete(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<Id>,
+) -> Result<Response, ApiError> {
+    let left = app.deploy_steps.delete(&req.id, Local::now());
+    answer_list(&app, left.map_err(refused)?)
+}
+
+async fn restore(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<Id>,
+) -> Result<Response, ApiError> {
+    let back = app.deploy_steps.restore(&req.id, Local::now());
     answer(&app, &back.map_err(refused)?)
 }

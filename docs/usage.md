@@ -1115,7 +1115,7 @@ holds even when Dispatch is set to go ahead without asking: only a rule for **Ch
 memory** (`remember`) can allow it or deny it, and refusing every step refuses it too.
 
 **Memory**, under Dispatch in Settings, lists the entries to add, edit or delete yourself, shows how
-much of the 8 KB cap is used, and keeps the history of changes with their dates, who made them and
+much of the 32 KB cap is used, and keeps the history of changes with their dates, who made them and
 why. A change that would take the memory over the cap is refused with a note to forget or shorten
 an entry first, and so is an entry over 500 characters. The memory is the file `memory.md` in
 Yardbell's state folder, under `dispatch/`, readable only by your account: a heading, then one
@@ -1869,6 +1869,13 @@ its session, or its title alone when there is neither.
   up to 30 days after the session was last seen.
 - **Deploy steps: 1 of 3 done** under a pull request opens its [deploy steps](#deploy-steps), and
   **Copy** lists the steps not done under it, those before the deploy first.
+- **Find a pull request:** search for words in the title, what it changes or the repository, or for
+  its number such as `#12`, which finds #12 and not #123. Pick a repository, and press **With deploy
+  steps** or **Not live yet** (no release found yet) to keep only those. The address keeps the
+  filters, a change starts again from the newest week, and **Show older** goes back with them. A week
+  where nothing matches says **Nothing shipped matches in this week**, and **Show older** still goes
+  further. **Copy** copies what is shown. In the phone app the search and filter buttons sit at the
+  top of **Shipped**, as on **Log**, and the filters stay until you leave Activity.
 
 **Deploy steps** lists every [deploy steps](#deploy-steps) list with a step to do or a suggestion,
 grouped by ticket. Each says whether it is **working**, **waiting for the merge**, **due** or **set
@@ -1887,7 +1894,8 @@ goes by its folder, and what belongs to no branch, such as changed settings, is 
 The log has the steps you approved or refused in Dispatch,
 sessions that started, stopped, got stuck or ended, the repairs, nudges and other messages Yardbell
 sent to sessions by itself, pipeline runs and what they waited for, reviews, merges, what became of
-follow-ups, deploy steps added, kept, dropped, ticked or unticked and lists that came due,
+follow-ups, deploy steps added, kept, dropped, ticked, unticked, changed, deleted or brought back
+and lists that came due,
 triggers that fired, the emergency stop, tickets moved in Linear, and which settings changed, never
 with the value of a secret. Each entry says who did it: you, Dispatch, the AI, a pipeline, a
 trigger, Yardbell by itself, or an outside tool by its name. The AI's own lines say what it did, as
@@ -2028,6 +2036,19 @@ lists.
   see [Now](#now).
 - **Activity:** the **Deploy steps** tab, a line under each pull request on **Shipped**, and a line
   in the log for each change, see [Activity](#activity).
+
+**Change or delete a step.** The pencil beside a step that is not dropped opens its words and
+**When**. **Save** or Enter keeps the change, and **Cancel** or Escape leaves the step as it was.
+Yardbell works out the command, what the step acts on and the values to take out from the new words,
+as it does for a new step, and **Yardbell picks** lets it choose before or after again. The step
+stays what it was: a suggestion stays a suggestion, and a step to do stays to do. A dropped step
+has to be brought back with **Undo** before you change it. The trash can deletes a step, dropped or
+not, and **Undo** in the message that follows, for 8 seconds, puts it back where it was. A deleted
+step counts nowhere, and Yardbell forgets it after a day: a list whose steps are all deleted needs
+nothing, holds no merge and sends no alert. Delete does not stop a step from coming back when an
+agent lists it again or a new commit finds it again; **Drop** does. The phone app has the same
+pencil and trash can on each step, with **Save** and **Cancel** under the words and **Undo** in a
+bar under the list, or at the top of **Now** for a step on a Now card.
 
 **At the merge.** A list comes due when its pull request is merged, in Yardbell, by itself or on
 GitHub and GitLab. While a pull request has steps to do, Yardbell asks GitHub or GitLab about it
