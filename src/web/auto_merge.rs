@@ -96,18 +96,34 @@ fn the_ais(
     state: &crate::state::StateView,
     t: &Target,
 ) -> bool {
-    use crate::agent_mode::{mode_at, session_driver, Driver, Mode};
+    use crate::agent_mode::{mode_at, session_driver, session_key, Driver, Mode};
+    use crate::ai::place::{unfenced, Seen};
     if mode_at(cfg, &t.machine, Some(&t.path)) != Mode::Ai {
         return false;
     }
     let runs = app.pipelines.runs();
+    let seen = Seen {
+        cfg,
+        hands: &app.hands,
+        fenced: &app.fenced,
+        sessions: &state.sessions,
+        runs: &runs,
+    };
+    // A session started without the fence was never the AI's, so it stays the person's here too.
     let yours = state
         .sessions
         .iter()
         .filter(|s| {
             s.machine == t.machine && s.tmux.as_ref().is_some_and(|n| t.sessions.contains(n))
         })
-        .any(|s| session_driver(cfg, &app.hands, s, &runs) == Some(Driver::You));
+        .any(|s| match session_driver(cfg, &app.hands, s, &runs) {
+            Some(Driver::You) => true,
+            Some(Driver::Ai) => {
+                let name = s.tmux.as_deref().unwrap_or_default();
+                unfenced(&seen, &session_key(&s.machine, name))
+            }
+            None => false,
+        });
     !yours
 }
 
