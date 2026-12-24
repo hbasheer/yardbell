@@ -86,8 +86,22 @@ pub fn levels_changed(old: &Config, new: &Config) -> Vec<Entry> {
         }));
     }
     if was.takes != now.takes {
+        let filter = &now.takes.filter;
+        let only: Vec<String> = [
+            ("team", &filter.teams),
+            ("project", &filter.projects),
+            ("label", &filter.labels),
+        ]
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(word, names)| format!("the {word} {}", names.join(", ")))
+        .collect();
+        let only = match only.is_empty() {
+            true => String::new(),
+            false => format!(", only with {}", only.join(" and ")),
+        };
         lines.push(set(format!(
-            "The AI takes Linear tickets in {}, {} at once",
+            "The AI takes Linear tickets in {}{only}, {} at once",
             now.takes.states.join(", "),
             now.takes.at_once
         )));

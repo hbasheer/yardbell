@@ -601,7 +601,7 @@ async fn the_agent_mode_page_saves_what_the_ai_takes() {
         .collect();
     assert_eq!(
         set,
-        ["The AI takes Linear tickets in Todo, Ready, 3 at once"],
+        ["The AI takes Linear tickets in Todo, Ready, only with the team COM, 3 at once"],
         "{all:?}"
     );
     let saved = std::fs::read_to_string(yml(&r)).unwrap();
