@@ -259,6 +259,28 @@ async fn dispatch_always_asks_before_it_merges() {
 }
 
 #[tokio::test]
+async fn dispatch_waits_for_the_person_to_merge_a_session_the_ai_drives() {
+    let r = rig();
+    let id = dispatch_conversation(&r).await;
+    stub_merge(&r, "APPROVED");
+    set_rules(
+        &r,
+        "allow",
+        json!([{ "action": "merge_pull", "approval": "allow" }]),
+    );
+    let mut pulls = r.app.config().unwrap().pull_requests;
+    pulls.agents_merge = true;
+    r.app.settings.set_pull_requests(pulls).unwrap();
+    super::ai::ai_everywhere(&r);
+    let ask = json!({ "machine": "hp", "name": "hp-eng-1301", "head": "abc" });
+    let result = dispatch_tool(&r, Some(&id), "merge_pull", ask).await;
+    let said = result["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(said.starts_with("Not run yet"), "{result}");
+    assert!(!ran(&r, "gh pr merge"));
+    assert_eq!(r.app.dispatch.pending(&id).len(), 1);
+}
+
+#[tokio::test]
 async fn a_proposal_is_decided_by_the_person_and_names_the_tool_that_asked() {
     let r = rig();
     mcp_on(&r);

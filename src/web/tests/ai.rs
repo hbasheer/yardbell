@@ -367,6 +367,33 @@ async fn the_hand_waits_for_a_fenced_start_while_agents_may_merge() {
 }
 
 #[tokio::test]
+async fn a_start_that_leaves_main_open_cannot_be_handed_to_the_ai() {
+    let r = rig();
+    let path = "/r/slots/slot2";
+    let cfg = r.app.config().unwrap();
+    r.app
+        .mark_fenced("hp", SLOT, r.app.fence_for(&cfg, "hp", path));
+    assert!(!r.app.fenced.has("hp", SLOT), "main was open to pushes");
+    with_levels(&r, |am| am.everywhere = Mode::Ai);
+    let c = cookie(&r.app).await;
+    let url = "/sessions/hp/hp-eng-1301/hand-to-ai";
+    let (status, body) = step_post(&r, &c, url, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    with_levels(&r, |am| am.everywhere = Mode::Human);
+    let mut pulls = r.app.config().unwrap().pull_requests;
+    pulls.protect_main = vec!["slots/slot2".into()];
+    r.app.settings.set_pull_requests(pulls).unwrap();
+    let cfg = r.app.config().unwrap();
+    r.app
+        .mark_fenced("hp", SLOT, r.app.fence_for(&cfg, "hp", path));
+    assert!(
+        r.app.fenced.has("hp", SLOT),
+        "a folder whose main is protected"
+    );
+}
+
+#[tokio::test]
 async fn dispatch_in_human_use_is_unchanged() {
     let r = rig();
     let id = r.app.dispatch.open_conversation("plain");
