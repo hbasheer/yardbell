@@ -10,7 +10,9 @@ and the project uses [Semantic Versioning](https://semver.org).
   too. Now a session of the AI becomes yours only when you send it text with Enter, from its terminal
   or a message box. Ctrl+C, Esc, the arrows, Enter on its own and a prompt answered with one key
   leave it with the AI, and still reach the session as before. Text left unsent in a session that
-  ended does not count in a new one of the same name. The Activity line now reads "Took over …
+  ended does not count in a new one of the same name. Where a message and a prompt's answer look
+  the same, as with text typed at a prompt, a lone digit or y, or text cut with Ctrl+W, the session
+  stays with the AI; [Using Yardbell](docs/usage.md) lists these. The Activity line now reads "Took over …
   by sending it a message"; lines already in the log keep their words.
 - **Change or delete a deploy step.** Each step has a pencil to change its words and when, and a
   trash can to delete it, with **Undo** right after. An edited suggestion stays a suggestion, and the

@@ -1150,6 +1150,148 @@ async fn text_left_in_an_ended_session_does_not_count_in_a_new_one_of_the_same_n
     );
 }
 
+async fn keyed(terminal: &crate::web::term::Control, text: &str) {
+    let keys: Vec<String> = text.chars().map(String::from).collect();
+    typed(
+        terminal,
+        &keys.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .await;
+}
+
+fn not_asking(r: &Rig) {
+    seen_as(r, |s| s.activity = crate::snapshot::Activity::Idle);
+}
+
+async fn ai_terminal() -> (Rig, crate::web::term::Control) {
+    let r = rig();
+    r.fake.stub("tmux", Output::ok_with(""));
+    let terminal = viewer(&r);
+    ai_slots(&r).await;
+    (r, terminal)
+}
+
+#[tokio::test]
+async fn unsent_text_then_enter_on_a_prompt_option_keeps_it_with_the_ai() {
+    let (r, terminal) = ai_terminal().await;
+    keyed(&terminal, "note").await;
+    asking(&r);
+    typed(&terminal, &["\r"]).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+}
+
+#[tokio::test]
+async fn a_digit_pressed_just_before_the_poll_sees_the_prompt_is_no_message() {
+    let (r, terminal) = ai_terminal().await;
+    typed(&terminal, &["1"]).await;
+    asking(&r);
+    typed(&terminal, &["\r"]).await;
+    assert_eq!(
+        driver_of(&state(&r).await, SLOT),
+        "ai",
+        "Enter on the prompt"
+    );
+    not_asking(&r);
+    typed(&terminal, &["1"]).await;
+    typed(&terminal, &["2"]).await;
+    typed(&terminal, &["\r"]).await;
+    assert_eq!(
+        driver_of(&state(&r).await, SLOT),
+        "ai",
+        "answers to prompts the poll never saw, then Enter"
+    );
+}
+
+#[tokio::test]
+async fn text_typed_key_by_key_after_tab_at_a_prompt_keeps_it_with_the_ai() {
+    let (r, terminal) = ai_terminal().await;
+    asking(&r);
+    typed(&terminal, &["\t"]).await;
+    keyed(&terminal, "use the other test").await;
+    typed(&terminal, &["\r"]).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "ai");
+    not_asking(&r);
+    keyed(&terminal, "now fix it").await;
+    typed(&terminal, &["\r"]).await;
+    assert_eq!(
+        driver_of(&state(&r).await, SLOT),
+        "you",
+        "a message once it asks no more"
+    );
+}
+
+#[tokio::test]
+async fn text_deleted_by_any_key_then_enter_alone_keeps_it_with_the_ai() {
+    let cases: [(&str, &[&str]); 6] = [
+        ("Ctrl+W", &["\x17"]),
+        ("Alt+Backspace", &["\x1b\x7f"]),
+        ("Left, Delete", &["\x1b[D", "\x1b[3~"]),
+        ("Esc Esc", &["\x1b", "\x1b"]),
+        ("Ctrl+K", &["\x1b[H", "\x0b"]),
+        ("Alt+D", &["\x1b[H", "\x1bd"]),
+    ];
+    for (what, deleted) in cases {
+        let (r, terminal) = ai_terminal().await;
+        keyed(&terminal, "fix").await;
+        typed(&terminal, deleted).await;
+        typed(&terminal, &["\r"]).await;
+        assert_eq!(driver_of(&state(&r).await, SLOT), "ai", "{what}");
+    }
+    let (r, terminal) = ai_terminal().await;
+    typed(
+        &terminal,
+        &["\x1b[200~fix the login test\x1b[201~", "\x7f", "\r"],
+    )
+    .await;
+    assert_eq!(
+        driver_of(&state(&r).await, SLOT),
+        "ai",
+        "Backspace over a paste"
+    );
+    keyed(&terminal, "fix the tset").await;
+    typed(&terminal, &["\x17"]).await;
+    keyed(&terminal, "test").await;
+    typed(&terminal, &["\r"]).await;
+    assert_eq!(
+        driver_of(&state(&r).await, SLOT),
+        "you",
+        "text typed after the cut"
+    );
+}
+
+#[tokio::test]
+async fn alt_with_a_sequence_letter_then_a_message_takes_over() {
+    for intro in ["\x1b]", "\x1bP", "\x1b_", "\x1b^", "\x1bX", "\x1b["] {
+        let (r, terminal) = ai_terminal().await;
+        typed(&terminal, &[intro]).await;
+        keyed(&terminal, "go on").await;
+        typed(&terminal, &["\r"]).await;
+        assert_eq!(driver_of(&state(&r).await, SLOT), "you", "{intro:?}");
+    }
+}
+
+#[tokio::test]
+async fn text_typed_across_a_new_sessions_first_poll_takes_over() {
+    let (r, terminal) = ai_terminal().await;
+    let mut snap = r.app.state.snapshot("hp").unwrap();
+    let session = snap.sessions.remove(0);
+    let update = |snap: crate::snapshot::Snapshot| {
+        r.app.state.update(MachineStatus {
+            name: "hp".into(),
+            up: true,
+            reason: None,
+            snapshot: Some(snap),
+            checked_at: chrono::Local::now(),
+        })
+    };
+    update(snap.clone());
+    keyed(&terminal, "fix it").await;
+    snap.sessions.insert(0, session);
+    update(snap);
+    typed(&terminal, &["\r"]).await;
+    assert_eq!(driver_of(&state(&r).await, SLOT), "you");
+}
+
 #[tokio::test]
 async fn pasted_text_sent_with_enter_takes_over() {
     let r = rig();

@@ -4,11 +4,13 @@ use std::sync::Mutex;
 // A session leaves the AI only when the person sends it a message: text typed or pasted, then
 // Enter. A terminal answers the program's queries by itself the moment it opens, and keys such as
 // Ctrl+C, Esc, the arrows or a prompt's answer act without a message, so none of them count.
+// Where a message and an answer cannot be told apart, the session stays with the AI.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Key {
-    Text,
+    Text { answer: bool },
+    Paste { chars: usize, answer: bool },
     Erase,
-    ClearLine,
+    Cut,
     Interrupt,
     Escape,
     Enter,
@@ -16,13 +18,44 @@ pub enum Key {
     Other,
 }
 
-fn step(drafted: usize, key: Key) -> (usize, bool) {
-    match key {
-        Key::Text => (drafted + 1, false),
-        Key::Erase => (drafted.saturating_sub(1), false),
-        Key::ClearLine | Key::Interrupt => (0, false),
-        Key::Enter => (0, drafted > 0),
-        Key::Escape | Key::Answer | Key::Other => (drafted, false),
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Typed {
+    chars: usize,
+    answer: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Draft {
+    agent: Option<u32>,
+    typed: Vec<Typed>,
+}
+
+impl Draft {
+    // A prompt Yardbell has not seen yet takes a digit, y, n or a alone, so text of only those
+    // keys, or of one character, may have been answers and is no message.
+    fn is_message(&self) -> bool {
+        let chars: usize = self.typed.iter().map(|t| t.chars).sum();
+        chars >= 2 && self.typed.iter().any(|t| !t.answer)
+    }
+
+    fn sends(&mut self, key: Key) -> bool {
+        match key {
+            Key::Text { answer } => self.typed.push(Typed { chars: 1, answer }),
+            Key::Paste { chars, answer } => self.typed.push(Typed { chars, answer }),
+            Key::Erase => {
+                self.typed.pop();
+            }
+            // Each of these may take away any part of what was typed, and an answer means a
+            // prompt stood in front of it.
+            Key::Cut | Key::Interrupt | Key::Escape | Key::Answer => self.typed.clear(),
+            Key::Enter => {
+                let sent = self.is_message();
+                self.typed.clear();
+                return sent;
+            }
+            Key::Other => {}
+        }
+        false
     }
 }
 
@@ -34,16 +67,9 @@ pub struct Drafts {
     sessions: Mutex<HashMap<(String, String), Draft>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Draft {
-    agent: Option<u32>,
-    chars: usize,
-}
-
 impl Drafts {
-    // At a prompt that waits for a choice, a key pressed with nothing typed is its answer, as with
-    // "y" then Enter at a yes or no question. Only the first key of a frame can be one, since a
-    // person presses one key at a time.
+    // At a prompt any key may be its answer, a line typed after Tab too, so nothing counts there.
+    // Text typed before the session was first seen belongs to the agent seen next.
     pub fn sent(
         &self,
         machine: &str,
@@ -54,24 +80,21 @@ impl Drafts {
     ) -> bool {
         let id = (machine.to_string(), session.to_string());
         let mut all = self.sessions.lock().expect("drafts lock");
-        let mut drafted = all
-            .get(&id)
-            .filter(|d| d.agent == agent)
-            .map_or(0, |d| d.chars);
-        let mut sent = false;
-        let mut keys = keys.into_iter().peekable();
-        let answer = (drafted == 0 && asking && keys.peek() == Some(&Key::Text))
-            .then(|| keys.next().map(|_| Key::Answer))
-            .flatten();
-        for key in answer.into_iter().chain(keys) {
-            let (next, now) = step(drafted, key);
-            drafted = next;
-            sent |= now;
+        let earlier = all.remove(&id);
+        if asking {
+            return false;
         }
-        match drafted {
-            0 => all.remove(&id),
-            chars => all.insert(id, Draft { agent, chars }),
-        };
+        let mut draft = earlier
+            .filter(|d| d.agent.is_none() || d.agent == agent)
+            .unwrap_or_default();
+        draft.agent = agent;
+        let mut sent = false;
+        for key in keys {
+            sent |= draft.sends(key);
+        }
+        if !draft.typed.is_empty() {
+            all.insert(id, draft);
+        }
         sent
     }
 }
@@ -92,15 +115,26 @@ enum Seq {
     MouseBytes(u8),
 }
 
-// Reads the bytes a terminal sends, which may split a sequence over several frames.
+#[derive(Debug, Clone, Copy)]
+struct Pasted {
+    chars: usize,
+    answer: bool,
+}
+
+// Reads the bytes a terminal sends. A paste may come over several frames.
 #[derive(Debug, Default)]
 pub struct Reader {
     seq: Seq,
-    pasting: bool,
+    paste: Option<Pasted>,
 }
 
 const PASTE_START: u32 = 200;
 const PASTE_END: u32 = 201;
+const DELETE: u32 = 3;
+
+fn answer_key(b: u8) -> bool {
+    b.is_ascii_digit() || matches!(b, b'y' | b'Y' | b'n' | b'N' | b'a' | b'A')
+}
 
 impl Reader {
     pub fn keys(&mut self, bytes: &[u8]) -> Vec<Key> {
@@ -110,20 +144,27 @@ impl Reader {
                 keys.push(key);
             }
         }
-        // xterm.js sends each key's whole sequence in one frame, so an ESC that ends a frame is
-        // the Esc key, not the start of a sequence.
-        if self.seq == Seq::Esc && !self.pasting {
+        // xterm.js sends each key's whole sequence in one frame, so a sequence still open when a
+        // frame ends was a key of its own: Esc, or Alt with [, ], P and the like.
+        if self.paste.is_none() && self.seq != Seq::Ground {
+            keys.push(match self.seq {
+                Seq::Esc => Key::Escape,
+                _ => Key::Other,
+            });
             self.seq = Seq::Ground;
-            keys.push(Key::Escape);
         }
         keys
     }
 
-    fn pasted_or(&self, key: Key) -> Key {
-        if self.pasting {
-            Key::Text
-        } else {
-            key
+    // Inside a paste every key is part of the pasted text.
+    fn key(&mut self, key: Key) -> Option<Key> {
+        match &mut self.paste {
+            Some(p) => {
+                p.chars += 1;
+                p.answer &= key == Key::Text { answer: true };
+                None
+            }
+            None => Some(key),
         }
     }
 
@@ -140,11 +181,13 @@ impl Reader {
                     b']' | b'P' | b'_' | b'^' | b'X' => Seq::Text { esc: false },
                     _ => Seq::Ground,
                 };
-                match self.seq {
-                    Seq::Ground if self.pasting => Some(Key::Text),
-                    Seq::Ground => Some(Key::Other),
-                    _ => None,
+                if self.seq != Seq::Ground {
+                    return None;
                 }
+                self.key(match b {
+                    0x7f | 0x08 | b'd' => Key::Cut,
+                    _ => Key::Other,
+                })
             }
             Seq::Csi { param, plain } => match b {
                 b'0'..=b'9' => {
@@ -172,7 +215,7 @@ impl Reader {
             },
             Seq::Ss3 => {
                 self.seq = Seq::Ground;
-                Some(self.pasted_or(Key::Other))
+                self.key(Key::Other)
             }
             Seq::Text { esc } => {
                 self.seq = match (esc, b) {
@@ -180,7 +223,10 @@ impl Reader {
                     (_, 0x1b) => Seq::Text { esc: true },
                     _ => Seq::Text { esc: false },
                 };
-                (self.seq == Seq::Ground).then(|| self.pasted_or(Key::Other))
+                match self.seq {
+                    Seq::Ground => self.key(Key::Other),
+                    _ => None,
+                }
             }
             Seq::MouseBytes(left) => {
                 if !is_continuation(b) {
@@ -196,20 +242,29 @@ impl Reader {
 
     fn csi(&mut self, end: u8, param: u32, plain: bool) -> Option<Key> {
         match (end, param, plain) {
-            (b'~', PASTE_START, true) => {
-                self.pasting = true;
+            (b'~', PASTE_START, true) if self.paste.is_none() => {
+                self.paste = Some(Pasted {
+                    chars: 0,
+                    answer: true,
+                });
                 None
             }
             (b'~', PASTE_END, true) => {
-                self.pasting = false;
-                None
+                self.paste
+                    .take()
+                    .filter(|p| p.chars > 0)
+                    .map(|p| Key::Paste {
+                        chars: p.chars,
+                        answer: p.answer,
+                    })
             }
             // An X10 mouse report: ESC [ M and three characters for the button and the place.
-            (b'M', 0, true) if !self.pasting => {
+            (b'M', 0, true) if self.paste.is_none() => {
                 self.seq = Seq::MouseBytes(3);
                 None
             }
-            _ => Some(self.pasted_or(Key::Other)),
+            (b'~', DELETE, true) => self.key(Key::Cut),
+            _ => self.key(Key::Other),
         }
     }
 
@@ -221,16 +276,20 @@ impl Reader {
         if is_continuation(b) {
             return None;
         }
-        if self.pasting {
-            return Some(Key::Text);
+        if self.paste.is_some() {
+            return self.key(Key::Text {
+                answer: answer_key(b),
+            });
         }
         Some(match b {
             b'\r' => Key::Enter,
             0x7f | 0x08 => Key::Erase,
             0x03 => Key::Interrupt,
-            0x15 => Key::ClearLine,
+            0x04 | 0x0b | 0x15 | 0x17 => Key::Cut,
             0x00..=0x1f => Key::Other,
-            _ => Key::Text,
+            _ => Key::Text {
+                answer: answer_key(b),
+            },
         })
     }
 }
@@ -240,12 +299,18 @@ fn is_continuation(b: u8) -> bool {
 }
 
 pub fn text_keys(text: &str, enter: bool) -> impl Iterator<Item = Key> {
-    std::iter::repeat_n(Key::Text, text.chars().count()).chain(enter.then_some(Key::Enter))
+    let pasted = Key::Paste {
+        chars: text.chars().count(),
+        answer: text.bytes().all(answer_key),
+    };
+    std::iter::once(pasted).chain(enter.then_some(Key::Enter))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TEXT: Key = Key::Text { answer: false };
 
     fn read(frames: &[&str]) -> Vec<Key> {
         let mut reader = Reader::default();
@@ -255,18 +320,41 @@ mod tests {
             .collect()
     }
 
-    fn sends(frames: &[&str]) -> bool {
-        sends_asking(frames, false)
+    // The way xterm.js sends typing: each key in a frame of its own.
+    fn keyed(text: &str) -> Vec<String> {
+        text.chars().map(String::from).collect()
     }
 
-    fn sends_asking(frames: &[&str], asking: bool) -> bool {
+    fn frames(parts: &[&[&str]]) -> Vec<String> {
+        parts
+            .iter()
+            .flat_map(|p| p.iter().map(|s| s.to_string()))
+            .collect()
+    }
+
+    fn sends(frames: &[String]) -> bool {
+        sends_at(frames, |_| false)
+    }
+
+    fn sends_at(frames: &[String], asking: impl Fn(usize) -> bool) -> bool {
         let drafts = Drafts::default();
         let mut reader = Reader::default();
         let mut sent = false;
-        for f in frames {
-            sent |= drafts.sent("hp", "hp-app", Some(9), reader.keys(f.as_bytes()), asking);
+        for (i, f) in frames.iter().enumerate() {
+            sent |= drafts.sent(
+                "hp",
+                "hp-app",
+                Some(9),
+                reader.keys(f.as_bytes()),
+                asking(i),
+            );
         }
         sent
+    }
+
+    fn then_enter(mut frames: Vec<String>) -> Vec<String> {
+        frames.push("\r".into());
+        frames
     }
 
     const OPENING: [&str; 4] = [
@@ -279,29 +367,26 @@ mod tests {
     #[test]
     fn what_a_terminal_answers_by_itself_on_opening_is_no_message() {
         assert_eq!(read(&OPENING), vec![Key::Other; 4]);
-        let mut frames = OPENING.to_vec();
-        frames.push("\r");
-        assert!(!sends(&frames));
+        assert!(!sends(&then_enter(frames(&[&OPENING]))));
     }
 
     #[test]
     fn focus_and_mouse_reports_are_no_message() {
-        let frames = [
+        let reports = [
             "\x1b[I",
             "\x1b[O",
             "\x1b[<0;12;5M",
             "\x1b[<0;12;5m",
             "\x1b[M #!",
-            "\r",
         ];
-        assert_eq!(read(&frames[..5]), vec![Key::Other; 5]);
-        assert!(!sends(&frames));
+        assert_eq!(read(&reports), vec![Key::Other; 5]);
+        assert!(!sends(&then_enter(frames(&[&reports]))));
     }
 
     #[test]
     fn keys_that_act_alone_are_no_message() {
         for key in ["\x03", "\x1b", "\x1b[A", "\x1bOB", "\t", "\x1b\r", "\x04"] {
-            assert!(!sends(&[key, "\r"]), "{key:?} then Enter");
+            assert!(!sends(&then_enter(frames(&[&[key]]))), "{key:?} then Enter");
         }
         assert_eq!(read(&["\x03"]), vec![Key::Interrupt]);
         assert_eq!(read(&["\x1b"]), vec![Key::Escape]);
@@ -309,52 +394,125 @@ mod tests {
 
     #[test]
     fn enter_with_nothing_typed_is_no_message() {
-        assert!(!sends(&["\r"]));
-        assert!(!sends(&["\r", "\r"]));
+        assert!(!sends(&frames(&[&["\r"]])));
+        assert!(!sends(&frames(&[&["\r", "\r"]])));
     }
 
     #[test]
     fn text_without_enter_is_no_message() {
-        assert!(!sends(&["f", "i", "x", " it"]));
+        assert!(!sends(&keyed("fix it")));
     }
 
     #[test]
     fn typed_text_sent_with_enter_is_a_message() {
-        assert!(sends(&["f", "i", "x", "\r"]));
-        assert!(sends(&["fix it\r"]));
-        assert!(sends(&["héllo", "\r"]));
+        assert!(sends(&then_enter(keyed("fix it"))));
+        assert!(sends(&then_enter(keyed("héllo"))));
+        assert!(sends(&then_enter(keyed("ok"))));
+    }
+
+    #[test]
+    fn what_a_prompt_could_take_as_its_answer_is_no_message() {
+        for text in ["1", "y", "k", "12", "yn", "3a"] {
+            assert!(!sends(&then_enter(keyed(text))), "{text:?} then Enter");
+        }
+        assert!(sends(&then_enter(keyed("no"))));
+        assert!(sends(&then_enter(keyed("1 more"))));
     }
 
     #[test]
     fn pasted_text_sent_with_enter_is_a_message() {
-        assert!(sends(&["\x1b[200~fix\nthe\x1b[Atest\x1b[201~", "\r"]));
+        let paste = "\x1b[200~fix\nthe\x1b[Atest\x1b[201~";
+        assert_eq!(
+            read(&[paste]),
+            vec![Key::Paste {
+                chars: 12,
+                answer: false
+            }]
+        );
+        assert!(sends(&then_enter(frames(&[&[paste]]))));
         assert!(
-            !sends(&["\x1b[200~fix it\r\x1b[201~"]),
+            !sends(&frames(&[&["\x1b[200~fix it\r\x1b[201~"]])),
             "a pasted line break sends nothing"
         );
         assert!(
-            sends(&["\x1b[20", "0~fix", " it\x1b[2", "01~", "\r"]),
-            "split over frames"
+            sends(&frames(&[&["\x1b[200~fix", " it\x1b", "[201~", "\r"]])),
+            "a paste over several frames"
         );
+        assert!(!sends(&frames(&[&["\x1b[200~123\x1b[201~", "\r"]])));
     }
 
     #[test]
-    fn text_erased_or_cleared_before_enter_is_no_message() {
-        assert!(!sends(&["a", "b", "\x7f", "\x7f", "\r"]));
-        assert!(sends(&["a", "b", "\x7f", "\r"]));
-        assert!(!sends(&["fix it", "\x03", "\r"]));
-        assert!(!sends(&["fix it", "\x15", "\r"]));
-    }
-
-    #[test]
-    fn answering_a_prompt_is_no_message() {
-        assert!(!sends_asking(&["1"], true));
-        assert!(!sends_asking(&["y", "\r"], true));
+    fn text_erased_before_enter_is_no_message() {
+        let erase = |n: usize| vec!["\x7f".to_string(); n];
+        assert!(!sends(&then_enter([keyed("ab"), erase(2)].concat())));
+        assert!(sends(&then_enter([keyed("abc"), erase(1)].concat())));
         assert!(
-            !sends_asking(&["\x1b[B", "\r"], true),
-            "an option picked with the arrows"
+            !sends(&frames(&[&[
+                "\x1b[200~fix the login test\x1b[201~",
+                "\x7f",
+                "\r"
+            ]])),
+            "one Backspace takes away a whole paste"
         );
-        assert!(sends_asking(&["3", "use the other test\r"], true));
+    }
+
+    #[test]
+    fn keys_that_may_delete_any_part_of_the_text_leave_no_message() {
+        let cuts: [(&str, &[&str]); 9] = [
+            ("Ctrl+C", &["\x03"]),
+            ("Ctrl+U", &["\x15"]),
+            ("Ctrl+W", &["\x17"]),
+            ("Ctrl+K", &["\x1b[H", "\x0b"]),
+            ("Ctrl+D", &["\x1b[H", "\x04"]),
+            ("Alt+Backspace", &["\x1b\x7f"]),
+            ("Alt+D", &["\x1b[H", "\x1bd"]),
+            ("Left, Delete", &["\x1b[D", "\x1b[3~"]),
+            ("Esc Esc", &["\x1b", "\x1b"]),
+        ];
+        for (what, cut) in cuts {
+            let typed = keyed("fix it");
+            assert!(
+                !sends(&then_enter([typed, frames(&[cut])].concat())),
+                "{what}"
+            );
+        }
+        let after = [keyed("fix teh"), frames(&[&["\x17"]]), keyed("the")].concat();
+        assert!(sends(&then_enter(after)), "text typed after the cut counts");
+    }
+
+    #[test]
+    fn alt_with_a_sequence_letter_is_a_key_and_what_follows_counts() {
+        for intro in [
+            "\x1b]", "\x1bP", "\x1b_", "\x1b^", "\x1bX", "\x1b[", "\x1bO",
+        ] {
+            assert_eq!(read(&[intro]), vec![Key::Other], "{intro:?}");
+            let message = [frames(&[&[intro]]), keyed("go on")].concat();
+            assert!(sends(&then_enter(message)), "{intro:?} then a message");
+        }
+    }
+
+    #[test]
+    fn nothing_counts_at_a_prompt() {
+        let at_prompt = |_| true;
+        assert!(!sends_at(&then_enter(keyed("y")), at_prompt));
+        assert!(!sends_at(&frames(&[&["\x1b[B", "\r"]]), at_prompt));
+        let amend = then_enter([frames(&[&["\t"]]), keyed("use the other test")].concat());
+        assert!(!sends_at(&amend, at_prompt), "a line typed after Tab");
+    }
+
+    #[test]
+    fn text_typed_before_a_prompt_is_gone_once_it_shows() {
+        let note = then_enter(keyed("note"));
+        assert!(!sends_at(&note, |i| i == 4), "Enter on the prompt's option");
+        let digit = vec!["1".to_string(), "\r".to_string(), "\r".to_string()];
+        assert!(
+            !sends_at(&digit, |i| i == 1),
+            "a digit just before the poll saw the prompt"
+        );
+        assert!(
+            sends_at(&then_enter(keyed("go on")), |i| i == 0),
+            "what is typed once it asks no more"
+        );
     }
 
     #[test]
@@ -381,7 +539,25 @@ mod tests {
         assert!(!drafts.sent("hp", "hp-app", Some(9), text_keys("notes", false), false));
         assert!(
             !drafts.sent("hp", "hp-app", None, [Key::Enter], false),
-            "a session not seen"
+            "a session no longer seen"
         );
+    }
+
+    #[test]
+    fn text_typed_before_a_session_is_first_seen_belongs_to_it() {
+        let drafts = Drafts::default();
+        for key in keyed("fix it") {
+            let keys = Reader::default().keys(key.as_bytes());
+            assert!(!drafts.sent("hp", "hp-app", None, keys, false));
+        }
+        assert!(drafts.sent("hp", "hp-app", Some(9), [Key::Enter], false));
+    }
+
+    #[test]
+    fn an_answer_from_the_phone_sets_aside_what_was_typed() {
+        let drafts = Drafts::default();
+        assert!(!drafts.sent("hp", "hp-app", Some(9), [TEXT, TEXT, TEXT], false));
+        assert!(!drafts.sent("hp", "hp-app", Some(9), [Key::Answer], false));
+        assert!(!drafts.sent("hp", "hp-app", Some(9), [Key::Enter], false));
     }
 }
