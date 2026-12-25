@@ -19,7 +19,8 @@ const ASK: &str = "ask the person with ask_person";
 const LINEAR_DONE: &str = "completed";
 
 pub(crate) enum Cleared {
-    Now,
+    // With the worktree a removal was checked on, which the removal must still find there.
+    Now(Option<String>),
     // The rule that asks, in its own words.
     Ask(String),
 }
@@ -496,12 +497,16 @@ pub(crate) async fn check(
         folders: Some(with_repositories(
             app,
             &step.machine,
-            &known.chain(folders).collect::<Vec<_>>(),
+            &known.chain(folders.iter().cloned()).collect::<Vec<_>>(),
         )),
     };
     let ask = match added(rules, &found)? {
         Some(rule) if ask.is_none() => Some(rule),
         _ => ask,
+    };
+    let worktree = match tool {
+        REMOVE => folders.last().cloned(),
+        _ => None,
     };
     let now = app
         .config()
@@ -519,6 +524,6 @@ pub(crate) async fn check(
     }
     Ok(match ask {
         Some(rule) => Cleared::Ask(rule),
-        None => Cleared::Now,
+        None => Cleared::Now(worktree),
     })
 }

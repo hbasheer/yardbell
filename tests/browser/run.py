@@ -7732,6 +7732,22 @@ class Suite:
             if "ai_rules" in config():
                 raise Failure(f"yardbell.yml keeps rules that are as they start:\n{config()}")
 
+            # The second click comes while the first one's save is still on its way.
+            b.js(f"{rule('idle')}.querySelector('input').click(); {rule('finished')}.querySelector('input').click()")
+            b.wait(f"!{rule('idle')}.querySelector('input').checked && !{rule('finished')}.querySelector('input').checked", "both rules clicked during one save shown off")
+            b.wait(self.toasted("Off: Only when the work is finished"), "the toast for the second rule")
+            if b.js(self.toasted("changed since this page showed them")):
+                raise Failure("a click during a save was refused as from a page that missed a change")
+            if "idle: false" not in config() or "finished: false" not in config():
+                raise Failure(f"yardbell.yml lost a click made during a save:\n{config()}")
+            b.js(f"{rule('idle')}.querySelector('input').click(); {rule('finished')}.querySelector('input').click()")
+            b.wait(f"{rule('idle')}.querySelector('input').checked && {rule('finished')}.querySelector('input').checked", "both rules on again")
+            deadline = time.time() + 10
+            while "ai_rules" in config() and time.time() < deadline:
+                time.sleep(0.2)
+            if "ai_rules" in config():
+                raise Failure(f"yardbell.yml lost a click made during a save:\n{config()}")
+
             b.js(f"{button('Add rule')}.click()")
             b.wait("document.querySelector('[data-ai-rule-form]')", "the form for a new rule")
             fill("What the rule does", "deny")

@@ -945,11 +945,15 @@ async fn ai_step(
         crate::web::ai_cleanup::TOOLS.contains(&name) && verdict.approval != Approval::Deny;
     // The AI rule that refused or asks, in its own words.
     let mut by_rule = None;
+    let mut checked = None;
     let judged = match cleans_up {
         true => {
             use crate::web::ai_cleanup::{check, Cleared};
             match check(app, cfg, conversation, name, &input, step).await {
-                Ok(Cleared::Now) => Judged::Now,
+                Ok(Cleared::Now(worktree)) => {
+                    checked = worktree;
+                    Judged::Now
+                }
                 Ok(Cleared::Ask(rule)) => {
                     let why = format!("the AI rule \"{rule}\" asks the person first");
                     by_rule = Some(rule);
@@ -1002,7 +1006,11 @@ async fn ai_step(
         }
         None => {
             let asks = cfg.deploy_steps.ask_agents;
-            let task = crate::followups::task(&tool, review.is_some(), input.clone(), asks);
+            let mut sent = input.clone();
+            if let Some(worktree) = &checked {
+                sent["checked"] = json!(worktree);
+            }
+            let task = crate::followups::task(&tool, review.is_some(), sent, asks);
             perform(app, &tool, for_conversation(&tool, task, conversation)).await
         }
     };

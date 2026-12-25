@@ -109,6 +109,10 @@ pub struct RemoveWorktree {
     pub force: bool,
     #[serde(default)]
     pub delete_branch: bool,
+    // The worktree the AI's check found at this path. A link moved since must not get another
+    // worktree removed past that check.
+    #[serde(default)]
+    pub checked: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -349,6 +353,18 @@ pub async fn remove(app: &AppState, r: &RemoveWorktree) -> Result<Value, Refused
         .inspect(&m, &path)
         .await
         .map_err(|e| (ApiError::gateway(e), None))?;
+    if let Some(checked) = r.checked.as_ref().filter(|c| **c != ins.path) {
+        return Err((
+            ApiError(
+                StatusCode::CONFLICT,
+                format!(
+                    "{path} now leads to {}, not {checked}, the worktree that was checked; nothing was removed",
+                    ins.path
+                ),
+            ),
+            None,
+        ));
+    }
     let running = live_in(app, &m.name, &ins.path);
     if !running.is_empty() {
         return Err((

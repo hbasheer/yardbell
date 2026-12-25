@@ -761,3 +761,77 @@ async fn a_rule_for_a_repository_folder_covers_its_worktrees() {
         assert!(!ran(&r, "git worktree remove"), "{folder}");
     }
 }
+
+#[tokio::test]
+async fn the_ai_removes_nothing_when_its_path_points_elsewhere_by_the_time_of_the_removal() {
+    let r = rig();
+    let (id, conversation, name) = an_ai_item(&r).await;
+    r.fake.stub("status --porcelain", clean());
+    done(&r, id);
+    went(&stop(&r, &conversation, &name).await);
+    shown(&r, &name, None);
+    r.fake.stub("worktree remove", Output::ok_with("REMOVED\n"));
+    // A link at the path is pointed at another worktree once the AI's check has looked at it.
+    let looked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (fake, seen) = (r.fake.clone(), looked.clone());
+    r.fake.when("status --porcelain", move || {
+        if seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            fake.restub(
+                "status --porcelain",
+                Output::ok_with(
+                    "TOP\t/r/slots/slot2-worktrees/other\nMAIN\t/r/slots/slot2\nLINKED\nBRANCH\tother\n",
+                ),
+            );
+        }
+    });
+    let result = remove(&r, &conversation, WORKTREE).await;
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        text(&result).contains(&format!("/r/slots/slot2-worktrees/other, not {WORKTREE}")),
+        "{result}"
+    );
+    assert_eq!(looked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(!ran(&r, "git worktree remove"));
+}
+
+#[tokio::test]
+async fn a_rule_for_a_repository_folder_leaves_a_folder_that_only_starts_the_same() {
+    const OTHER: &str = "/r/slots/slot20-worktrees/x";
+    for folder in ["slot2", "/r/slots/slot2"] {
+        let r = rig();
+        let (id, conversation, _) = an_ai_item(&r).await;
+        r.fake.stub("status --porcelain", clean());
+        done(&r, id);
+        let added =
+            json!({ "own_only": false, "added": [{ "folder": folder, "approval": "deny" }] });
+        rules(&r, added).await;
+        // A session that works in slot20's worktree, not the AI's own in slot2's.
+        show_at(
+            &r.app.state,
+            "hp-slot20-x",
+            Some(Activity::Idle),
+            OTHER,
+            "slot20-worktrees/x",
+        );
+        went(&stop(&r, &conversation, "hp-slot20-x").await);
+        show_at(
+            &r.app.state,
+            "hp-slot20-x",
+            None,
+            OTHER,
+            "slot20-worktrees/x",
+        );
+        r.fake.restub(
+            "status --porcelain",
+            Output::ok_with(&format!(
+                "TOP\t{OTHER}\nMAIN\t/r/slots/slot20\nLINKED\nBRANCH\tx\n"
+            )),
+        );
+        r.fake.stub("worktree remove", Output::ok_with("REMOVED\n"));
+        went(&remove(&r, &conversation, OTHER).await);
+        assert!(
+            ran(&r, &format!("git worktree remove '{OTHER}'")),
+            "{folder}"
+        );
+    }
+}
