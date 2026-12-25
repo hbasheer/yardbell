@@ -35,6 +35,7 @@ export type AiState = {
   machines?: Record<string, Mode>
   linear_to?: string | null
   takes?: Takes
+  rules_seen?: string
 }
 export type TakesFilter = { teams?: string[]; projects?: string[]; labels?: string[] }
 export type Takes = { states: string[]; filter?: TakesFilter; at_once: number }

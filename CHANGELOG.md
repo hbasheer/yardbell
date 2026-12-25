@@ -32,7 +32,14 @@ and the project uses [Semantic Versioning](https://semver.org).
   for a step, a machine and a folder, with a checkbox, a pencil and a trash can. Yardbell reads the
   rules at the moment of each step and names the rule in a refusal. Only you change them: the AI,
   Dispatch and outside tools may read them, and every change from them is refused. Each change you
-  make is in the Activity log.
+  make is in the Activity log, and so is each rule Undo puts back. A refusal by a rule names it in
+  the Activity log too, and a card made by an **Ask me first** rule names the rule that asked. A
+  rule for a repository's folder also covers its worktrees. A removal is checked against the
+  worktree git finds, however the path is written, and a stop against where the session really
+  works. Two open Settings tabs no longer undo each other's changes: the list follows changes made
+  elsewhere, and a save from a page that missed one is refused. A program running as you on the
+  server's own machine can still change the rules by editing `yardbell.yml`, as the usage guide
+  says.
 - **A worktree whose git cannot list its changes is not removed as clean.** When `git status` or
   `git log` fails in a worktree, Remove worktree says so instead of finding nothing to lose.
 

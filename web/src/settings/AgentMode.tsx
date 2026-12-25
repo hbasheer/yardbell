@@ -457,7 +457,7 @@ export function AgentModeSection() {
 
       {line && <WhenTheAiActs line={line} />}
 
-      <AiRulesGroup machines={machines.map((m) => m.name)} />
+      <AiRulesGroup machines={machines.map((m) => m.name)} seen={state?.ai?.rules_seen} />
 
       <Group>
         <SwitchRow

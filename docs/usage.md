@@ -1704,7 +1704,8 @@ Every rule starts on, which is how the AI worked before the list existed, and a 
 before keeps them all on. Yardbell reads them at the moment of each stop or removal, and once more
 when its checks are done, so a rule you switch off or on counts for the next step. A rule that is on
 and cannot be checked, for example when git or the machine cannot be read, refuses. Each refusal
-names the rule. Whatever the rules say, `remove_worktree` never removes a worktree while a session
+names the rule, to the AI and in the Activity log, such as `The AI rule "The AI may stop sessions"
+refused stopping hp-todo-5-k3x9qa on hp`. Whatever the rules say, `remove_worktree` never removes a worktree while a session
 runs in it or while it has unsaved work, for any tool: only you can, with **Remove worktree**. What your
 Dispatch rules deny, **Pause the AI**, the [emergency stop](#emergency-stop) and Human places hold
 as before.
@@ -1713,14 +1714,31 @@ as before.
 worktree or either, on any machine or one, in any folder or one, written like a Dispatch rule's
 folder. Yardbell keeps them as it keeps Dispatch's rules: a refusal wins, otherwise the rule that
 names the most of step, machine and folder decides. **Ask me first** puts the step on a card for
-you once every other rule lets it through. A rule for a folder refuses when Yardbell cannot tell
-which folder the step is in. Each added rule has a checkbox, a pencil to change it and a trash can to
+you once every other rule lets it through, and the card names the rule that asked. A rule for a
+repository's folder, such as `acme/web`, also covers the worktrees Yardbell makes beside it in
+`acme/web-worktrees`, as a Human place does. Yardbell checks a removal against the worktree git
+finds at the path the AI gave, so a path written with `.` or `..`, with a slash at the end or
+through a link is held to the same rules and Human places, and a path git cannot find is refused. A
+stop is checked against where the session works as the system reports it, as well as where it was
+started. A rule for a folder refuses when Yardbell cannot tell which folder the step is in. Each
+added rule has a checkbox, a pencil to change it and a trash can to
 delete it.
 
 Only you change these rules, here in Settings. The AI, Dispatch and outside tools can read them, with
 `read_settings` and the area `ai_rules`, but `change_settings` refuses that area, also as a
 proposal, and any other save of the settings that would change them is refused. Each change you make
-is a line in the Activity log, such as `Turned off the AI rule "Only when the session is idle"`.
+is a line in the Activity log, such as `Turned off the AI rule "Only when the session is idle"`, and
+so is each rule that **Undo** in Settings puts back, such as `Undo turned on the AI rule "Only when
+the session is idle"`. The list follows a change made in another tab or by Undo, and a save from a
+page that has not caught up yet is refused rather than putting the older rules back: the list then
+shows the rules as they are, and you make your change again.
+
+These rules live in `yardbell.yml` on the machine Yardbell runs on, and today only the file's
+permissions protect it there. A program running as your user on that machine, such as an agent in a
+session started there, can edit the file, or use the sign-in key next to it, and so change the AI
+rules without Settings. The checks above hold for the AI, Dispatch and outside tools that reach
+Yardbell through its tools, not for a program that edits Yardbell's files directly. Protecting the
+file on that machine is a separate item, not yet built.
 
 What your Dispatch rules deny, or everything when Dispatch's approval is **Deny**, the AI may not do
 either. Their **Ask** and **Allow** do not apply to it: the line decides.

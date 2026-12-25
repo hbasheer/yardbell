@@ -31,6 +31,16 @@ pub(super) fn shown(r: &Rig, name: &str, activity: Option<Activity>) {
 }
 
 pub(super) fn show(state: &crate::state::State, name: &str, activity: Option<Activity>) {
+    show_at(state, name, activity, WORKTREE, "slot2")
+}
+
+pub(super) fn show_at(
+    state: &crate::state::State,
+    name: &str,
+    activity: Option<Activity>,
+    cwd: &str,
+    folder: &str,
+) {
     let mut snap = state.snapshot("hp").unwrap();
     snap.sessions.retain(|s| s.tmux.as_deref() != Some(name));
     if let Some(activity) = activity {
@@ -38,8 +48,8 @@ pub(super) fn show(state: &crate::state::State, name: &str, activity: Option<Act
             machine: "hp".into(),
             agent: "claude".into(),
             pid: 41,
-            cwd: WORKTREE.into(),
-            folder: "slot2".into(),
+            cwd: cwd.into(),
+            folder: folder.into(),
             branch: "todo-work".into(),
             ticket: "-".into(),
             tmux: Some(name.into()),

@@ -20,11 +20,28 @@ const LINEAR_DONE: &str = "completed";
 
 pub(crate) enum Cleared {
     Now,
+    // The rule that asks, in its own words.
     Ask(String),
 }
 
-fn by(rule: &str, why: impl Display) -> String {
-    format!("the AI rule \"{}\" refuses it: {why}", text_of(rule))
+pub(crate) struct Refusal {
+    // The rule that refused, in its own words, when one did.
+    pub rule: Option<String>,
+    pub why: String,
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Refusal {
+        Refusal { rule: None, why }
+    }
+}
+
+fn by(rule: &str, why: impl Display) -> Refusal {
+    let text = text_of(rule);
+    Refusal {
+        rule: Some(text.into()),
+        why: format!("the AI rule \"{text}\" refuses it: {why}"),
+    }
 }
 
 // The work this conversation follows, as the AI took it.
@@ -149,7 +166,7 @@ async fn work_finished(
     app: &AppState,
     conversation: &str,
     own: Option<&Own>,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     let work = match own {
         Some(own) => own.work.clone(),
         None => {
@@ -216,7 +233,7 @@ async fn inspect(
         .map_err(|e| format!("Yardbell cannot tell whether {path} has unsaved work ({e}); {ASK}"))
 }
 
-fn nothing_unsaved(ins: &Inspection) -> Result<(), String> {
+fn nothing_unsaved(ins: &Inspection) -> Result<(), Refusal> {
     match ins.at_risk() {
         true => Err(by(
             "nothing_unsaved",
@@ -234,28 +251,13 @@ fn same(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
-fn cwd_of(app: &AppState, machine: &str, name: &str) -> Result<String, String> {
-    app.state
-        .snapshot(machine)
-        .unwrap_or_default()
-        .sessions
-        .into_iter()
-        .find(|s| s.tmux.as_deref() == Some(name) && !s.cwd.is_empty())
-        .map(|s| s.cwd)
-        .ok_or_else(|| {
-            format!(
-                "Yardbell cannot tell where {name} works, so not whether it is in a Human place"
-            )
-        })
-}
-
 async fn may_stop(
     app: &AppState,
     cfg: &Config,
     rules: &AiRules,
     conversation: &str,
     input: &Value,
-) -> Result<(), String> {
+) -> Result<Vec<String>, Refusal> {
     if !rules.stop_sessions {
         return Err(by("stop_sessions", "it is off"));
     }
@@ -284,19 +286,33 @@ async fn may_stop(
             format!("the person typed in {name} or took it over; {ASK}"),
         ));
     }
-    let path = match &own {
-        Some(own) => own.path.clone(),
-        None => cwd_of(app, machine, name)?,
+    // The kept path is as the session was started, which may be written another way or through
+    // a link; where the system says the session works is the real folder.
+    let seen = app.state.snapshot(machine).unwrap_or_default().sessions;
+    let cwd = match seen.into_iter().find(|s| s.tmux.as_deref() == Some(name)) {
+        Some(s) if !s.cwd.is_empty() => s.cwd,
+        None if rules.idle => {
+            return Err(by("idle", format!("{name} is not running on {machine}")))
+        }
+        _ => {
+            return Err(format!(
+                "Yardbell cannot tell where {name} works, so not whether it is in a Human place or under one of your AI rules"
+            )
+            .into())
+        }
     };
+    let path = own.as_ref().map_or(cwd.clone(), |own| own.path.clone());
     ai_place(cfg, machine, &path)?;
+    ai_place(cfg, machine, &cwd)?;
     if rules.nothing_unsaved {
         let ins = inspect(app, cfg, machine, &path)
             .await
             .map_err(|e| by("nothing_unsaved", e))?;
         nothing_unsaved(&ins)?;
     }
+    let folders = vec![path, cwd];
     if !rules.idle {
-        return Ok(());
+        return Ok(folders);
     }
     // Read last: the git check takes a while over ssh, and the person may type in the meantime.
     let s = session(app, cfg, machine, name)
@@ -309,7 +325,7 @@ async fn may_stop(
             format!("{name} is not idle, so only the person may stop it; {ASK}"),
         ));
     }
-    Ok(())
+    Ok(folders)
 }
 
 async fn may_remove(
@@ -318,7 +334,7 @@ async fn may_remove(
     rules: &AiRules,
     conversation: &str,
     input: &Value,
-) -> Result<(), String> {
+) -> Result<Vec<String>, Refusal> {
     if !rules.remove_worktrees {
         return Err(by("remove_worktrees", "it is off"));
     }
@@ -384,21 +400,23 @@ async fn may_remove(
         }
     }
     ai_place(cfg, machine, &path)?;
-    if !rules.nothing_unsaved && !rules.own_only {
-        return Ok(());
-    }
-    let ins = inspect(app, cfg, machine, &path).await.map_err(|e| {
-        let rule = match rules.nothing_unsaved {
-            true => "nothing_unsaved",
-            false => "own_only",
-        };
-        by(rule, e)
+    // git removes the worktree it finds there, which a path with . or .., or one through a link,
+    // does not name as written.
+    let ins = app.worktrees.inspect(m, &path).await.map_err(|e| {
+        let why = format!("Yardbell cannot tell which worktree {path} is ({e}), so not whether your AI rules or a Human place cover it; {ASK}");
+        match (rules.nothing_unsaved, rules.own_only) {
+            (true, _) => by("nothing_unsaved", why),
+            (_, true) => by("own_only", why),
+            _ => Refusal::from(why),
+        }
     })?;
+    ai_place(cfg, machine, &ins.path)?;
     if rules.nothing_unsaved {
         nothing_unsaved(&ins)?;
     }
+    let folders = vec![path.clone(), ins.path.clone()];
     let (Some(own), Some(made)) = (&own, made) else {
-        return Ok(());
+        return Ok(folders);
     };
     if !same(&ins.path, &path) {
         return Err(by("own_only", not_its(&ins.path, own)));
@@ -412,7 +430,46 @@ async fn may_remove(
             ),
         ));
     }
-    Ok(())
+    Ok(folders)
+}
+
+// A worktree Yardbell makes sits beside its repository, in acme/web-worktrees, so a rule for
+// acme/web covers it too, as a Human place for acme/web does.
+fn with_repositories(app: &AppState, machine: &str, folders: &[String]) -> Vec<String> {
+    let labels = app.state.snapshot(machine).unwrap_or_default().folder_paths;
+    let mut all: Vec<String> = Vec::new();
+    for folder in folders {
+        all.push(folder.clone());
+        let repository = folder
+            .split_once("-worktrees/")
+            .map(|(repo, _)| repo.to_string());
+        all.extend(repository.clone());
+        for path in [Some(folder.clone()), repository].into_iter().flatten() {
+            let label = labels
+                .iter()
+                .filter(|(_, p)| crate::projects::holds(p, &path))
+                .max_by_key(|(_, p)| p.len())
+                .map(|(label, _)| label.clone());
+            all.extend(label);
+        }
+    }
+    all.sort();
+    all.dedup();
+    all
+}
+
+fn added(rules: &AiRules, step: &Step) -> Result<Option<String>, Refusal> {
+    match rules.says(step) {
+        Says::Refuse(rule) => {
+            let text = rule.describe();
+            Err(Refusal {
+                why: format!("the AI rule \"{text}\" refuses it"),
+                rule: Some(text),
+            })
+        }
+        Says::Ask(rule) => Ok(Some(rule.describe())),
+        Says::Nothing => Ok(None),
+    }
 }
 
 // The AI stops and cleans up within the person's AI rules, read at the moment of the step and
@@ -424,20 +481,28 @@ pub(crate) async fn check(
     tool: &str,
     input: &Value,
     step: &Step,
-) -> Result<Cleared, String> {
+) -> Result<Cleared, Refusal> {
     let rules = &cfg.ai_rules;
-    let ask = match rules.says(step) {
-        Says::Refuse(rule) => {
-            return Err(format!("the AI rule \"{}\" refuses it", rule.describe()))
-        }
-        Says::Ask(rule) => Some(rule.describe()),
-        Says::Nothing => None,
-    };
-    match tool {
+    let ask = added(rules, step)?;
+    let folders = match tool {
         STOP => may_stop(app, cfg, rules, conversation, input).await?,
         REMOVE => may_remove(app, cfg, rules, conversation, input).await?,
-        other => return Err(format!("{other} is not a clean-up step")),
-    }
+        other => return Err(format!("{other} is not a clean-up step").into()),
+    };
+    let known = step.folders.iter().flatten().cloned();
+    let found = Step {
+        action: step.action.clone(),
+        machine: step.machine.clone(),
+        folders: Some(with_repositories(
+            app,
+            &step.machine,
+            &known.chain(folders).collect::<Vec<_>>(),
+        )),
+    };
+    let ask = match added(rules, &found)? {
+        Some(rule) if ask.is_none() => Some(rule),
+        _ => ask,
+    };
     let now = app
         .config()
         .map_err(|e| format!("Yardbell cannot read the AI's rules again: {}", e.1))?
@@ -450,10 +515,10 @@ pub(crate) async fn check(
         if !now.is_on(switch) {
             return Err(by(switch, "it is off"));
         }
-        return Err("the person changed the AI's rules while Yardbell checked this step, so it did not run; try it once more".into());
+        return Err("the person changed the AI's rules while Yardbell checked this step, so it did not run; try it once more".to_string().into());
     }
     Ok(match ask {
-        Some(rule) => Cleared::Ask(format!("the AI rule \"{rule}\" asks the person first")),
+        Some(rule) => Cleared::Ask(rule),
         None => Cleared::Now,
     })
 }

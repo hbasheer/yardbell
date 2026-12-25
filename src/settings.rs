@@ -234,6 +234,7 @@ pub struct Settings {
     clock: Clock,
     last: Mutex<Option<Undo>>,
     secrets: Mutex<()>,
+    ai_rules: Mutex<()>,
     journal: Journal,
 }
 
@@ -274,6 +275,7 @@ impl Settings {
             clock,
             last: Mutex::new(None),
             secrets: Mutex::new(()),
+            ai_rules: Mutex::new(()),
             journal: Journal::default(),
         }
     }
@@ -734,8 +736,12 @@ impl Settings {
     }
 
     // The one way the AI's rules change: the person's own Settings, Agent mode.
-    pub fn set_ai_rules(&self, rules: crate::ai::rules::AiRules) -> Result<(), String> {
+    pub fn set_ai_rules(&self, seen: &str, rules: crate::ai::rules::AiRules) -> Result<(), String> {
+        let _lock = self.ai_rules.lock().expect("ai rules lock");
         let mut cfg = self.load()?;
+        if cfg.ai_rules.seen() != seen {
+            return Err(crate::ai::rules::CHANGED_SINCE.into());
+        }
         let lines = cfg.ai_rules.changes(&rules);
         cfg.ai_rules = rules;
         cfg.validate().map_err(|e| e.to_string())?;
@@ -838,6 +844,7 @@ impl Settings {
             .expect("settings lock")
             .take()
             .ok_or("nothing to undo")?;
+        let before = self.load().map(|cfg| cfg.ai_rules);
         std::fs::copy(&undo.config, &self.cfg_path)
             .map_err(|e| format!("cannot restore yardbell.yml: {e}"))?;
         if let Some(ssh) = undo.ssh {
@@ -845,6 +852,11 @@ impl Settings {
                 .map_err(|e| format!("cannot restore ~/.ssh/config: {e}"))?;
         }
         self.log("", "Undid the last change of the settings");
+        if let (Ok(before), Ok(after)) = (before, self.load().map(|cfg| cfg.ai_rules)) {
+            for line in before.changes(&after) {
+                self.log(crate::ai::rules::AREA, &crate::ai::rules::undone(&line));
+            }
+        }
         Ok(())
     }
 }

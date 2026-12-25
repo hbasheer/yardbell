@@ -9,7 +9,7 @@ import { Group, inputClass } from './ui'
 type BuiltIn = { key: string; text: string; warning: string; on: boolean }
 type Approval = 'prompt' | 'deny'
 type Added = { on: boolean; action: string; machine: string; folder?: string; approval: Approval; text?: string }
-type View = { built_in: BuiltIn[]; added: Added[]; any_tool: string }
+type View = { built_in: BuiltIn[]; added: Added[]; any_tool: string; seen: string }
 
 const STEPS: [string, string][] = [
   ['stop_session', 'Stopping a session'],
@@ -22,10 +22,12 @@ const APPROVALS: [Approval, string][] = [
 ]
 const BLANK: Added = { on: true, action: 'stop_session', machine: 'any', folder: '', approval: 'prompt' }
 
+// With the stamp of the rules this page showed, so the server refuses a save that would put back
+// what another tab or Undo changed since.
 function body(view: View): object {
   const switches = Object.fromEntries(view.built_in.map((b) => [b.key, b.on]))
   const added = view.added.map(({ on, action, machine, folder, approval }) => ({ on, action, machine, folder: folder || '', approval }))
-  return { ...switches, added }
+  return { seen: view.seen, rules: { ...switches, added } }
 }
 
 function Check({ label, checked, onChange, children }: { label: string; checked: boolean; onChange: (on: boolean) => void; children?: React.ReactNode }) {
@@ -107,9 +109,9 @@ function RuleForm({ start, machines, onSave, onCancel }: { start: Added; machine
   )
 }
 
-export function AiRulesGroup({ machines }: { machines: string[] }) {
+export function AiRulesGroup({ machines, seen }: { machines: string[]; seen?: string }) {
   const [view, setView] = useState<View | null>(null)
-  const [editing, setEditing] = useState<number | 'new' | null>(null)
+  const [edit, setEdit] = useState<{ at: number | 'new'; over: string } | null>(null)
 
   async function load() {
     try {
@@ -120,7 +122,7 @@ export function AiRulesGroup({ machines }: { machines: string[] }) {
   }
   useEffect(() => {
     void load()
-  }, [])
+  }, [seen])
 
   async function save(next: View, said: string) {
     try {
@@ -135,6 +137,9 @@ export function AiRulesGroup({ machines }: { machines: string[] }) {
   }
 
   if (!view) return null
+  // A rule being edited is found by its place in the list, which a change made elsewhere can move.
+  const editing = edit && (edit.at === 'new' || edit.over === view.seen) ? edit.at : null
+  const setEditing = (at: number | 'new' | null) => setEdit(at === null ? null : { at, over: view.seen })
   const switched = (b: BuiltIn, on: boolean) =>
     void save({ ...view, built_in: view.built_in.map((x) => (x.key === b.key ? { ...x, on } : x)) }, `${on ? 'On' : 'Off'}: ${b.text}.`)
   const setAdded = (added: Added[], said: string) => save({ ...view, added }, said)

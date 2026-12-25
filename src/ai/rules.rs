@@ -11,6 +11,7 @@ pub const ANY_TOOL: &str = "Whatever these say, remove_worktree never removes a 
 pub const ONLY_THE_PERSON: &str =
     "only the person changes the AI's rules, in Yardbell's Settings, Agent mode";
 pub const REMOVE: &str = "remove_worktree";
+pub const CHANGED_SINCE: &str = "The AI rules changed since this page showed them, in another tab or by Undo. The list now shows them as they are: make your change again if you still want it.";
 
 pub struct BuiltIn {
     pub key: &'static str,
@@ -162,7 +163,19 @@ impl AiRules {
                 shown
             })
             .collect();
-        serde_json::json!({ "built_in": built_in, "added": added, "any_tool": ANY_TOOL })
+        serde_json::json!({ "built_in": built_in, "added": added, "any_tool": ANY_TOOL, "seen": self.seen() })
+    }
+
+    // Settings saves with the stamp of the rules it showed, so a page that missed a change made
+    // in another tab or by Undo cannot put the older rules back.
+    pub fn seen(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let text = serde_json::to_string(self).unwrap_or_default();
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     pub fn trimmed(mut self) -> AiRules {
@@ -281,6 +294,13 @@ impl AiRules {
         }
         lines
     }
+}
+
+// The same line for a change that Undo made.
+pub fn undone(line: &str) -> String {
+    let mut chars = line.chars();
+    let first = chars.next().map(|c| c.to_lowercase().to_string());
+    format!("Undo {}{}", first.unwrap_or_default(), chars.as_str())
 }
 
 fn switched(on: bool, text: &str) -> String {

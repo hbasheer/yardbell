@@ -1,7 +1,7 @@
 use super::agent_mode::SLOT;
 use super::ai::text;
 use super::ai_cleanup::{
-    an_ai_item, clean, done, refused, remove, shown, started_in, stop, with, WORKTREE,
+    an_ai_item, clean, done, refused, remove, show_at, shown, started_in, stop, with, WORKTREE,
 };
 use super::*;
 use crate::ai::rules::text_of;
@@ -9,10 +9,16 @@ use crate::journal::Who;
 use crate::snapshot::Activity;
 use chrono::Local;
 
-async fn post_rules(r: &Rig, value: &serde_json::Value) -> (StatusCode, serde_json::Value) {
+async fn post_body(r: &Rig, body: &serde_json::Value) -> (StatusCode, serde_json::Value) {
     let c = cookie(&r.app).await;
-    let (status, _, body) = post_json(&r.app, &c, "/api/ai-rules", &value.to_string()).await;
+    let (status, _, body) = post_json(&r.app, &c, "/api/ai-rules", &body.to_string()).await;
     (status, serde_json::from_str(&body).unwrap_or(json!(body)))
+}
+
+// As Settings saves them: with the rules it showed before the change.
+async fn post_rules(r: &Rig, value: &serde_json::Value) -> (StatusCode, serde_json::Value) {
+    let seen = listed(r).await["seen"].clone();
+    post_body(r, &json!({ "seen": seen, "rules": value })).await
 }
 
 async fn rules(r: &Rig, value: serde_json::Value) {
@@ -270,8 +276,9 @@ async fn the_rules_are_read_again_at_the_end_of_the_check() {
     let app = r.app.clone();
     r.fake.when("status --porcelain", move || {
         let mut off = app.config().unwrap().ai_rules;
+        let seen = off.seen();
         off.stop_sessions = false;
-        app.settings.set_ai_rules(off).unwrap();
+        app.settings.set_ai_rules(&seen, off).unwrap();
     });
     by_rule(&stop(&r, &conversation, &name).await, "stop_sessions");
     assert!(!ran(&r, "kill-session"));
@@ -474,4 +481,283 @@ async fn no_other_save_of_the_settings_can_change_the_ai_rules() {
     rules(&r, json!({ "idle": false })).await;
     r.app.settings.set_triggers(Vec::new()).unwrap();
     assert!(!saved(&r).idle, "another save keeps the rules as they are");
+}
+
+#[tokio::test]
+async fn a_save_from_a_tab_that_missed_a_change_or_an_undo_is_refused() {
+    let r = rig();
+    let first = listed(&r).await["seen"].clone();
+    assert_eq!(
+        super::agent_mode::state(&r).await["ai"]["rules_seen"],
+        first
+    );
+    let (status, body) = post_body(&r, &json!({ "seen": first, "rules": { "idle": false } })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after = body["seen"].clone();
+    assert_ne!(after, first);
+    assert_eq!(
+        super::agent_mode::state(&r).await["ai"]["rules_seen"],
+        after
+    );
+
+    // A second tab opened before that change still shows every rule on.
+    let stale = json!({ "seen": first, "rules": { "stop_sessions": false } });
+    let (status, body) = post_body(&r, &stale).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("changed since"), "{body}");
+    assert!(!saved(&r).idle && saved(&r).stop_sessions);
+
+    let c = cookie(&r.app).await;
+    let (status, _, body) = post_json(&r.app, &c, "/api/settings/undo", "{}").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(saved(&r).is_default());
+    assert_eq!(
+        super::agent_mode::state(&r).await["ai"]["rules_seen"],
+        first
+    );
+    let missed_undo = json!({ "seen": after, "rules": { "idle": false, "finished": false } });
+    let (status, body) = post_body(&r, &missed_undo).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(saved(&r).is_default());
+
+    let (status, body) = post_body(&r, &json!({ "rules": { "idle": false } })).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert!(saved(&r).is_default());
+}
+
+#[tokio::test]
+async fn undoing_a_change_logs_each_ai_rule_it_put_back() {
+    let r = rig();
+    rules(
+        &r,
+        json!({ "stop_sessions": false, "added": [{ "action": "remove_worktree", "approval": "deny" }] }),
+    )
+    .await;
+    let c = cookie(&r.app).await;
+    let (status, _, body) = post_json(&r.app, &c, "/api/settings/undo", "{}").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let lines: Vec<String> = super::activity::logged(&r)
+        .into_iter()
+        .filter(|e| e.what == "settings.changed" && e.area == "ai_rules")
+        .map(|e| e.text)
+        .collect();
+    assert_eq!(
+        lines[2..],
+        [
+            format!(
+                "Undo turned on the AI rule \"{}\"",
+                text_of("stop_sessions")
+            ),
+            "Undo deleted the AI rule \"The AI never removes a worktree\"".to_string(),
+        ],
+        "{lines:?}"
+    );
+}
+
+fn refusals(r: &Rig, tool: &str) -> Vec<crate::journal::Entry> {
+    super::activity::logged(r)
+        .into_iter()
+        .filter(|e| e.what == "step.rejected" && e.tool == tool)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_activity_log_names_the_ai_rule_that_refused() {
+    let r = rig();
+    let (id, conversation, name) = an_ai_item(&r).await;
+    r.fake.stub("status --porcelain", clean());
+    done(&r, id);
+    rules(&r, json!({ "stop_sessions": false })).await;
+    by_rule(&stop(&r, &conversation, &name).await, "stop_sessions");
+    let added =
+        json!({ "added": [{ "action": "stop_session", "machine": "hp", "approval": "deny" }] });
+    rules(&r, added).await;
+    refused(&stop(&r, &conversation, &name).await, "never stops");
+    let logged = refusals(&r, "stop_session");
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    for (entry, rule) in logged.iter().zip([
+        text_of("stop_sessions").to_string(),
+        "The AI never stops a session on hp".to_string(),
+    ]) {
+        assert_eq!(
+            (entry.who, entry.why.as_str()),
+            (Who::Ai, "ai_rule"),
+            "{entry:?}"
+        );
+        assert!(
+            entry
+                .text
+                .starts_with(&format!("The AI rule \"{rule}\" refused")),
+            "{entry:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_card_an_ask_rule_makes_names_the_rule() {
+    let r = rig();
+    let (id, conversation, name) = an_ai_item(&r).await;
+    r.fake.stub("status --porcelain", clean());
+    done(&r, id);
+    let added =
+        json!({ "added": [{ "action": "stop_session", "machine": "hp", "approval": "ask" }] });
+    rules(&r, added).await;
+    let asked = stop(&r, &conversation, &name).await;
+    assert!(text(&asked).starts_with("Not run yet"), "{asked}");
+    let pending: Vec<_> = r
+        .app
+        .dispatch
+        .pending_steps()
+        .into_iter()
+        .filter(|(c, _)| *c == conversation)
+        .collect();
+    assert_eq!(pending.len(), 1);
+    let why = pending[0].1["why"].as_str().unwrap_or_default();
+    assert!(
+        why.contains("your AI rule \"The AI asks you before it may stop a session on hp\""),
+        "{:?}",
+        pending[0]
+    );
+}
+
+// The AI's own worktree, once its session is gone, with the ownership rule off so that a path
+// written another way is not refused as not its own.
+async fn a_worktree_left_to_remove(r: &Rig) -> String {
+    let (id, conversation, name) = an_ai_item(r).await;
+    r.fake.stub("status --porcelain", clean());
+    done(r, id);
+    went(&stop(r, &conversation, &name).await);
+    shown(r, &name, None);
+    r.fake.stub("worktree remove", Output::ok_with("REMOVED\n"));
+    rules(r, json!({ "own_only": false })).await;
+    conversation
+}
+
+const WRITTEN: [&str; 4] = [
+    "/r/slots/./slot2-worktrees/todo-work",
+    "/r/slots/slot2-worktrees/other/../todo-work",
+    "/r/slots/slot2-worktrees/todo-work/",
+    "/r/slots/link-to-todo-work",
+];
+
+#[tokio::test]
+async fn an_added_rule_binds_the_worktree_git_finds_however_the_path_is_written() {
+    let r = rig();
+    let conversation = a_worktree_left_to_remove(&r).await;
+    let added = json!({ "own_only": false, "added": [{ "action": "remove_worktree", "folder": WORKTREE, "approval": "deny" }] });
+    rules(&r, added).await;
+    for path in WRITTEN {
+        refused(
+            &remove(&r, &conversation, path).await,
+            &format!("the AI rule \"The AI never removes a worktree in {WORKTREE}\""),
+        );
+    }
+    assert!(!ran(&r, "git worktree remove"));
+}
+
+#[tokio::test]
+async fn a_human_place_keeps_the_worktree_git_finds_however_the_path_is_written() {
+    let r = rig();
+    let conversation = a_worktree_left_to_remove(&r).await;
+    super::agent_mode::with_projects(&r, &[WORKTREE]);
+    super::ai_takes::set_mode(
+        &r,
+        &format!("hp:{WORKTREE}"),
+        crate::agent_mode::Mode::Human,
+    );
+    for path in WRITTEN {
+        refused(&remove(&r, &conversation, path).await, "Human place");
+    }
+    assert!(!ran(&r, "git worktree remove"));
+}
+
+#[tokio::test]
+async fn the_ai_removes_nothing_git_cannot_find() {
+    let r = rig();
+    let conversation = a_worktree_left_to_remove(&r).await;
+    rules(&r, json!({ "own_only": false, "nothing_unsaved": false })).await;
+    r.fake.restub(
+        "status --porcelain",
+        Output::ok_with("ERR not a folder: /r/slots/gone\n"),
+    );
+    refused(
+        &remove(&r, &conversation, "/r/slots/gone").await,
+        "Yardbell cannot tell which worktree /r/slots/gone is",
+    );
+    assert!(!ran(&r, "git worktree remove"));
+}
+
+#[tokio::test]
+async fn a_human_place_keeps_a_session_whose_folder_is_elsewhere_than_kept() {
+    let r = rig();
+    let (id, conversation, name) = an_ai_item(&r).await;
+    r.fake.stub("status --porcelain", clean());
+    done(&r, id);
+    super::agent_mode::with_projects(&r, &["/r/elsewhere"]);
+    super::ai_takes::set_mode(&r, "hp:/r/elsewhere", crate::agent_mode::Mode::Human);
+    // The kept path is a link, and the system reports the session in the folder it points to.
+    show_at(
+        &r.app.state,
+        &name,
+        Some(Activity::Idle),
+        "/r/elsewhere/todo-work",
+        "todo-work",
+    );
+    refused(&stop(&r, &conversation, &name).await, "Human place");
+    let added = json!({ "added": [{ "action": "stop_session", "folder": "/r/elsewhere", "approval": "deny" }] });
+    rules(&r, added).await;
+    super::ai_takes::set_mode(&r, "hp:/r/elsewhere", crate::agent_mode::Mode::Ai);
+    refused(
+        &stop(&r, &conversation, &name).await,
+        "the AI rule \"The AI never stops a session in /r/elsewhere\"",
+    );
+    assert!(!ran(&r, "kill-session"));
+}
+
+#[tokio::test]
+async fn the_ai_stops_no_session_whose_folder_it_cannot_see() {
+    let r = rig();
+    let (id, conversation, name) = an_ai_item(&r).await;
+    r.fake.stub("status --porcelain", clean());
+    done(&r, id);
+    rules(&r, json!({ "idle": false })).await;
+    shown(&r, &name, None);
+    refused(
+        &stop(&r, &conversation, &name).await,
+        &format!("Yardbell cannot tell where {name} works"),
+    );
+    assert!(!ran(&r, "kill-session"));
+}
+
+#[tokio::test]
+async fn a_rule_for_a_repository_folder_covers_its_worktrees() {
+    for folder in ["slot2", "/r/slots/slot2"] {
+        let r = rig();
+        let (id, conversation, name) = an_ai_item(&r).await;
+        r.fake.stub("status --porcelain", clean());
+        done(&r, id);
+        show_at(
+            &r.app.state,
+            &name,
+            Some(Activity::Idle),
+            WORKTREE,
+            "slot2-worktrees/todo-work",
+        );
+        let added = json!({ "added": [{ "folder": folder, "approval": "deny" }] });
+        rules(&r, added).await;
+        let rule = format!(
+            "the AI rule \"The AI never stops a session or removes a worktree in {folder}\""
+        );
+        refused(&stop(&r, &conversation, &name).await, &rule);
+        rules(&r, json!({})).await;
+        went(&stop(&r, &conversation, &name).await);
+        shown(&r, &name, None);
+        rules(
+            &r,
+            json!({ "added": [{ "folder": folder, "approval": "deny" }] }),
+        )
+        .await;
+        refused(&remove(&r, &conversation, WORKTREE).await, &rule);
+        assert!(!ran(&r, "git worktree remove"), "{folder}");
+    }
 }

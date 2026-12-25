@@ -943,20 +943,34 @@ async fn ai_step(
     };
     let cleans_up =
         crate::web::ai_cleanup::TOOLS.contains(&name) && verdict.approval != Approval::Deny;
+    // The AI rule that refused or asks, in its own words.
+    let mut by_rule = None;
     let judged = match cleans_up {
         true => {
             use crate::web::ai_cleanup::{check, Cleared};
             match check(app, cfg, conversation, name, &input, step).await {
                 Ok(Cleared::Now) => Judged::Now,
-                Ok(Cleared::Ask(why)) => Judged::Card(why),
-                Err(why) => Judged::Never(why),
+                Ok(Cleared::Ask(rule)) => {
+                    let why = format!("the AI rule \"{rule}\" asks the person first");
+                    by_rule = Some(rule);
+                    Judged::Card(why)
+                }
+                Err(refused) => {
+                    by_rule = refused.rule;
+                    Judged::Never(refused.why)
+                }
             }
         }
         false => ai_judged(app, cfg, conversation, &verdict, name, &input, step),
     };
     if let Judged::Never(reason) = judged {
-        let entry = match verdict.approval {
-            Approval::Deny => journal::steps::barred(conversation, &tool, &input, review.as_ref()),
+        let entry = match (verdict.approval, &by_rule) {
+            (Approval::Deny, _) => {
+                journal::steps::barred(conversation, &tool, &input, review.as_ref())
+            }
+            (_, Some(rule)) => {
+                journal::steps::refused_by_rule(conversation, &tool, &input, review.as_ref(), rule)
+            }
             _ => journal::steps::refused_by_line(conversation, &tool, &input, review.as_ref()),
         };
         app.journal.record(entry);
@@ -969,8 +983,11 @@ async fn ai_step(
         crate::mcp_integrations::check_there(app, cfg, &input).await?;
     }
     if let Judged::Card(_) = judged {
+        let why = by_rule.map(|rule| {
+            format!("Proposed by the AI because your AI rule \"{rule}\" asks you first")
+        });
         app.dispatch
-            .propose(conversation, &tool, input, By::Ai, review, None)
+            .propose_because(conversation, &tool, input, By::Ai, review, why.as_deref())
             .map_err(|e| ApiError(StatusCode::NOT_FOUND, e.message().to_string()))?;
         return Ok(AI_PROPOSED.into());
     }

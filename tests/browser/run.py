@@ -7654,9 +7654,54 @@ class Suite:
     def reset_agent_mode(self):
         self.api("POST", "/api/agent-mode", {"everywhere": "human", "machines": {MACHINE: None}, "linear_to": None})
 
+    def reset_ai_rules(self):
+        seen = self.api("GET", "/api/ai-rules")["seen"]
+        self.api("POST", "/api/ai-rules", {"seen": seen, "rules": {}})
+
+    def test_agent_mode_ai_rules_follow_another_tab_and_undo(self):
+        b = self.b
+        self.reset_ai_rules()
+        box = lambda key: f"document.querySelector('[data-ai-rule=\"{key}\"] input')"
+        first = b.context
+
+        def config():
+            with open(self.y.config) as f:
+                return f.read()
+
+        b.goto(self.url("/ui/settings#agent-mode"))
+        b.wait(f"{box('idle')}?.checked && {box('finished')}?.checked", "every rule on in the first tab")
+        second = b.call("browsingContext.create", type="tab")["context"]
+        try:
+            b.context = second
+            b.goto(self.url("/ui/settings#agent-mode"))
+            b.wait(f"{box('idle')}?.checked", "every rule on in the second tab")
+            b.js(f"{box('idle')}.click()")
+            b.wait(self.toasted("Off: Only when the session is idle."), "the second tab's toast")
+            b.context = first
+            b.wait(f"!{box('idle')}.checked", "the first tab showing the rule the second switched off", timeout=15)
+            b.js(f"{box('finished')}.click()")
+            b.wait(self.toasted("Off: Only when the work is finished"), "the first tab's toast")
+            b.context = second
+            b.wait(f"!{box('finished')}.checked && !{box('idle')}.checked", "the second tab showing both rules off", timeout=15)
+            if "idle: false" not in config() or "finished: false" not in config():
+                raise Failure(f"one tab's save put back what the other changed:\n{config()}")
+            self.api("POST", "/api/settings/undo", {})
+            for tab, name in [(second, "second"), (first, "first")]:
+                b.context = tab
+                b.wait(f"{box('finished')}.checked && !{box('idle')}.checked", f"the {name} tab showing the undone rule on again", timeout=15)
+            b.js(f"{box('nothing_unsaved')}.click()")
+            b.wait(self.toasted("Off: Only when nothing is unsaved"), "the toast after Undo")
+            if "finished: false" in config() or "idle: false" not in config() or "nothing_unsaved: false" not in config():
+                raise Failure(f"a save after Undo put back the rule Undo turned on:\n{config()}")
+        finally:
+            b.context = first
+            b.close_other_tabs()
+            self.reset_ai_rules()
+        self.check_errors("the AI rules in two tabs")
+
     def test_agent_mode_ai_rules_switch_add_edit_and_delete(self):
         b = self.b
-        self.api("POST", "/api/ai-rules", {})
+        self.reset_ai_rules()
         b.goto(self.url("/ui/settings#agent-mode"))
         rule = lambda key: f"document.querySelector('[data-ai-rule=\"{key}\"]')"
         added = "document.querySelectorAll('[data-ai-added]')"
@@ -7728,7 +7773,7 @@ class Suite:
                 if not any(s.startswith(line) for s in said):
                     raise Failure(f"the Activity log does not say {line}: {said}")
         finally:
-            self.api("POST", "/api/ai-rules", {})
+            self.reset_ai_rules()
         self.check_errors("the AI rules in Settings")
 
     def test_agent_mode_machines_and_everywhere(self):

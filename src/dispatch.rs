@@ -499,6 +499,27 @@ impl Dispatch {
         if let Some(rule) = rule {
             event["rule"] = json!(rule);
         }
+        self.pending_event(id, by, event)
+    }
+
+    // A card that says why it was made, as its trail shows it.
+    pub fn propose_because(
+        &self,
+        id: &str,
+        tool: &str,
+        input: Value,
+        by: By,
+        review: Option<ReviewOf>,
+        why: Option<&str>,
+    ) -> Result<Value, Refusal> {
+        let mut event = actions::event(tool, input, by, review.as_ref(), "pending", &now());
+        if let Some(why) = why {
+            event["why"] = json!(why);
+        }
+        self.pending_event(id, by, event)
+    }
+
+    fn pending_event(&self, id: &str, by: By, event: Value) -> Result<Value, Refusal> {
         self.shared.edit(id, |s| {
             s.events.push(event.clone());
             Ok(())
