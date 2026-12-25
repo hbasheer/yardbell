@@ -21,6 +21,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/sessions/{machine}/{name}/hand-to-ai", post(hand_session))
         .route("/api/runs/{id}/take-over", post(take_run))
         .route("/api/runs/{id}/hand-to-ai", post(hand_run))
+        .route("/api/ai/work/{conversation}/take-over", post(take_work))
         .route("/api/agent-mode", get(line).post(levels))
         .route("/api/ai-rules", get(rules).post(save_rules))
 }
@@ -427,6 +428,74 @@ fn take(app: &AppState, t: Target) -> Result<Response, ApiError> {
             .record(noted(mode::taken(&t.machine, &t.name, false), &t.run));
         app.state.touch();
     }
+    Ok(Json(json!({ "driver": Driver::You })).into_response())
+}
+
+// A ticket the AI took is worked in the run or session it started, and a run in the sessions of its
+// steps, which follow their own key once the run is over; all of them are taken with the work.
+fn keys_of_work(app: &AppState, key: &str) -> Vec<String> {
+    let mut keys = vec![key.to_string()];
+    if let Some(crate::ai::takes::Mark::Took { run, session, .. }) = app.taken.marks().remove(key) {
+        keys.extend(run.map(|id| agent_mode::run_key(&id)));
+        keys.extend(session.map(|s| format!("session:{s}")));
+    }
+    let runs: Vec<Run> = keys
+        .iter()
+        .filter_map(|k| k.strip_prefix("run:"))
+        .filter_map(|id| app.pipelines.run(id))
+        .collect();
+    for run in runs {
+        for st in run.steps.values().filter(|st| !st.session.is_empty()) {
+            let k = agent_mode::session_key(&st.machine, &st.session);
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+    }
+    keys
+}
+
+fn taken_line(app: &AppState, work: &crate::ai::AiWork, keys: &[String]) -> crate::journal::Entry {
+    let at = |prefix: &str| {
+        keys.iter()
+            .find_map(|k| k.strip_prefix(prefix).map(str::to_string))
+    };
+    if let Some(run) = at("run:").and_then(|id| app.pipelines.run(&id)) {
+        let machine = run
+            .steps
+            .get(&run.step)
+            .map_or(run.place.machine.as_str(), |st| st.machine.as_str());
+        let line = mode::taken(machine, agent_mode::run_name(&run), false);
+        return noted(line, &Some(run));
+    }
+    match at("session:").as_deref().and_then(|s| s.split_once(':')) {
+        Some((machine, name)) => mode::taken(machine, name, false),
+        None => mode::taken_work(&work.title),
+    }
+}
+
+async fn take_work(
+    AxState(app): AxState<Arc<AppState>>,
+    Path(conversation): Path<String>,
+) -> Result<Response, ApiError> {
+    let work = app.dispatch.ai_work(&conversation).ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "There is no such work of the AI".into(),
+        )
+    })?;
+    let at = chrono::Local::now();
+    let mut taken = false;
+    let keys = keys_of_work(&app, &work.key);
+    for key in &keys {
+        taken |= app.hands.take_over(key, at).map_err(failed)?;
+        app.taken_from_the_ai(key);
+    }
+    if taken {
+        let line = taken_line(&app, &work, &keys).conversation(&conversation);
+        app.journal.record(line);
+    }
+    app.state.touch();
     Ok(Json(json!({ "driver": Driver::You })).into_response())
 }
 

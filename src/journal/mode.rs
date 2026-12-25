@@ -10,6 +10,10 @@ pub fn taken(machine: &str, session: &str, by_message: bool) -> Entry {
     Entry::by(Who::You, "mode.taken", text).session(machine, session)
 }
 
+pub fn taken_work(title: &str) -> Entry {
+    Entry::by(Who::You, "mode.taken", format!("Took over {title}"))
+}
+
 pub fn handed(machine: &str, session: &str, line: &str) -> Entry {
     let text = match line {
         "" => format!("Handed {session} to the AI"),

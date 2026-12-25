@@ -22,6 +22,7 @@ pub const GONE: &str = "This deploy step is not there any more";
 pub const GONE_LIST: &str = "This list of deploy steps is not there any more";
 const NO_WORDS: &str = "Write the step first";
 const TWICE: &str = "This list has that step already";
+const DELETED: &str = "The user deleted this deploy step from this list. Do not add it again.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -420,9 +421,12 @@ fn put(
     when: Option<When>,
     from: &Origin,
     now: DateTime<Local>,
-) -> Step {
+) -> Result<Step, Error> {
     let person = matches!(from, Origin::You | Origin::Dispatch);
     let Some(i) = list.position(&text) else {
+        if *from == Origin::Client && list.deleted_as(&text) {
+            return Err(Error::Refused(DELETED.into()));
+        }
         let when = when
             .or_else(|| rules::when_in(&text))
             .unwrap_or_else(|| rules::default_when(&text));
@@ -433,7 +437,7 @@ fn put(
         let step = Step::new(Wording { text, masked, when }, from, status, now);
         list.steps.push(step.clone());
         said.push(lines::step(Change::Added, list, &step));
-        return step;
+        return Ok(step);
     };
     let step = &mut list.steps[i];
     let change = match step.status {
@@ -458,7 +462,7 @@ fn put(
     if let Some(change) = change {
         said.push(lines::step(change, list, &step));
     }
-    step
+    Ok(step)
 }
 
 fn locate(lists: &[List], id: &str) -> Option<(usize, usize)> {
@@ -747,7 +751,7 @@ next change."
         let words = cleaned(text).ok_or_else(|| Error::Refused(NO_WORDS.into()))?;
         self.apply(now, |lists, said| {
             let list = live_or_new(lists, key, work);
-            Ok(put(list, said, words, when, from, now))
+            put(list, said, words, when, from, now)
         })
     }
 
@@ -765,7 +769,7 @@ next change."
         self.apply(now, |lists, said| {
             let list = lists.iter_mut().find(|l| l.id == id);
             let list = list.ok_or_else(|| Error::Missing(GONE_LIST.into()))?;
-            Ok(put(list, said, words, when, from, now))
+            put(list, said, words, when, from, now)
         })
     }
 

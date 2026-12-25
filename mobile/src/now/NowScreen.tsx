@@ -14,7 +14,6 @@ import { dispatchHref } from '@/dispatch/listModel'
 import { undoFollowUps } from '@/followups/api'
 import { sessionHref } from '@/home/presentation'
 import { decideProposal } from '@/inbox/api'
-import { takeOver } from '@/mode/api'
 import { actOnRun, dropRun } from '@/pipelines/api'
 import { ago, type Run } from '@/pipelines/model'
 import { dropConfirm, runHref } from '@/pipelines/screenModel'
@@ -30,7 +29,7 @@ import { LoadErrorState, StateView } from '@/ui/StateView'
 import { colors, feedback, radii, spacing, themedStyleSheet, typography, useColorScheme } from '@/ui/theme'
 import { useAppActive } from '@/ui/useAppActive'
 import { useKeyboardHeight } from '@/ui/useKeyboardHeight'
-import { answerAsk, answerQuestion, dismissAsk, hideCard, listNow, mergePull, sendBack, showCard, skipNext, startNext } from './api'
+import { answerAsk, answerQuestion, dismissAsk, hideCard, listNow, mergePull, sendBack, showCard, skipNext, startNext, takeOver } from './api'
 import { mergeConfirm, riskOf, sayWhere, sectionsOf, settled, sureConfirm, visible, type Acted, type Card, type NextItem, type NowList, type Risky, type Summary } from './model'
 import { NextList } from './NextList'
 import { NowCard, type Acts } from './NowCard'
@@ -226,13 +225,13 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
       setSending({ card, summary })
       setSendOpen(true)
     },
-    takeOver: (card) =>
+    takeOver: (card, summary) =>
       void decide(
         card,
         'take-over',
         async () => {
-          await takeOver(server, card.machine, card.name)
-          setNotice({ kind: 'info', text: `${card.name} is yours now.` })
+          await takeOver(server, summary.conversation)
+          setNotice({ kind: 'info', text: `${card.name || card.title} is yours now.` })
         },
         true
       ),

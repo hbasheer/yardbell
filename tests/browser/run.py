@@ -14090,7 +14090,7 @@ class Suite:
         b.wait(self.shown(box), "the ready card kept after Send back")
         self.now_press(box, "Take over")
         b.wait("window.__sent.length === 2", "the take over sent")
-        if b.js("window.__sent.at(-1)") != [f"/sessions/{MACHINE}/hp-ready/take-over", {}]:
+        if b.js("window.__sent.at(-1)") != ["/api/ai/work/aiwork1/take-over", {}]:
             raise Failure(f"the page sent {b.js('window.__sent')}")
         b.wait(self.shown(box), "the ready card kept after Take over")
         handed = {"role": "ready", **{k: v for k, v in summary.items() if k != "conversation"}}

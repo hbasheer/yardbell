@@ -67,7 +67,8 @@ The cards come in this order, and inside a group the one that has waited longest
    merge](#agents-ask-you-merge). When the AI handed the work back, the card says **What changed**,
    **Tested**, **What to check**, **Risk** and **Decided on the way**, with **Open the conversation**,
    and adds **Send back**, which asks for a line for the AI and wakes it with it, and **Take over**,
-   which makes the session yours. **Merge** is still yours to press.
+   which makes the work behind the summary yours, also when that is a run that already finished.
+   **Merge** is still yours to press.
 7. **Proposals** from other MCP clients: **Approve**, **Edit** and **Reject**.
 8. **Urgent follow-ups:** **Do it now**, **Linear ticket**, **Later** and **Drop**, with **Undo** for a
    few seconds after a drop. Follow-ups that are not urgent stay on the Proposals page.
@@ -1788,7 +1789,10 @@ its own switch, **The AI asks**, under **Phone notifications**.
 **Ready for you.** When the checks are green and the review is clean, the AI hands the work back
 with what changed, what was tested, what to check, the risk and what it decided on the way. That
 summary shows on the work's card under **Ready to merge** on **Now**, or on its **Runs that ended**
-card, with **Send back** and, for a session, **Take over**. Work with no such card yet, such as a
+card, with **Send back** and **Take over**. **Take over** makes the work the summary came from
+yours, whether that is the session, a run that used it, finished or not, or the ticket the AI took:
+the AI's open questions about it close, the summary leaves the card, the AI is no longer woken for
+it, and the Activity log says **Took over …**. Work with no such card yet, such as a
 draft or a pull request that waits for an approval, is not handed back: the AI asks you with **The AI
 asks** instead. **Send back** asks for a line, such as "add a test for the refund", and wakes the
 AI with it. A Send back that fails keeps your line, so the next **Send back** on that work opens
@@ -2156,8 +2160,9 @@ dropped or not, and **Undo** in the message that follows, for 8 seconds, puts it
 After that, **Deleted in the last day** at the end of the **Deploy steps** tab lists it with
 **Restore**, for a day. A deleted step counts nowhere: a list whose steps are all deleted needs
 nothing, holds no merge, sends no alert and leaves the **Deploy steps** tab. It stays deleted when an
-agent lists it again or a new commit finds it again, for 90 days; a step you add yourself with the
-same words comes back. The phone app has the same pencil and
+agent lists it again, a new commit finds it again or an outside tool adds it again through
+Yardbell's MCP server, for 90 days. The outside tool is told you deleted it. A step you add yourself
+with the same words comes back. The phone app has the same pencil and
 trash can on each step, with **Save** and **Cancel** under the words, and **Deleted in the last
 day** on its **Deploy steps** tab. Its **Undo** shows in a bar under the list, at the top of the
 **Deploy steps** tab for a step deleted there, or at the top of **Now** for a step on a Now card.

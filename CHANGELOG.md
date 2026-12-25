@@ -5,6 +5,19 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Take over on a hand-back summary takes the work it came from.** On a **Ready to merge** card
+  whose summary came from a pipeline run that already finished, **Take over** left that work with the
+  AI, so the summary, its questions and **Send back** stayed. Now it takes the work the summary came
+  from, and **Runs that ended** cards with a summary offer **Take over** too, on the web and the phone.
+- **A deleted deploy step stays deleted when an outside tool adds it again.** An outside tool adding
+  the same words through Yardbell's MCP server brought a deleted step back as a suggestion. Now it is
+  refused and told you deleted it, as an agent listing it again is ignored. A step you add yourself
+  still comes back.
+- **Switching a place to AI asks only about what waits there.** The offer to start items already
+  waiting listed every AI place, so items you kept waiting elsewhere were asked about again at each
+  switch. Now it lists only the items in the place you switched: all of them for **Everywhere**, the
+  machine's projects for a machine, and the project and the projects inside it for a project.
+
 ## [0.11.127] - 2026-12-25
 
 - **AI rules in Settings** (TODO-7). Settings, **Agent mode** lists the rules for when the AI may

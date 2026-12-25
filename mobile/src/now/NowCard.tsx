@@ -52,7 +52,7 @@ export type Acts = {
   answerAsk: (card: Card, answer: AskAnswer) => Promise<boolean>
   dismissAsk: (card: Card) => void
   sendBack: (card: Card, summary: Summary) => void
-  takeOver: (card: Card) => void
+  takeOver: (card: Card, summary: Summary) => void
   openConversation: (conversation: string) => void
   hide: (card: Card) => void
   send: (card: Card) => void
@@ -103,7 +103,7 @@ function SummaryButtons({ card, summary, a }: { card: Card; summary?: Summary; a
   return (
     <>
       <CardButton label="Send back" busy={doing === 'send-back'} disabled={doing !== null} onPress={() => a.sendBack(card, summary)} />
-      {card.name ? <CardButton label="Take over" busy={doing === 'take-over'} disabled={doing !== null} onPress={() => a.takeOver(card)} /> : null}
+      <CardButton label="Take over" busy={doing === 'take-over'} disabled={doing !== null} onPress={() => a.takeOver(card, summary)} />
     </>
   )
 }
