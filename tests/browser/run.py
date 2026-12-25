@@ -8041,6 +8041,45 @@ class Suite:
             self.reset_projects()
         self.check_errors("Agent mode follows changes")
 
+    def test_opening_a_terminal_keeps_it_with_the_ai(self):
+        b = self.b
+        self.reset_projects()
+        app = os.path.join(self.y.root, "demo-app")
+        self.api("POST", "/api/projects/add", {"machine": MACHINE, "path": app})
+        self.api("POST", "/api/projects/mode", {"id": f"{MACHINE}:{app}", "mode": "ai"})
+        name = "hp-demo-app-opened"
+        self.y.tmux("new", "-d", "-s", name, "-c", app, self.y.shell)
+        driver = f"(async () => (await (await fetch('/state')).json()).sessions.find((s) => s.tmux === {json.dumps(name)})?.driver)()"
+
+        def still_the_ais(after):
+            b.pump(1.5)
+            if b.js(driver) != "ai":
+                raise Failure(f"{after} took the session from the AI")
+
+        try:
+            self.api("POST", "/refresh")
+            b.wait(f"{driver}.then((d) => d === 'ai')", "the new session as the AI's", timeout=15)
+            b.goto(self.url(f"/term/{MACHINE}/{name}"))
+            b.wait("typeof term === 'object' && term.element && socket?.readyState === 1", "the terminal to open", timeout=15)
+            still_the_ais("opening the terminal")
+            b.click("#term")
+            still_the_ais("clicking the terminal")
+            b.js("document.getElementById('term').dispatchEvent(new WheelEvent('wheel', { deltaY: -200, bubbles: true, cancelable: true })); 0")
+            still_the_ais("scrolling")
+            b.viewport(1000, 700)
+            still_the_ais("resizing")
+            b.click("#term")
+            b.type("echo mine")
+            still_the_ais("typing without Enter")
+            b.key("Enter")
+            b.wait(f"{driver}.then((d) => d === 'you')", "the message to take it over", timeout=15)
+        finally:
+            b.viewport(1280, 800)
+            self.y.tmux("kill-session", "-t", f"={name}")
+            self.reset_projects()
+            self.api("POST", "/refresh")
+        self.check_errors("opening a terminal in an AI project")
+
     def test_take_over_and_hand_to_the_ai(self):
         b = self.b
         self.reset_projects()
