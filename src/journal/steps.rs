@@ -171,6 +171,25 @@ pub fn refused_by_line(
     .quiet(false)
 }
 
+pub fn refused_by_rule(
+    conversation: &str,
+    tool: &str,
+    input: &Value,
+    review: Option<&ReviewOf>,
+    rule: &str,
+) -> Entry {
+    let step = json!({ "tool": tool, "input": input, "review": review });
+    line(
+        Who::Ai,
+        "step.rejected",
+        &format!("The AI rule \"{rule}\" refused"),
+        conversation,
+        &step,
+    )
+    .why("ai_rule")
+    .quiet(false)
+}
+
 pub fn reviewed(conversation: &str, review: &Value) -> Entry {
     let of = &review["of"];
     let entry = Entry::by(Who::Dispatch, "review.finished", review_told(review))

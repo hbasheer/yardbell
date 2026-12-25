@@ -165,7 +165,7 @@ pub(super) async fn ai_slots(r: &Rig) {
         .unwrap();
 }
 
-async fn state(r: &Rig) -> serde_json::Value {
+pub(super) async fn state(r: &Rig) -> serde_json::Value {
     let c = cookie(&r.app).await;
     get_json(r, "/state".into(), c).await.1
 }

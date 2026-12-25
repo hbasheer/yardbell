@@ -5,6 +5,24 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **AI rules in Settings** (TODO-7). Settings, **Agent mode** lists the rules for when the AI may
+  stop sessions and remove worktrees, each with a checkbox: whether it may do either, also after you
+  typed in the session, only its own session and the worktree Yardbell made for it, only when the
+  work is finished, only when the session is idle, and only when nothing is unsaved. They all start
+  on, as the AI worked until now, and an older settings file keeps them on. The two that can cost
+  you work when off carry a warning. **Add rule** adds your own **Ask me first** or **Never** rule,
+  for a step, a machine and a folder, with a checkbox, a pencil and a trash can. Yardbell reads the
+  rules at the moment of each step and names the rule in a refusal. Only you change them: the AI,
+  Dispatch and outside tools may read them, and every change from them is refused. Each change you
+  make is in the Activity log, and so is each rule Undo puts back. A refusal by a rule names it in
+  the Activity log too, and a card made by an **Ask me first** rule names the rule that asked. A
+  rule for a repository's folder also covers its worktrees. A removal is checked against the
+  worktree git finds, however the path is written, and a stop against where the session really
+  works. Two open Settings tabs no longer undo each other's changes: the list follows changes made
+  elsewhere, and a save from a page that missed one is refused. A program running as you on the
+  server's own machine can still change the rules by editing `yardbell.yml`, as the usage guide
+  says.
+
 ## [0.11.126] - 2026-12-25
 
 - **Only a message you send takes a session from the AI.** Opening a session's terminal took it over

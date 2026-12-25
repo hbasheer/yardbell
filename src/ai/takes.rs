@@ -65,6 +65,8 @@ pub enum Mark {
         path: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worktree_mark: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        taken_over: bool,
     },
 }
 
@@ -373,6 +375,7 @@ impl Taken {
                     session: None,
                     path: None,
                     worktree_mark: None,
+                    taken_over: false,
                 },
             );
         })
@@ -406,6 +409,25 @@ impl Taken {
             {
                 *path = Some(folder.into());
                 *worktree_mark = made.map(str::to_string);
+            }
+        })
+    }
+
+    // Kept with the work and not only with the session's hand, which goes once the session ends.
+    pub fn person_took(&self, session: Option<&str>, run: Option<&str>) {
+        self.change(|stored| {
+            for mark in stored.marks.values_mut() {
+                if let Mark::Took {
+                    session: s,
+                    run: r,
+                    taken_over,
+                    ..
+                } = mark
+                {
+                    let here = (session.is_some() && s.as_deref() == session)
+                        || (run.is_some() && r.as_deref() == run);
+                    *taken_over |= here;
+                }
             }
         })
     }

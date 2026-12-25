@@ -22,6 +22,34 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/runs/{id}/take-over", post(take_run))
         .route("/api/runs/{id}/hand-to-ai", post(hand_run))
         .route("/api/agent-mode", get(line).post(levels))
+        .route("/api/ai-rules", get(rules).post(save_rules))
+}
+
+async fn rules(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+    Ok(Json(app.config()?.ai_rules.view()).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveRules {
+    seen: String,
+    rules: crate::ai::rules::AiRules,
+}
+
+// Behind the sign-in and the same-page check like every Settings route, and reached by no tool:
+// tools come in through /mcp, and change_settings refuses this area.
+async fn save_rules(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<SaveRules>,
+) -> Result<Response, ApiError> {
+    app.settings
+        .set_ai_rules(&req.seen, req.rules.trimmed())
+        .map_err(|e| match e == crate::ai::rules::CHANGED_SINCE {
+            true => ApiError(StatusCode::CONFLICT, e),
+            false => ApiError(StatusCode::BAD_REQUEST, e),
+        })?;
+    app.state.touch();
+    Ok(Json(app.config()?.ai_rules.view()).into_response())
 }
 
 async fn line() -> Json<serde_json::Value> {
@@ -101,6 +129,7 @@ pub(super) struct AiView {
     pub machines: std::collections::BTreeMap<String, Mode>,
     pub linear_to: Option<String>,
     pub takes: agent_mode::Takes,
+    pub rules_seen: String,
 }
 
 pub(super) fn ai_view(cfg: &Config, paused: Option<crate::stop::Stopped>) -> AiView {
@@ -123,6 +152,7 @@ pub(super) fn ai_view(cfg: &Config, paused: Option<crate::stop::Stopped>) -> AiV
         machines: am.machines.clone(),
         linear_to: am.linear_to.clone(),
         takes: am.takes.clone(),
+        rules_seen: cfg.ai_rules.seen(),
     }
 }
 
@@ -187,6 +217,10 @@ impl AppState {
     }
 
     pub(crate) fn taken_from_the_ai(&self, key: &str) {
+        self.taken.person_took(
+            key.strip_prefix("session:"),
+            key.strip_prefix(agent_mode::run_key("").as_str()),
+        );
         self.wakes.let_go(key);
         // A session the AI only started for other work leaves that work's asks and summary open.
         let Some(id) = self

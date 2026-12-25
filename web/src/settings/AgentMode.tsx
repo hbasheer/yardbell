@@ -10,6 +10,7 @@ import { cn } from '@/lib/class-names'
 import { askChoice } from '@/lib/confirm'
 import { giveAll, startedWords, type Given, type NextItem } from '@/now/model'
 import { Group, Row, Section, Segmented, SwitchRow, inputClass } from './ui'
+import { AiRulesGroup } from './AiRules'
 
 type Choice = Mode | 'inherit'
 
@@ -455,6 +456,8 @@ export function AgentModeSection() {
       <TicketsFromLinear takes={takes} atOnce={atOnce} save={saveTakes} />
 
       {line && <WhenTheAiActs line={line} />}
+
+      <AiRulesGroup machines={machines.map((m) => m.name)} seen={state?.ai?.rules_seen} />
 
       <Group>
         <SwitchRow

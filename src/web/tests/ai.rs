@@ -1045,9 +1045,13 @@ async fn the_agent_mode_page_shows_the_ais_line() {
         "{body}"
     );
     assert!(
-        line["now"].as_array().unwrap().iter().any(|l| l
-            .as_str()
-            .is_some_and(|l| l.starts_with("Stop the session it started for its work"))),
+        line["now"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l.as_str().is_some_and(
+                |l| l.starts_with("Stop sessions and remove worktrees as your AI rules allow")
+            )),
         "{body}"
     );
 }

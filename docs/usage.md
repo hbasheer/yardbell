@@ -1672,12 +1672,13 @@ it. While **Pause the AI** is on the wakes wait for **Resume the AI**, and while
 [emergency stop](#emergency-stop) is on nothing wakes it.
 
 The AI acts within a fixed line, the same in every AI place. Settings, **Agent mode** shows it under
-**When the AI acts**, and no setting, rule, tool or file changes it:
+**When the AI acts**. No tool changes it, and only the [AI rules](#ai-rules) change when it stops
+sessions and removes worktrees:
 
 - **Never:** merge, by any route (the **Merge** button, `merge_pull`, a merge command, a merge tool or
   a push to main); change merge settings; touch secrets, keys, logins or the passcode; change
-  Dispatch's approval or rules; pause or resume itself, or the emergency stop; change where AI mode
-  applies; change phone notifications or the Activity log's settings; act on anything in a Human place
+  Dispatch's approval or rules; change its own AI rules; pause or resume itself, or the emergency
+  stop; change where AI mode applies; change phone notifications or the Activity log's settings; act on anything in a Human place
   or anything that is yours. Such a step is refused, not run, and the AI is told not to reach it
   another way.
 - **Asks you first:** a change to a setting shared with Human places; saving or switching a
@@ -1694,17 +1695,19 @@ The AI acts within a fixed line, the same in every AI place. Settings, **Agent m
   AI places, up to **Tickets at once**; answer an agent, and retry or send back a
   step at most twice; send high and medium review findings back, at most two rounds; push, move or
   review sessions, scan folders, draw diagrams and bring branches together on a new branch, all in
-  AI places; stop the session it started for its work and remove that session's
-  worktree, once the work is done, the session is idle and nothing in it is unsaved; remember things
-  in Dispatch's memory; ask you with a card on Now, and hand finished work back as **Ready for you**.
+  AI places; stop sessions and remove worktrees as your [AI rules](#ai-rules) allow, which as they
+  start means only the session it started for its work and that session's worktree, once the work
+  is done, the session is idle and nothing in it is unsaved; remember things in Dispatch's memory;
+  ask you with a card on Now, and hand finished work back as **Ready for you**.
 
 Yardbell counts the tries of a run's step: a third retry, or a third answer to a step that gave no
 result, is a card for you. The two rounds of review findings are what the AI is told to keep to, and
 Yardbell does not count them.
 
-**The AI cleans up after its own work.** It stops a session and removes its worktree only when
-Yardbell checks, at that moment, that the AI started that session for the work its conversation
-follows, that the work is done (a To do item marked done, a Linear ticket in a done state in Linear),
+**The AI cleans up after its own work.** As the [AI rules](#ai-rules) start, it stops a session
+and removes its worktree only when Yardbell checks, at that moment, that the AI started that session
+for the work its conversation follows, that the work is done (a To do item marked done, a Linear
+ticket in a done state in Linear),
 that the session is idle, and that its folder has no uncommitted or untracked changes and no commits
 that exist nowhere else. It removes only a worktree Yardbell made for that session, never a folder
 the session started in that was there before. The AI's sessions carry a short tag in their names,
@@ -1714,6 +1717,63 @@ yours. Your own sessions, another conversation's, a working one, unfinished work
 leaves alone and asks you about with a card instead, and so it does whenever Yardbell cannot tell,
 for example when Linear or the machine cannot be read. The stop and the removal are in the Activity
 log.
+
+### AI rules
+
+Settings, **Agent mode** lists under **AI rules** what lets the AI stop sessions and remove
+worktrees, each with a checkbox:
+
+- **The AI may stop sessions** and **The AI may remove worktrees**. Off, it does neither.
+- **Also when you typed in the session or took it over.** Off, a session you typed in or took over
+  stays yours for this too, and so does its worktree.
+- **Only the session it started for the same work, and only the worktree Yardbell made for that
+  session.** Off, it may stop sessions it did not start, yours too unless the rule above is off, and
+  remove worktrees Yardbell did not make for it. Settings warns at this checkbox.
+- **Only when the work is finished:** a To do item marked done, a Linear ticket in a done state.
+- **Only when the session is idle.**
+- **Only when nothing is unsaved:** no uncommitted or untracked changes and no commit that exists
+  nowhere else. Off, it may stop a session while its folder has such changes. Settings warns at this
+  checkbox too.
+
+Every rule starts on, which is how the AI worked before the list existed, and a settings file from
+before keeps them all on. Yardbell reads them at the moment of each stop or removal, and once more
+when its checks are done, so a rule you switch off or on counts for the next step. A rule that is on
+and cannot be checked, for example when git or the machine cannot be read, refuses. Each refusal
+names the rule, to the AI and in the Activity log, such as `The AI rule "The AI may stop sessions"
+refused stopping hp-todo-5-k3x9qa on hp`. Whatever the rules say, `remove_worktree` never removes a worktree while a session
+runs in it or while it has unsaved work, for any tool: only you can, with **Remove worktree**. What your
+Dispatch rules deny, **Pause the AI**, the [emergency stop](#emergency-stop) and Human places hold
+as before.
+
+**Add rule** adds your own: **Ask me first** or **Never**, for stopping a session, removing a
+worktree or either, on any machine or one, in any folder or one, written like a Dispatch rule's
+folder. Yardbell keeps them as it keeps Dispatch's rules: a refusal wins, otherwise the rule that
+names the most of step, machine and folder decides. **Ask me first** puts the step on a card for
+you once every other rule lets it through, and the card names the rule that asked. A rule for a
+repository's folder, such as `acme/web`, also covers the worktrees Yardbell makes beside it in
+`acme/web-worktrees`, as a Human place does. Yardbell checks a removal against the worktree git
+finds at the path the AI gave, so a path written with `.` or `..`, with a slash at the end or
+through a link is held to the same rules and Human places, and a path git cannot find is refused. A
+stop is checked against where the session works as the system reports it, as well as where it was
+started. A rule for a folder refuses when Yardbell cannot tell which folder the step is in. Each
+added rule has a checkbox, a pencil to change it and a trash can to
+delete it.
+
+Only you change these rules, here in Settings. The AI, Dispatch and outside tools can read them, with
+`read_settings` and the area `ai_rules`, but `change_settings` refuses that area, also as a
+proposal, and any other save of the settings that would change them is refused. Each change you make
+is a line in the Activity log, such as `Turned off the AI rule "Only when the session is idle"`, and
+so is each rule that **Undo** in Settings puts back, such as `Undo turned on the AI rule "Only when
+the session is idle"`. The list follows a change made in another tab or by Undo, and a save from a
+page that has not caught up yet is refused rather than putting the older rules back: the list then
+shows the rules as they are, and you make your change again.
+
+These rules live in `yardbell.yml` on the machine Yardbell runs on, and today only the file's
+permissions protect it there. A program running as your user on that machine, such as an agent in a
+session started there, can edit the file, or use the sign-in key next to it, and so change the AI
+rules without Settings. The checks above hold for the AI, Dispatch and outside tools that reach
+Yardbell through its tools, not for a program that edits Yardbell's files directly. Protecting the
+file on that machine is a separate item, not yet built.
 
 What your Dispatch rules deny, or everything when Dispatch's approval is **Deny**, the AI may not do
 either. Their **Ask** and **Allow** do not apply to it: the line decides.

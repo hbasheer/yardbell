@@ -62,7 +62,8 @@ pub fn changed(old: &Config, new: &Config) -> Vec<Entry> {
     };
     let mut areas: Vec<(String, Vec<String>)> = Vec::new();
     for key in keys(old).union(&keys(new)) {
-        if key == "agent_mode" {
+        // Each has lines of its own: journal::mode::levels_changed and Settings::set_ai_rules.
+        if key == "agent_mode" || key == crate::ai::rules::AREA {
             continue;
         }
         let (a, b) = (section(old, key), section(new, key));

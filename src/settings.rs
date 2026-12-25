@@ -234,6 +234,7 @@ pub struct Settings {
     clock: Clock,
     last: Mutex<Option<Undo>>,
     secrets: Mutex<()>,
+    ai_rules: Mutex<()>,
     journal: Journal,
 }
 
@@ -274,6 +275,7 @@ impl Settings {
             clock,
             last: Mutex::new(None),
             secrets: Mutex::new(()),
+            ai_rules: Mutex::new(()),
             journal: Journal::default(),
         }
     }
@@ -498,8 +500,23 @@ impl Settings {
     }
 
     fn save(&self, cfg: &Config, backup: PathBuf, ssh: Option<PathBuf>) -> Result<(), String> {
+        self.write(cfg, backup, ssh, false)
+    }
+
+    fn write(
+        &self,
+        cfg: &Config,
+        backup: PathBuf,
+        ssh: Option<PathBuf>,
+        ai_rules: bool,
+    ) -> Result<(), String> {
+        let old = Config::load(&backup).map_err(|e| e.to_string());
+        let kept = old.as_ref().is_ok_and(|old| old.ai_rules == cfg.ai_rules);
+        if !ai_rules && !kept {
+            return Err(crate::ai::rules::ONLY_THE_PERSON.into());
+        }
         cfg.save(&self.cfg_path).map_err(|e| e.to_string())?;
-        if let Ok(old) = Config::load(&backup) {
+        if let Ok(old) = old {
             for entry in journal::settings::changed(&old, cfg) {
                 self.journal.record(entry);
             }
@@ -718,6 +735,24 @@ impl Settings {
         self.save(&cfg, backup, None)
     }
 
+    // The one way the AI's rules change: the person's own Settings, Agent mode.
+    pub fn set_ai_rules(&self, seen: &str, rules: crate::ai::rules::AiRules) -> Result<(), String> {
+        let _lock = self.ai_rules.lock().expect("ai rules lock");
+        let mut cfg = self.load()?;
+        if cfg.ai_rules.seen() != seen {
+            return Err(crate::ai::rules::CHANGED_SINCE.into());
+        }
+        let lines = cfg.ai_rules.changes(&rules);
+        cfg.ai_rules = rules;
+        cfg.validate().map_err(|e| e.to_string())?;
+        let backup = self.backup_config()?;
+        self.write(&cfg, backup, None, true)?;
+        for line in lines {
+            self.log(crate::ai::rules::AREA, &line);
+        }
+        Ok(())
+    }
+
     pub fn set_voice(&self, voice: crate::config::VoiceSettings) -> Result<(), String> {
         let mut cfg = self.load()?;
         cfg.voice = voice;
@@ -809,6 +844,7 @@ impl Settings {
             .expect("settings lock")
             .take()
             .ok_or("nothing to undo")?;
+        let before = self.load().map(|cfg| cfg.ai_rules);
         std::fs::copy(&undo.config, &self.cfg_path)
             .map_err(|e| format!("cannot restore yardbell.yml: {e}"))?;
         if let Some(ssh) = undo.ssh {
@@ -816,6 +852,11 @@ impl Settings {
                 .map_err(|e| format!("cannot restore ~/.ssh/config: {e}"))?;
         }
         self.log("", "Undid the last change of the settings");
+        if let (Ok(before), Ok(after)) = (before, self.load().map(|cfg| cfg.ai_rules)) {
+            for line in before.changes(&after) {
+                self.log(crate::ai::rules::AREA, &crate::ai::rules::undone(&line));
+            }
+        }
         Ok(())
     }
 }

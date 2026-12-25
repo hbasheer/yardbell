@@ -373,3 +373,28 @@ async fn a_linked_worktree_with_no_commits_yet_is_kept_while_it_has_files_and_re
     assert!(!at.exists());
     assert!(app.join("app.txt").exists());
 }
+
+#[tokio::test]
+async fn inspect_names_the_real_worktree_however_its_path_is_written() {
+    let r = rig();
+    let app = r.root.as_path().join("app");
+    repo(&app);
+    let root = r.root.to_str().unwrap();
+    let m = local("here", root);
+    let real = format!("{root}/app-worktrees/eng-12");
+    git(&app, &["worktree", "add", "-q", "-b", "eng-12", &real]);
+    std::fs::create_dir_all(format!("{real}/src")).unwrap();
+    std::os::unix::fs::symlink(&real, r.root.join("link")).unwrap();
+    for written in [
+        format!("{root}/./app-worktrees/eng-12"),
+        format!("{root}/app/../app-worktrees/eng-12"),
+        format!("{real}/"),
+        format!("{real}/src"),
+        format!("{root}/link"),
+    ] {
+        let ins = r.worktrees.inspect(&m, &written).await.unwrap();
+        assert_eq!(ins.path, real, "{written}");
+    }
+    let gone = r.worktrees.inspect(&m, &format!("{root}/gone")).await;
+    assert!(gone.is_err(), "{gone:?}");
+}

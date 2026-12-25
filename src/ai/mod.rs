@@ -6,6 +6,7 @@ pub mod fenced;
 pub mod line;
 pub mod place;
 pub mod ready;
+pub mod rules;
 pub mod takes;
 pub mod wake;
 
@@ -28,7 +29,9 @@ you ask, read_answers lists what the person answered before; asking about a subj
 gives you that answer instead of a card. You never merge. When the checks are green and the review is clean, call hand_back. Once your \
 work is done (a To do item marked done, a Linear ticket in a done state) you may stop the session \
 you started for it with stop_session, when it is idle and nothing in it is unsaved, and then \
-remove its worktree with remove_worktree; Yardbell refuses anything else, and then you ask_person.",
+remove its worktree with remove_worktree. The person's AI rules decide this and may be stricter or \
+looser: read_settings with area ai_rules shows them, and only the person changes them. Yardbell \
+refuses what they do not allow and names the rule; then you ask_person.",
         work.title, work.key
     )
 }

@@ -7654,6 +7654,144 @@ class Suite:
     def reset_agent_mode(self):
         self.api("POST", "/api/agent-mode", {"everywhere": "human", "machines": {MACHINE: None}, "linear_to": None})
 
+    def reset_ai_rules(self):
+        seen = self.api("GET", "/api/ai-rules")["seen"]
+        self.api("POST", "/api/ai-rules", {"seen": seen, "rules": {}})
+
+    def test_agent_mode_ai_rules_follow_another_tab_and_undo(self):
+        b = self.b
+        self.reset_ai_rules()
+        box = lambda key: f"document.querySelector('[data-ai-rule=\"{key}\"] input')"
+        first = b.context
+
+        def config():
+            with open(self.y.config) as f:
+                return f.read()
+
+        b.goto(self.url("/ui/settings#agent-mode"))
+        b.wait(f"{box('idle')}?.checked && {box('finished')}?.checked", "every rule on in the first tab")
+        second = b.call("browsingContext.create", type="tab")["context"]
+        try:
+            b.context = second
+            b.goto(self.url("/ui/settings#agent-mode"))
+            b.wait(f"{box('idle')}?.checked", "every rule on in the second tab")
+            b.js(f"{box('idle')}.click()")
+            b.wait(self.toasted("Off: Only when the session is idle."), "the second tab's toast")
+            b.context = first
+            b.wait(f"!{box('idle')}.checked", "the first tab showing the rule the second switched off", timeout=15)
+            b.js(f"{box('finished')}.click()")
+            b.wait(self.toasted("Off: Only when the work is finished"), "the first tab's toast")
+            b.context = second
+            b.wait(f"!{box('finished')}.checked && !{box('idle')}.checked", "the second tab showing both rules off", timeout=15)
+            if "idle: false" not in config() or "finished: false" not in config():
+                raise Failure(f"one tab's save put back what the other changed:\n{config()}")
+            self.api("POST", "/api/settings/undo", {})
+            for tab, name in [(second, "second"), (first, "first")]:
+                b.context = tab
+                b.wait(f"{box('finished')}.checked && !{box('idle')}.checked", f"the {name} tab showing the undone rule on again", timeout=15)
+            b.js(f"{box('nothing_unsaved')}.click()")
+            b.wait(self.toasted("Off: Only when nothing is unsaved"), "the toast after Undo")
+            if "finished: false" in config() or "idle: false" not in config() or "nothing_unsaved: false" not in config():
+                raise Failure(f"a save after Undo put back the rule Undo turned on:\n{config()}")
+        finally:
+            b.context = first
+            b.close_other_tabs()
+            self.reset_ai_rules()
+        self.check_errors("the AI rules in two tabs")
+
+    def test_agent_mode_ai_rules_switch_add_edit_and_delete(self):
+        b = self.b
+        self.reset_ai_rules()
+        b.goto(self.url("/ui/settings#agent-mode"))
+        rule = lambda key: f"document.querySelector('[data-ai-rule=\"{key}\"]')"
+        added = "document.querySelectorAll('[data-ai-added]')"
+        setter = "(el, v) => { const p = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(p, 'value').set.call(el, v); el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true })); }"
+        fill = lambda label, value: b.js(f"({setter})(document.querySelector('[data-ai-rule-form] [aria-label=\"{label}\"]'), {json.dumps(value)})")
+        button = lambda text: f"[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === {json.dumps(text)})"
+
+        def config():
+            with open(self.y.config) as f:
+                return f.read()
+
+        try:
+            b.wait("document.querySelectorAll('[data-ai-rule]').length === 7", "the seven AI rules")
+            b.wait(f"[...document.querySelectorAll('[data-ai-rule] input[type=checkbox]')].every((x) => x.checked)", "every rule on")
+            for key, warning in [("own_only", "Off, the AI may stop sessions it did not start"), ("nothing_unsaved", "Off, the AI may stop a session while its folder has changes")]:
+                b.wait(f"{rule(key)}.textContent.includes({json.dumps(warning)})", f"the warning at {key}")
+            if b.js(f"{rule('idle')}.textContent.includes('Off, ')"):
+                raise Failure("a rule that loses nothing carries a warning")
+            b.wait("document.body.innerText.includes('Only you change them here')", "who changes the rules")
+            b.js(f"{rule('nothing_unsaved')}.querySelector('input').click()")
+            b.wait(self.toasted("Off: Only when nothing is unsaved"), "the toast for the rule switched off")
+            b.wait(f"!{rule('nothing_unsaved')}.querySelector('input').checked", "the rule shown off")
+            if "nothing_unsaved: false" not in config():
+                raise Failure(f"yardbell.yml does not hold the rule off:\n{config()}")
+            b.js(f"{rule('nothing_unsaved')}.querySelector('input').click()")
+            b.wait(f"{rule('nothing_unsaved')}.querySelector('input').checked", "the rule shown on again")
+            b.wait(self.toasted("On: Only when nothing is unsaved"), "the toast for the rule switched on")
+            if "ai_rules" in config():
+                raise Failure(f"yardbell.yml keeps rules that are as they start:\n{config()}")
+
+            # The second click comes while the first one's save is still on its way.
+            b.js(f"{rule('idle')}.querySelector('input').click(); {rule('finished')}.querySelector('input').click()")
+            b.wait(f"!{rule('idle')}.querySelector('input').checked && !{rule('finished')}.querySelector('input').checked", "both rules clicked during one save shown off")
+            b.wait(self.toasted("Off: Only when the work is finished"), "the toast for the second rule")
+            if b.js(self.toasted("changed since this page showed them")):
+                raise Failure("a click during a save was refused as from a page that missed a change")
+            if "idle: false" not in config() or "finished: false" not in config():
+                raise Failure(f"yardbell.yml lost a click made during a save:\n{config()}")
+            b.js(f"{rule('idle')}.querySelector('input').click(); {rule('finished')}.querySelector('input').click()")
+            b.wait(f"{rule('idle')}.querySelector('input').checked && {rule('finished')}.querySelector('input').checked", "both rules on again")
+            deadline = time.time() + 10
+            while "ai_rules" in config() and time.time() < deadline:
+                time.sleep(0.2)
+            if "ai_rules" in config():
+                raise Failure(f"yardbell.yml lost a click made during a save:\n{config()}")
+
+            b.js(f"{button('Add rule')}.click()")
+            b.wait("document.querySelector('[data-ai-rule-form]')", "the form for a new rule")
+            fill("What the rule does", "deny")
+            fill("Step", "remove_worktree")
+            fill("Machine", MACHINE)
+            b.js(f"{button('Save rule')}.click()")
+            text = f"The AI never removes a worktree on {MACHINE}"
+            b.wait(f"{added}.length === 1 && {added}[0].textContent.includes({json.dumps(text)})", "the added rule in plain words")
+            b.wait(self.toasted("Rule added."), "the toast for the added rule")
+            if "approval: deny" not in config():
+                raise Failure(f"yardbell.yml does not hold the added rule:\n{config()}")
+
+            b.js(f"{added}[0].querySelector('input[type=checkbox]').click()")
+            b.wait(f"!{added}[0].querySelector('input[type=checkbox]').checked", "the added rule switched off")
+            if "on: false" not in config():
+                raise Failure(f"yardbell.yml does not hold the added rule off:\n{config()}")
+
+            b.js(f"document.querySelector('[aria-label=\"Edit {text}\"]').click()")
+            b.wait("document.querySelector('[data-ai-rule-form]')", "the form to edit the rule")
+            fill("What the rule does", "prompt")
+            fill("Folder", "acme/*")
+            b.js(f"{button('Save rule')}.click()")
+            edited = f"The AI asks you before it may remove a worktree on {MACHINE} in acme/*"
+            b.wait(f"{added}.length === 1 && {added}[0].textContent.includes({json.dumps(edited)})", "the edited rule")
+
+            b.js(f"{button('Add rule')}.click()")
+            b.wait("document.querySelector('[data-ai-rule-form]')", "the form for a second rule")
+            fill("What the rule does", "deny")
+            b.js(f"{button('Save rule')}.click()")
+            b.wait(f"{added}.length === 2", "the second rule")
+
+            b.js(f"document.querySelector('[aria-label=\"Delete {edited}\"]').click()")
+            b.wait(f"{added}.length === 1 && !{added}[0].textContent.includes('acme')", "the edited rule deleted")
+            b.wait(self.toasted("Rule deleted."), "the toast for the deleted rule")
+            if "acme" in config():
+                raise Failure(f"yardbell.yml still holds the deleted rule:\n{config()}")
+            said = [e["text"] for e in self.api("GET", "/api/activity")["entries"] if e.get("area") == "ai_rules"]
+            for line in ["Turned off the AI rule \"Only when nothing is unsaved", f"Added the AI rule \"{text}\"", f"Deleted the AI rule \"{edited}\""]:
+                if not any(s.startswith(line) for s in said):
+                    raise Failure(f"the Activity log does not say {line}: {said}")
+        finally:
+            self.reset_ai_rules()
+        self.check_errors("the AI rules in Settings")
+
     def test_agent_mode_machines_and_everywhere(self):
         b = self.b
         self.reset_projects()
