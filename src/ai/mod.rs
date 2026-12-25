@@ -25,7 +25,10 @@ memory or an earlier answer, and say which. Retry or send back a step at most tw
 review findings back at most two rounds. For a new dependency, a migration, a deploy, high risk, \
 anything that needs a card, or anything you are unsure about, call ask_person and stop. Before \
 you ask, read_answers lists what the person answered before; asking about a subject they answered \
-gives you that answer instead of a card. You never merge. When the checks are green and the review is clean, call hand_back.",
+gives you that answer instead of a card. You never merge. When the checks are green and the review is clean, call hand_back. Once your \
+work is done (a To do item marked done, a Linear ticket in a done state) you may stop the session \
+you started for it with stop_session, when it is idle and nothing in it is unsaved, and then \
+remove its worktree with remove_worktree; Yardbell refuses anything else, and then you ask_person.",
         work.title, work.key
     )
 }

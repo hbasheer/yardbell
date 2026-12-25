@@ -38,6 +38,7 @@ pub struct Branches {
 pub struct Prepared {
     pub path: String,
     pub created: bool,
+    pub made: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -241,6 +242,7 @@ impl Folders {
             return Ok(Prepared {
                 path: repo.to_string(),
                 created: false,
+                made: None,
             });
         }
         let target = worktree_dir(repo, &pick.branch);
@@ -271,10 +273,14 @@ impl Folders {
             "set -e; cd {}; \
              existing=$(git worktree list --porcelain | awk -v b=\"refs/heads/\"{b} '/^worktree /{{w=substr($0,10)}} $0==\"branch \" b {{print w}}'); \
              if [ -n \"$existing\" ]; then printf 'PATH\\t%s\\n' \"$existing\"; exit 0; fi; \
-             mkdir -p {}; {add} >&2; printf 'PATH\\t%s\\nCREATED\\n' {}",
+             mkdir -p {}; {add} >&2; printf 'PATH\\t%s\\nCREATED\\n' {target}; \
+             mk=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \\n') && [ -n \"$mk\" ] \
+             && printf '%s' \"$mk\" > \"$(git -C {target} rev-parse --absolute-git-dir)/{mark}\" \
+             && printf 'MADE\\t%s\\n' \"$mk\" || true",
             quote(repo),
             quote(parent),
-            quote(&target)
+            target = quote(&target),
+            mark = crate::worktrees::cleanup::MARK,
         );
         let out = self.exec(m, &script, WORKTREE_TIMEOUT).await?;
         let path = out
@@ -284,6 +290,10 @@ impl Folders {
         Ok(Prepared {
             path: path.to_string(),
             created: out.lines().any(|l| l == "CREATED"),
+            made: out
+                .lines()
+                .find_map(|l| l.strip_prefix("MADE\t"))
+                .map(str::to_string),
         })
     }
 }
@@ -413,7 +423,8 @@ mod tests {
             path,
             Prepared {
                 path: "/r/app".into(),
-                created: false
+                created: false,
+                made: None,
             }
         );
         assert!(fake.calls().is_empty());

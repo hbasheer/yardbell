@@ -1681,9 +1681,23 @@ The AI acts within a fixed line, the same in every AI place. Settings, **Agent m
   or anything it is unsure about, it asks about with **The AI asks**.
 - **Does at once:** start sessions and runs in AI places; take new Linear tickets and To do items in
   AI places, up to **Tickets at once**; answer an agent, and retry or send back a
-  step at most twice; send high and medium review findings back, at most two rounds; push, stop, move
-  or review sessions in AI places; remember things in Dispatch's memory; ask you with a card on Now,
-  and hand finished work back as **Ready for you**.
+  step at most twice; send high and medium review findings back, at most two rounds; push, move or
+  review sessions in AI places; stop the session it started for its work and remove that session's
+  worktree, once the work is done, the session is idle and nothing in it is unsaved; remember things
+  in Dispatch's memory; ask you with a card on Now, and hand finished work back as **Ready for you**.
+
+**The AI cleans up after its own work.** It stops a session and removes its worktree only when
+Yardbell checks, at that moment, that the AI started that session for the work its conversation
+follows, that the work is done (a To do item marked done, a Linear ticket in a done state in Linear),
+that the session is idle, and that its folder has no uncommitted or untracked changes and no commits
+that exist nowhere else. It removes only a worktree Yardbell made for that session, never a folder
+the session started in that was there before. The AI's sessions carry a short tag in their names,
+such as `hp-todo-5-k3x9qa`, so a session you start later on the same branch is never taken for one
+of the AI's. This holds even after you typed in the session, which otherwise makes it
+yours. Your own sessions, another conversation's, a working one, unfinished work or unsaved work it
+leaves alone and asks you about with a card instead, and so it does whenever Yardbell cannot tell,
+for example when Linear or the machine cannot be read. The stop and the removal are in the Activity
+log.
 
 What your Dispatch rules deny, or everything when Dispatch's approval is **Deny**, the AI may not do
 either. Their **Ask** and **Allow** do not apply to it: the line decides.

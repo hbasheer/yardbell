@@ -2511,14 +2511,14 @@ pub async fn start_session(app: &AppState, req: NewSession) -> Result<Value, Api
     } else {
         req.path.trim().to_string()
     };
-    let (path, branch, created) = if req.branch.is_empty() {
+    let (path, branch, created, made) = if req.branch.is_empty() {
         let known = snap
             .folder_paths
             .iter()
             .find(|(_, p)| **p == repo)
             .and_then(|(label, _)| snap.folders.get(label).cloned())
             .unwrap_or_default();
-        (repo.clone(), known, false)
+        (repo.clone(), known, false, None)
     } else {
         let current = app
             .folders
@@ -2536,7 +2536,12 @@ pub async fn start_session(app: &AppState, req: NewSession) -> Result<Value, Api
             .prepare(&m, &repo, &pick, &current)
             .await
             .map_err(ApiError::gateway)?;
-        (prepared.path, req.branch.clone(), prepared.created)
+        (
+            prepared.path,
+            req.branch.clone(),
+            prepared.created,
+            prepared.made,
+        )
     };
     // A failed setup still starts the agent: the person sees the warning on the session and
     // the agent is told, which beats a session that never starts over a missing .env.
@@ -2603,8 +2608,7 @@ pub async fn start_session(app: &AppState, req: NewSession) -> Result<Value, Api
         app.remember_task(&m.name, &name, req.prompt.trim());
     }
     remember(app, &m.name, &repo);
-    let mut started =
-        json!({ "machine": m.name, "name": name, "path": path, "created": created, "repo": repo });
+    let mut started = json!({ "machine": m.name, "name": name, "path": path, "created": created, "made": made, "repo": repo });
     if let Some(setup) = setup {
         started["setup"] = json!(setup);
     }
@@ -3263,6 +3267,7 @@ async fn remove_machine(
 pub(crate) mod activity_api;
 mod agent_mode_api;
 pub(crate) mod ai_api;
+pub(crate) mod ai_cleanup;
 mod ai_pause_api;
 pub(crate) mod ai_takes;
 pub mod auto_merge;

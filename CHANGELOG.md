@@ -24,6 +24,17 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **Dispatch's memory holds 32 KB.** Its cap goes from 8 KB to 32 KB, four times as many entries,
   and **Memory** under Dispatch in Settings measures against the new cap. Every entry is still part
   of each Dispatch turn, so a fuller memory makes each turn read more.
+- **The AI cleans up after its own work** (TODO-7). Once the work it follows is done, a To do item
+  marked done or a Linear ticket in a done state, it may stop the session it started for that work
+  and remove the session's worktree, even if you typed in the session. Yardbell checks at that
+  moment that the session is idle and that nothing in it is uncommitted, untracked or only on that
+  branch, and refuses otherwise, so the AI asks you with a card. It no longer stops any other
+  session, also not your own, another conversation's or a working one of its own, and it removes no
+  other worktree, also not one that was there before its session started. The AI's sessions carry a
+  short tag in their names, such as `hp-todo-5-k3x9qa`, so a session you start later on the same
+  branch is never taken for one of the AI's. Both steps are in the Activity log.
+- **A worktree whose git cannot list its changes is not removed as clean.** When `git status` or
+  `git log` fails in a worktree, Remove worktree says so instead of finding nothing to lose.
 
 ## [0.11.125] - 2026-12-24
 

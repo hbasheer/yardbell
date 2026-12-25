@@ -268,7 +268,7 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "stop_session",
-            "End a tmux session and the agent in it.",
+            "End a tmux session and the agent in it. Yardbell's AI may stop only the session it started for the work it follows, once that work is done (a To do item marked done, a Linear ticket in a done state), the session is idle and its folder has no uncommitted or untracked changes and no commits that exist nowhere else; otherwise it asks the person with ask_person.",
             json!({ "machine": machine, "name": session }),
             &["machine", "name"],
         ),
@@ -344,7 +344,7 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "remove_worktree",
-            "Remove a git worktree that Yardbell or anyone made, with git worktree remove and prune. It never removes a repository's main checkout, refuses while a session runs in it, and refuses when it has uncommitted changes or commits that no remote or other branch has; only the user can remove those, in Yardbell. delete_branch also deletes its branch when that is merged.",
+            "Remove a git worktree that Yardbell or anyone made, with git worktree remove and prune. It never removes a repository's main checkout, refuses while a session runs in it, and refuses when it has uncommitted changes or commits that no remote or other branch has; only the user can remove those, in Yardbell. delete_branch also deletes its branch when that is merged. Yardbell's AI may remove only the worktree Yardbell made for the session it started for the work it follows, once that session has ended and the work is done.",
             json!({
                 "machine": machine,
                 "path": { "type": "string", "description": "Absolute path of the worktree" },
@@ -941,7 +941,15 @@ async fn ai_step(
         "remember" => crate::dispatch::decide_memory(default, rules),
         _ => crate::dispatch::decide_step(default, rules, step),
     };
-    let judged = ai_judged(app, cfg, conversation, &verdict, name, &input, step);
+    let cleans_up =
+        crate::web::ai_cleanup::TOOLS.contains(&name) && verdict.approval != Approval::Deny;
+    let judged = match cleans_up {
+        true => match crate::web::ai_cleanup::check(app, cfg, conversation, name, &input).await {
+            Ok(()) => Judged::Now,
+            Err(why) => Judged::Never(why),
+        },
+        false => ai_judged(app, cfg, conversation, &verdict, name, &input, step),
+    };
     if let Judged::Never(reason) = judged {
         let entry = match verdict.approval {
             Approval::Deny => journal::steps::barred(conversation, &tool, &input, review.as_ref()),
