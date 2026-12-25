@@ -10,7 +10,7 @@ use crate::journal;
 use crate::pipeline::prompts::{quoted, TicketText};
 use crate::pipeline::record::{Subject, TicketRef, STARTED_BY_AI};
 use crate::projects::{id_of, Added};
-use crate::todos::{By, Todo, Todos};
+use crate::todos::{By, State, Todo, Todos};
 use crate::triggers::LINEAR_SECRET;
 use axum::extract::State as AxState;
 use axum::http::StatusCode;
@@ -158,7 +158,15 @@ async fn read(app: &AppState, cfg: &Config) -> Read {
             .collect();
         todos.push((NO_PROJECT.to_string(), works));
     }
-    Read { linear, todos }
+    let on_list = items
+        .iter()
+        .map(|t| format!("ticket:todo:{}", t.id))
+        .collect();
+    Read {
+        linear,
+        todos,
+        on_list,
+    }
 }
 
 struct Holding<'a> {
@@ -349,7 +357,20 @@ pub(crate) async fn look(app: &AppState, now: DateTime<Local>, force: bool) -> V
     let picked = app.taken.settle(&read, &busy, kept, room, now);
     let after = app.taken.marks();
     let still = followed(&after);
-    for key in followed(&before).difference(&still) {
+    // Declining the AI's project on a card turns Asked into Skipped outside a look, so the item is
+    // let go here once the AI has heard of it.
+    let declined = before
+        .iter()
+        .filter(|(key, m)| {
+            matches!(m, Mark::Skipped { .. }) && !still.contains(*key) && !app.wakes.waits(key)
+        })
+        .map(|(key, _)| key.clone());
+    let left: Vec<String> = followed(&before)
+        .difference(&still)
+        .cloned()
+        .chain(declined)
+        .collect();
+    for key in &left {
         app.wakes.unfollow(key);
         if !after.contains_key(key) {
             app.wakes.let_go(key);
@@ -391,8 +412,19 @@ pub(super) fn item_of(app: &AppState, work: &Work) -> Result<Todo, String> {
 
 async fn text_of(app: &AppState, cfg: &Config, work: &Work) -> Result<TicketText, String> {
     if work.source == Source::Todo {
+        // An earlier take in this batch awaits Linear, so the person may have started it since.
+        let item = item_of(app, work)?;
+        let still_the_ais = item.state == State::Open
+            && matches!(item.last_by, None | Some(By::Ai))
+            && item.project.as_deref().unwrap_or_default() == work.project;
+        if !still_the_ais {
+            return Err(format!(
+                "{} was started, closed or moved since the AI looked",
+                work.id
+            ));
+        }
         return Ok(TicketText {
-            description: item_of(app, work)?.notes,
+            description: item.notes,
             ..TicketText::default()
         });
     }
@@ -540,7 +572,6 @@ fn conflict(why: String) -> ApiError {
     ApiError(StatusCode::CONFLICT, why)
 }
 
-// The run or session may name only the work this conversation follows.
 fn only_its_own(work: &Work, tool: &str, input: &Value) -> bool {
     if tool == "start_session" {
         return match work.source {

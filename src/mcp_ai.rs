@@ -1,4 +1,5 @@
 use crate::ai::answers::{day, fold, nearer, scope_for, where_of, Remembered, Where};
+use crate::ai::takes::Mark;
 use crate::ai::Ask;
 use crate::config::Config;
 use crate::dispatch::Asked;
@@ -184,12 +185,35 @@ fn ask_person(
     Ok(ASKED.into())
 }
 
-// A ticket the AI took has no session or run of its own yet, so its place is its home project.
+// A ticket the AI took is where its run or session is, else in the project it was taken for, so
+// a later change to where Linear tickets go does not move it.
 fn place_of(app: &AppState, cfg: &Config, conversation: &str) -> Option<Where> {
     let work = app.dispatch.ai_work(conversation)?;
+    let (started, project) = match app.taken.marks().remove(&work.key) {
+        Some(Mark::Took {
+            run, session, work, ..
+        }) => {
+            let runs = run.map(|id| format!("run:{id}"));
+            let sessions = session.map(|s| format!("session:{s}"));
+            (
+                runs.into_iter().chain(sessions).collect(),
+                Some(work.project),
+            )
+        }
+        _ => (Vec::new(), None),
+    };
+    let keys: Vec<String> = std::iter::once(work.key.clone()).chain(started).collect();
+    let home = |project: String| {
+        cfg.projects.get(&project).map(|home| Where {
+            machine: home.machine.clone(),
+            path: home.path.clone(),
+        })
+    };
     crate::mcp::with_seen(app, cfg, |seen| {
-        where_of(&work.key, seen.sessions, seen.runs)
+        keys.iter()
+            .find_map(|key| where_of(key, seen.sessions, seen.runs))
     })
+    .or_else(|| project.filter(|p| !p.is_empty()).and_then(home))
     .or_else(|| {
         crate::web::ai_takes::home_of(cfg, &app.todos, &work.key)
             .ok()

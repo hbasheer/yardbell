@@ -111,7 +111,8 @@ that uses one shows its `${secret:NAME}` reference, and any other credential sho
 | `read_usage` | Claude and Codex usage as the sidebar shows it |
 | `list_todos` | the [To do](usage.md#to-do) list grouped by project, with each project's mode and who added or started each item |
 
-Dispatch also has tools that change things, each a step its approval setting and rules decide:
+Dispatch also has tools that change things, each a step its approval setting and rules decide, except
+in a conversation of Yardbell's AI, see below:
 
 | Tool | What it does |
 |---|---|
@@ -132,6 +133,21 @@ change that passes waits in the **Proposals** inbox, and nothing changes until y
 there, whatever your approval setting or allow rules say (a rule that refuses the action still
 refuses it). The client's answer names the proposal. A pipeline run's own Dispatch turn cannot call
 any of them, whatever the rules say, so text in a ticket cannot answer the run it belongs to.
+
+In a conversation where Dispatch works as Yardbell's AI, see
+[What the AI does](usage.md#what-the-ai-does), the AI's fixed line decides each step it takes with
+these tools and the session tools above: it takes some at once, puts some on a card for you and
+refuses the rest. Your rules and approval setting bind it only where they deny. The AI has three
+tools of its own there:
+
+| Tool | What it does |
+|---|---|
+| `ask_person` | asks you with a card under **The AI asks** on Now, with what it found, its advice and why, and 1 to 4 choices; when you answered the same subject for that place before, it gets your answer instead of a card |
+| `hand_back` | hands finished work back with what changed, what was tested, what to check, the risk and what it decided on the way; it shows on the work's Ready card, and with no Ready card yet it is refused |
+| `read_answers` | lists the answers you gave the AI before, with where each holds and when it was given |
+
+Other clients cannot use them: `ask_person` and `hand_back` work only in a conversation of the AI,
+and `read_answers` only for Dispatch.
 
 Dispatch alone has four more, for your [integrations](usage.md#integrations), the MCP servers under
 **Connections** in Settings. Connect an outside tool to any other client directly.

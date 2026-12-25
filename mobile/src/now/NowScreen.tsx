@@ -82,20 +82,18 @@ function Hidden({ cards, onShow }: { cards: Card[]; onShow: (card: Card) => void
   )
 }
 
-function SendBackSheet({ visible, onSend, onClose }: { visible: boolean; onSend: (line: string) => void; onClose: () => void }) {
-  const [line, setLine] = useState('')
+type SendBackProps = { visible: boolean; line: string; onLine: (line: string) => void; onSend: (line: string) => void; onClose: () => void }
+
+function SendBackSheet({ visible, line, onLine, onSend, onClose }: SendBackProps) {
   return (
     <ConfirmModal
       visible={visible}
       title="Send it back to the AI?"
       message="What should it change? The AI goes on with your line."
-      details={<PageField value={line} onChangeText={setLine} maxLength={500} accessibilityLabel="What the AI should change" multiline />}
+      details={<PageField value={line} onChangeText={onLine} maxLength={500} accessibilityLabel="What the AI should change" multiline />}
       confirmLabel="Send back"
-      onConfirm={() => {
-        if (!line.trim()) return
-        onSend(line.trim())
-        setLine('')
-      }}
+      confirmDisabled={!line.trim()}
+      onConfirm={() => onSend(line.trim())}
       onCancel={onClose}
     />
   )
@@ -128,6 +126,8 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
   const [notice, setNotice] = useState<Notice | null>(null)
   const [asking, setAsking] = useState<Asking | null>(null)
   const [sending, setSending] = useState<{ card: Card; summary: Summary } | null>(null)
+  const [sendOpen, setSendOpen] = useState(false)
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [dropped, setDropped] = useState<Dropped | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [giving, setGiving] = useState<string | null>(null)
@@ -222,7 +222,10 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
     answerAsk: (card, answer) => decide(card, 'key' in answer ? `answer:${answer.key}` : 'send', () => answerAsk(server, card.conversation, card.about, answer)),
     dismissAsk: (card) => void decide(card, 'dismiss', () => dismissAsk(server, card.conversation, card.about)),
     openConversation: (conversation) => router.push(dispatchHref(server.id, conversation) as never),
-    sendBack: (card, summary) => setSending({ card, summary }),
+    sendBack: (card, summary) => {
+      setSending({ card, summary })
+      setSendOpen(true)
+    },
     takeOver: (card) =>
       void decide(
         card,
@@ -327,7 +330,8 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
       } else {
         const given = await startNext(server, [item.key])
         const left = given.left?.[0]
-        setNotice(left ? { kind: 'error', text: left.why } : { kind: 'info', text: `The AI takes ${item.id} now.` })
+        const taken = item.place ? `The AI takes ${item.id} now.` : `${item.id} has no project yet, so the AI first proposes one.`
+        setNotice(left ? { kind: 'error', text: left.why } : { kind: 'info', text: taken })
       }
     } catch (error) {
       if (!routeIfSignedOut(error, server.id)) setNotice({ kind: 'error', text: messageOf(error) })
@@ -428,17 +432,22 @@ export function NowScreen({ server, serverCount }: { server: PairedServer; serve
         onCancel={() => setAsking(null)}
       />
       <SendBackSheet
-        visible={sending !== null}
-        onClose={() => setSending(null)}
+        visible={sendOpen}
+        line={sending ? (drafts[sending.card.id] ?? '') : ''}
+        onLine={(line) => {
+          if (sending) setDrafts((before) => ({ ...before, [sending.card.id]: line }))
+        }}
+        onClose={() => setSendOpen(false)}
         onSend={(line) => {
           const sent = sending
-          setSending(null)
+          setSendOpen(false)
           if (!sent) return
           void decide(
             sent.card,
             'send-back',
             async () => {
               await sendBack(server, sent.summary.conversation, line)
+              setDrafts((before) => without(before, sent.card.id))
               setNotice({ kind: 'info', text: 'Sent back to the AI.' })
             },
             true

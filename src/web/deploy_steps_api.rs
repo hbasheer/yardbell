@@ -328,9 +328,40 @@ struct Ticket {
     lists: Vec<ListView>,
 }
 
+#[derive(Serialize)]
+struct Gone {
+    id: String,
+    text: String,
+    when: When,
+    deleted: String,
+    list: String,
+    work: Work,
+}
+
+fn restorable(lists: &[List], saved: &[String]) -> Vec<Gone> {
+    let now = Local::now();
+    let mut gone: Vec<Gone> = lists
+        .iter()
+        .flat_map(|l| l.deleted.iter().map(move |d| (l, d)))
+        .filter(|(_, d)| d.restorable(now))
+        .map(|(l, d)| Gone {
+            id: d.step.id.clone(),
+            text: scrubbed(&d.step.text, saved),
+            when: d.step.when,
+            deleted: d.deleted.clone(),
+            list: l.id.clone(),
+            work: l.work.clone(),
+        })
+        .collect();
+    gone.sort_by(|a, b| b.deleted.cmp(&a.deleted));
+    gone
+}
+
 async fn tab(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
     let saved = saved_values(&app);
     let mut lists = app.deploy_steps.lists();
+    let deleted = restorable(&lists, &saved);
+    lists.retain(|l| !l.steps.is_empty());
     lists.sort_by(|a, b| b.changed.cmp(&a.changed));
     let (mut waiting, done): (Vec<List>, Vec<List>) = lists.into_iter().partition(List::needs_you);
     waiting.sort_by_key(|l| !l.is_due());
@@ -350,6 +381,7 @@ async fn tab(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError>
     Ok(Json(json!({
         "tickets": tickets,
         "done": done,
+        "deleted": deleted,
         "trouble": app.deploy_steps.trouble(),
     }))
     .into_response())

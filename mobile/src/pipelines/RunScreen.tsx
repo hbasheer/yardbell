@@ -1,4 +1,5 @@
 import { AiPauseBanner } from '@/mode/AiPauseBanner'
+import { aiConversationOfRun } from '@/mode/api'
 import { useQueryClient } from '@tanstack/react-query'
 import { useIsFocused, useRouter } from 'expo-router'
 import { ChevronLeft, ChevronRight, ExternalLink, MessageSquare, MoreHorizontal, Server, Square, SquareTerminal, Trash2, Workflow } from 'lucide-react-native'
@@ -137,6 +138,17 @@ export function RunScreen({ server, runId, pipelineHint, multipleServers }: { se
           : r.state === 'queued' || r.state === 'running'
             ? [{ label: 'Stop this run', icon: Square, destructive: true, disabled: busy !== null, onPress: () => setAsking({ kind: 'drop' }) }]
             : []),
+        ...(r.driver === 'ai'
+          ? [
+              {
+                label: "Open the AI's conversation",
+                icon: MessageSquare,
+                closeBeforePress: true,
+                onPress: () =>
+                  void run('ai-conversation', async () => router.push(dispatchHref(server.id, await aiConversationOfRun(server, runId)) as never))
+              }
+            ]
+          : []),
         { label: 'Open the pipeline', icon: Workflow, onPress: () => router.push(pipelineHref(server.id, r.pipeline) as never) }
       ]
     : []

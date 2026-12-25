@@ -40,7 +40,6 @@ export async function handToAi(base: string, name: string): Promise<boolean> {
   return post(`${base}/hand-to-ai`, { line })
 }
 
-// The AI's conversation for a session or a run, found by the same base as its hand.
 export async function openAiConversation(base: string): Promise<void> {
   const of = base.startsWith('/sessions/') ? `/api/ai${base}` : base.replace('/api/runs/', '/api/ai/runs/')
   try {

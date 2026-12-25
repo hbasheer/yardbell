@@ -11,6 +11,7 @@ type ContentProps = {
   confirmLabel?: string
   cancelLabel?: string | null
   destructive?: boolean
+  confirmDisabled?: boolean
   onConfirm?: () => void
   onCancelPress?: () => void
   onCancel: () => void
@@ -34,6 +35,7 @@ export function ConfirmContent({
   confirmLabel,
   cancelLabel,
   destructive = false,
+  confirmDisabled = false,
   onConfirm,
   onCancelPress,
   onCancel
@@ -60,10 +62,13 @@ export function ConfirmContent({
           </Pressable>
         )}
         <Pressable
+          disabled={confirmDisabled}
+          accessibilityState={{ disabled: confirmDisabled }}
           style={({ pressed }) => [
             styles.button,
             destructive ? styles.destructiveButton : styles.confirmButton,
-            pressed && styles.pressed
+            pressed && styles.pressed,
+            confirmDisabled && styles.disabled
           ]}
           onPress={() => {
             onConfirm?.()
@@ -89,6 +94,7 @@ const styles = themedStyleSheet(() => ({
   confirmButton: { backgroundColor: colors.textPrimary },
   destructiveButton: { backgroundColor: colors.statusRed },
   pressed: { opacity: 0.7 },
+  disabled: { opacity: 0.4 },
   cancelText: { fontSize: typography.bodySize, fontWeight: '600', color: colors.textSecondary },
   confirmText: { fontSize: typography.bodySize, fontWeight: '600', color: colors.bgBase },
   destructiveText: { fontSize: typography.bodySize, fontWeight: '600', color: colors.onStatusRed }

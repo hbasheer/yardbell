@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Copy, Pencil, Trash2 } from 'lucide-react'
+import { ChevronRight, Copy, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -9,7 +9,7 @@ import { copy } from '@/lib/actions'
 import { cn } from '@/lib/class-names'
 import { Inline } from '@/lib/markdown'
 import { inputClass } from '@/settings/ui'
-import { fromWords, listTitle, ordered, type DeployList, type Step, type Target, type When } from './model'
+import { fromWords, listTitle, ordered, workTitle, type DeletedStep, type DeployList, type Step, type Target, type When } from './model'
 
 type Reload = (list?: DeployList) => unknown
 type Act = 'tick' | 'keep' | 'drop' | 'undo' | 'delete' | 'restore'
@@ -220,6 +220,53 @@ export function AddStep({ target, onAdded }: { target: Target; onAdded: (list: D
         Add a step
       </Button>
     </form>
+  )
+}
+
+export function DeletedSteps({ steps, onRestored }: { steps: DeletedStep[]; onRestored: () => unknown }) {
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  if (!steps.length) return null
+  const restore = async (step: DeletedStep) => {
+    setBusy(true)
+    try {
+      await api('POST', '/api/deploy-steps/restore', { id: step.id })
+      await onRestored()
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+    setBusy(false)
+  }
+  return (
+    <section aria-label="Deleted in the last day" className="grid gap-2">
+      <button
+        type="button"
+        data-deleted-steps
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex items-center gap-1 justify-self-start px-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+      >
+        <ChevronRight className={cn('size-3.5 transition-transform', open && 'rotate-90')} /> Deleted in the last day
+        <span className="tabular-nums">{steps.length}</span>
+      </button>
+      {open && (
+        <ul className="grid gap-2 px-1 text-[13px] leading-relaxed">
+          {steps.map((step) => (
+            <li key={step.id} data-deleted-step={step.id} className="flex items-start gap-2">
+              <div className="grid min-w-0 flex-1 gap-0.5">
+                <p className="text-muted-foreground [overflow-wrap:anywhere]">
+                  <Inline text={step.text} />
+                </p>
+                <small className="text-xs text-muted-foreground">{workTitle(step.work)}</small>
+              </div>
+              <Button type="button" size="xs" variant="ghost" disabled={busy} title="Puts the step back on its list" onClick={() => void restore(step)} className="shrink-0">
+                <RotateCcw className="size-3" /> Restore
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   )
 }
 

@@ -239,7 +239,6 @@ struct Listed {
     // The AI's asks never go through Not now, and an old phone app never meets their kind.
     asks: Vec<Card>,
     ask: HashMap<String, Value>,
-    // What the AI said of work it handed back, by the card that shows the work.
     summaries: HashMap<String, Value>,
     // Apart from cards, so a phone app from before them never meets a kind it cannot draw.
     ended: Vec<Card>,
@@ -322,6 +321,20 @@ async fn list(
         &ended,
         &all_runs,
     ));
+    let seen = Seen {
+        cfg: &cfg,
+        hands: &app.hands,
+        fenced: &app.fenced,
+        sessions: &view.sessions,
+        runs: &all_runs,
+    };
+    // Send back and Take over can only fail once the work is no longer the AI's.
+    summaries.retain(|_, summary| {
+        let work = summary["conversation"]
+            .as_str()
+            .and_then(|c| app.dispatch.ai_work(c));
+        work.is_some_and(|w| matches!(of_work(&seen, &w.key), Place::Ai | Place::Nowhere))
+    });
     let listed = Listed {
         asks,
         ask,

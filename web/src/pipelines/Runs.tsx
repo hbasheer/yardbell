@@ -494,7 +494,7 @@ function Detail({ run, d, a, onPick }: { run: Run; d: Definition; a: RunActions;
         </div>
         <h3 className="text-[15px] leading-snug font-semibold">{runLabel(run)}</h3>
         <p className="text-xs text-muted-foreground">
-          Started {clock(run.started)} by {run.started_by === 'you' ? 'you' : 'a trigger'} · {stateWord(run, d)}
+          Started {clock(run.started)} by {run.started_by === 'you' || run.started_by === 'the AI' ? run.started_by : 'a trigger'} · {stateWord(run, d)}
         </p>
         {run.runs_on && (
           <p id="pl-runs-on" className="text-xs text-muted-foreground">

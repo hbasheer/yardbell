@@ -11,9 +11,17 @@ export function handToAi(server: PairedServer, machine: string, name: string, li
   return new ApiClient(server, fetchImpl).post<{ driver: string }>(`${sessionPath(machine, name)}/hand-to-ai`, { line })
 }
 
-export async function aiConversationOf(server: PairedServer, machine: string, name: string, fetchImpl?: typeof fetch): Promise<string> {
-  const found = await new ApiClient(server, fetchImpl).get<{ id: string }>(`/api/ai${sessionPath(machine, name)}/conversation`)
+async function conversationAt(server: PairedServer, path: string, fetchImpl?: typeof fetch): Promise<string> {
+  const found = await new ApiClient(server, fetchImpl).get<{ id: string }>(`${path}/conversation`)
   return found.id
+}
+
+export function aiConversationOf(server: PairedServer, machine: string, name: string, fetchImpl?: typeof fetch): Promise<string> {
+  return conversationAt(server, `/api/ai${sessionPath(machine, name)}`, fetchImpl)
+}
+
+export function aiConversationOfRun(server: PairedServer, id: string, fetchImpl?: typeof fetch): Promise<string> {
+  return conversationAt(server, `/api/ai/runs/${encodeURIComponent(id)}`, fetchImpl)
 }
 
 export function pauseAi(server: PairedServer, fetchImpl?: typeof fetch) {

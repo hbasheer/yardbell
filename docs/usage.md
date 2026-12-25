@@ -32,12 +32,17 @@ The cards come in this order, and inside a group the one that has waited longest
    it uses your answer instead and the Activity log says so, as **The AI used your answer on docker
    stack from 22 Dec instead of asking**. It asks again only when acting on the earlier answer would
    change what is built, and then the card shows **You answered this on 22 Dec: ...** and why it asks
-   again. Your new answer replaces the earlier one and is kept where that one was, or nearer when the
-   AI asks about a smaller place. When two tickets ask the same subject in the same
+   again. When it asks about the same place as before, or a wider one, your new answer replaces the
+   earlier one where that one was kept. When it asks about a smaller place, such as one project on a
+   machine you answered for, your new answer is kept for that project only, and the earlier one still
+   holds for the rest of the machine. When two tickets ask the same subject in the same
    place, they share one card and one answer settles both. **Stop asking about this** under the
    choices tells the AI you will not answer: it goes on without it or hands the work back, and it
    does not ask that subject there again until you delete it under [Answers the AI
-   remembers](#answers-the-ai-remembers). An answer you write in the AI's Dispatch conversation
+   remembers](#answers-the-ai-remembers). On a card that says **Your answer is used once.**, or one
+   asked before Yardbell remembered answers, that cannot be kept: the AI goes on without it this
+   time, and the Activity log says **The AI may ask about docker stack again, since it could not be
+   kept**. An answer you write in the AI's Dispatch conversation
    answers that work only and is not remembered. On the phone the card says the same and has **Stop
    asking about this** too.
 2. **An agent stands still.** A session asks a question: its choices are buttons, next to **Open
@@ -45,7 +50,7 @@ The cards come in this order, and inside a group the one that has waited longest
    same box as on the Pipelines page.
 3. **To approve.** A Dispatch step that waits, with **Approve**, **Edit** and **Reject** as in
    Dispatch, and a pipeline run that waits for your approval, with its report. A step the AI
-   proposes says so, as **The AI proposes changing the health_checks settings**.
+   proposes looks like any other step card, and the line under it says **Proposed by the AI**.
 4. **Deploy steps to do.** A merged pull request, or ended work on the default branch, whose
    [deploy steps](#deploy-steps) are not all ticked or dropped: its ticket and title, the steps
    before the deploy first, then the rest, and suggestions with **Keep** and **Drop**. Tick a step
@@ -81,9 +86,12 @@ not taken yet, see [What the AI takes](#what-the-ai-takes). Each row has its num
 where it comes from, its project or **No project yet**, and why it waits: **Waiting from before AI
 mode** for work that was there when you switched AI mode on, **Waits for room** for new work over
 **Tickets at once**. **Start now** gives it to the AI at once, also past **Tickets at once**, because
-you asked. **Not this one** keeps the AI away from it until it leaves its list, such as a ticket
-moved out of **Todo** or an item marked done. On the web, tick the waiting rows you want and press
-**Start with these**. When Linear cannot be read, a line above the rows says why. The number beside
+you asked. For an item under **No project yet**, the AI first proposes a project, and the message
+says so. **Not this one** keeps the AI away from it until it leaves its list, such as a ticket
+moved out of **Todo** or an item marked done, even when its project was Human in between. On the
+web, tick the waiting rows you want and press **Start with these**. When Linear cannot be read, a
+line above the rows says why, and the Linear tickets already listed stay, with **Start now** and
+**Not this one**. The number beside
 **Now** leaves these rows out.
 
 One thing is one card. A session that belongs to a running pipeline has no card of its own, because
@@ -1642,12 +1650,14 @@ The mode itself is switched in Settings on the web.
 Yardbell's AI is Dispatch working for you in AI places. Each piece of work it follows, a session or a
 pipeline run, has a Dispatch conversation of its own, named after the work and marked **The AI's** in
 the list and with the AI's mark at its top, on the web and the phone. **Open the AI's conversation**
-goes there, in the menu of a session or a run the AI has on the web, and in a session's **More** on
-the phone. While it has a question open, a line over the text box says that what you write answers it. A session the AI starts from that
-conversation belongs to it, and a run it starts gets one of its own. Its messages there read **Sent by
-Yardbell to wake the AI**, and other Dispatch conversations work as before. A group of sessions the AI
-starts never starts a turn of its own when it gathers: the AI hears the results when its sessions
-wake it.
+goes there, in the menu of a session or a run the AI has on the web, and in a session's **More** and
+a run's menu on the phone. For work the AI did not start itself, the conversation is made the first
+time Yardbell wakes the AI for that work, so until then it says **The AI has no conversation for
+this work yet.** While the AI has a question open there, a line over the text box says that what you
+write answers it. A session the AI starts from that conversation belongs to it, and a run it starts
+gets one of its own. Its messages there read **Sent by Yardbell to wake the AI**, and other Dispatch
+conversations work as before. A group of sessions the AI starts never starts a turn of its own when
+it gathers: the AI hears the results when its sessions wake it.
 
 Yardbell wakes the AI when something happens to its work: a run waits for a decision or ends, a
 session asks something, stops, or finishes and goes idle, you answer one of its questions, you
@@ -1676,15 +1686,21 @@ The AI acts within a fixed line, the same in every AI place. Settings, **Agent m
   group of sessions; a run held by its token or run limit, a refused or changed tool, an outside
   wait, an approval step or the emergency stop; passing
   or failing a run's step, or saying you did your step; letting a run go on that waits for a ticket, a
-  date or its place in line; a third try of the same step. Such a step is a card under **To approve** on **Now**, as **The AI proposes
-  ...**, with **Approve**, **Edit** and **Reject**. A new dependency, a migration, a deploy, high risk,
-  or anything it is unsure about, it asks about with **The AI asks**.
+  date or its place in line; a third try of the same step. Such a step is a card under **To approve**
+  on **Now**, marked **Proposed by the AI**, with **Approve**, **Edit** and **Reject**. A new
+  dependency, a migration, a deploy, high risk, or anything it is unsure about, it asks about with
+  **The AI asks**.
 - **Does at once:** start sessions and runs in AI places; take new Linear tickets and To do items in
   AI places, up to **Tickets at once**; answer an agent, and retry or send back a
   step at most twice; send high and medium review findings back, at most two rounds; push, move or
-  review sessions in AI places; stop the session it started for its work and remove that session's
+  review sessions, scan folders, draw diagrams and bring branches together on a new branch, all in
+  AI places; stop the session it started for its work and remove that session's
   worktree, once the work is done, the session is idle and nothing in it is unsaved; remember things
   in Dispatch's memory; ask you with a card on Now, and hand finished work back as **Ready for you**.
+
+Yardbell counts the tries of a run's step: a third retry, or a third answer to a step that gave no
+result, is a card for you. The two rounds of review findings are what the AI is told to keep to, and
+Yardbell does not count them.
 
 **The AI cleans up after its own work.** It stops a session and removes its worktree only when
 Yardbell checks, at that moment, that the AI started that session for the work its conversation
@@ -1714,15 +1730,20 @@ with what changed, what was tested, what to check, the risk and what it decided 
 summary shows on the work's card under **Ready to merge** on **Now**, or on its **Runs that ended**
 card, with **Send back** and, for a session, **Take over**. Work with no such card yet, such as a
 draft or a pull request that waits for an approval, is not handed back: the AI asks you with **The AI
-asks** instead. **Send back** on work that is yours, or in a Human place, is refused. **Send back** asks for a line, such as
-"add a test for the refund", and wakes the AI with it. The summary leaves the card until the AI
-hands the work back again. Its conversation shows each hand back as **Handed back**.
+asks** instead. **Send back** asks for a line, such as "add a test for the refund", and wakes the
+AI with it. A Send back that fails keeps your line, so the next **Send back** on that work opens
+with it, and one already sent back, such as from the phone, says **It was already sent back.** The
+summary leaves the card until the AI hands the work back again. It also leaves when the work becomes
+yours or its place turns Human, so **Send back** and **Take over** are not offered there. Its
+conversation shows each hand back as **Handed back**.
 
 **The AI never merges**, also with **Let agents merge** on. Sessions Yardbell starts in AI places keep
 the [merge fence](#agents-ask-you-merge) then, and the fence there refuses a push to main or master
 too. A session that started without the fence, such as one you started by hand in tmux, one
 started from an earlier version, or one started in a Human place whose fence let pushes to main
-through, stays yours whatever **Let agents merge** says: **Hand to the AI…**
+through, stays yours whatever **Let agents merge** says. In an AI place it still shows the AI's mark,
+but the AI does not follow it or act on it, and **Merge low-risk pull requests by themselves** merges
+its pull request as yours. **Take over** makes it yours on the page too, and **Hand to the AI…**
 refuses it with "It started without the merge fence. Start it again from Yardbell to hand it to the
 AI." A pipeline with a step that merges, by a tool, a call or a command such as `gh pr merge`, is not
 the AI's to start, and the Dispatch turns of a run the AI drives cannot merge either. Any other
@@ -1766,7 +1787,8 @@ safety](#pipelines) still holds a ticket from outside your team until you read i
 
 Before it starts a Linear ticket, the AI reads it again. A ticket that moved out of the statuses or
 went to someone else is left, with a line such as **The AI left COM-2** on the Activity page. When
-Linear cannot be read, nothing is forgotten, and **Next for the AI** on **Now** says why. A ticket
+Linear cannot be read, nothing is forgotten: **Next for the AI** on **Now** says why and keeps the
+Linear tickets it already listed. A ticket
 that a pipeline already runs is not the AI's, and a pipeline's trigger does not start a ticket the
 AI runs. The AI takes a piece of work once: a ticket still in **Todo** after its run ended, an item
 whose run failed, or an item it started that you put back or reopened, is not taken again, and you
@@ -1777,15 +1799,17 @@ now** gives it to the AI again.
 
 When the AI's turn fails three times in a row, for example at a usage limit, nothing it was told is
 dropped, your answers included. It tries again after 5 minutes, then waits twice as long each time,
-at most an hour, and the Activity page says **The AI could not go on after 3 tries**. Take the work
-over to go on yourself.
+at most an hour, and the Activity page says **The AI could not go on after 3 tries**, also when a
+restart came between the tries. Once the work is gone, such as a session that ended, what waited for
+it is dropped instead of tried again. Take the work over to go on yourself.
 
 Switching on starts nothing that already waits. The first look after a place turns AI, however it
 turns AI (this page, Settings' **Undo** or an edit of `yardbell.yml`), and also when you switched it
 to Human and back between two looks, only lists what is there under
 **Next for the AI** on **Now**. Changing **Linear tickets go to**, **Statuses**, **Team**,
 **Project** or **Label** lists again what then matches. Work that comes after that is new, and the
-AI takes it. Right after you switch a place to AI or pick **Linear tickets go to** on this page, it
+AI takes it. Right after you switch a place to AI, or back to inherit from a place that is AI, or
+pick **Linear tickets go to** on this page, it
 asks about what waits, as in **1 item is already waiting**: **Only new ones** leaves it under **Next
 for the AI**, and **Start it** gives it to the AI now.
 
@@ -1892,14 +1916,18 @@ its session, or its title alone when there is neither.
   steps** or **Not live yet** (no release found yet) to keep only those. The address keeps the
   filters, a change starts again from the newest week, and **Show older** goes back with them. A week
   where nothing matches says **Nothing shipped matches in this week**, and **Show older** still goes
-  further. **Copy** copies what is shown. In the phone app the search and filter buttons sit at the
-  top of **Shipped**, as on **Log**, and the filters stay until you leave Activity.
+  further. **Copy** copies what is shown. In the phone app the search and filter buttons are in the
+  top bar while **Shipped** is open, as on **Log**. The filter button counts the filters that are on
+  and opens a sheet with **Repository**, **With deploy steps**, **Not live yet** and **Clear the
+  filters**. The filters stay until you leave Activity.
 
 **Deploy steps** lists every [deploy steps](#deploy-steps) list with a step to do or a suggestion,
 grouped by ticket. Each says whether it is **working**, **waiting for the merge**, **due** or **set
 aside**. Lists that are all done or dropped stay for 90 days under **Done**, which opens with a
-click. Type a ticket beside **Add a step** to add one before its work has a session or a pull
-request.
+click. **Deleted in the last day**, at the end, lists the steps deleted in the last day, each with
+the work it was for and **Restore**, which puts it back on its list. Type a ticket beside **Add a
+step** to add one before its work has a session or a pull request. The phone app has the same tab,
+with the pencil and trash can on each step.
 
 **Log** has one row for each ticket that something happened to in the last seven days, the newest
 first. A row shows the ticket, its pull or merge request, where the work stands, such as **Ready for
@@ -1926,7 +1954,9 @@ A line such as **The AI will remember your answer on docker stack for slots on h
 **Edit** under it. **Undo** forgets that answer, so the AI asks you again next time, or puts back
 the earlier answer it replaced; the row then says **Undone**. After you changed the answer in Settings,
 **Undo** changes nothing and says **You edited it since. Delete it in Settings if you want it
-gone.** **Edit** opens the answer in Settings, [Answers the AI remembers](#answers-the-ai-remembers).
+gone.** **Edit** opens the answer in Settings, [Answers the AI remembers](#answers-the-ai-remembers),
+or says **That answer is no longer remembered. It was changed, undone or deleted since.** when it is
+gone.
 A line such as **You asked the AI not to ask about docker stack for slots on hp** has the same two
 buttons. There **Undo** lets the AI ask about it again, or puts back the answer you gave before you
 tapped **Stop asking about this**.
@@ -2059,14 +2089,18 @@ lists.
 **When**. **Save** or Enter keeps the change, and **Cancel** or Escape leaves the step as it was.
 Yardbell works out the command, what the step acts on and the values to take out from the new words,
 as it does for a new step, and **Yardbell picks** lets it choose before or after again. The step
-stays what it was: a suggestion stays a suggestion, and a step to do stays to do. A dropped step
-has to be brought back with **Undo** before you change it. The trash can deletes a step, dropped or
-not, and **Undo** in the message that follows, for 8 seconds, puts it back where it was. A deleted
-step counts nowhere, and Yardbell forgets it after a day: a list whose steps are all deleted needs
-nothing, holds no merge and sends no alert. Delete does not stop a step from coming back when an
-agent lists it again or a new commit finds it again; **Drop** does. The phone app has the same
-pencil and trash can on each step, with **Save** and **Cancel** under the words and **Undo** in a
-bar under the list, or at the top of **Now** for a step on a Now card.
+stays what it was: a suggestion stays a suggestion, and a step to do stays to do. A suggestion you
+changed keeps your words and **When** at the next push, instead of being found again. A dropped
+step has to be brought back with **Undo** before you change it. The trash can deletes a step,
+dropped or not, and **Undo** in the message that follows, for 8 seconds, puts it back where it was.
+After that, **Deleted in the last day** at the end of the **Deploy steps** tab lists it with
+**Restore**, for a day. A deleted step counts nowhere: a list whose steps are all deleted needs
+nothing, holds no merge, sends no alert and leaves the **Deploy steps** tab. It stays deleted when an
+agent lists it again or a new commit finds it again, for 90 days; a step you add yourself with the
+same words comes back. The phone app has the same pencil and
+trash can on each step, with **Save** and **Cancel** under the words, and **Deleted in the last
+day** on its **Deploy steps** tab. Its **Undo** shows in a bar under the list, at the top of the
+**Deploy steps** tab for a step deleted there, or at the top of **Now** for a step on a Now card.
 
 **At the merge.** A list comes due when its pull request is merged, in Yardbell, by itself or on
 GitHub and GitLab. While a pull request has steps to do, Yardbell asks GitHub or GitLab about it
