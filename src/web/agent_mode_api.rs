@@ -3,7 +3,9 @@ use crate::agent_mode::{self, Driver, Mode};
 use crate::config::Config;
 use crate::journal::mode;
 use crate::pipeline::record::Run;
+use crate::snapshot::Activity;
 use crate::state::{SessionView, StateView};
+use crate::takeover::{self, Key};
 use axum::extract::{Path, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -212,7 +214,51 @@ impl AppState {
         })
     }
 
-    // Typing that reaches a session through Yardbell takes it from the AI; any other typing
+    pub fn typed(&self, machine: &str, name: &str, keys: Vec<Key>) {
+        let seen = self.state.session(machine, name);
+        let agent = seen.as_ref().map(|s| s.pid);
+        let asking = seen.is_some_and(|s| s.activity == Activity::Blocked);
+        let sent = self
+            .sessions
+            .drafts
+            .sent(machine, name, agent, keys, asking);
+        self.sent_if(machine, name, sent);
+    }
+
+    pub fn sent_text(&self, machine: &str, name: &str, text: &str, enter: bool) {
+        let keys = takeover::text_keys(text, enter);
+        let sent = self
+            .sessions
+            .drafts
+            .sent(machine, name, self.agent(machine, name), keys, false);
+        self.sent_if(machine, name, sent);
+    }
+
+    pub fn answered(&self, machine: &str, name: &str, keys: &str) {
+        let answers = keys.chars().map(|_| Key::Answer);
+        let sent =
+            self.sessions
+                .drafts
+                .sent(machine, name, self.agent(machine, name), answers, false);
+        self.sent_if(machine, name, sent);
+    }
+
+    fn agent(&self, machine: &str, name: &str) -> Option<u32> {
+        self.state.session(machine, name).map(|s| s.pid)
+    }
+
+    // Read at each message, since the project can change mode while a terminal is open.
+    fn sent_if(&self, machine: &str, name: &str, sent: bool) {
+        if !sent {
+            return;
+        }
+        match self.config() {
+            Ok(cfg) => self.typed_in(&cfg, machine, name),
+            Err(e) => tracing::warn!(error = %e.1, session = %name, "could not read the mode"),
+        }
+    }
+
+    // A message sent to a session through Yardbell takes it from the AI; one sent any other way
     // cannot be seen.
     pub fn typed_in(&self, cfg: &Config, machine: &str, name: &str) {
         let Some(cwd) = self.state.snapshot(machine).and_then(|snap| {

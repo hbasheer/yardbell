@@ -1605,10 +1605,28 @@ The mode sets who each session belongs to, and so where the AI may act:
 - **Take over**, in a session's or a run's menu, makes it yours. **Hand to the AI…** gives it back,
   with a line for the AI if you want one, such as "keep the tests green". The line shows on the mark.
   A session that works for a pipeline run hands over the whole run.
-- Typing into a session of the AI takes it over: its terminal in Yardbell, the keys and text you send
-  from the phone, and the session's text box. Typing in a terminal you attached outside Yardbell
-  cannot be seen, so it takes nothing over. Answering a card on **Now** does not take a session over,
-  and neither does a message from Dispatch or a pipeline.
+- Sending a session of the AI a message takes it over: text you type or paste and send with Enter,
+  in its terminal in Yardbell, on the phone or in the desktop app, or notes sent from **Changes**.
+  Opening, clicking, scrolling, resizing or selecting in its terminal keeps it with the AI, and so do
+  Enter on its own, Ctrl+C, Esc, the arrows and answering a prompt with one key, on the phone's
+  buttons or in the terminal. Notes pasted into its prompt without sending take it over once you
+  press Enter there. Typing in a terminal you attached outside Yardbell cannot be seen, so it takes
+  nothing over. Answering a card on **Now** does not take a session over, and neither does a message
+  from Dispatch or a pipeline.
+- Yardbell sees what you send, not the agent's screen, so where a message and a prompt's answer
+  look the same, the session stays with the AI. These send a message but leave it with the AI:
+  - anything typed in its terminal while the session waits at a prompt, a line typed after Tab to
+    amend included;
+  - text typed before a prompt showed, once you press any key at the prompt;
+  - a message of one character, or only of digits and y, n and a, such as `1`, `y` or `12`;
+  - text whose last change was Ctrl+W, Ctrl+K, Ctrl+U, Ctrl+D, Ctrl+L, Ctrl+S, Ctrl+_, Ctrl+G,
+    Delete, Alt+Backspace, Alt+D or Esc, or a paste taken away with Backspace, until you type more;
+  - a message recalled with the arrow keys and sent as it was;
+  - text typed and sent in the few seconds after a prompt closes, before Yardbell notices it closed.
+  Use **Take over** in the session's menu for any of these. Notes sent with Enter from a message
+  box, such as **Changes**, always take the session over, also while it waits at a prompt. One case
+  goes the other way: with text typed and not sent, Enter on a prompt's option in the few seconds
+  before Yardbell notices the prompt takes the session over.
 - **Pause the AI**, at the bottom of the sidebar while a project is in AI mode, or in Settings, holds
   every decision of the AI until you press **Resume the AI** on the banner. The sessions go on, and
   nothing is stopped or typed. A step, a question or a hand back the AI tries while it is paused is
@@ -1674,14 +1692,28 @@ The AI acts within a fixed line, the same in every AI place. Settings, **Agent m
   **The AI asks**.
 - **Does at once:** start sessions and runs in AI places; take new Linear tickets and To do items in
   AI places, up to **Tickets at once**; answer an agent, and retry or send back a
-  step at most twice; send high and medium review findings back, at most two rounds; push, stop, move
-  or review sessions, scan folders, draw diagrams, bring branches together on a new branch, and
-  remove worktrees with their merged branches, all in AI places; remember things in Dispatch's
-  memory; ask you with a card on Now, and hand finished work back as **Ready for you**.
+  step at most twice; send high and medium review findings back, at most two rounds; push, move or
+  review sessions, scan folders, draw diagrams and bring branches together on a new branch, all in
+  AI places; stop the session it started for its work and remove that session's
+  worktree, once the work is done, the session is idle and nothing in it is unsaved; remember things
+  in Dispatch's memory; ask you with a card on Now, and hand finished work back as **Ready for you**.
 
 Yardbell counts the tries of a run's step: a third retry, or a third answer to a step that gave no
 result, is a card for you. The two rounds of review findings are what the AI is told to keep to, and
 Yardbell does not count them.
+
+**The AI cleans up after its own work.** It stops a session and removes its worktree only when
+Yardbell checks, at that moment, that the AI started that session for the work its conversation
+follows, that the work is done (a To do item marked done, a Linear ticket in a done state in Linear),
+that the session is idle, and that its folder has no uncommitted or untracked changes and no commits
+that exist nowhere else. It removes only a worktree Yardbell made for that session, never a folder
+the session started in that was there before. The AI's sessions carry a short tag in their names,
+such as `hp-todo-5-k3x9qa`, so a session you start later on the same branch is never taken for one
+of the AI's. This holds even after you typed in the session, which otherwise makes it
+yours. Your own sessions, another conversation's, a working one, unfinished work or unsaved work it
+leaves alone and asks you about with a card instead, and so it does whenever Yardbell cannot tell,
+for example when Linear or the machine cannot be read. The stop and the removal are in the Activity
+log.
 
 What your Dispatch rules deny, or everything when Dispatch's approval is **Deny**, the AI may not do
 either. Their **Ask** and **Allow** do not apply to it: the line decides.

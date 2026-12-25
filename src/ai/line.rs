@@ -32,12 +32,13 @@ pub const CARD: [&str; 11] = [
     "A new dependency, a migration, a deploy, high risk, or anything it is unsure about",
 ];
 
-pub const NOW: [&str; 7] = [
+pub const NOW: [&str; 8] = [
     "Start sessions and runs in AI places",
     "Takes new Linear tickets and To do items in AI places, up to Tickets at once",
     "Answer an agent, and retry or send back a step at most twice",
     "Send high and medium review findings back, at most two rounds",
-    "Push, stop, move or review sessions, scan folders, draw diagrams, bring branches together on a new branch, and remove worktrees with their merged branches, all in AI places",
+    "Push, move or review sessions, scan folders, draw diagrams and bring branches together on a new branch, all in AI places",
+    "Stop the session it started for its work and remove that session's worktree, once the work is done, the session is idle and nothing in it is unsaved",
     "Remember things in Dispatch's memory",
     "Ask you with a card on Now, and hand finished work back as Ready for you",
 ];

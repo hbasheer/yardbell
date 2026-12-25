@@ -5,6 +5,16 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Only a message you send takes a session from the AI.** Opening a session's terminal took it over
+  at once, because the terminal answers the program's questions by itself, and a click or focus did
+  too. Now a session of the AI becomes yours only when you send it text with Enter, from its terminal
+  or a message box. Ctrl+C, Esc, the arrows, Enter on its own and a prompt answered with one key
+  leave it with the AI, and still reach the session as before. Text left unsent in a session that
+  ended does not count in a new one of the same name. Where a message and a prompt's answer look
+  the same, as with text typed at a prompt, a lone digit or y, or text cut with Ctrl+W or cleared
+  with Ctrl+L, the session stays with the AI; [Using Yardbell](docs/usage.md) lists these. Notes
+  sent from a message box take it over, also at a prompt. The Activity line now reads "Took over …
+  by sending it a message"; lines already in the log keep their words.
 - **Change or delete a deploy step.** Each step has a pencil to change its words and when, and a
   trash can to delete it, with **Undo** right after. An edited suggestion stays a suggestion, and the
   log says what changed. The phone app has both too.
@@ -14,6 +24,17 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **Dispatch's memory holds 32 KB.** Its cap goes from 8 KB to 32 KB, four times as many entries,
   and **Memory** under Dispatch in Settings measures against the new cap. Every entry is still part
   of each Dispatch turn, so a fuller memory makes each turn read more.
+- **The AI cleans up after its own work** (TODO-7). Once the work it follows is done, a To do item
+  marked done or a Linear ticket in a done state, it may stop the session it started for that work
+  and remove the session's worktree, even if you typed in the session. Yardbell checks at that
+  moment that the session is idle and that nothing in it is uncommitted, untracked or only on that
+  branch, and refuses otherwise, so the AI asks you with a card. It no longer stops any other
+  session, also not your own, another conversation's or a working one of its own, and it removes no
+  other worktree, also not one that was there before its session started. The AI's sessions carry a
+  short tag in their names, such as `hp-todo-5-k3x9qa`, so a session you start later on the same
+  branch is never taken for one of the AI's. Both steps are in the Activity log.
+- **A worktree whose git cannot list its changes is not removed as clean.** When `git status` or
+  `git log` fails in a worktree, Remove worktree says so instead of finding nothing to lose.
 - **Smaller fixes.** A deleted deploy step stays deleted when an agent or a commit lists it again,
   and **Deleted in the last day** on the **Deploy steps** tab, on the web and the phone, has
   **Restore** after its **Undo** is gone. A commit suggestion you edited keeps your words at the next

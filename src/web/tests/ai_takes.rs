@@ -40,7 +40,7 @@ fn answered(said: &Mutex<Value>, body: &Value) -> String {
     .to_string()
 }
 
-async fn fake_linear(said: Arc<Mutex<Value>>) -> String {
+pub(super) async fn fake_linear(said: Arc<Mutex<Value>>) -> String {
     let app = axum::Router::new().fallback(move |Json(body): Json<Value>| {
         let said = said.clone();
         async move {
@@ -68,7 +68,7 @@ fn com(id: &str, state: &str) -> Value {
     })
 }
 
-fn standing(assignee: &str, state: &str) -> Value {
+pub(super) fn standing(assignee: &str, state: &str) -> Value {
     let todo = json!({ "id": "s-todo", "name": "Todo", "type": "unstarted", "position": 1.0 });
     json!({
         "id": "u", "assignee": { "id": assignee },
@@ -77,7 +77,7 @@ fn standing(assignee: &str, state: &str) -> Value {
     })
 }
 
-fn set_mode(r: &Rig, project: &str, mode: Mode) {
+pub(super) fn set_mode(r: &Rig, project: &str, mode: Mode) {
     let yml = r._dir.path().join("yardbell.yml");
     let mut cfg = Config::load(&yml).unwrap();
     cfg.projects.set_mode(project, Some(mode)).unwrap();
@@ -117,7 +117,7 @@ fn next_of(r: &Rig) -> Vec<(String, Why)> {
         .collect()
 }
 
-fn said_with(tickets: Value) -> Arc<Mutex<Value>> {
+pub(super) fn said_with(tickets: Value) -> Arc<Mutex<Value>> {
     Arc::new(Mutex::new(json!({ "tickets": tickets, "standing": {} })))
 }
 
@@ -501,7 +501,7 @@ fn conversation_of(r: &Rig, key: &str) -> String {
     }
 }
 
-async fn taken_item(r: &Rig) -> (u64, String) {
+pub(super) async fn taken_item(r: &Rig) -> (u64, String) {
     ai_project(r, &fake_linear(said_with(json!([]))).await).await;
     super::agent_mode::ai_slots(r).await;
     slots_listed(r);
@@ -513,7 +513,7 @@ async fn taken_item(r: &Rig) -> (u64, String) {
     (id, conversation_of(r, &key))
 }
 
-async fn taken_ticket(r: &Rig, said: &Arc<Mutex<Value>>) -> String {
+pub(super) async fn taken_ticket(r: &Rig, said: &Arc<Mutex<Value>>) -> String {
     ai_project(r, &fake_linear(said.clone()).await).await;
     slots_listed(r);
     a_pipeline(r, "p1", "P1", json!({ "pick": [] }));

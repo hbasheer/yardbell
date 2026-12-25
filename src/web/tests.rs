@@ -15,6 +15,7 @@ use tower::ServiceExt;
 mod activity;
 mod agent_mode;
 mod ai;
+mod ai_cleanup;
 mod ai_takes;
 mod auto_merge;
 mod changes;

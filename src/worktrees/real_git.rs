@@ -251,3 +251,125 @@ async fn cleanup_counts_only_work_that_would_be_lost() {
     assert!(app.join("app.txt").exists());
     assert_eq!(git(&app, &["branch", "--list", "eng-9"]), "eng-9");
 }
+
+#[tokio::test]
+async fn a_folder_whose_changes_git_cannot_list_is_never_clean() {
+    let r = rig();
+    let app = r.root.as_path().join("app");
+    let path = repo(&app);
+    let m = local("here", r.root.as_path().to_str().unwrap());
+    let pick = crate::folders::Pick {
+        branch: "eng-10".into(),
+        new_branch: true,
+        base: "main".into(),
+    };
+    let wt = r.folders.prepare(&m, &path, &pick, "main").await.unwrap();
+    write(&Path::new(&wt.path).join("y.txt"), "y\n");
+    let index = git(Path::new(&wt.path), &["rev-parse", "--git-path", "index"]);
+    std::fs::write(Path::new(&wt.path).join(index), "not an index").unwrap();
+    let err = r.worktrees.inspect(&m, &wt.path).await.unwrap_err();
+    assert!(err.contains("git status failed"), "{err}");
+    let err = r.worktrees.inspect(&m, &path).await;
+    assert!(err.is_ok(), "the main checkout still reads: {err:?}");
+}
+
+#[tokio::test]
+async fn a_worktree_made_again_at_the_same_path_carries_no_mark_of_the_first() {
+    let r = rig();
+    let app = r.root.as_path().join("app");
+    let path = repo(&app);
+    let m = local("here", r.root.as_path().to_str().unwrap());
+    let new = crate::folders::Pick {
+        branch: "eng-11".into(),
+        new_branch: true,
+        base: "main".into(),
+    };
+    let first = r.folders.prepare(&m, &path, &new, "main").await.unwrap();
+    let mark = first
+        .made
+        .clone()
+        .expect("a worktree Yardbell makes is marked");
+    let ins = r.worktrees.inspect(&m, &first.path).await.unwrap();
+    assert_eq!(ins.made.as_deref(), Some(mark.as_str()));
+
+    git(&app, &["worktree", "remove", &first.path]);
+    git(&app, &["worktree", "add", "-q", &first.path, "eng-11"]);
+    let ins = r.worktrees.inspect(&m, &first.path).await.unwrap();
+    assert_eq!(ins.path, first.path);
+    assert_eq!(ins.made, None);
+
+    git(&app, &["worktree", "remove", &first.path]);
+    let existing = crate::folders::Pick {
+        new_branch: false,
+        ..new
+    };
+    let again = r
+        .folders
+        .prepare(&m, &path, &existing, "main")
+        .await
+        .unwrap();
+    assert_eq!(again.path, first.path);
+    let ins = r.worktrees.inspect(&m, &again.path).await.unwrap();
+    assert!(ins.made.is_some() && ins.made != Some(mark));
+}
+
+#[tokio::test]
+async fn a_branch_with_no_commits_yet_has_none_to_lose_but_its_files_still_count() {
+    let r = rig();
+    let fresh = r.root.as_path().join("fresh");
+    git(
+        &r.root,
+        &["init", "-q", "-b", "main", fresh.to_str().unwrap()],
+    );
+    let m = local("here", r.root.as_path().to_str().unwrap());
+    let at = fresh.to_str().unwrap();
+    let ins = r.worktrees.inspect(&m, at).await.unwrap();
+    assert!(ins.unpushed.is_empty() && !ins.at_risk(), "{ins:?}");
+
+    write(&fresh.join("notes.txt"), "n\n");
+    let ins = r.worktrees.inspect(&m, at).await.unwrap();
+    assert_eq!(ins.dirty, vec!["?? notes.txt".to_string()]);
+    assert!(ins.at_risk());
+
+    commit(&fresh, "a.txt", "a\n", "one");
+    let first = git(&fresh, &["rev-parse", "HEAD"]);
+    commit(&fresh, "b.txt", "b\n", "two");
+    std::fs::remove_file(
+        fresh
+            .join(".git/objects")
+            .join(&first[..2])
+            .join(&first[2..]),
+    )
+    .unwrap();
+    let err = r.worktrees.inspect(&m, at).await.unwrap_err();
+    assert!(err.contains("git log failed"), "{err}");
+}
+
+#[tokio::test]
+async fn a_linked_worktree_with_no_commits_yet_is_kept_while_it_has_files_and_removed_once_clean() {
+    let r = rig();
+    let app = r.root.as_path().join("app");
+    let path = repo(&app);
+    let m = local("here", r.root.as_path().to_str().unwrap());
+    let at = r.root.as_path().join("app-worktrees").join("eng-12");
+    let wt = at.to_str().unwrap();
+    git(&app, &["worktree", "add", "-q", "--detach", wt]);
+    git(&at, &["switch", "-q", "--orphan", "eng-12"]);
+
+    write(&at.join("notes.txt"), "n\n");
+    let ins = r.worktrees.inspect(&m, wt).await.unwrap();
+    assert!(ins.linked, "{ins:?}");
+    assert_eq!(ins.main, path);
+    assert_eq!(ins.branch, "eng-12");
+    assert_eq!(ins.dirty, ["?? notes.txt"]);
+    let refused = r.worktrees.remove(&m, &ins, false, true).await.unwrap_err();
+    assert!(matches!(refused, RemoveError::AtRisk(_)), "{refused:?}");
+    assert!(at.join("notes.txt").exists());
+
+    std::fs::remove_file(at.join("notes.txt")).unwrap();
+    let ins = r.worktrees.inspect(&m, wt).await.unwrap();
+    assert!(!ins.at_risk(), "{ins:?}");
+    r.worktrees.remove(&m, &ins, false, true).await.unwrap();
+    assert!(!at.exists());
+    assert!(app.join("app.txt").exists());
+}

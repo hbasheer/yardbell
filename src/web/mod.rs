@@ -1586,7 +1586,7 @@ async fn session_keys(
     let cfg = app.config()?;
     let m = find_machine(&cfg, &machine)?;
     app.state.hand_on(&m.name, &name);
-    app.typed_in(&cfg, &m.name, &name);
+    app.answered(&m.name, &name, &req.keys);
     app.sessions
         .send_keys(&m, &name, &req.keys)
         .await
@@ -1634,7 +1634,7 @@ async fn session_text(
         ));
     }
     app.state.hand_on(&m.name, &name);
-    app.typed_in(&cfg, &m.name, &name);
+    app.sent_text(&m.name, &name, &req.text, req.enter);
     app.sessions
         .paste(&m, &name, &req.text, req.enter)
         .await
@@ -2513,14 +2513,14 @@ pub async fn start_session(app: &AppState, req: NewSession) -> Result<Value, Api
     } else {
         req.path.trim().to_string()
     };
-    let (path, branch, created) = if req.branch.is_empty() {
+    let (path, branch, created, made) = if req.branch.is_empty() {
         let known = snap
             .folder_paths
             .iter()
             .find(|(_, p)| **p == repo)
             .and_then(|(label, _)| snap.folders.get(label).cloned())
             .unwrap_or_default();
-        (repo.clone(), known, false)
+        (repo.clone(), known, false, None)
     } else {
         let current = app
             .folders
@@ -2538,7 +2538,12 @@ pub async fn start_session(app: &AppState, req: NewSession) -> Result<Value, Api
             .prepare(&m, &repo, &pick, &current)
             .await
             .map_err(ApiError::gateway)?;
-        (prepared.path, req.branch.clone(), prepared.created)
+        (
+            prepared.path,
+            req.branch.clone(),
+            prepared.created,
+            prepared.made,
+        )
     };
     // A failed setup still starts the agent: the person sees the warning on the session and
     // the agent is told, which beats a session that never starts over a missing .env.
@@ -2605,8 +2610,7 @@ pub async fn start_session(app: &AppState, req: NewSession) -> Result<Value, Api
         app.remember_task(&m.name, &name, req.prompt.trim());
     }
     remember(app, &m.name, &repo);
-    let mut started =
-        json!({ "machine": m.name, "name": name, "path": path, "created": created, "repo": repo });
+    let mut started = json!({ "machine": m.name, "name": name, "path": path, "created": created, "made": made, "repo": repo });
     if let Some(setup) = setup {
         started["setup"] = json!(setup);
     }
@@ -3091,11 +3095,12 @@ fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<term::Job>();
     tokio::spawn(async move {
         let mut applied: Option<Plan> = None;
+        let mut reader = crate::takeover::Reader::default();
         while let Some(first) = rx.recv().await {
             let mut lines = 0;
             let mut bottom = Vec::new();
             let mut plan = None;
-            let mut typed = false;
+            let mut ended = false;
             for job in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
                 match job {
                     term::Job::Lines(n) => lines += n,
@@ -3105,16 +3110,15 @@ fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term
                     }
                     term::Job::Typed => {
                         app.state.hand_on(&m.name, &name);
-                        typed = true;
                         plan = Some(app.viewers.claim(&m.name, &name, &viewer))
                     }
+                    term::Job::Input(bytes) => app.typed(&m.name, &name, reader.keys(&bytes)),
+                    term::Job::Ended => ended = true,
                 }
             }
-            // Read for each burst of typing, since the project can change mode while the terminal is open.
-            if typed {
-                if let Ok(cfg) = app.config() {
-                    app.typed_in(&cfg, &m.name, &name);
-                }
+            // A detach or a dropped ssh link ends a terminal while its session goes on.
+            if ended && app.sessions.is_gone(&m, &name).await {
+                app.sessions.drafts.forget(&m.name, &name);
             }
             if let Some(plan) = plan.filter(|plan| applied.as_ref() != Some(plan)) {
                 if let Err(e) = app.sessions.size_viewers(&m, &name, &plan).await {
@@ -3265,6 +3269,7 @@ async fn remove_machine(
 pub(crate) mod activity_api;
 mod agent_mode_api;
 pub(crate) mod ai_api;
+pub(crate) mod ai_cleanup;
 mod ai_pause_api;
 pub(crate) mod ai_takes;
 pub mod auto_merge;

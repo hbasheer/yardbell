@@ -51,7 +51,7 @@ fn place_of(cfg: &Config, home: &Added) -> String {
     format!("{name} on {}", home.machine)
 }
 
-fn linear_key(app: &AppState) -> Result<String, String> {
+pub(super) fn linear_key(app: &AppState) -> Result<String, String> {
     let secrets = app.secrets().map_err(|e| e.1)?;
     secrets.get(LINEAR_SECRET).map(str::to_string).ok_or_else(|| {
         format!(
@@ -402,7 +402,7 @@ fn source_word(source: Source) -> &'static str {
     }
 }
 
-fn item_of(app: &AppState, work: &Work) -> Result<Todo, String> {
+pub(super) fn item_of(app: &AppState, work: &Work) -> Result<Todo, String> {
     work.item
         .parse()
         .ok()
@@ -593,6 +593,17 @@ fn only_its_own(work: &Work, tool: &str, input: &Value) -> bool {
         && input["diagram"].is_null()
 }
 
+// A session name is used again once its session is gone, so the AI's carry a tag of their own and
+// the name it keeps can never be a session the person started later.
+fn session_tag() -> String {
+    use rand::Rng;
+    rand::thread_rng()
+        .sample_iter(&rand::distributions::Alphanumeric)
+        .take(6)
+        .map(|b| char::from(b).to_ascii_lowercase())
+        .collect()
+}
+
 pub(crate) async fn start_work(
     app: &AppState,
     conversation: &str,
@@ -729,8 +740,9 @@ async fn starting(
             let asks = cfg.deploy_steps.ask_agents;
             let task = crate::followups::task(tool, false, input.clone(), asks);
             let asked = crate::mcp::for_conversation(tool, task, conversation);
-            let req: super::NewSession = serde_json::from_value(asked)
+            let mut req: super::NewSession = serde_json::from_value(asked)
                 .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+            req.name_tag = session_tag();
             let machine = req.machine.clone();
             let started = super::start_session(app, req).await?;
             app.check(&machine).await;
@@ -745,6 +757,10 @@ async fn starting(
             }
             app.taken
                 .started(&work.key, None, Some(&format!("{machine}:{name}")));
+            if let Some(path) = started["path"].as_str() {
+                app.taken
+                    .worked_in(&work.key, path, started["made"].as_str());
+            }
             app.state.touch();
             Ok(started)
         }

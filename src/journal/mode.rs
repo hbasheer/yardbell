@@ -2,9 +2,9 @@ use super::{Entry, Who};
 use crate::agent_mode::Mode;
 use crate::config::Config;
 
-pub fn taken(machine: &str, session: &str, by_typing: bool) -> Entry {
-    let text = match by_typing {
-        true => format!("Took over {session} by typing in it"),
+pub fn taken(machine: &str, session: &str, by_message: bool) -> Entry {
+    let text = match by_message {
+        true => format!("Took over {session} by sending it a message"),
         false => format!("Took over {session}"),
     };
     Entry::by(Who::You, "mode.taken", text).session(machine, session)
