@@ -14,7 +14,6 @@ import { optionLabel, readable } from '@/dispatch/model'
 import { FollowUps } from '@/followups/FollowUps'
 import { cn } from '@/lib/class-names'
 import { askText } from '@/lib/confirm'
-import { sessionBase } from '@/lib/mode'
 import { ago, clock, postRun, tokens } from '@/pipelines/model'
 import { HeldBox, WaitBox, type RunAct } from '@/pipelines/Runs'
 import { askNotes, summaryLines, type AskDetail, type Card, type Item, type Kind, type Summary } from './model'
@@ -149,8 +148,8 @@ function SummaryButtons({ card, summary, a }: { card: Card; summary?: Summary; a
     a.decide(
       card,
       async () => {
-        await api('POST', `${sessionBase(card.machine, card.name)}/take-over`, {})
-        toast(`${card.name} is yours now.`)
+        await api('POST', `/api/ai/work/${enc(summary.conversation)}/take-over`, {})
+        toast(`${card.name || card.title} is yours now.`)
       },
       true
     )
@@ -159,11 +158,9 @@ function SummaryButtons({ card, summary, a }: { card: Card; summary?: Summary; a
       <Button size="sm" variant="outline" disabled={busy} onClick={() => void sendBack(summary, a, card)}>
         Send back
       </Button>
-      {card.name && (
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void takeOver()}>
-          Take over
-        </Button>
-      )}
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void takeOver()}>
+        Take over
+      </Button>
     </>
   )
 }

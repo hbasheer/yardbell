@@ -29,6 +29,10 @@ export function sendBack(server: PairedServer, conversation: string, line: strin
   return client(server, fetched).post(`/api/ai/work/${encodeURIComponent(conversation)}/send-back`, { line })
 }
 
+export function takeOver(server: PairedServer, conversation: string, fetched?: typeof fetch): Promise<unknown> {
+  return client(server, fetched).post(`/api/ai/work/${encodeURIComponent(conversation)}/take-over`, {})
+}
+
 export type Given = { started?: string[]; left?: { key: string; id: string; why: string }[] }
 
 export function startNext(server: PairedServer, keys: string[], fetched?: typeof fetch): Promise<Given> {

@@ -5,6 +5,10 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Take over on a hand-back summary takes the work it came from.** On a **Ready to merge** card
+  whose summary came from a pipeline run that already finished, **Take over** left that work with the
+  AI, so the summary, its questions and **Send back** stayed. Now it takes the work the summary came
+  from, and **Runs that ended** cards with a summary offer **Take over** too, on the web and the phone.
 - **AI rules in Settings** (TODO-7). Settings, **Agent mode** lists the rules for when the AI may
   stop sessions and remove worktrees, each with a checkbox: whether it may do either, also after you
   typed in the session, only its own session and the worktree Yardbell made for it, only when the
