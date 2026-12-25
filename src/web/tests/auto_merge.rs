@@ -315,6 +315,10 @@ async fn the_ais_work_never_merges_by_itself() {
     let r = rig();
     set_auto(&r, true);
     super::agent_mode::with_levels(&r, |am| am.everywhere = crate::agent_mode::Mode::Ai);
+    r.app
+        .fenced
+        .mark("hp", "hp-eng-1301", chrono::Local::now())
+        .unwrap();
     let mut tried = HashSet::new();
     watch(&r, "app/inbox.rb", 12).await;
     reviewed(&r, HEAD, "ready");

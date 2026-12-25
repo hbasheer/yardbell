@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.126] - 2026-12-25
+
 - **Only a message you send takes a session from the AI.** Opening a session's terminal took it over
   at once, because the terminal answers the program's questions by itself, and a click or focus did
   too. Now a session of the AI becomes yours only when you send it text with Enter, from its terminal
