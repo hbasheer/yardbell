@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { ExternalLink } from 'lucide-react-native'
 import { Linking, Pressable, Text, View } from 'react-native'
 import { readTab } from '../deploy-steps/api'
-import { AddStep, DeletedBar, DeploySteps, useUndoDelete } from '../deploy-steps/DeploySteps'
+import { AddStep, DeletedBar, DeletedSteps, DeploySteps, useUndoDelete } from '../deploy-steps/DeploySteps'
 import { listTitle, pullOf, type DeployList, type Stage } from '../deploy-steps/model'
 import { Fold, Pill } from '../dispatch/cards/parts'
 import type { Tone } from '../dispatch/cards/model'
@@ -105,6 +105,11 @@ export function DeployStepsTab({ server, poll, bottom }: { server: PairedServer;
           <Fold summary={`Done ${tab.done.length}`}>
             <Lists {...shared} lists={tab.done} />
           </Fold>
+        </View>
+      ) : null}
+      {tab.deleted?.length ? (
+        <View style={styles.done}>
+          <DeletedSteps server={server} steps={tab.deleted} onRestored={reload} fail={setFailed} />
         </View>
       ) : null}
     </TabScroll>

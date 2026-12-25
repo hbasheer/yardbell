@@ -8,7 +8,7 @@ import { AddProject } from '@/shell/AddProject'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/class-names'
 import { askChoice } from '@/lib/confirm'
-import { giveAll, type Given, type NextItem } from '@/now/model'
+import { giveAll, startedWords, type Given, type NextItem } from '@/now/model'
 import { Group, Row, Section, Segmented, SwitchRow, inputClass } from './ui'
 import { AiRulesGroup } from './AiRules'
 
@@ -192,7 +192,7 @@ async function offerWaiting() {
       (keys) => api<Partial<Given>>('POST', '/api/ai/next/start', { keys })
     )
     for (const left of r.left) toast.error(left.why)
-    if (r.started.length) toast(`The AI takes ${r.started.length === 1 ? 'it' : `these ${r.started.length}`} now.`)
+    if (r.started.length) toast(startedWords(r.started, waiting))
   } catch (e) {
     toast.error((e as Error).message)
   }
@@ -294,8 +294,8 @@ export function AgentModeSection() {
   }
 
   const mode = (c: Choice): Mode | null => (c === 'inherit' ? null : c)
-  const level = async (key: string, c: Choice, url: string, body: object, said: (n: number) => string) => {
-    if ((await send(key, c, url, body, said)) && c === 'ai') await offerWaiting()
+  const level = async (key: string, c: Choice, url: string, body: object, said: (n: number) => string, inherited: Mode = 'human') => {
+    if ((await send(key, c, url, body, said)) && (c === 'inherit' ? inherited : c) === 'ai') await offerWaiting()
   }
   const everywhere = (pending.everywhere as Choice) || ai.everywhere || 'human'
   const linearTo = (pending.linear as string | undefined) ?? ai.linear_to ?? ''
@@ -364,7 +364,7 @@ export function AgentModeSection() {
                 <Segmented<Choice>
                   label={`Agent mode for ${m.name}`}
                   value={value}
-                  onChange={(c) => void level(`m:${m.name}`, c, '/api/agent-mode', { machines: { [m.name]: mode(c) } }, (n) => levelText(m.name, mode(c), n))}
+                  onChange={(c) => void level(`m:${m.name}`, c, '/api/agent-mode', { machines: { [m.name]: mode(c) } }, (n) => levelText(m.name, mode(c), n), ai.everywhere || 'human')}
                   options={[
                     ['human', 'Human'],
                     ['ai', 'AI'],
@@ -409,7 +409,7 @@ export function AgentModeSection() {
                   <Segmented<Choice>
                     label={`Agent mode for ${p.name}`}
                     value={value}
-                    onChange={(c) => void level(`p:${p.id}`, c, '/api/projects/mode', { id: p.id, mode: mode(c) }, (n) => switchedText(p.name, mode(c), n))}
+                    onChange={(c) => void level(`p:${p.id}`, c, '/api/projects/mode', { id: p.id, mode: mode(c) }, (n) => switchedText(p.name, mode(c), n), around(ai, projects, p))}
                     options={[
                       ['human', 'Human'],
                       ['ai', 'AI'],

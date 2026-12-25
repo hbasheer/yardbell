@@ -38,7 +38,7 @@ pub const NOW: [&str; 8] = [
     "Takes new Linear tickets and To do items in AI places, up to Tickets at once",
     "Answer an agent, and retry or send back a step at most twice",
     "Send high and medium review findings back, at most two rounds",
-    "Push, move or review sessions in AI places",
+    "Push, move or review sessions, scan folders, draw diagrams and bring branches together on a new branch, all in AI places",
     "Stop sessions and remove worktrees as your AI rules allow: as they start, only the session it started for its work and that session's worktree, once the work is done, the session is idle and nothing in it is unsaved",
     "Remember things in Dispatch's memory",
     "Ask you with a card on Now, and hand finished work back as Ready for you",
@@ -158,7 +158,9 @@ fn card(tool: &str, input: &Value, facts: Facts) -> Option<&'static str> {
                 action,
                 "did_it" | "continue_pass" | "continue_fail" | "go_on" | "start_next"
             );
-            if action == "retry" && facts.tries >= MAX_TRIES {
+            let tries_again =
+                action == "retry" || (action == "answer" && facts.wait == Some(WaitKind::NoResult));
+            if tries_again && facts.tries >= MAX_TRIES {
                 return Some("the step has failed three times");
             }
             (decides || (held && action != "drop"))

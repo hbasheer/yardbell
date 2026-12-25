@@ -50,7 +50,8 @@ export type DeployList = {
 export type StepCounts = { list: string; open: number; before: number; suggested: number; done: number }
 export type SessionCounts = StepCounts & { machine: string; name: string }
 export type ShippedSteps = { list: string; done: number; all: number; suggested: number; open: { text: string; when: When }[] }
-export type DeployTab = { tickets: { ticket: string; lists: DeployList[] }[]; done: DeployList[]; trouble: string | null }
+export type DeletedStep = { id: string; text: string; when: When; deleted: string; list: string; work: Work }
+export type DeployTab = { tickets: { ticket: string; lists: DeployList[] }[]; done: DeployList[]; deleted?: DeletedStep[]; trouble: string | null }
 export type Target = { list: string } | { machine: string; name: string } | { ticket: string }
 
 export function stepsLine(c?: StepCounts | null): string | null {
@@ -95,10 +96,12 @@ export function fromWords(from: Origin): string {
   }
 }
 
-export function listTitle(list: DeployList): string {
-  const named = [list.work.ticket, list.work.title].filter(Boolean).join(' ')
-  return named || list.work.branch || 'Deploy steps'
+export function workTitle(work: Work): string {
+  const named = [work.ticket, work.title].filter(Boolean).join(' ')
+  return named || work.branch || 'Deploy steps'
 }
+
+export const listTitle = (list: DeployList) => workTitle(list.work)
 
 export const pullOf = (list: DeployList) => (list.key.kind === 'pull' ? list.key.url : '')
 

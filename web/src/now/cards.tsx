@@ -119,16 +119,18 @@ function SummaryBox({ summary }: { summary: Summary }) {
   )
 }
 
+const unsentLines = new Map<string, string>()
+
 async function sendBack(summary: Summary, a: Acts, card: Card) {
   const line = await askText({
     title: 'Send it back to the AI?',
     body: 'What should it change? The AI goes on with your line.',
     confirm: 'Send back',
-    value: '',
+    value: unsentLines.get(summary.conversation) ?? '',
     max: 500
   })
   if (line === null || !line.trim()) return
-  await a.decide(
+  const sent = await a.decide(
     card,
     async () => {
       await api('POST', `/api/ai/work/${enc(summary.conversation)}/send-back`, { line: line.trim() })
@@ -136,6 +138,8 @@ async function sendBack(summary: Summary, a: Acts, card: Card) {
     },
     true
   )
+  if (sent) unsentLines.delete(summary.conversation)
+  else unsentLines.set(summary.conversation, line.trim())
 }
 
 function SummaryButtons({ card, summary, a }: { card: Card; summary?: Summary; a: Acts }) {

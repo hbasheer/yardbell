@@ -286,9 +286,11 @@ impl AppState {
         }
     }
 
+    // Judged on the same plain path as the AI's step, so `//` or `/./` cannot miss the project.
     pub(crate) fn fence_for(&self, cfg: &Config, machine: &str, path: &str) -> Option<Fence> {
+        let place = crate::ai::place::plain(path).unwrap_or_else(|| path.to_string());
         let ai =
-            crate::agent_mode::mode_at(cfg, machine, Some(path)) == crate::agent_mode::Mode::Ai;
+            crate::agent_mode::mode_at(cfg, machine, Some(&place)) == crate::agent_mode::Mode::Ai;
         Fence::for_folder(&cfg.pull_requests, &label_of(path), path, ai)
     }
 
@@ -1916,7 +1918,7 @@ fn tell_the_ai(app: &AppState, id: &str, step: &Value, decision: &str) {
         step: crate::dispatch::step_subject(step),
         decision: decision.into(),
     };
-    app.wakes.push(&work, event);
+    ai_api::wake_if_the_ais(app, &work, event);
 }
 
 async fn decide(

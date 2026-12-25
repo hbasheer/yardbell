@@ -1,5 +1,5 @@
 use super::capture::{self, session_key, Place};
-use super::{parse, rules, DeploySteps, Key, Origin};
+use super::{parse, rules, DeploySteps, Key, List, Origin};
 use crate::config::{Config, Machine};
 use crate::snapshot::Activity;
 use crate::state::SessionView;
@@ -161,8 +161,8 @@ impl Listen {
         let merged = watched.after.as_ref().and_then(|key| store.list_of(key));
         let on_merged = |item: &&String| {
             let text = rules::masked(&rules::stated_of(item).text).0;
-            let mut steps = merged.iter().flat_map(|l| &l.steps);
-            steps.any(|s| s.reads_as(&text))
+            let on = |l: &List| l.steps.iter().any(|s| s.reads_as(&text)) || l.deleted_as(&text);
+            merged.as_ref().is_some_and(on)
         };
         let items: Vec<String> = items.iter().filter(|i| !on_merged(i)).cloned().collect();
         let from = Origin::Session {

@@ -1278,7 +1278,7 @@ fn an_edit_outlasts_the_agent_listing_its_steps_again() {
 }
 
 #[test]
-fn a_changed_step_listed_again_while_deleted_is_not_put_back_twice() {
+fn a_changed_step_listed_again_while_deleted_stays_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let s = store(&dir);
     let new = state(&s, &pull(1), &[TELL_SUPPORT], &agent(), 0);
@@ -1288,10 +1288,12 @@ fn a_changed_step_listed_again_while_deleted_is_not_put_back_twice() {
     s.delete(id, at(2)).unwrap();
     let again = state(&s, &pull(1), &[TELL_SUPPORT], &agent(), 3);
 
-    assert_eq!(s.restore(id, at(4)), Ok(again[0].clone()));
+    assert_eq!(again, vec![]);
+    assert!(list(&s, &pull(1)).steps.is_empty());
+    s.restore(id, at(4)).unwrap();
     assert_eq!(
         texts(&list(&s, &pull(1))),
-        ["tell support the new prices are out"]
+        ["post the new prices in #support"]
     );
 }
 
@@ -1355,7 +1357,7 @@ fn a_deleted_step_comes_back_in_its_place_within_a_day() {
     s.delete(&id, at(7)).unwrap();
     s.prune(at(7) + Duration::days(1)).unwrap();
     assert_eq!(
-        s.restore(&id, at(8)),
+        s.restore(&id, at(7) + Duration::days(1)),
         Err(Error::Missing(
             "This deploy step is not there any more".into()
         ))
@@ -1390,7 +1392,7 @@ fn a_list_whose_steps_are_all_deleted_holds_nothing_until_one_comes_back() {
     assert_eq!(s.due().len(), 1);
 
     s.delete(&id, at(5)).unwrap();
-    s.prune(at(5) + Duration::days(1)).unwrap();
+    s.prune(at(5) + Duration::days(KEEP_DAYS)).unwrap();
     assert_eq!(s.lists(), vec![], "a list with nothing left goes");
 }
 

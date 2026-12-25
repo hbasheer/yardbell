@@ -128,13 +128,12 @@ pub fn dismissed(r: &Remembered, words: &str) -> Entry {
     .answer(&r.id)
 }
 
-pub fn not_remembered(conversation: &str, about: &str, why: &str) -> Entry {
-    Entry::by(
-        Who::Ai,
-        "ai.not_remembered",
-        format!("Your answer on {about} was used once and not remembered: {why}"),
-    )
-    .conversation(conversation)
+pub fn not_remembered(conversation: &str, about: &str, why: &str, dismissed: bool) -> Entry {
+    let text = match dismissed {
+        true => format!("The AI may ask about {about} again, since it could not be kept: {why}"),
+        false => format!("Your answer on {about} was used once and not remembered: {why}"),
+    };
+    Entry::by(Who::Ai, "ai.not_remembered", text).conversation(conversation)
 }
 
 pub fn answer_edited(r: &Remembered, words: &str) -> Entry {

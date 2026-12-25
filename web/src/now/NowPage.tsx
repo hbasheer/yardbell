@@ -13,7 +13,7 @@ import { ago } from '@/pipelines/model'
 import { EmptyState } from '@/settings/ui'
 import { pageOfLegacy } from '@/shell/pages'
 import { NowCard, type Acts } from './cards'
-import { arrange, giveAll, GROUP, itemsOf, pairOf, settled, visible, withAsks, type Acted, type Card, type Given, type Item, type NextItem, type Now } from './model'
+import { arrange, giveAll, GROUP, itemsOf, pairOf, settled, startedWords, visible, withAsks, type Acted, type Card, type Given, type Item, type NextItem, type Now } from './model'
 import { NextForAi } from './NextForAi'
 
 const EVERY = 15_000
@@ -149,7 +149,7 @@ export function NowPage({ state, updated, collapsed, onOpenSession }: Props) {
   const startNext = (keys: string[]) =>
     giveNext(
       () => giveAll(keys, (some) => api<Partial<Given>>('POST', '/api/ai/next/start', { keys: some })),
-      (r) => (r.started?.length ? `The AI takes ${r.started.length === 1 ? 'it' : `these ${r.started.length}`} now.` : '')
+      (r) => startedWords(r.started ?? [], next.items)
     )
   const skipNext = (key: string) =>
     giveNext(

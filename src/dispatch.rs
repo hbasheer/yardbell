@@ -464,6 +464,10 @@ impl Dispatch {
         ai_conversation_in(&self.shared.lock(), key)
     }
 
+    pub fn ai_owner_of(&self, key: &str) -> Option<String> {
+        ai_owner_in(&self.shared.lock(), key)
+    }
+
     pub fn ai_work(&self, id: &str) -> Option<AiWork> {
         self.shared.lock().get(id)?.stored.ai.clone()
     }
@@ -1400,18 +1404,24 @@ fn earlier_review_in(
     })
 }
 
-// A session the AI started belongs to the conversation that started it, so it never gets a second.
-fn ai_conversation_in(chats: &HashMap<String, Conversation>, key: &str) -> Option<String> {
+fn ai_owner_in(chats: &HashMap<String, Conversation>, key: &str) -> Option<String> {
     let ai = || chats.values().filter(|c| c.stored.ai.is_some());
     if let Some(c) = ai().find(|c| c.stored.ai.as_ref().is_some_and(|w| w.key == key)) {
         return Some(c.stored.id.clone());
     }
-    if let Some(c) = ai().find(|c| c.stored.follows.iter().any(|k| k == key)) {
-        return Some(c.stored.id.clone());
+    ai().find(|c| c.stored.follows.iter().any(|k| k == key))
+        .map(|c| c.stored.id.clone())
+}
+
+// A session the AI started belongs to the conversation that started it, so it never gets a second.
+fn ai_conversation_in(chats: &HashMap<String, Conversation>, key: &str) -> Option<String> {
+    if let Some(id) = ai_owner_in(chats, key) {
+        return Some(id);
     }
     if !key.starts_with("session:") {
         return None;
     }
+    let ai = || chats.values().filter(|c| c.stored.ai.is_some());
     ai().filter(|c| {
         c.stored
             .sessions

@@ -5,6 +5,26 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **AI rules in Settings** (TODO-7). Settings, **Agent mode** lists the rules for when the AI may
+  stop sessions and remove worktrees, each with a checkbox: whether it may do either, also after you
+  typed in the session, only its own session and the worktree Yardbell made for it, only when the
+  work is finished, only when the session is idle, and only when nothing is unsaved. They all start
+  on, as the AI worked until now, and an older settings file keeps them on. The two that can cost
+  you work when off carry a warning. **Add rule** adds your own **Ask me first** or **Never** rule,
+  for a step, a machine and a folder, with a checkbox, a pencil and a trash can. Yardbell reads the
+  rules at the moment of each step and names the rule in a refusal. Only you change them: the AI,
+  Dispatch and outside tools may read them, and every change from them is refused. Each change you
+  make is in the Activity log, and so is each rule Undo puts back. A refusal by a rule names it in
+  the Activity log too, and a card made by an **Ask me first** rule names the rule that asked. A
+  rule for a repository's folder also covers its worktrees. A removal is checked against the
+  worktree git finds, however the path is written, and a stop against where the session really
+  works. Two open Settings tabs no longer undo each other's changes: the list follows changes made
+  elsewhere, and a save from a page that missed one is refused. A program running as you on the
+  server's own machine can still change the rules by editing `yardbell.yml`, as the usage guide
+  says.
+
+## [0.11.126] - 2026-12-25
+
 - **Only a message you send takes a session from the AI.** Opening a session's terminal took it over
   at once, because the terminal answers the program's questions by itself, and a click or focus did
   too. Now a session of the AI becomes yours only when you send it text with Enter, from its terminal
@@ -33,25 +53,18 @@ and the project uses [Semantic Versioning](https://semver.org).
   other worktree, also not one that was there before its session started. The AI's sessions carry a
   short tag in their names, such as `hp-todo-5-k3x9qa`, so a session you start later on the same
   branch is never taken for one of the AI's. Both steps are in the Activity log.
-- **AI rules in Settings** (TODO-7). Settings, **Agent mode** lists the rules for when the AI may
-  stop sessions and remove worktrees, each with a checkbox: whether it may do either, also after you
-  typed in the session, only its own session and the worktree Yardbell made for it, only when the
-  work is finished, only when the session is idle, and only when nothing is unsaved. They all start
-  on, as the AI worked until now, and an older settings file keeps them on. The two that can cost
-  you work when off carry a warning. **Add rule** adds your own **Ask me first** or **Never** rule,
-  for a step, a machine and a folder, with a checkbox, a pencil and a trash can. Yardbell reads the
-  rules at the moment of each step and names the rule in a refusal. Only you change them: the AI,
-  Dispatch and outside tools may read them, and every change from them is refused. Each change you
-  make is in the Activity log, and so is each rule Undo puts back. A refusal by a rule names it in
-  the Activity log too, and a card made by an **Ask me first** rule names the rule that asked. A
-  rule for a repository's folder also covers its worktrees. A removal is checked against the
-  worktree git finds, however the path is written, and a stop against where the session really
-  works. Two open Settings tabs no longer undo each other's changes: the list follows changes made
-  elsewhere, and a save from a page that missed one is refused. A program running as you on the
-  server's own machine can still change the rules by editing `yardbell.yml`, as the usage guide
-  says.
 - **A worktree whose git cannot list its changes is not removed as clean.** When `git status` or
   `git log` fails in a worktree, Remove worktree says so instead of finding nothing to lose.
+- **Smaller fixes.** A deleted deploy step stays deleted when an agent or a commit lists it again,
+  and **Deleted in the last day** on the **Deploy steps** tab, on the web and the phone, has
+  **Restore** after its **Undo** is gone. A commit suggestion you edited keeps your words at the next
+  push. The AI's answer to a step that gave no result goes on a card after three tries, **Does at
+  once** lists every step the AI takes by itself, and news about work that is yours or in a Human
+  place no longer wakes it. A session started by hand in an AI place merges by itself again when it
+  is low risk. **Next for the AI** keeps its Linear tickets while Linear cannot be read, and **Not
+  this one** lasts while an item's project is Human. **Stop asking about this** says on the Activity
+  page when it cannot be kept, a **Send back** that fails keeps your line, and a run the AI started
+  says **by the AI** and has **Open the AI's conversation** on the phone too.
 
 ## [0.11.125] - 2026-12-24
 
@@ -111,18 +124,19 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **An older phone app says Started by you for an item the AI started.** It draws the item, and the
   words are right once the phone app updates.
 - **The AI acts within a fixed line.** Some steps it never takes, some wait for your tap on **Now**
-  as **The AI proposes ...**, and the rest it takes at once. Settings, **Agent mode** lists all three
-  under **When the AI acts**, and no setting or rule changes them. What your Dispatch rules deny, the
-  AI may not do either. Work in a Human place, and work you took over or typed into, is out of its
-  reach, also a session that outlives a run you took over. Taking work over closes the AI's open
-  questions about it.
+  on a step card marked **Proposed by the AI**, and the rest it takes at once. Settings, **Agent
+  mode** lists all three under **When the AI acts**, and no setting or rule changes them. What your
+  Dispatch rules deny, the AI may not do either. Work in a Human place, and work you took over or
+  typed into, is out of its reach, also a session that outlives a run you took over. Taking work
+  over closes the AI's open questions about it.
 - **The AI never merges.** Not with the **Merge** button, `merge_pull`, a merge command, a merge tool
   or a push to main, and not with **Let agents merge** on: sessions Yardbell starts in AI places keep
   the merge fence, which refuses a push to main there too, and a session that started without it,
   or with a fence that let pushes to main through, stays yours whatever **Let agents merge** says. A
-  Dispatch conversation that asks to merge a session the AI drives waits for your tap. It cannot start a pipeline with a step that merges,
-  a run it drives cannot merge from its own Dispatch turns, and **Merge low-risk pull requests by
-  themselves** leaves its work for your tap.
+  Dispatch conversation that asks to merge a session the AI drives waits for your tap. The AI
+  cannot start a pipeline that has a step that merges, by a tool or call named for a merge or a
+  command such as `gh pr merge` or a push to main, a run it drives cannot merge from its own Dispatch
+  turns, and **Merge low-risk pull requests by themselves** leaves its work for your tap.
 - **The AI asks you on Now.** **The AI asks** is the first group on **Now** on the web and the phone,
   with what the AI found, its **Advice** and **Why**, its choices as buttons and a box for your own
   words. Writing in its conversation answers too, and the AI goes on with your answer. The phone

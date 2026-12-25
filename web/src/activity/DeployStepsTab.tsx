@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { ChevronRight, ExternalLink } from 'lucide-react'
 import { api } from '@/dashboard/model'
 import { pill, TONE } from '@/dashboard/PullMarks'
-import { AddStep, DeploySteps } from '@/deploysteps/DeploySteps'
+import { AddStep, DeletedSteps, DeploySteps } from '@/deploysteps/DeploySteps'
 import { listTitle, type DeployList, type DeployTab } from '@/deploysteps/model'
 import { cn } from '@/lib/class-names'
 import { inputClass } from '@/settings/ui'
@@ -120,6 +120,7 @@ export function DeployStepsTab() {
             )}
           </section>
         )}
+        {tab && <DeletedSteps steps={tab.deleted} onRestored={read} />}
       </div>
     </div>
   )

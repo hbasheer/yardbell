@@ -54,6 +54,10 @@ pub(crate) fn due_now(app: &AppState) -> Vec<(AiWork, Vec<Event>)> {
     {
         tracing::warn!(error = %e, "could not let go of ended sessions' fence marks");
     }
+    if !crate::agent_mode::works_anywhere(&cfg) && app.wakes.holds_nothing() {
+        app.wakes.rest();
+        return Vec::new();
+    }
     let screens: HashMap<String, String> = view
         .sessions
         .iter()
@@ -79,6 +83,14 @@ pub(crate) fn due_now(app: &AppState) -> Vec<(AiWork, Vec<Event>)> {
 }
 
 async fn round(app: &Arc<AppState>) {
+    for work in app.wakes.stuck_at_start() {
+        let conversation = app
+            .dispatch
+            .ai_conversation_of(&work.key)
+            .unwrap_or_default();
+        app.journal
+            .record(journal::ai::stuck(&conversation, &work.title));
+    }
     super::ai_takes::forget_what_left(app);
     super::ai_takes::look(app, chrono::Local::now(), false).await;
     let due = due_now(app);
@@ -183,7 +195,6 @@ fn bad(message: &str) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, message.into())
 }
 
-// What the person said, in words for the log, and the answer as it is kept.
 fn said(ask: &Value, answer: Answer) -> Result<(String, Answer), ApiError> {
     match (answer.key, answer.text) {
         (Some(key), None) => {
@@ -241,11 +252,24 @@ fn remember_from(
     choice: Option<String>,
     dismissed: bool,
 ) -> Option<Entry> {
-    let key = ask["key"].as_str().filter(|k| !k.is_empty())?;
+    let question = ask["question"].as_str().unwrap_or_default();
+    let Some(key) = ask["key"].as_str().filter(|k| !k.is_empty()) else {
+        let why = "it was asked before Yardbell remembered answers";
+        let about = ask["about"]
+            .as_str()
+            .filter(|a| !a.is_empty())
+            .unwrap_or(question);
+        return dismissed.then(|| journal::ai::not_remembered(conversation, about, why, true));
+    };
     let about = ask["about"].as_str().unwrap_or(key);
     let Ok(scope) = serde_json::from_value::<Scope>(ask["scope"].clone()) else {
         let why = "Yardbell could not tell where this work is";
-        return Some(journal::ai::not_remembered(conversation, about, why));
+        return Some(journal::ai::not_remembered(
+            conversation,
+            about,
+            why,
+            dismissed,
+        ));
     };
     let words = scope.words(cfg);
     let given = Remembered {
@@ -253,7 +277,7 @@ fn remember_from(
         about: about.to_string(),
         key: key.to_string(),
         scope,
-        question: ask["question"].as_str().unwrap_or_default().to_string(),
+        question: question.to_string(),
         answer: answer.to_string(),
         choice,
         dismissed,
@@ -266,8 +290,22 @@ fn remember_from(
     Some(match app.answers.remember(given) {
         Ok(r) if dismissed => journal::ai::dismissed(&r, &words),
         Ok(r) => journal::ai::remembered(&r, &words),
-        Err(refused) => journal::ai::not_remembered(conversation, about, &refused.message()),
+        Err(refused) => {
+            journal::ai::not_remembered(conversation, about, &refused.message(), dismissed)
+        }
     })
+}
+
+// News held for work that left the AI would wake it once that work is over, on work that was
+// never its own again. Work that is over already has no place, so its answer still goes on.
+pub(crate) fn wake_if_the_ais(app: &AppState, work: &AiWork, event: Event) {
+    if let Ok(cfg) = app.config() {
+        let place = crate::mcp::with_seen(app, &cfg, |seen| of_work(seen, &work.key));
+        if matches!(place, Place::Yours | Place::Human) {
+            return;
+        }
+    }
+    app.wakes.push(work, event);
 }
 
 // The card answers every ticket that joined it, so each of their works wakes too.
@@ -276,7 +314,7 @@ fn wake_all(app: &AppState, conversation: &str, joined: &[String], event: &Event
         .chain(joined.iter().map(String::as_str))
         .filter_map(|c| app.dispatch.ai_work(c));
     for work in works {
-        app.wakes.push(&work, event.clone());
+        wake_if_the_ais(app, &work, event.clone());
     }
 }
 
@@ -296,6 +334,12 @@ async fn answer(
     let question = answered["question"].as_str().unwrap_or_default();
     app.journal
         .record(journal::ai::answered(&conversation, question, &words));
+    // Stored before the card's joined asks settle and the AI wakes, so an ask on the same subject
+    // finds the answer instead of opening a second card.
+    if let Some(entry) = remember_from(&app, &cfg, &conversation, &answered, &words, choice, false)
+    {
+        app.journal.record(entry);
+    }
     let settled = json!({ "status": answered["status"], "answer": answered["answer"] });
     let joined = app.dispatch.settle_joined(&conversation, &ask, &settled);
     let woken = Event::Answered {
@@ -303,10 +347,6 @@ async fn answer(
         answer: words.clone(),
     };
     wake_all(&app, &conversation, &joined, &woken);
-    if let Some(entry) = remember_from(&app, &cfg, &conversation, &answered, &words, choice, false)
-    {
-        app.journal.record(entry);
-    }
     app.state.touch();
     Ok(Json(json!({ "ok": true, "ask": answered })).into_response())
 }
@@ -446,7 +486,8 @@ async fn send_back(
     }
     app.dispatch
         .send_back(&conversation, line)
-        .map_err(refused)?;
+        .map_err(refused)?
+        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "It was already sent back.".into()))?;
     app.journal
         .record(journal::ai::sent_back(&conversation, line));
     let event = Event::SentBack {

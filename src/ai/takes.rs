@@ -87,6 +87,9 @@ pub struct Next {
 pub struct Read {
     pub linear: Option<Result<(String, Vec<Work>), String>>,
     pub todos: Vec<(String, Vec<Work>)>,
+    // Every item still on the To do list, in AI places or not, so Not this one outlasts a look
+    // while its project is Human.
+    pub on_list: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -314,7 +317,10 @@ impl Taken {
                         _ => true,
                     };
                 }
-                let prunable = key.starts_with(TODO_KEYS) || read_linear;
+                let prunable = match key.starts_with(TODO_KEYS) {
+                    true => !(matches!(mark, Mark::Skipped { .. }) && read.on_list.contains(key)),
+                    false => read_linear,
+                };
                 !prunable || active(mark)
             });
             for work in found.iter().filter(|w| busy.contains(&w.key)) {
@@ -327,7 +333,20 @@ impl Taken {
                         .insert(work.key.clone(), Mark::Ran { at: at.clone() });
                 }
             }
-            let picked = pick(&found, &stored.marks, busy, room);
+            let mut picked = pick(&found, &stored.marks, busy, room);
+            if failed_linear {
+                let still_next = |n: &&Next| {
+                    let mark = stored.marks.get(&n.work.key);
+                    !n.work.key.starts_with(TODO_KEYS)
+                        && !busy.contains(&n.work.key)
+                        && match n.why {
+                            Why::Waiting => matches!(mark, Some(Mark::Waiting { .. })),
+                            Why::Limit => mark.is_none(),
+                        }
+                };
+                let kept: Vec<Next> = stored.next.iter().filter(still_next).cloned().collect();
+                picked.next.splice(0..0, kept);
+            }
             stored.next = picked.next.clone();
             stored.problem = problem;
             stored.last = Some(at.clone());
@@ -578,6 +597,7 @@ mod tests {
         Read {
             linear: Some(Ok((FINGERPRINT.into(), linear))),
             todos: vec![(SLOTS.into(), todos)],
+            on_list: HashSet::new(),
         }
     }
 
@@ -695,6 +715,7 @@ mod tests {
                 ],
             ))),
             todos: vec![(SLOTS.into(), vec![])],
+            on_list: HashSet::new(),
         };
         let picked = taken.settle(&wider, &none(), |_| false, 2, now());
         assert!(picked.start.is_empty());
@@ -757,6 +778,7 @@ mod tests {
         let failed = Read {
             linear: Some(Err("Linear said: rate limited".into())),
             todos: vec![(SLOTS.into(), vec![])],
+            on_list: HashSet::new(),
         };
         taken.settle(&failed, &none(), |_| false, 2, now());
         assert!(matches!(
@@ -836,6 +858,7 @@ mod tests {
         let by_hand = |slots: Vec<Work>, unplaced: Vec<Work>| Read {
             linear: None,
             todos: vec![(SLOTS.into(), slots), ("todo:none".into(), unplaced)],
+            on_list: HashSet::new(),
         };
         taken.settle(&by_hand(vec![], vec![]), &none(), |_| false, 2, now());
         let both = by_hand(vec![], vec![item(1, "", 0), item(2, "", 1)]);
@@ -915,6 +938,7 @@ mod tests {
         let off = Read {
             linear: None,
             todos: vec![],
+            on_list: HashSet::new(),
         };
         taken.settle(&off, &none(), |_| false, 2, now());
         let back = taken.settle(
