@@ -13,6 +13,10 @@ and the project uses [Semantic Versioning](https://semver.org).
   the same words through Yardbell's MCP server brought a deleted step back as a suggestion. Now it is
   refused and told you deleted it, as an agent listing it again is ignored. A step you add yourself
   still comes back.
+- **Switching a place to AI asks only about what waits there.** The offer to start items already
+  waiting listed every AI place, so items you kept waiting elsewhere were asked about again at each
+  switch. Now it lists only the items in the place you switched: all of them for **Everywhere**, the
+  machine's projects for a machine, and the project and the projects inside it for a project.
 - **AI rules in Settings** (TODO-7). Settings, **Agent mode** lists the rules for when the AI may
   stop sessions and remove worktrees, each with a checkbox: whether it may do either, also after you
   typed in the session, only its own session and the worktree Yardbell made for it, only when the
