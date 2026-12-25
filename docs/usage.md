@@ -2160,8 +2160,9 @@ dropped or not, and **Undo** in the message that follows, for 8 seconds, puts it
 After that, **Deleted in the last day** at the end of the **Deploy steps** tab lists it with
 **Restore**, for a day. A deleted step counts nowhere: a list whose steps are all deleted needs
 nothing, holds no merge, sends no alert and leaves the **Deploy steps** tab. It stays deleted when an
-agent lists it again or a new commit finds it again, for 90 days; a step you add yourself with the
-same words comes back. The phone app has the same pencil and
+agent lists it again, a new commit finds it again or an outside tool adds it again through
+Yardbell's MCP server, for 90 days. The outside tool is told you deleted it. A step you add yourself
+with the same words comes back. The phone app has the same pencil and
 trash can on each step, with **Save** and **Cancel** under the words, and **Deleted in the last
 day** on its **Deploy steps** tab. Its **Undo** shows in a bar under the list, at the top of the
 **Deploy steps** tab for a step deleted there, or at the top of **Now** for a step on a Now card.
