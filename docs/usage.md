@@ -1597,10 +1597,28 @@ The mode sets who each session belongs to, and so where the AI may act:
 - **Take over**, in a session's or a run's menu, makes it yours. **Hand to the AI…** gives it back,
   with a line for the AI if you want one, such as "keep the tests green". The line shows on the mark.
   A session that works for a pipeline run hands over the whole run.
-- Typing into a session of the AI takes it over: its terminal in Yardbell, the keys and text you send
-  from the phone, and the session's text box. Typing in a terminal you attached outside Yardbell
-  cannot be seen, so it takes nothing over. Answering a card on **Now** does not take a session over,
-  and neither does a message from Dispatch or a pipeline.
+- Sending a session of the AI a message takes it over: text you type or paste and send with Enter,
+  in its terminal in Yardbell, on the phone or in the desktop app, or notes sent from **Changes**.
+  Opening, clicking, scrolling, resizing or selecting in its terminal keeps it with the AI, and so do
+  Enter on its own, Ctrl+C, Esc, the arrows and answering a prompt with one key, on the phone's
+  buttons or in the terminal. Notes pasted into its prompt without sending take it over once you
+  press Enter there. Typing in a terminal you attached outside Yardbell cannot be seen, so it takes
+  nothing over. Answering a card on **Now** does not take a session over, and neither does a message
+  from Dispatch or a pipeline.
+- Yardbell sees what you send, not the agent's screen, so where a message and a prompt's answer
+  look the same, the session stays with the AI. These send a message but leave it with the AI:
+  - anything typed in its terminal while the session waits at a prompt, a line typed after Tab to
+    amend included;
+  - text typed before a prompt showed, once you press any key at the prompt;
+  - a message of one character, or only of digits and y, n and a, such as `1`, `y` or `12`;
+  - text whose last change was Ctrl+W, Ctrl+K, Ctrl+U, Ctrl+D, Ctrl+L, Ctrl+S, Ctrl+_, Ctrl+G,
+    Delete, Alt+Backspace, Alt+D or Esc, or a paste taken away with Backspace, until you type more;
+  - a message recalled with the arrow keys and sent as it was;
+  - text typed and sent in the few seconds after a prompt closes, before Yardbell notices it closed.
+  Use **Take over** in the session's menu for any of these. Notes sent with Enter from a message
+  box, such as **Changes**, always take the session over, also while it waits at a prompt. One case
+  goes the other way: with text typed and not sent, Enter on a prompt's option in the few seconds
+  before Yardbell notices the prompt takes the session over.
 - **Pause the AI**, at the bottom of the sidebar while a project is in AI mode, or in Settings, holds
   every decision of the AI until you press **Resume the AI** on the banner. The sessions go on, and
   nothing is stopped or typed. A step, a question or a hand back the AI tries while it is paused is

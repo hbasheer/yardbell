@@ -478,6 +478,17 @@ impl State {
             .cloned()
     }
 
+    pub fn session(&self, machine: &str, tmux: &str) -> Option<Session> {
+        let inner = self.inner.read().expect("state lock");
+        inner
+            .snapshots
+            .get(machine)?
+            .sessions
+            .iter()
+            .find(|s| s.tmux.as_deref() == Some(tmux))
+            .cloned()
+    }
+
     pub fn screen(&self, machine: &str, id: &str) -> Option<String> {
         let inner = self.inner.read().expect("state lock");
         let seen = inner.snapshots.get(machine)?.seen.get(id)?;

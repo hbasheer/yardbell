@@ -1584,7 +1584,7 @@ async fn session_keys(
     let cfg = app.config()?;
     let m = find_machine(&cfg, &machine)?;
     app.state.hand_on(&m.name, &name);
-    app.typed_in(&cfg, &m.name, &name);
+    app.answered(&m.name, &name, &req.keys);
     app.sessions
         .send_keys(&m, &name, &req.keys)
         .await
@@ -1632,7 +1632,7 @@ async fn session_text(
         ));
     }
     app.state.hand_on(&m.name, &name);
-    app.typed_in(&cfg, &m.name, &name);
+    app.sent_text(&m.name, &name, &req.text, req.enter);
     app.sessions
         .paste(&m, &name, &req.text, req.enter)
         .await
@@ -3089,11 +3089,12 @@ fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<term::Job>();
     tokio::spawn(async move {
         let mut applied: Option<Plan> = None;
+        let mut reader = crate::takeover::Reader::default();
         while let Some(first) = rx.recv().await {
             let mut lines = 0;
             let mut bottom = Vec::new();
             let mut plan = None;
-            let mut typed = false;
+            let mut ended = false;
             for job in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
                 match job {
                     term::Job::Lines(n) => lines += n,
@@ -3103,16 +3104,15 @@ fn control(app: Arc<AppState>, m: Machine, name: String, viewer: String) -> term
                     }
                     term::Job::Typed => {
                         app.state.hand_on(&m.name, &name);
-                        typed = true;
                         plan = Some(app.viewers.claim(&m.name, &name, &viewer))
                     }
+                    term::Job::Input(bytes) => app.typed(&m.name, &name, reader.keys(&bytes)),
+                    term::Job::Ended => ended = true,
                 }
             }
-            // Read for each burst of typing, since the project can change mode while the terminal is open.
-            if typed {
-                if let Ok(cfg) = app.config() {
-                    app.typed_in(&cfg, &m.name, &name);
-                }
+            // A detach or a dropped ssh link ends a terminal while its session goes on.
+            if ended && app.sessions.is_gone(&m, &name).await {
+                app.sessions.drafts.forget(&m.name, &name);
             }
             if let Some(plan) = plan.filter(|plan| applied.as_ref() != Some(plan)) {
                 if let Err(e) = app.sessions.size_viewers(&m, &name, &plan).await {
