@@ -165,16 +165,18 @@ function TicketsFromLinear({ takes, atOnce, save }: { takes: Takes; atOnce: numb
   )
 }
 
+type Waiting = NextItem & { project?: string }
+
 // Switching AI on starts nothing that already waits, so the person is asked, as a ticket pipeline asks.
-async function offerWaiting() {
-  let next: NextItem[]
+async function offerWaiting(inside: (w: Waiting) => boolean) {
+  let next: Waiting[]
   try {
-    next = (await api<{ next?: NextItem[] }>('POST', '/api/ai/look', {})).next ?? []
+    next = (await api<{ next?: Waiting[] }>('POST', '/api/ai/look', {})).next ?? []
   } catch (e) {
     toast.error(`Could not see what already waits: ${(e as Error).message}`)
     return
   }
-  const waiting = next.filter((n) => n.why === 'waiting')
+  const waiting = next.filter((n) => n.why === 'waiting' && inside(n))
   const n = waiting.length
   if (!n) return
   const picked = await askChoice({
@@ -294,8 +296,14 @@ export function AgentModeSection() {
   }
 
   const mode = (c: Choice): Mode | null => (c === 'inherit' ? null : c)
-  const level = async (key: string, c: Choice, url: string, body: object, said: (n: number) => string, inherited: Mode = 'human') => {
-    if ((await send(key, c, url, body, said)) && (c === 'inherit' ? inherited : c) === 'ai') await offerWaiting()
+  const level = async (key: string, c: Choice, url: string, body: object, said: (n: number) => string, inside: (w: Waiting) => boolean, inherited: Mode = 'human') => {
+    if ((await send(key, c, url, body, said)) && (c === 'inherit' ? inherited : c) === 'ai') await offerWaiting(inside)
+  }
+  const home = (w: Waiting) => projects.find((p) => p.id === w.project)
+  const onMachine = (machine: string) => (w: Waiting) => home(w)?.machine === machine
+  const under = (p: Project) => (w: Waiting) => {
+    const q = home(w)
+    return q !== undefined && q.machine === p.machine && holds(p.path, q.path)
   }
   const everywhere = (pending.everywhere as Choice) || ai.everywhere || 'human'
   const linearTo = (pending.linear as string | undefined) ?? ai.linear_to ?? ''
@@ -341,7 +349,7 @@ export function AgentModeSection() {
             <Segmented<Choice>
               label="Agent mode everywhere"
               value={everywhere}
-              onChange={(c) => void level('everywhere', c, '/api/agent-mode', { everywhere: c }, (n) => levelText('Everywhere', mode(c), n))}
+              onChange={(c) => void level('everywhere', c, '/api/agent-mode', { everywhere: c }, (n) => levelText('Everywhere', mode(c), n), () => true)}
               options={[
                 ['human', 'Human'],
                 ['ai', 'AI']
@@ -364,7 +372,7 @@ export function AgentModeSection() {
                 <Segmented<Choice>
                   label={`Agent mode for ${m.name}`}
                   value={value}
-                  onChange={(c) => void level(`m:${m.name}`, c, '/api/agent-mode', { machines: { [m.name]: mode(c) } }, (n) => levelText(m.name, mode(c), n), ai.everywhere || 'human')}
+                  onChange={(c) => void level(`m:${m.name}`, c, '/api/agent-mode', { machines: { [m.name]: mode(c) } }, (n) => levelText(m.name, mode(c), n), onMachine(m.name), ai.everywhere || 'human')}
                   options={[
                     ['human', 'Human'],
                     ['ai', 'AI'],
@@ -409,7 +417,7 @@ export function AgentModeSection() {
                   <Segmented<Choice>
                     label={`Agent mode for ${p.name}`}
                     value={value}
-                    onChange={(c) => void level(`p:${p.id}`, c, '/api/projects/mode', { id: p.id, mode: mode(c) }, (n) => switchedText(p.name, mode(c), n), around(ai, projects, p))}
+                    onChange={(c) => void level(`p:${p.id}`, c, '/api/projects/mode', { id: p.id, mode: mode(c) }, (n) => switchedText(p.name, mode(c), n), under(p), around(ai, projects, p))}
                     options={[
                       ['human', 'Human'],
                       ['ai', 'AI'],
@@ -437,7 +445,7 @@ export function AgentModeSection() {
                 void send('linear', e.target.value, '/api/agent-mode', { linear_to: to }, () =>
                   name ? `Linear tickets go to ${name} now.` : 'Linear tickets go to no project now.'
                 ).then((ok) => {
-                  if (ok && to) void offerWaiting()
+                  if (ok && to) void offerWaiting((w) => w.source === 'linear' && w.project === to)
                 })
               }}
               className={cn(inputClass, 'w-56')}
