@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.127] - 2026-12-25
+
 - **AI rules in Settings** (TODO-7). Settings, **Agent mode** lists the rules for when the AI may
   stop sessions and remove worktrees, each with a checkbox: whether it may do either, also after you
   typed in the session, only its own session and the worktree Yardbell made for it, only when the
