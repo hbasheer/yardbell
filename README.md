@@ -8,43 +8,44 @@ Aider and more) runs where and for which ticket, and which local port opens the 
 working on. It opens a full terminal into any session from your desktop or your phone, and puts
 several side by side in a Workspace, next to their files and changes. It can also do the work for
 you: Dispatch starts agents from a sentence, and pipelines carry a ticket or a merge request through
-steps you define and stop only when they need you. Nothing is installed on the machines it manages:
+steps you define and stop only when they need you. What waits for you, from any machine, is on one
+page called Now. Nothing is installed on the machines it manages:
 it is one Rust binary with a web UI built in, plus apps for macOS, Linux and Android.
 
-![The dashboard: one machine with six agent sessions, their pull requests and states, and the shared sidebar with the Usage card at its foot](docs/screenshots/dashboard.png)
+![The dashboard: three machines with their memory and disk, six agent sessions with their pull requests, risk and states, the shared sidebar, and the bar along the bottom with plan usage](docs/screenshots/dashboard.png)
 
 ## Features
 
+- **Now.** Every card that waits for you, on one page: an agent's question, a run that stands still, a
+  pull request to merge, a deploy step to do. You answer on the card itself, on the web or the phone.
 - **Machine health first.** Connection state with the reason when something fails, memory drawn to
   scale with the agents' share, CPU load, disk use and mesh VPN status.
-- **Every agent session.** Ten agents out of the box and any CLI agent you add. Folder, ticket,
+- **Every agent session.** 47 agents known out of the box and any CLI agent you add. Folder, ticket,
   branch, and whether the agent is working, idle or waiting for you, read from its own screen. A
   **Board** puts every machine's sessions in lanes: needs you, working, in review, ready to merge.
   An agent stopped at a usage limit shows when the limit resets, and Dispatch offers to type
   `continue` once it has.
-- **One sidebar on every page.** Search, the pages, the list for the page you are on (machines and
-  sessions, Dispatch chats and tasks), and a footer with Settings, the theme, keep awake, live
-  ports and a dot for the connection. Drag its edge to make it wider, or fold it to a rail. On a
-  phone the pages are a tab bar along the bottom.
-- **Usage at a glance.** A Usage card at the foot of the sidebar shows each agent's tightest plan
-  limit, for Claude, Codex and Gemini CLI, with a meter and when it resets. Click it for every
-  limit and each machine's memory. **Stats & Usage** in Settings charts tokens, sessions and models
-  from the Claude Code and Codex transcripts on the machine, for 7, 30 or 90 days.
+- **One sidebar on every page.** Search, the pages, your sessions by machine and project, and a footer
+  with Settings, the theme, a stop button and a dot for the connection. Drag its edge to make it
+  wider, or fold it away.
+- **Usage at a glance.** A bar along the bottom shows how much of each plan limit is used, for Claude,
+  Codex and Gemini CLI. Click it for every limit and when it resets. The same bar has each machine's
+  memory, the live ports and keep awake. **Stats & Usage** in Settings charts tokens, sessions and
+  models from the Claude Code and Codex transcripts on the machine, for 7, 30 or 90 days.
 - **A terminal anywhere.** Any tmux session in the browser, the desktop app or the phone, with
   scrollback, a key row on phones, and the screen you use setting the session's size.
-- **Workspace.** Every terminal in the sidebar by machine and folder, with tabs and panes in an
-  even grid. Drag a tab or a pane's title onto the edge of a pane to split it, onto its middle to
-  swap, or onto the tab row for a new tab, and drag a session from the sidebar onto a pane. A panel
-  on the right has the folder's **Files**, with changed ones marked, **History** of past Claude Code
-  sessions to resume, and **Changes**: each file opens as a diff tab where you leave notes on lines
-  for the agent, then commit. Dispatch can sit in a pane beside them.
+- **Workspace.** Terminals, files, diffs, browser tabs and Dispatch chats in tabs and split panes. Drag
+  a tab onto the edge of a pane to split it, or onto its middle to move it there, and drag a session
+  in from the sidebar. A panel on the right has the folder's files, past Claude Code sessions to
+  resume, its changes, the pull request's checks and its ports. A changed file opens as a diff, where
+  you leave notes on lines for the agent, then commit and push.
 - **New sessions where you want them.** Pick the project and the machine, then stay on the current
   branch, pick another or name a new one, which gets its own git worktree. Choose one of the
   machine's agents, and **Ctrl+Enter** starts it.
 - **Ports, already tunnelled.** Docker Compose ports from each session's folder, forwarded to the
-  host, with the live ones a click away in the sidebar's footer.
+  host, with the live ones a click away in the bottom bar.
 - **Keep the computer awake.** Hold the computer Yardbell runs on awake, always or only while an
-  agent works, from the sidebar or Settings.
+  agent works, from the bottom bar or Settings.
 - **Pipelines.** Steps you draw on a canvas, from a trigger (by hand, a schedule, a Linear ticket, a
   connected tool like Trello, a webhook, or a review request on GitHub or GitLab) to a report. A run uses one agent session, plus a read-only
   one for reviews, shows its live terminal, and waits for you only when it must. Click any step of
@@ -54,9 +55,11 @@ it is one Rust binary with a web UI built in, plus apps for macOS, Linux and And
   then starts an agent there. It can also read and change Yardbell itself, and build and run
   pipelines, with your rules deciding what waits for you. Name machines, sessions and folders with
   **@**, pick the model from the message box, and drop in screenshots, logs and PDFs. Dictation
-  uses a Whisper model on your own machine, set up in one click, or a cloud API, and the words
-  appear while you talk. It can read its replies aloud, and it opens beside your terminals in the
-  Workspace.
+  uses a Whisper model on your own machine or a cloud API, and the words appear while you talk.
+- **To do.** One list of work, grouped by project, that the web page, the phone and Dispatch share.
+- **Agent mode.** Set everything, a machine or a project to **Human** or **AI**. Where the AI works, it
+  takes Linear tickets and To do items, follows the sessions, and asks you on **Now** when it needs an
+  answer. You can take work over, hand it back, or pause the AI. It never merges.
 - **Connections.** Sign in to Trello, Jira and other tools from your browser, with no token to paste, or
   connect any MCP server by its address. Trello can start pipeline runs, and a **Use a connected tool** step
   does one action in any connected tool with no agent. Dispatch can read from them and, with your rules deciding,
@@ -64,14 +67,23 @@ it is one Rust binary with a web UI built in, plus apps for macOS, Linux and And
   by itself.
 - **Proposals.** Changes asked for by other MCP clients, such as Claude Code with Yardbell added, wait
   in one inbox until you approve, edit or reject them.
-- **GitHub and GitLab.** Each session shows its branch's pull or merge request with its state, CI and any merge conflicts, through local `gh` or `glab`, or a token.
-  A ready one has a **Merge** button, and a read-only reviewer can check each one, on request or
-  on every push. Settings says which service each of your folders uses and whether `gh` and each
-  GitLab token work.
-- **Phone notifications.** The Android app says when an agent waits for you, a session ends, a
-  machine goes down, memory runs low, a pipeline needs you or finishes, a proposal waits, or a
-  session's pull request fails CI, gets conflicts, is ready to merge or is merged, with no other app
-  to install.
+- **GitHub and GitLab.** Each session shows its branch's pull or merge request with its state, CI, merge
+  conflicts and a risk level read from the files it changes, through local `gh` or `glab`, or a token.
+  A ready one has a **Merge** button. Agents ask and you merge: a session Yardbell starts is refused
+  when it tries to, unless you allow it. Failed checks and conflicts go back to a session Dispatch
+  started, at most twice in a row.
+- **Reviews.** Ask for a review of a branch, or have one offered or started for each push. The session
+  that works on the branch does it, or a read-only one when there is none, and you pick which
+  findings it fixes.
+- **Activity and deploy steps.** A record of what Yardbell did and what you decided, with the open and
+  the shipped pull requests. Steps production needs, such as a task to run once, are kept with their
+  pull request until you tick them.
+- **Emergency stop.** One button ends every agent working in a Yardbell session, on every machine, and
+  holds pipelines and triggers until you resume.
+- **Phone notifications.** The Android app says when an agent or the AI waits for you, a session ends
+  or gets stuck, a machine goes down, memory runs low, a pipeline needs you or finishes, a proposal
+  waits, a deploy step is due, or a session's pull request fails CI, gets conflicts, is ready to merge
+  or is merged, with no other app to install.
 - **Diagrams.** Interactive architecture maps of your repositories, drawn by an agent with
   [Archify](https://github.com/tt-a1i/archify) on the machine you pick.
 - **Add machines from the UI.** Mesh peers, ssh key setup, `~/.ssh/config`, tool checks and a folder
@@ -80,10 +92,13 @@ it is one Rust binary with a web UI built in, plus apps for macOS, Linux and And
   find the servers on it so signing in takes only the passcode.
 - **An MCP server for agents.** Agents can list machines and sessions, start, read and answer them,
   and read every part of Yardbell. Secrets are never shown.
-- **Light or dark, and small to run.** A theme button in the sidebar's footer; about 9 MB of memory,
-  a service in one command and a `doctor` that checks everything.
+- **Light or dark, and small to run.** A theme button in the sidebar's footer; about 100 MB of
+  memory with three machines and six sessions, a service in one command and a `doctor` that checks
+  everything.
 
-![The Workspace with two terminals side by side, a diff of stripe.js docked under them, and the Changes tab on the right with staged, changed and untracked files and a commit message](docs/screenshots/workspace.png)
+![Now with a question from the AI and its suggested answers, a pipeline run that waits for an answer, and an agent's question under them](docs/screenshots/now.png)
+
+![The Workspace with two terminals side by side, a diff of stripe.js docked under them, and Source Control on the right with staged, changed and untracked files and a commit message](docs/screenshots/workspace.png)
 
 ![Dispatch with a conversation that started an agent, its session card, and a message being written with a session picked by @](docs/screenshots/dispatch.png)
 
@@ -106,8 +121,9 @@ it is one Rust binary with a web UI built in, plus apps for macOS, Linux and And
    such as `docker compose down`, can clear what the worktree started. Each step keeps its result,
    and its saved transcript opens from the run, so you can see what it did long after.
 
-Two templates are ready to copy: **Implement my tickets** and **Review my merge requests**. Each
-save of a pipeline is kept under **History**, so you can go back to an older version.
+Three templates are ready to copy: **Implement my tickets**, **Review my merge requests** and
+**Implement from a diagram**. Each save of a pipeline is kept under **History**, so you can go back
+to an older version.
 [Pipelines](docs/automation.md#pipelines) explains every step and setting.
 
 ## Download
@@ -125,8 +141,8 @@ Get the file for your system from the
 
 The desktop app can run the Yardbell server itself (**Run one on this machine**) or connect to one
 that is already running. The Android app pairs by scanning a code from **Settings → Connect a
-phone**, and needs Meshnet on to reach your server. On an iPhone, open the dashboard in the browser. Install steps for each system are in
-[the apps](docs/apps.md).
+phone**, and needs your mesh VPN on to reach your server. On an iPhone, open the
+dashboard in the browser. Install steps for each system are in [the apps](docs/apps.md).
 
 ## Quick start
 
@@ -151,8 +167,8 @@ Then add the other machines from **Add machine** in the UI, or list them in `yar
 ## Documentation
 
 - [The apps](docs/apps.md): the desktop app, the Android app and phone notifications.
-- [Using Yardbell](docs/usage.md): dashboard, new sessions, Workspace, the terminal, adding
-  machines, Settings, Pipelines, Dispatch and Proposals.
+- [Using Yardbell](docs/usage.md): Now, To do, the dashboard, new sessions, Workspace, the terminal,
+  adding machines, Settings, Pipelines, Dispatch, Agent mode, Reviews, Activity and deploy steps.
 - [AI agents and MCP](docs/agents.md): the agents Yardbell knows, adding your own, and its MCP
   server.
 - [Running Yardbell](docs/running.md): how it works, requirements, mesh VPNs, ports, commands,

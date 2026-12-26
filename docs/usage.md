@@ -396,7 +396,7 @@ one, named like the first with `-2` after it.
 
 ### Workspace
 
-![The Workspace with two terminals side by side, a diff of stripe.js docked under them, and the Changes tab on the right](screenshots/workspace.png)
+![The Workspace with two terminals side by side, a diff of stripe.js docked under them, and Source Control on the right](screenshots/workspace.png)
 
 The **Workspace** page shows terminals side by side. Its sidebar, **Sessions**, has a header for
 each machine with the memory in use, amber when it runs short and **offline** while the machine is
