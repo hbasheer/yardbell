@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.128] - 2026-12-26
+
 - **Take over on a hand-back summary takes the work it came from.** On a **Ready to merge** card
   whose summary came from a pipeline run that already finished, **Take over** left that work with the
   AI, so the summary, its questions and **Send back** stayed. Now it takes the work the summary came
