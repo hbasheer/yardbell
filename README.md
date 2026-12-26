@@ -41,7 +41,7 @@ it is one Rust binary with a web UI built in, plus apps for macOS, Linux and And
   you leave notes on lines for the agent, then commit and push.
 - **New sessions where you want them.** Pick the project and the machine, then stay on the current
   branch, pick another or name a new one, which gets its own git worktree. Choose one of the
-  machine's agents, and **Ctrl+Enter** starts it.
+  machine's agents, and **Ctrl+Enter** (**⌘↵** on a Mac) starts it.
 - **Ports, already tunnelled.** Docker Compose ports from each session's folder, forwarded to the
   host, with the live ones a click away in the bottom bar.
 - **Keep the computer awake.** Hold the computer Yardbell runs on awake, always or only while an
@@ -56,6 +56,7 @@ it is one Rust binary with a web UI built in, plus apps for macOS, Linux and And
   pipelines, with your rules deciding what waits for you. Name machines, sessions and folders with
   **@**, pick the model from the message box, and drop in screenshots, logs and PDFs. Dictation
   uses a Whisper model on your own machine or a cloud API, and the words appear while you talk.
+  The Android app can read replies aloud.
 - **To do.** One list of work, grouped by project, that the web page, the phone and Dispatch share.
 - **Agent mode.** Set everything, a machine or a project to **Human** or **AI**. Where the AI works, it
   takes Linear tickets and To do items, follows the sessions, and asks you on **Now** when it needs an
@@ -141,8 +142,9 @@ Get the file for your system from the
 
 The desktop app can run the Yardbell server itself (**Run one on this machine**) or connect to one
 that is already running. The Android app pairs by scanning a code from **Settings → Connect a
-phone**, and needs your mesh VPN on to reach your server. On an iPhone, open the
-dashboard in the browser. Install steps for each system are in [the apps](docs/apps.md).
+phone**, and needs your mesh VPN on to reach your server. The web page is made
+for wider screens, so on an iPhone open the older dashboard at `/classic`, which fits a phone.
+Install steps for each system are in [the apps](docs/apps.md).
 
 ## Quick start
 
