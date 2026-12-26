@@ -142,9 +142,9 @@ Get the file for your system from the
 
 The desktop app can run the Yardbell server itself (**Run one on this machine**) or connect to one
 that is already running. The Android app pairs by scanning a code from **Settings → Connect a
-phone**, and needs your mesh VPN on to reach your server. The web page is made
-for wider screens, so on an iPhone open the older dashboard at `/classic`, which fits a phone.
-Install steps for each system are in [the apps](docs/apps.md).
+phone**, and needs your mesh VPN on to reach your server. The web page is made for
+wider screens and is cramped on an iPhone. Install steps for each system are in
+[the apps](docs/apps.md).
 
 ## Quick start
 

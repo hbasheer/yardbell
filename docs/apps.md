@@ -44,8 +44,8 @@ Download the file for your system from the
   replies, and notifications, see [Phone notifications](#phone-notifications). Dispatch and the
   Inbox come in a later update. The phones you have paired are listed in Settings, where you can
   remove one.
-- **iPhone and Windows.** There is no app yet. On an iPhone, open the dashboard in the browser, see
-  [Terminal and phone](usage.md#terminal-and-phone).
+- **iPhone and Windows.** There is no app yet. The web page opens in an iPhone's browser, but it is
+  made for wider screens and is cramped there, see [Terminal and phone](usage.md#terminal-and-phone).
 
 There is no auto-update. To upgrade, install the newer release over the old one.
 
