@@ -396,7 +396,7 @@ one, named like the first with `-2` after it.
 
 ### Workspace
 
-![The Workspace with two terminals side by side, a diff of stripe.js docked under them, and the Changes tab on the right](screenshots/workspace.png)
+![The Workspace with two terminals side by side, a diff of stripe.js docked under them, and Source Control on the right](screenshots/workspace.png)
 
 The **Workspace** page shows terminals side by side. Its sidebar, **Sessions**, has a header for
 each machine with the memory in use, amber when it runs short and **offline** while the machine is
@@ -411,8 +411,8 @@ that most needs you; click it to fold it open or closed. Open, it lists the bran
 that have sessions, with the branch and a pull request number, and under each the sessions running
 there with the agent, its state and an icon for it (a spinner while working, **needs you** when it
 waits). A project with no sessions offers **No sessions, start one**. The **⋯** on a project row
-(always shown on a phone) has **New session**, **Rename** and **Delete**; Delete takes the project
-off the sidebar on every device and never touches its folder.
+has **New session**, **Rename** and **Delete**; Delete takes the project off the sidebar on every
+device and never touches its folder.
 
 Every other session on a machine is listed under **Other** at the end of it, one line each with the
 folder it runs in, so nothing running is ever out of reach. The projects and the names you give them
@@ -450,10 +450,7 @@ Tabs, panes and sessions also dock by dragging, on a desktop:
 Esc cancels a drag. The layout is remembered, like the rest of the Workspace. An empty pane offers to start an
 agent there or to open one of the workspace's sessions. Panes also split right or down and resize by
 dragging the border between them; the split's shape lasts until a pane is added or removed, when
-the grid takes over again. **Keyboard shortcuts** in the sidebar lists the keys. On a phone
-the sidebar comes first and a session opens full screen. Its name at the top, with its state, is a
-switcher: tap it to list the running sessions and pick another, or swipe it sideways for the next or
-previous one. The back arrow still returns to the list.
+the grid takes over again. **Keyboard shortcuts** in the sidebar lists the keys.
 
 **Dispatch** sits in the Workspace too, as a panel between the sidebar and the terminals. Sessions
 it starts or links to open in a pane. Hide or show it with the speech bubble before the tabs or the
@@ -462,7 +459,7 @@ sidebar menu opens the full Dispatch page. The sidebar menu is the same as on ev
 with **Now** first and **Dashboard** after it, and the sidebar folds to icons the same way. The panel is too narrow for
 the lists beside the chat, so it shows one at a time under three tabs, **Chat**, **Chats** and
 **Tasks**, with **+** for a new conversation; picking a conversation or running a task goes back to
-**Chat**. The Dispatch page does the same on a phone.
+**Chat**.
 
 Drag the right edge of
 the sidebar to resize it, and double-click the edge to reset it. On the Dispatch page the sidebar
@@ -471,7 +468,7 @@ sidebar keeps the same width on every page.
 
 The button at the right end of the tab row shows or hides a panel on the right, for the folder of
 the focused session or of the workspace picked in the sidebar. Drag its left edge to resize it; the
-Workspace remembers whether it was open, its width and its tab. It is not shown on a phone.
+Workspace remembers whether it was open, its width and its tab.
 
 - **Files** browses the folder on its machine. **Names** finds files whose name has what you type,
   and **Contents** finds files that contain it (both skip `.git`, `node_modules` and `target`, and
@@ -509,32 +506,30 @@ project is saved on the server and shows under its machine on every device, open
 sessions, start one**. The same repository on two machines is added once on each. Projects an older
 version kept in one browser move to the server the first time that browser opens Yardbell.
 
-There is no bar along the bottom. The right of the sidebar's foot, beside Settings, theme and log
-out, has a cup for **Keep computer awake** (**On**, **While agents work** or **Off**, see Settings,
-**Power**; blue while it holds the computer awake, struck through when the tool it needs is
-missing), a plug with the number of live ports when there are any, and a dot for the connection:
-green while live, amber and pulsing while reconnecting. The plug lists the ports Yardbell forwards,
-grouped by machine, each with its service and a link that opens it on this computer. After 3
-seconds without a connection a **Reconnecting to Yardbell…** banner shows at the top of the page
-until it is back. With the sidebar folded the same three sit at the bottom of the rail; on a phone,
-**More** has **Keep computer awake** and **Live ports** rows. Each machine's memory is on its
-header in the sidebar and in the **Machines** part of the usage sheet, and the usage card adds a
-line only for a machine that is down or short of memory.
+A bar along the bottom of every page shows plan usage on the left (see [Dispatch](#dispatch)) and, on
+the right:
+
+- A cup for **Keep computer awake** (**On**, **While agents work** or **Off**, see Settings,
+  **Power**), with a dot that stands out while it holds the computer awake.
+- **Resource usage**: the memory in use on the computer Yardbell runs on and the number of live
+  sessions. Click it for the memory, disk and load of each machine.
+- A plug with the number of live ports. Click it for the ports Yardbell forwards, each with its
+  service, its machine and a link that opens it.
+- **Machines**: how many are online. Click it for each machine's memory, or why it is offline.
+
+Right-click the bar to pick what it shows. It stays when the sidebar is folded. The foot of the
+sidebar has Settings, theme, log out and **Stop all agents**, and a dot for the connection: green
+while live, amber while reconnecting.
 
 ### Terminal and phone
 
-<img src="screenshots/phone.png" alt="The dashboard on a phone: machine filters, session cards with their buttons, and the tab bar along the bottom" width="320" align="right">
-
-Turn on the mesh VPN on your phone and open `http://<host-mesh-ip>:4000`. Everything works the same,
-including the terminal. Several devices can attach to one session. The one you are using sets the
-session's size: opening it, clicking in it or typing takes over, and a tab you cannot see or a
+Turn on the mesh VPN on your phone and open `http://<host-mesh-ip>:4000`. The web page opens in an
+iPhone's browser, but it is made for wider screens and is cramped there. Several devices can attach to one
+session. The one you are using sets the session's size: opening it, clicking in it or typing takes over, and a tab you cannot see or a
 phone in the background never does.
 
-On a phone the pages sit in a tab bar along the bottom, the machines stay on top, and sessions become
-cards. Yardbell follows the system light or dark setting, or the theme you pick with the button in
+Yardbell follows the system light or dark setting, or the theme you pick with the button in
 the sidebar, on each device.
-
-<br clear="right">
 
 **The terminal on a phone.** A touch screen, or a window as narrow as a phone, gets a key bar under
 the terminal:
@@ -612,7 +607,7 @@ last step says which port its apps open at on the host.
 
 ![Settings on Stats & Usage: cards for tokens, sessions and active days, a daily chart and the share of each model](screenshots/settings.png)
 
-Settings shows one section at a time; pick it from the section list (a row of buttons on a phone).
+Settings shows one section at a time; pick it from the section list.
 
 - **Machines:** edit ssh host, mesh address, port prefix, project folder and VPN override, or remove
   a machine. Each remote machine says what its port prefix means in real ports, for example port
@@ -646,7 +641,7 @@ Settings shows one section at a time; pick it from the section list (a row of bu
   **Terminal** picks light or dark for terminals on its own, or follows the theme.
 - **Power:** **Keep computer awake** stops the computer Yardbell runs on from sleeping: **On**,
   **While agents work** (while an agent on that computer is working) or **Off**, the same choice as
-  the cup in the sidebar's foot. Yardbell holds `systemd-inhibit` on Linux or `caffeinate` on a Mac,
+  the cup in the bottom bar. Yardbell holds `systemd-inhibit` on Linux or `caffeinate` on a Mac,
   lets go when it is off or Yardbell stops, and says so when neither is installed.
 - **Security:** change the passcode (takes effect immediately) and log out every other device.
 - **Activity log:** which kinds the log shows when you open it, and **Keep the log for**: **Forever**
@@ -894,8 +889,7 @@ On the **Runs** tab:
 
 On every canvas, drag or scroll with two fingers to move around; pinch, Ctrl or Cmd with the wheel,
 or **−**, **+** and **Fit** zoom; the overview at the bottom right moves the view. Leaving with
-unsaved changes asks first. On a phone, **Add step** opens the library as a sheet and a tapped step
-opens in a sheet with **Done**.
+unsaved changes asks first.
 
 **Run now** starts a run, asking for ticket ids or links when the trigger needs them. In Dispatch's
 list, each run's conversation has the pipeline mark.
@@ -1459,14 +1453,12 @@ folder, agent and branch for each) and starts nothing until you agree. Dispatch 
 servers listed under **Connections** in Settings, so with Linear added there,
 **Plan my Linear tickets** reads your open tickets and plans them.
 
-The **Usage** card at the foot of the sidebar has a line for every agent signed in on the machine
-running Yardbell: Claude, Codex and Gemini CLI. Each line names the limit closest to running out with
-its short name and percentage (for example **wk 16%**, **5h 4%** or **Fable wk 30%**), with a small
-meter that turns amber over 70% and red over 90%, and when that limit resets. A limit the plan does not
-have, such as a 5-hour window Anthropic leaves empty, is skipped rather than shown as 0%. An agent whose
-CLI and sign-in are both missing is left out, and the card is hidden when no agent has figures. With the
-sidebar folded, a small ring in the rail shows the tightest percentage; on a phone, **More** has a
-**Usage** row. Every 5 minutes Yardbell asks each agent for its plan limits:
+The left of the bar along the bottom shows usage for every agent signed in on the machine running
+Yardbell: Claude, Codex and Gemini CLI. Each agent has a small meter for the limit closest to
+running out, then every limit with its short name and percentage (for example **5h 4%**, **wk 16%**
+or **Fable wk 30%**), and from 80% the time until it resets. A limit the plan does not have, such as
+a 5-hour window Anthropic leaves empty, is skipped rather than shown as 0%. An agent with no figures
+is left out. Every 5 minutes Yardbell asks each agent for its plan limits:
 
 - **Claude**: the same figures Claude Code's `/usage` shows, using the Claude Code sign-in
   (`~/.claude/.credentials.json`, or the Keychain on macOS), with the plan (for example **Max 20x**), the
@@ -1482,10 +1474,9 @@ sidebar folded, a small ring in the rail shows the tightest percentage; on a pho
 - **Gemini**: the quota per model for the Gemini CLI sign-in in `~/.gemini/oauth_creds.json`, only read,
   shown only when that sign-in or the `gemini` command exists.
 
-Click the card, the ring or the **Usage** row for a sheet beside the sidebar with every agent, its plan,
-every limit as a meter with its percentage and **Resets in**, credits, and what went wrong when a check
-failed. The circular arrow checks again (a check within 30 seconds of the last one reuses it), **Esc**
-or a click outside closes it, and **Stats & Usage** at its foot opens the Settings section below.
+Click the usage in the bar for every agent and every limit as a meter with its percentage and the time
+until it resets. **Check now** there, or the circular arrow in the bar, checks again (a check within 30
+seconds of the last one reuses it).
 
 **Stats & Usage** in Settings reads the Claude Code transcripts under `~/.claude/projects` and the Codex
 session files under `~/.codex/sessions` on the machine running Yardbell, in place, and sends nothing
@@ -1499,7 +1490,7 @@ read again.
 On a wide screen the Dispatch page keeps a column beside the chat with two tabs, **Chats** for your
 conversations and **Tasks** for your saved tasks, and **+** for a new conversation. The open
 conversation's title, the agent and model it runs on, and **Settings** stay at the top while the
-conversation scrolls, and the message box stays at the bottom. In the Workspace panel and on a phone
+conversation scrolls, and the message box stays at the bottom. In the Workspace panel
 the page is too narrow for a column, so **Chat**, **Chats** and **Tasks** are three tabs that take
 turns.
 
@@ -1548,8 +1539,8 @@ differently.
 
 ### Emergency stop
 
-When something Yardbell started goes wrong, the stop button at the bottom of the sidebar (under
-**More** on a phone) stops everything at once. It asks first, then:
+When something Yardbell started goes wrong, the stop button at the bottom of the sidebar stops
+everything at once. It asks first, then:
 
 - ends every agent that is working in a Yardbell session, on every machine, the same as **Stop**
   on each one. Agents waiting for you or at rest are left, and so are agents you started in a
@@ -1946,7 +1937,7 @@ finding opens the file at that line, and a notification about a review opens tha
 
 ### Activity
 
-**Activity** in the sidebar (under **More** on a phone) keeps a record of what Yardbell
+**Activity** in the sidebar keeps a record of what Yardbell
 did and what you decided, until you delete it. In the phone app it opens with the clock
 at the top of the Feed, or from the menu of Dispatch. It has five tabs, and the
 phone app has all but **Open**.
