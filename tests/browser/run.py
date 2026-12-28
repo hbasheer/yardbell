@@ -148,7 +148,6 @@ if args == ["--version"]:
     sys.exit(0)
 conf = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-c")
 url = json.loads(conf["mcp_servers.yardbell.url"])
-conversation = conf["mcp_servers.yardbell.http_headers"].split("=")[-1].strip('"}')
 token = os.environ[json.loads(conf["mcp_servers.yardbell.bearer_token_env_var"])]
 prompt = sys.stdin.read()
 resumed = args[1] == "resume"
@@ -158,7 +157,7 @@ thread = args[-2] if resumed else "fake-codex-thread"
 def mcp(n, method, params):
     body = json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}).encode()
     req = urllib.request.Request(url, data=body, headers={
-        "Content-Type": "application/json", "Authorization": "Bearer " + token, "x-yardbell-conversation": conversation})
+        "Content-Type": "application/json", "Authorization": "Bearer " + token})
     return json.load(urllib.request.urlopen(req, timeout=10))["result"]
 
 

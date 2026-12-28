@@ -1,7 +1,10 @@
-use super::attachments::{self, Attachment, File};
+use super::attachments::{self, Attachment, File, Kind};
 use super::backend::{self, codex, Backend, Launch, TurnSpec};
+use super::mcp_config::TokenFiles;
+use super::output::{self, Complaint, Output, TooLong};
 use super::prompt::{memory_section, system_prompt};
-use super::store::{new_id, now, title_of, Conversation, Shared, Stored};
+use super::started::{self, Started};
+use super::store::{new_id, now, title_of, Answering, Conversation, Shared, Stored};
 use super::ways::{self, Plan};
 use super::{acp, actions, Dispatch};
 use crate::ai::Answer;
@@ -12,7 +15,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 use tokio::sync::{mpsc, Notify};
 
@@ -256,7 +259,7 @@ impl Dispatch {
         runs_on: RunsOn,
         sender: Author,
         sent: Message,
-        cancel: Arc<Notify>,
+        answering: Answering,
         live: mpsc::Sender<Value>,
     ) -> Result<(String, Option<String>, String, Vec<File>), String> {
         let Message { text, files } = sent;
@@ -299,7 +302,7 @@ impl Dispatch {
         let c = chats.get_mut(&id).expect("conversation exists");
         let stamp = now();
         c.busy = true;
-        c.cancel = Some(cancel);
+        c.answering = Some(answering);
         c.live = Some(live);
         c.reached = false;
         actions::withdraw(&mut c.stored.events, &stamp);
@@ -501,15 +504,26 @@ impl Dispatch {
         attachments::check(&files, runs_on)?;
         self.may_answer(conversation, runs_on, &sender)?;
         let plan = ways::plan(runs_on, settings)?;
+        if let Plan::Lines(backend) = &plan {
+            let mut files = files.iter();
+            let picture = files.find(|f| Kind::of(&f.bytes) != Some(Kind::Text));
+            if let (Some(f), false) = (picture, backend.takes_pictures()) {
+                return Err(backend::lines::only_text(backend.label(), &f.name));
+            }
+        }
         let binary = self.agent(runs_on, &plan).await?;
         let cancel = Arc::new(Notify::new());
+        let token = crate::mcp::new_token();
         let (tx, rx) = mpsc::channel(64);
         let (id, resume, prompt, files) = self.begin(
             conversation,
             runs_on,
             sender,
             Message { text, files },
-            cancel.clone(),
+            Answering {
+                cancel: cancel.clone(),
+                token: token.clone(),
+            },
             tx.clone(),
         )?;
         self.withdrawn();
@@ -520,15 +534,20 @@ impl Dispatch {
             self.shared.finish(&id);
             return Err(e);
         }
+        let token_files = TokenFiles {
+            dir: self.shared.dir.clone(),
+            id: id.clone(),
+        };
         let given = match runs_on {
-            RunsOn::Claude => self.write_mcp_config(port, &id).map(Some),
-            RunsOn::Other("openclaude") => self.write_mcp_config(port, &id).map(Some),
-            RunsOn::Other(_) => self.write_relay_file(port, &id).map(Some),
+            RunsOn::Claude => self.write_mcp_config(port, &id, &token).map(Some),
+            RunsOn::Other("openclaude") => self.write_mcp_config(port, &id, &token).map(Some),
+            RunsOn::Other(_) => self.write_relay_file(port, &id, &token).map(Some),
             RunsOn::Codex | RunsOn::Gemini | RunsOn::Opencode => Ok(None),
         };
         let given = match given {
             Ok(given) => given,
             Err(e) => {
+                drop(token_files);
                 self.shared.finish(&id);
                 return Err(e);
             }
@@ -566,7 +585,7 @@ impl Dispatch {
                         dir: &self.shared.dir,
                         port,
                         conversation: &id,
-                        token: &self.token,
+                        token: &token,
                         mcp_config: given.as_deref(),
                         relay: &relay,
                         files: &files,
@@ -591,6 +610,7 @@ impl Dispatch {
         let work = match work {
             Ok(work) => work,
             Err(e) => {
+                drop(token_files);
                 self.shared.finish(&id);
                 return Err(e);
             }
@@ -605,9 +625,7 @@ impl Dispatch {
                         Err("Dispatch took longer than 15 minutes and was stopped".into())
                     });
             shared.ended(&turn);
-            if let (Some(file), false) = (given, runs_on.confirmed()) {
-                let _ = std::fs::remove_file(file);
-            }
+            drop(token_files);
             if runs_on == RunsOn::Codex {
                 codex_usage(&shared, &turn).await;
             }
@@ -647,30 +665,40 @@ impl Work {
 }
 
 // An agent installed with npm runs behind a launcher, so ending the process Yardbell started would
-// leave the agent itself at work. It gets a group of its own, which ends with this value.
-pub(super) struct Group(Option<u32>);
+// leave the agent itself at work. It gets a group of its own, which ends with this value, and so
+// does what it started in other groups.
+pub(super) struct Group(Option<Arc<Started>>);
 
 impl Group {
     pub(super) fn start(command: &mut tokio::process::Command) -> std::io::Result<(Child, Group)> {
+        let mark = new_id();
+        command.env(started::MARK, &mark);
         unsafe {
             command.pre_exec(crate::shell::new_session);
         }
         let child = command.kill_on_drop(true).spawn()?;
-        let group = Group(child.id());
-        Ok((child, group))
+        let all = Arc::new(Started::new(child.id(), &mark));
+        let watched = Arc::downgrade(&all);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(started::LOOK_EVERY).await;
+                let Some(all) = watched.upgrade() else { return };
+                let _ = tokio::task::spawn_blocking(move || all.look()).await;
+            }
+        });
+        Ok((child, Group(Some(all))))
     }
 
-    pub(super) fn id(&self) -> Option<u32> {
-        self.0
+    pub(super) fn started(&self) -> Option<Arc<Started>> {
+        self.0.clone()
     }
 
     pub(super) fn end(&mut self) {
-        if let Some(pid) = self.0.take() {
-            crate::shell::kill_group(pid, libc::SIGKILL);
+        if let Some(all) = self.0.take() {
+            all.end();
         }
     }
 
-    // The agent ended by itself, and its number may be given to another process.
     fn leave(&mut self) {
         self.0 = None;
     }
@@ -682,8 +710,10 @@ impl Drop for Group {
     }
 }
 
+const VERSION_READ: u64 = 64 * 1024;
+
 async fn version_of(argv: &[String], label: &str, binary: &str) -> Result<String, String> {
-    let (child, mut group) = Group::start(
+    let (mut child, mut group) = Group::start(
         tokio::process::Command::new(&argv[0])
             .args(&argv[1..])
             .arg("--version")
@@ -692,12 +722,23 @@ async fn version_of(argv: &[String], label: &str, binary: &str) -> Result<String
             .stderr(Stdio::null()),
     )
     .map_err(|e| format!("cannot start {label}: {e}"))?;
-    let out = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
+    let mut said = Vec::new();
+    let mut stdout = child
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .take(VERSION_READ);
+    let answered = async {
+        stdout.read_to_end(&mut said).await?;
+        drop(stdout);
+        child.wait().await
+    };
+    tokio::time::timeout(Duration::from_secs(10), answered)
         .await
         .map_err(|_| format!("{binary} --version did not answer within 10 seconds"))?
         .map_err(|e| format!("cannot start {label}: {e}"))?;
     group.leave();
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&said).into_owned())
 }
 
 async fn codex_usage(shared: &Shared, id: &str) {
@@ -754,7 +795,7 @@ async fn run_turn(
     let (mut child, mut group) =
         Group::start(&mut command).map_err(|e| format!("cannot start {label}: {e}"))?;
     if let Some(c) = shared.lock().get_mut(id) {
-        c.group = group.0;
+        c.started = group.started();
     }
     if let (Some(text), Some(mut stdin)) = (launch.stdin, child.stdin.take()) {
         tokio::spawn(async move {
@@ -763,16 +804,8 @@ async fn run_turn(
     }
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let stderr_text = tokio::spawn(async move {
-        let mut text = String::new();
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            text.push_str(&line);
-            text.push('\n');
-        }
-        text
-    });
-    let mut lines = BufReader::new(stdout).lines();
+    let mut complaint = Complaint::of(stderr);
+    let mut lines = Output::new(stdout);
     let mut tools = HashMap::new();
     let mut finished = false;
     let mut failed = false;
@@ -781,7 +814,8 @@ async fn run_turn(
     let mut begun = false;
     loop {
         let line = tokio::select! {
-            line = lines.next_line() => line,
+            line = lines.next() => line,
+            _ = complaint.flooded() => Err(TooLong),
             _ = cancel.notified() => {
                 group.end();
                 let _ = child.kill().await;
@@ -789,7 +823,16 @@ async fn run_turn(
                 return Err("stopped".into());
             }
         };
-        let Ok(Some(line)) = line else { break };
+        let line = match line {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(TooLong) => {
+                group.end();
+                let _ = child.kill().await;
+                say(shared, id, tx, &mut said).await;
+                return Err(output::too_long(label));
+            }
+        };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -834,17 +877,14 @@ async fn run_turn(
         }
     }
     say(shared, id, tx, &mut said).await;
+    // What is in its group can be told from the number only until it has been waited for.
+    if let Some(all) = group.started() {
+        all.look();
+    }
     let ending = async {
         let status = child.wait().await.map_err(|e| e.to_string())?;
-        if let Some(c) = shared.lock().get_mut(id) {
-            c.group = None;
-        }
-        if status.success() && finished {
-            group.leave();
-        } else {
-            group.end();
-        }
-        Ok::<_, String>((status, stderr_text.await.unwrap_or_default()))
+        group.end();
+        Ok::<_, String>((status, complaint.all().await))
     };
     let (status, stderr) = tokio::select! {
         ended = ending => ended?,
@@ -890,17 +930,15 @@ mod tests {
     use crate::dispatch::tests::{conversation, drain, fake_argv, fake_claude, start_input};
     use crate::dispatch::{By, Refusal};
     use crate::testing::FakeRunner;
-    use tokio::io::AsyncReadExt;
 
     const VERSION: &str = r#"[ "$1" = --version ] && echo 'codex-cli 0.165.0' && exit 0"#;
     // What Codex does first with a reachable server: a request to Yardbell's MCP server, with the
-    // conversation header Yardbell gave it.
+    // token Yardbell gave it.
     const REACH: &str = r#"for a in "$@"; do case "$a" in
-  *yardbell.http_headers=*) id=${a##*=\"}; id=${id%\"\}} ;;
   *yardbell.url=*) port=${a##*:}; port=${port%%/*} ;;
 esac; done
 exec 3<>"/dev/tcp/127.0.0.1/$port"
-printf 'POST /mcp HTTP/1.0\r\nx-yardbell-conversation: %s\r\n\r\n' "$id" >&3
+printf 'POST /mcp HTTP/1.0\r\nAuthorization: Bearer %s\r\n\r\n' "$YARDBELL_DISPATCH_TOKEN" >&3
 cat <&3 >/dev/null"#;
 
     fn codex_argv(dir: &Path, script: &str) -> Vec<String> {
@@ -932,9 +970,10 @@ cat <&3 >/dev/null"#;
                         }
                         request.push_str(&String::from_utf8_lossy(&buf[..n]));
                     }
-                    let header = format!("{}: ", crate::dispatch::CONVERSATION_HEADER);
-                    if let Some(id) = request.lines().find_map(|l| l.strip_prefix(&header)) {
-                        dispatch.reached(id.trim());
+                    let given = "Authorization: Bearer ";
+                    let token = request.lines().find_map(|l| l.strip_prefix(given));
+                    if let Some(id) = token.and_then(|t| dispatch.conversation_of(t.trim())) {
+                        dispatch.reached(&id);
                     }
                     let _ = socket
                         .write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n")
@@ -945,15 +984,15 @@ cat <&3 >/dev/null"#;
         port
     }
 
-    // What the real Gemini CLI does first with a reachable server, with the header from the private
+    // What the real Gemini CLI does first with a reachable server, with the token from the private
     // settings file in the folder it is started in.
     const GEMINI_REACH: &str = r#"[ "$1" = --version ] && echo 0.61.0 && exit 0
 echo x >> "$RUNS"
 settings=$(cat .gemini/settings.json)
-id=${settings#*x-yardbell-conversation\":\"}; id=${id%%\"*}
+token=${settings#*Bearer }; token=${token%%\"*}
 port=${settings#*127.0.0.1:}; port=${port%%/*}
 exec 3<>"/dev/tcp/127.0.0.1/$port"
-printf 'POST /mcp HTTP/1.0\r\nx-yardbell-conversation: %s\r\n\r\n' "$id" >&3
+printf 'POST /mcp HTTP/1.0\r\nAuthorization: Bearer %s\r\n\r\n' "$token" >&3
 cat <&3 >/dev/null"#;
 
     fn running_on(dir: &Path, runs_on: RunsOn, script: &str) -> Arc<Dispatch> {
@@ -1083,6 +1122,10 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
         Arc::new(fake_claude(dir, &script))
     }
 
+    // What Claude Code was given to reach Yardbell, kept past the turn beside its arguments.
+    const KEEP_CONFIG: &str =
+        r#"for a in "$@"; do case "$a" in *.json) cp "$a" "$(dirname "$0")/config" ;; esac; done"#;
+
     async fn lines(dir: &Path) -> usize {
         std::fs::read_to_string(dir.join("work")).map_or(0, |t| t.lines().count())
     }
@@ -1117,6 +1160,156 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
         let events = drain(rx).await;
         assert_eq!(events[0]["text"], "stopped");
         assert!(at_rest(dir.path()).await);
+    }
+
+    // An agent that starts work in a session of its own, as a detached shell command does.
+    fn detaching(dir: &Path, then: &str) -> Arc<Dispatch> {
+        let script = format!(
+            "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' /bin/sh -c 'while :; do echo x >> {}; sleep 0.02; done' >/dev/null 2>&1 &\n{then}",
+            dir.join("work").display()
+        );
+        Arc::new(fake_claude(dir, &script))
+    }
+
+    #[tokio::test]
+    async fn every_end_of_a_turn_ends_what_runs_in_a_group_of_its_own() {
+        const WORKING: &str = r#"while [ ! -s "$(dirname "$0")/work" ]; do sleep 0.02; done"#;
+        for (then, stop) in [
+            ("wait".to_string(), true),
+            (format!("{WORKING}\necho '{{\"type\":\"result\"}}'"), false),
+            (format!("{WORKING}\nexit 3"), false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let dispatch = detaching(dir.path(), &then);
+            let settings = DispatchSettings::default();
+            let (id, rx) = dispatch.ask(None, "hi", 9, &settings, None).await.unwrap();
+            if stop {
+                at_work(dir.path()).await;
+                dispatch.stop(&id);
+            }
+            drain(rx).await;
+            assert!(lines(dir.path()).await > 0, "{then}");
+            assert!(at_rest(dir.path()).await, "{then}");
+        }
+    }
+
+    // What ends a turn also ends its token and takes the file away that held it.
+    #[tokio::test]
+    async fn the_token_and_its_file_go_at_every_end_of_a_turn() {
+        for (then, stop) in [
+            ("sleep 60", true),
+            ("echo '{\"type\":\"result\"}'", false),
+            ("exit 3", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let kept = dir.path().join("config");
+            let wait = "while [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done";
+            let script = format!("{KEEP_CONFIG}\n{wait}\n{then}");
+            let dispatch = Arc::new(fake_claude(dir.path(), &script));
+            let settings = DispatchSettings::default();
+            let (id, rx) = dispatch.ask(None, "hi", 9, &settings, None).await.unwrap();
+            let token = dispatch.token_of(&id).unwrap();
+            assert_eq!(dispatch.conversation_of(&token), Some(id.clone()));
+            for _ in 0..500 {
+                if std::fs::read_to_string(&kept).is_ok_and(|t| t.contains(&token)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(std::fs::read_to_string(&kept).unwrap().contains(&token));
+            std::fs::write(dir.path().join("go"), "").unwrap();
+            if stop {
+                dispatch.stop(&id);
+                assert_eq!(dispatch.conversation_of(&token), None, "at once");
+            }
+            drain(rx).await;
+            assert_eq!(dispatch.conversation_of(&token), None, "{then}");
+            assert!(!dir.path().join(format!("dispatch/mcp/{id}.json")).exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_file_is_removed_when_the_agent_cannot_start() {
+        for (runs_on, kind) in [(RunsOn::Claude, "json"), (stand_in(), "relay")] {
+            let dir = tempfile::tempdir().unwrap();
+            let (dispatch, port) = match runs_on {
+                RunsOn::Claude => (Arc::new(fake_claude(dir.path(), "true")), 9),
+                _ => acp_dispatch(dir.path()).await,
+            };
+            let settings = match runs_on {
+                RunsOn::Claude => settings_on(runs_on),
+                _ => acp_settings("--acp"),
+            };
+            // The place its folder or its program should be is taken away.
+            match runs_on {
+                RunsOn::Claude => {
+                    dispatch
+                        .agent(runs_on, &Plan::Lines(backend::of(runs_on)))
+                        .await
+                        .unwrap();
+                    std::fs::write(dir.path().join("claude"), "#!/no/such/program\n").unwrap();
+                }
+                _ => {
+                    std::fs::create_dir_all(dir.path().join("dispatch")).unwrap();
+                    std::fs::write(dir.path().join("dispatch/agents"), "not a folder").unwrap();
+                }
+            }
+            if let Ok((_, rx)) = dispatch.ask(None, "hi", port, &settings, None).await {
+                drain(rx).await;
+            }
+            let id = dispatch.list()[0]["id"].as_str().unwrap().to_string();
+            assert!(!dir
+                .path()
+                .join(format!("dispatch/mcp/{id}.{kind}"))
+                .exists());
+            assert_eq!(dispatch.token_of(&id), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_picture_for_an_agent_that_takes_none_is_refused_before_the_turn() {
+        for name in ["pi", "amp", "jcode", "dsh"] {
+            let runs_on = RunsOn::named(name).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let dispatch = running_on(dir.path(), runs_on, "echo x >> $RUNS");
+            let mut settings = settings_on(runs_on);
+            let command = ways::way(name).unwrap().command().unwrap();
+            settings.turned_on.insert(name.into(), command);
+            let message = Message {
+                text: "see",
+                files: vec![attach("a.png", PNG)],
+            };
+            let about = json!({});
+            let asked = dispatch.ask_marked(None, message, &about, 9, &settings, None);
+            let why = asked.await.unwrap_err();
+            assert!(why.contains("only text files, so a.png cannot"), "{why}");
+            assert_eq!(dispatch.list(), json!([]));
+            assert!(!dir.path().join("dispatch/mcp").exists());
+            assert!(!dir.path().join("runs").exists(), "it never started");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_line_without_an_end_stops_the_agent_and_one_that_is_not_text_is_left_out() {
+        let flood = "head -c 3000000 /dev/zero | tr '\\0' x";
+        for (script, wanted) in [
+            (format!("{flood}\nsleep 60"), "stopped because it printed a line of more than"),
+            (format!("{flood} >&2\nsleep 60"), "stopped because it printed a line of more than"),
+            (
+                "printf '\\377\\376 not text\\n'\necho '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"still here\"}]}}'\necho '{\"type\":\"result\"}'".to_string(),
+                "still here",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let dispatch = Arc::new(fake_claude(dir.path(), &script));
+            let settings = DispatchSettings::default();
+            let (_, rx) = dispatch.ask(None, "hi", 9, &settings, None).await.unwrap();
+            let events = tokio::time::timeout(Duration::from_secs(20), drain(rx))
+                .await
+                .expect("the turn ends");
+            assert!(events[0]["text"].as_str().unwrap().contains(wanted), "{events:?}");
+            assert_eq!(events.len(), 2, "{events:?}");
+        }
     }
 
     #[tokio::test]
@@ -1426,6 +1619,7 @@ echo '{"type":"result","is_error":false,"result":"I asked."}'"#;
         let args = dir.path().join("args");
         let script = format!(
             r#"printf '%s\n' "$@" > {}
+{KEEP_CONFIG}
 echo '{{"type":"system","subtype":"init","session_id":"s-'$$'"}}'
 echo '{{"type":"rate_limit_event","rate_limit_info":{{"unifiedWindows":{{"five_hour":{{"utilization":0.25,"resetsAt":1}}}}}}}}'
 echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Started on mini."}}]}}}}'
@@ -1454,9 +1648,14 @@ echo '{{"type":"result","is_error":false,"result":"Started on mini."}}'"#,
         let sent = std::fs::read_to_string(&args).unwrap();
         assert!(sent.starts_with("-p\nfix the login bug\n"), "{sent}");
         assert!(!sent.contains("--resume"));
-        let config =
-            std::fs::read_to_string(dir.path().join(format!("dispatch/mcp/{first}.json"))).unwrap();
-        assert!(config.contains(&format!("Bearer {}", dispatch.token())));
+        let config = std::fs::read_to_string(dir.path().join("config")).unwrap();
+        let config: Value = serde_json::from_str(&config).unwrap();
+        let bearer = config["mcpServers"]["yardbell"]["headers"]["Authorization"].as_str();
+        assert!(bearer.unwrap().starts_with("Bearer yb_"));
+        assert!(!dir
+            .path()
+            .join(format!("dispatch/mcp/{first}.json"))
+            .exists());
 
         let (second, rx) = dispatch
             .ask(
@@ -1706,9 +1905,14 @@ LINES"#,
             "a step is left to the MCP server, which records it with its decision"
         );
         let args = std::fs::read_to_string(rec.join("args")).unwrap();
-        let token = dispatch.token();
-        assert!(!args.contains(token), "the token is never in argv: {args}");
-        assert_eq!(std::fs::read_to_string(rec.join("token")).unwrap(), token);
+        let token = std::fs::read_to_string(rec.join("token")).unwrap();
+        assert!(token.starts_with("yb_") && token.len() > 40);
+        assert!(!args.contains(&token), "the token is never in argv: {args}");
+        assert_eq!(
+            dispatch.conversation_of(&token),
+            None,
+            "it ended with its turn"
+        );
         assert_eq!(
             std::fs::read_to_string(rec.join("stdin")).unwrap(),
             "what is up?"
@@ -1730,9 +1934,6 @@ LINES"#,
             format!("-c\nmcp_servers.yardbell.url=\"http://127.0.0.1:{port}/mcp\"\n"),
             "-c\nmcp_servers.yardbell.bearer_token_env_var=\"YARDBELL_DISPATCH_TOKEN\"\n"
                 .to_string(),
-            format!(
-                "-c\nmcp_servers.yardbell.http_headers={{\"x-yardbell-conversation\"=\"{id}\"}}\n"
-            ),
             "-c\nmcp_servers.yardbell.default_tools_approval_mode=\"approve\"\n".to_string(),
             "-c\nmcp_servers.yardbell.required=true\n".to_string(),
         ] {
@@ -2421,7 +2622,7 @@ line = json.load(open(sys.argv[1]))
 url = urllib.parse.urlparse(line["url"])
 for said in sys.stdin:
     c = http.client.HTTPConnection(url.hostname, url.port)
-    c.request("POST", url.path, said, {"x-yardbell-conversation": line["conversation"]})
+    c.request("POST", url.path, said, {"Authorization": "Bearer " + line["token"]})
     c.getresponse().read()
     print(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "hp is up"}]}}), flush=True)"#;
 
@@ -2495,7 +2696,7 @@ for said in sys.stdin:
         assert_eq!(events[3]["text"], "Heard 2 messages");
 
         let seen = heard(dir.path(), &id);
-        assert!(!seen.contains(dispatch.token()), "{seen}");
+        assert!(!seen.contains("yb_"), "{seen}");
         assert!(seen.contains(r#"{"argv": ["--acp"]}"#));
         assert_eq!(seen.matches("<dispatch_instructions>").count(), 1, "{seen}");
         assert!(seen.contains("session/load") && !seen.contains("<earlier_conversation>"));
@@ -2567,6 +2768,35 @@ for said in sys.stdin:
     }
 
     #[tokio::test]
+    async fn an_acp_agent_that_floods_is_stopped_and_a_garbled_line_is_left_out() {
+        for text in ["FLOOD", "GROAN"] {
+            let events = acp_says("--acp", text).await;
+            let said = events[0]["text"].as_str().unwrap();
+            assert!(
+                said.starts_with("stand-in was stopped because it printed a line of more than"),
+                "{text}: {said}"
+            );
+        }
+        let events = acp_says("--acp", "GARBLED").await;
+        assert_eq!(events[0]["text"], "Looking", "{events:?}");
+        assert!(events.iter().all(|e| e["role"] != "error"), "{events:?}");
+    }
+
+    #[tokio::test]
+    async fn an_acp_agent_that_ends_well_leaves_nothing_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, port) = acp_dispatch(dir.path()).await;
+        let settings = acp_settings("--acp");
+        let (id, rx) = dispatch
+            .ask(None, "LEAVE", port, &settings, None)
+            .await
+            .unwrap();
+        let events = drain(rx).await;
+        assert!(events.iter().all(|e| e["role"] != "error"), "{events:?}");
+        assert!(at_rest(&dir.path().join("dispatch/agents").join(&id)).await);
+    }
+
+    #[tokio::test]
     async fn stop_ends_an_acp_agent_and_what_it_started() {
         let dir = tempfile::tempdir().unwrap();
         let (dispatch, port) = acp_dispatch(dir.path()).await;
@@ -2596,7 +2826,7 @@ for said in sys.stdin:
         let Plan::Acp { acp, .. } = plan else {
             panic!("an ACP agent")
         };
-        let file = dispatch.write_relay_file(port, "none").unwrap();
+        let file = dispatch.write_relay_file(port, "none", "yb_none").unwrap();
         let start = acp::Start {
             label: "stand-in".into(),
             argv,

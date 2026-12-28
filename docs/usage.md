@@ -938,17 +938,18 @@ would start. Only you can turn it on, in Settings on the web page or the phone: 
 refused, even as a proposal. If the command changes later, it is off again. Then:
 
 - Yardbell turns off the agent's own shell, file, web and extension tools where it has a way, and
-  refuses the permissions it asks for. An agent that acts without asking is not stopped by that.
+  refuses the permissions it asks for. An agent that acts without asking is not stopped by that. The
+  warning says which tools stay on, and whether your own tool servers in that agent's settings load too.
 - It answers only messages you send. Triggers, pipelines, AI mode and Yardbell's own follow-ups do not
   run on it, and say why. Pipelines and AI mode start their conversations on Claude Code.
-- It uses the model set in the agent itself, and takes text files but no PDFs. Whether it can see an
-  image depends on the agent.
+- It uses the model set in the agent itself, and takes text files but no PDFs. Amp, DeepSeek
+  Harness, Jcode and Pi take no images either. For the others it depends on the agent.
 - It gets Yardbell's tools through a small relay, so Yardbell's token is not in its messages,
   arguments or environment. The token is in a file only your user can read, which goes when the turn
   ends. OpenClaude reads the file itself. An agent that runs commands of its own could read it while
-  it answers.
-- An agent that hands work to a background service of its own could go on after Stop. Yardbell then
-  refuses its calls.
+  it answers, and then do in that conversation what Dispatch may do there.
+- An agent with a shell runs as your user, so it can also read and change your files, Yardbell's
+  settings among them. Only turn on an agent you would trust with that.
 
 Settings, **Dispatch** looks at that machine each time you open it, and **Dispatch runs on** offers
 only the agents installed there. One that is too old cannot be picked. **Agents on this machine**,
@@ -965,8 +966,19 @@ as that sign-in, because its key comes with settings opencode fetches at each st
 them opencode would go on with the free models. With such an account, choose a model for opencode in
 Settings.
 
-Stop, the 15 minute limit and closing Yardbell end the agent with everything it started, and Yardbell
-refuses any step from a conversation that is no longer answering.
+Each message gets a token of its own, on all agents. It works only for that conversation, only from
+the machine Yardbell runs on, and only until the answer ends, whether by itself, by Stop, by the 15
+minute limit or with an error. A step already running when an answer ends is finished.
+
+However an answer ends, Yardbell ends the agent and what it started, also commands that run in the
+background in a group of their own. Three things can go on: work handed to a service that was already
+running, such as Docker, cron or another machine; a program running as another user; and a program that
+drops the environment it was given and leaves its parent within half a second. On a Mac that last one
+also holds for Apple's own programs, whose environment macOS hides. None of them can use the token
+after the answer has ended.
+
+An agent that prints a line of more than 64 MB is stopped with a message that says so, and lines that
+are not valid text are left out.
 
 The approval setting and the rules are kept by Yardbell itself, so they are the same on every agent.
 Your own MCP servers, hooks and plugins are left out on all of them, for opencode also those in

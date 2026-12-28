@@ -596,12 +596,8 @@ async fn only_a_session_that_a_conversation_starts_is_asked_for_follow_ups() {
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301\n"));
     r.fake.stub("yardbell/tasks", Output::ok_with(""));
     let start = json!({ "machine": "hp", "folder": "slot2", "prompt": "fix the inbox" });
-    for result in [
-        tool_call(&r, "start_session", start.clone()).await,
-        dispatch_tool(&r, None, "start_session", start.clone()).await,
-    ] {
-        assert_eq!(result["isError"], false, "{result}");
-    }
+    let result = tool_call(&r, "start_session", start.clone()).await;
+    assert_eq!(result["isError"], false, "{result}");
     assert!(ran(&r, "fix the inbox"));
     assert!(!ran(&r, "Follow-ups:"), "nobody would see them");
     let id = dispatch_conversation(&r).await;

@@ -26,8 +26,15 @@ and the project uses [Semantic Versioning](https://semver.org).
   possible cause.
 - **Stop ends all of Dispatch's agent.** An agent installed with npm runs behind a launcher, and Stop,
   the time limit and closing Yardbell ended only the launcher, so the agent could work on and act in
-  Yardbell. Now they end everything the agent started, on every agent, and Yardbell refuses any step
-  from a conversation that is no longer answering.
+  Yardbell. Now every end of an answer also ends what the agent started, on every agent, commands in
+  the background too. Work handed to a service that was already running, a program running as another
+  user, and one that hides itself within half a second can still go on, see
+  [Agents Dispatch can run on](docs/usage.md#agents-dispatch-can-run-on).
+- **Each Dispatch message has a token of its own** (TODO-11). One token used to serve every
+  conversation until Yardbell restarted. Now it works for one conversation, from the machine Yardbell
+  runs on, and only until the answer ends. Other MCP clients are not affected.
+- **An agent that floods Dispatch is stopped** (TODO-11). A line of more than 64 MB ends the answer with
+  a message, and a line that is not valid text is left out instead of ending the answer.
 
 ## [0.11.128] - 2026-12-26
 

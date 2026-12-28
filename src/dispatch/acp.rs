@@ -1,5 +1,6 @@
 use super::attachments::{text_block, File, Kind};
 use super::backend::{self, short, TOOLS};
+use super::output::{self, Complaint, Output, TooLong};
 use super::store::{write_private, Shared};
 use super::turn::{records_itself, Group};
 use super::ways::{own_tool, Acp};
@@ -9,8 +10,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
 use tokio::process::ChildStdout;
 use tokio::sync::{mpsc, Notify};
 
@@ -18,7 +19,6 @@ const START_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 60 
 // Some agents send the last pieces of an answer just after they say it is complete.
 const LATE_PIECES: Duration = Duration::from_millis(300);
 const LEAVE_LIMIT: Duration = Duration::from_secs(2);
-const STDERR_KEPT: usize = 16 * 1024;
 const SIGN_IN_NEEDED: i64 = -32000;
 const UNKNOWN_METHOD: i64 = -32601;
 // A step of one of these kinds is not one of Yardbell's tools, whatever it is called.
@@ -40,6 +40,7 @@ pub(super) struct Start {
 
 enum Fault {
     Closed,
+    Flood,
     Slow,
     Said { code: i64, text: String },
 }
@@ -53,7 +54,7 @@ struct Call {
 struct Talk<'a> {
     label: &'a str,
     to: Option<mpsc::UnboundedSender<String>>,
-    from: Lines<BufReader<ChildStdout>>,
+    from: Output<ChildStdout>,
     asked: i64,
     // While an old session is loaded the agent repeats all that was said in it.
     replaying: bool,
@@ -88,7 +89,7 @@ pub(super) async fn run(
     let (mut child, mut group) =
         Group::start(&mut command).map_err(|e| format!("cannot start {label}: {e}"))?;
     if let Some(c) = shared.lock().get_mut(id) {
-        c.group = group.id();
+        c.started = group.started();
     }
     let (to, mut lines) = mpsc::unbounded_channel::<String>();
     let mut stdin = child.stdin.take().expect("piped stdin");
@@ -100,22 +101,11 @@ pub(super) async fn run(
         }
     });
     let stderr = child.stderr.take().expect("piped stderr");
-    let complaint = Arc::new(Mutex::new(String::new()));
-    let heard = complaint.clone();
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let mut text = heard.lock().expect("agent stderr lock");
-            if text.len() < STDERR_KEPT {
-                text.push_str(&line);
-                text.push('\n');
-            }
-        }
-    });
+    let mut complaint = Complaint::of(stderr);
     let mut talk = Talk {
         label,
         to: Some(to),
-        from: BufReader::new(child.stdout.take().expect("piped stdout")).lines(),
+        from: Output::new(child.stdout.take().expect("piped stdout")),
         asked: 0,
         replaying: false,
         said: String::new(),
@@ -127,18 +117,15 @@ pub(super) async fn run(
     let outcome = tokio::select! {
         outcome = talk.converse(&start) => outcome,
         _ = cancel.notified() => Err("stopped".into()),
+        _ = complaint.flooded() => Err(output::too_long(label)),
     };
     talk.say().await;
     if outcome.is_ok() {
         talk.leave().await;
     }
-    // Before the agent is waited for, so that the number of its group is still its own.
     group.end();
     let _ = child.wait().await;
-    if let Some(c) = shared.lock().get_mut(id) {
-        c.group = None;
-    }
-    let complaint = complaint.lock().expect("agent stderr lock").clone();
+    let complaint = complaint.all().await;
     outcome.map_err(|e| with_complaint(e, &complaint))?;
     if !shared.lock().get(id).is_some_and(|c| c.reached) {
         return Err(backend::unreachable(label, &complaint));
@@ -205,8 +192,12 @@ impl Talk<'_> {
             Ok(ended) => ended,
             Err(fault) => return Err(self.words(fault)),
         };
-        while let Ok(Some(message)) = tokio::time::timeout(LATE_PIECES, self.read()).await {
-            self.heard(&message).await;
+        loop {
+            match tokio::time::timeout(LATE_PIECES, self.read()).await {
+                Ok(Ok(message)) => self.heard(&message).await,
+                Ok(Err(fault @ Fault::Flood)) => return Err(self.words(fault)),
+                Ok(Err(_)) | Err(_) => break,
+            }
         }
         self.count(&ended["usage"]);
         let label = self.label;
@@ -244,7 +235,9 @@ impl Talk<'_> {
             self.replaying = false;
             match found {
                 Ok(_) => return Ok((old.clone(), true)),
-                Err(fault @ (Fault::Closed | Fault::Slow)) => return Err(self.words(fault)),
+                Err(fault @ (Fault::Closed | Fault::Flood | Fault::Slow)) => {
+                    return Err(self.words(fault))
+                }
                 Err(fault) if signed_out(&fault) => return Err(self.words(fault)),
                 Err(Fault::Said { .. }) => {}
             }
@@ -277,6 +270,7 @@ impl Talk<'_> {
         }
         match fault {
             Fault::Closed => format!("{label} {STOPPED_EARLY}. It may be too old for Dispatch"),
+            Fault::Flood => output::too_long(label),
             Fault::Slow => format!(
                 "{label} did not answer within {} seconds. It may be too old for Dispatch, or its start command may not start an ACP agent",
                 START_LIMIT.as_secs()
@@ -295,11 +289,15 @@ impl Talk<'_> {
     }
 
     // Anything that is not a JSON message is something the agent should have put on stderr.
-    async fn read(&mut self) -> Option<Value> {
+    async fn read(&mut self) -> Result<Value, Fault> {
         loop {
-            let line = self.from.next_line().await.ok()??;
+            let line = match self.from.next().await {
+                Ok(Some(line)) => line,
+                Ok(None) => return Err(Fault::Closed),
+                Err(TooLong) => return Err(Fault::Flood),
+            };
             match serde_json::from_str::<Value>(&line) {
-                Ok(message) if message.is_object() => return Some(message),
+                Ok(message) if message.is_object() => return Ok(message),
                 _ => continue,
             }
         }
@@ -310,7 +308,7 @@ impl Talk<'_> {
         let n = self.asked;
         self.send(json!({ "jsonrpc": "2.0", "id": n, "method": method, "params": params }));
         loop {
-            let message = self.read().await.ok_or(Fault::Closed)?;
+            let message = self.read().await?;
             if message["method"].is_string() {
                 self.heard(&message).await;
                 continue;
@@ -462,7 +460,7 @@ impl Talk<'_> {
     async fn leave(&mut self) {
         self.to = None;
         let _ =
-            tokio::time::timeout(LEAVE_LIMIT, async { while self.read().await.is_some() {} }).await;
+            tokio::time::timeout(LEAVE_LIMIT, async { while self.read().await.is_ok() {} }).await;
     }
 }
 

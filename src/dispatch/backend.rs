@@ -1,6 +1,6 @@
 mod claude;
 pub(super) mod codex;
-mod gemini;
+pub(super) mod gemini;
 pub(super) mod lines;
 mod opencode;
 
@@ -119,6 +119,9 @@ pub(super) trait Backend: Sync {
     // The text of an error that says nothing of its cause, which a missing sign-in also gives.
     fn unexplained<'a>(&self, _line: &'a Value) -> Option<&'a str> {
         None
+    }
+    fn takes_pictures(&self) -> bool {
+        true
     }
     fn launch(&self, binary: Vec<String>, turn: &TurnSpec) -> Result<Launch, String>;
     fn session_of(&self, line: &Value) -> Option<String>;

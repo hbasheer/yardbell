@@ -40,7 +40,10 @@ const PLAIN: Acp = Acp {
     auth: &[],
 };
 
-const NO_SWITCH: &str = "Its documentation names no switch for its own tools, so Yardbell only refuses what it asks permission for.";
+const STAY_ON: &str = "Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too.";
+
+// Stands for the names of Yardbell's tools, for an agent that takes no pattern for them.
+const EACH_TOOL: &str = "mcp__yardbell__*";
 
 const CRUSH: &str = r#"{"options":{"disabled_tools":["agent","agent_dispatch","agent_send","agent_status","agent_stop","bash","crush_info","job_output","job_kill","terminal","edit","lsp_diagnostics","lsp_references","lsp_restart","lsp_symbols","lsp_definition","lsp_call_hierarchy","lsp_rename","lsp_replace_symbol","fetch","agentic_fetch","glob","grep","ls","question","sourcegraph","todos","view","write","list_mcp_resources","read_mcp_resource"]}}"#;
 
@@ -131,7 +134,7 @@ pub(super) static WAYS: [Way; 47] = [
         "copilot",
         "copilot",
         "1.0.129",
-        "Its shell, file, web, skill and helper tools are switched off when it starts.",
+        "It is told to leave out its shell, file, web, skill and helper tools. Your own tool servers may load too.",
         with(&[
             "--acp",
             "--no-auto-update",
@@ -146,14 +149,14 @@ pub(super) static WAYS: [Way; 47] = [
         "cursor",
         "cursor-agent",
         "2026.12.23",
-        NO_SWITCH,
+        STAY_ON,
         with(&["acp"]),
     ),
     acp(
         "crush",
         "crush",
         "main on 2026-12-28",
-        "Its own tools are switched off in a settings file in the folder it runs in.",
+        "Its built-in tools are switched off in a settings file in the folder it runs in. Your own tool servers and custom tools may load too.",
         Acp {
             args: &["acp", "--normal"],
             files: &[("crush.json", CRUSH)],
@@ -164,7 +167,7 @@ pub(super) static WAYS: [Way; 47] = [
         "goose",
         "goose",
         "1.64.0",
-        "Its developer tools are left out when it starts. Extensions set up in its own settings may still load.",
+        "Yardbell does not ask for its shell and file tools, but they stay on when your own Goose settings have them on, as is normal, and so do your other extensions. Yardbell refuses what it asks permission for.",
         Acp {
             args: &["acp", "--with-builtin", "tutorial"],
             env: &[("GOOSE_MODE", "approve")],
@@ -175,14 +178,14 @@ pub(super) static WAYS: [Way; 47] = [
         "codebuddy",
         "codebuddy",
         "2.192.0",
-        "Its own tools are switched off when it starts. Tool servers set up in its own settings may still load.",
+        "Its own tools are switched off when it starts. Your own tool servers may load too.",
         with(&["--acp", "--permission-mode", "default", "--tools", ""]),
     ),
     acp(
         "devin",
         "devin",
         "3000.18.13",
-        NO_SWITCH,
+        STAY_ON,
         with(&["--permission-mode", "normal", "acp"]),
     ),
     acp(
@@ -202,7 +205,7 @@ pub(super) static WAYS: [Way; 47] = [
         "grok",
         "grok",
         "1.0.122",
-        "Its shell, file and web tools are denied when it starts.",
+        "It is told to refuse its shell, file and web tools. Others it has may stay on. Your own tool servers may load too.",
         Acp {
             args: &[
                 "--no-auto-update",
@@ -229,28 +232,28 @@ pub(super) static WAYS: [Way; 47] = [
         "antigravity",
         "agy",
         "documentation of 2026-12-28",
-        NO_SWITCH,
+        STAY_ON,
         with(&["acp"]),
     ),
     acp(
         "qoder",
         "qodercli",
         "1.2.6",
-        NO_SWITCH,
+        STAY_ON,
         with(&["--acp"]),
     ),
     acp(
         "qoder-cn",
         "qoderclicn",
         "documentation of 2026-12-28",
-        NO_SWITCH,
+        STAY_ON,
         with(&["--acp"]),
     ),
     acp(
         "opencode2",
         "opencode2",
         "documentation of 2026-12-28",
-        NO_SWITCH,
+        STAY_ON,
         with(&["acp"]),
     ),
     acp(
@@ -285,21 +288,21 @@ pub(super) static WAYS: [Way; 47] = [
         "omp",
         "omp",
         "main on 2026-12-28",
-        "Its extensions, skills and rules are switched off. Its shell and file tools cannot be, since that switch hides Yardbell's tools as well.",
+        "Its shell and file tools stay on, since the switch for them hides Yardbell's tools as well. Yardbell refuses the commands and edits it asks about, but it does not ask before every tool. Its extensions, skills and rules are switched off. Your own tool servers may load too.",
         with(&["acp", "--no-extensions", "--no-skills", "--no-rules", "--no-lsp"]),
     ),
     acp(
         "trae",
         "traecli",
         "documentation of 2026-12-28",
-        NO_SWITCH,
+        STAY_ON,
         with(&["acp", "serve"]),
     ),
     acp(
         "command-code",
         "command-code",
         "documentation of 2026-12-28",
-        "Its skills and plugins are switched off. It names no switch for its shell and file tools, so Yardbell only refuses what it asks permission for.",
+        "Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Its skills and plugins are switched off. Your own tool servers may load too.",
         with(&[
             "acp",
             "--permission-mode",
@@ -314,7 +317,7 @@ pub(super) static WAYS: [Way; 47] = [
         program: "kiro-cli",
         read: "3.14.0",
         oldest: Some([3, 9, 0]),
-        limits: "It is told not to trust the folder it runs in. It names no switch for its shell and file tools, so Yardbell only refuses what it asks permission for.",
+        limits: "Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. It is told not to trust the folder it runs in, which from version 3.12.0 also leaves out your own tool servers.",
         how: How::Acp(with(&[
             "acp",
             "--agent-engine=v3",
@@ -325,7 +328,7 @@ pub(super) static WAYS: [Way; 47] = [
         "aug",
         "auggie",
         "1.3.1",
-        "Its own tools, extensions, skills and rules are switched off when it starts.",
+        "Its own tools, extensions, skills and rules are switched off when it starts. Your own tool servers stay on.",
         with(&[
             "--acp",
             "--no-tools",
@@ -339,14 +342,14 @@ pub(super) static WAYS: [Way; 47] = [
         "cline",
         "cline",
         "3.0.77",
-        "It is told to ask before each of its own tools, and Yardbell refuses.",
+        "Its shell and file tools stay on. It asks before each edit and command, and Yardbell refuses, but it may read files without asking. Your own tool servers may load too.",
         with(&["--acp", "--auto-approve", "false"]),
     ),
     acp(
         "kimi",
         "kimi",
         "2.11.1",
-        NO_SWITCH,
+        STAY_ON,
         with(&["acp"]),
     ),
     acp(
@@ -363,39 +366,39 @@ pub(super) static WAYS: [Way; 47] = [
         "hermes",
         "hermes",
         "1.0.6",
-        NO_SWITCH,
+        STAY_ON,
         with(&["acp"]),
     ),
     acp(
         "autohand",
         "autohand",
         "0.9.16",
-        "Its shell and file tools are switched off by name when it starts. Others it has may stay on.",
+        "Yardbell's tools are named one by one as the only ones it may use, which leaves out its shell and file tools.",
         with(&[
             "--acp",
-            "--disallowed-tools",
-            "run_command,write_file,read_file,apply_patch,find",
+            "--allowed-tools",
+            EACH_TOOL,
         ]),
     ),
     acp(
         "muse",
         "muse",
         "1.5.5",
-        "It is told to ask before its own tools, and Yardbell refuses.",
+        "Its shell and file tools stay on. It is told to ask before it uses them, and Yardbell refuses, but it may not ask every time. Your own tool servers may load too.",
         with(&["acp", "--approval-mode", "untrusted"]),
     ),
     acp(
         "openhands",
         "openhands",
         "main on 2026-12-28",
-        "It asks before each of its own tools, and Yardbell refuses.",
+        "Its shell and file tools stay on. It asks before each step, and Yardbell refuses. Your own tool servers may load too.",
         with(&["acp"]),
     ),
     acp(
         "interpreter",
         "interpreter",
         "main on 2026-12-28",
-        "Its shell runs in its read-only sandbox, and Yardbell refuses what it asks permission for.",
+        "Its shell stays on, in its read-only sandbox, so it can still read your files. Yardbell refuses what it asks permission for. Your own tool servers may load too.",
         with(&[
             "-c",
             "sandbox_mode=read-only",
@@ -416,7 +419,7 @@ pub(super) static WAYS: [Way; 47] = [
         "amp",
         "amp",
         "documentation of 2026-12-28",
-        "Its own tools are switched off in a settings file it starts with. Its conversations are kept on Amp's servers.",
+        "It is told to switch off its own tools in a settings file it starts with. Your own tool servers may load too. Its conversations are kept on Amp's servers.",
         &lines::Amp,
         "amp --execute --stream-json --settings-file --mcp-config",
     ),
@@ -424,15 +427,15 @@ pub(super) static WAYS: [Way; 47] = [
         "pi",
         "pi",
         "1.12.0",
-        "Its own tools, extensions and skills are switched off when it starts.",
+        "Its own tools, extensions and skills are switched off when it starts, apart from its support for tool servers. Your own Pi tool servers load too.",
         &lines::Pi,
-        "pi --mode json --no-builtin-tools --no-extensions --no-skills --no-context-files --approve",
+        "pi --mode json --no-builtin-tools --no-extensions -e builtin:mcp --no-skills --no-context-files --approve",
     ),
     lines(
         "jcode",
         "jcode",
         "1.12.0",
-        "Its own tools are switched off when it starts. Tool servers set up in its own settings may still load.",
+        "Its own tools are switched off when it starts. Your own tool servers may load too.",
         &lines::Jcode,
         "jcode run --ndjson",
     ),
@@ -440,7 +443,7 @@ pub(super) static WAYS: [Way; 47] = [
         "dsh",
         "dst",
         "0.21.4",
-        "Its own tools stay on, in its read-only mode.",
+        "Its own tools stay on, in its read-only mode, so it can still read your files. Your own tool servers may load too.",
         &lines::Dsh,
         "dst run --output-format stream-json --permission-mode read-only --patch",
     ),
@@ -568,6 +571,14 @@ pub(super) fn not_turned_on(label: &str) -> String {
     format!("{label} is not turned on for Dispatch. Yardbell has not confirmed that it keeps to Yardbell's tools, so you have to turn it on in Settings, Dispatch")
 }
 
+fn spelled_out(arg: &str) -> String {
+    if arg != EACH_TOOL {
+        return arg.into();
+    }
+    let names = backend::TOOLS.map(|tool| format!("mcp__yardbell__{tool}"));
+    names.join(",")
+}
+
 // The person's own command wins over the table, since that is the one they turned on.
 pub(super) fn plan(runs_on: RunsOn, settings: &DispatchSettings) -> Result<Plan, String> {
     if runs_on.confirmed() {
@@ -589,7 +600,7 @@ pub(super) fn plan(runs_on: RunsOn, settings: &DispatchSettings) -> Result<Plan,
             How::Lines(backend, _) => Plan::Lines(*backend),
             How::Acp(acp) => Plan::Acp {
                 program: w.program.into(),
-                args: acp.args.iter().map(|a| a.to_string()).collect(),
+                args: acp.args.iter().map(|a| spelled_out(a)).collect(),
                 acp: *acp,
                 oldest: w.oldest,
             },
@@ -629,6 +640,61 @@ mod tests {
                 How::No(why) => assert!(!why.is_empty() && !why.ends_with('.')),
                 _ => assert!(!w.limits.is_empty() && !w.program.is_empty(), "{}", w.name),
             }
+        }
+    }
+
+    // Autohand checks a tool's name word for word, so one left out here could not be used.
+    #[test]
+    fn autohand_is_given_the_name_of_every_tool_and_no_other() {
+        let autohand = RunsOn::named("autohand").unwrap();
+        let command = way("autohand").unwrap().command().unwrap();
+        assert_eq!(command, "autohand --acp --allowed-tools mcp__yardbell__*");
+        let mut settings = DispatchSettings::default();
+        settings.turned_on.insert("autohand".into(), command);
+        let Ok(Plan::Acp { args, .. }) = plan(autohand, &settings) else {
+            panic!("an ACP agent")
+        };
+        let named: Vec<&str> = args[2].split(',').collect();
+        assert_eq!(named.len(), backend::TOOLS.len());
+        assert!(backend::TOOLS
+            .iter()
+            .all(|tool| named.contains(&format!("mcp__yardbell__{tool}").as_str())));
+    }
+
+    #[test]
+    fn a_warning_says_what_stays_on() {
+        let limits = |name: &str| way(name).unwrap().limits;
+        for name in [
+            "cursor",
+            "goose",
+            "omp",
+            "kiro",
+            "cline",
+            "muse",
+            "openhands",
+            "interpreter",
+            "dsh",
+        ] {
+            assert!(limits(name).contains("stay"), "{name}: {}", limits(name));
+        }
+        for name in [
+            "aug",
+            "pi",
+            "crush",
+            "goose",
+            "codebuddy",
+            "jcode",
+            "copilot",
+        ] {
+            assert!(limits(name).contains("our own"), "{name}: {}", limits(name));
+        }
+        let docs = include_str!("../../docs/agents.md");
+        for w in WAYS.iter().filter(|w| !w.limits.is_empty()) {
+            assert!(
+                matches!(w.how, How::Confirmed) || docs.contains(w.limits),
+                "{}: the docs say something else",
+                w.name
+            );
         }
     }
 

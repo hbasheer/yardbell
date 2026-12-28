@@ -86,14 +86,33 @@ def open_tools(params):
     tool("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stand-in", "version": "0"}})
 
 
+def work(own_group):
+    subprocess.Popen(["sh", "-c", "while :; do echo x >> work; sleep 0.02; done"],
+                     stdout=subprocess.DEVNULL, start_new_session=own_group)
+
+
 def prompt(session, text):
     """The stop reason, or an error."""
     if "HANG" in text:
-        subprocess.Popen(["sh", "-c", "while :; do echo x >> work; sleep 0.02; done"], stdout=subprocess.DEVNULL)
+        work(own_group=False)
+        work(own_group=True)
         say(session, "Working on it")
         time.sleep(600)
     if "FAIL" in text:
         return {"error": {"code": -32603, "message": "Internal error", "data": {"details": "the model is out of reach"}}}
+    if "FLOOD" in text:
+        sys.stdout.write("x" * 3_000_000)
+        sys.stdout.flush()
+        time.sleep(600)
+    if "GROAN" in text:
+        sys.stderr.write("x" * 3_000_000)
+        sys.stderr.flush()
+        time.sleep(600)
+    if "GARBLED" in text:
+        sys.stdout.buffer.write(b"\xff\xfe not text\n")
+        sys.stdout.flush()
+    if "LEAVE" in text:
+        work(own_group=True)
     if "CRASH" in text:
         print("it broke in the middle", file=sys.stderr, flush=True)
         sys.exit(3)

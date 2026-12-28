@@ -437,7 +437,7 @@ async fn mcp_clients_are_told_about_diagrams() {
         .header(header::CONTENT_TYPE, "application/json")
         .header(
             header::AUTHORIZATION,
-            format!("Bearer {}", r.app.dispatch.token()),
+            format!("Bearer {}", dispatch_token(&r)),
         )
         .body(Body::from(
             json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string(),

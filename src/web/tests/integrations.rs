@@ -800,7 +800,7 @@ async fn only_dispatch_may_use_the_integrations() {
         }
     };
     let (mine, theirs) = (
-        list(r.app.dispatch.token().to_string()).await,
+        list(dispatch_token(&r)).await,
         list("yb_secret".into()).await,
     );
     for tool in [

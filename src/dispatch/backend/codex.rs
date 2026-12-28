@@ -1,5 +1,4 @@
 use super::super::attachments::{codex_pdf, text_block, Kind};
-use super::super::mcp_config::CONVERSATION_HEADER;
 use super::{assistant, short, tool_text, Backend, Launch, TurnSpec, TOOLS};
 use crate::config::RunsOn;
 use serde_json::{json, Value};
@@ -91,15 +90,6 @@ impl Backend for Codex {
             &mut argv,
             &format!("{server}.bearer_token_env_var"),
             toml_str(TOKEN_ENV),
-        );
-        set(
-            &mut argv,
-            &format!("{server}.http_headers"),
-            format!(
-                "{{{}={}}}",
-                toml_str(CONVERSATION_HEADER),
-                toml_str(turn.conversation)
-            ),
         );
         set(
             &mut argv,

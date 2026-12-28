@@ -1,11 +1,16 @@
 use super::super::attachments::{text_block, Kind};
-use super::super::mcp_config::{yardbell_url, CONVERSATION_HEADER};
+use super::super::mcp_config::yardbell_url;
 use super::super::store::write_private;
 use super::{short, Backend, Launch, TurnSpec, TOOLS};
 use crate::config::RunsOn;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(in crate::dispatch) fn settings_file(dir: &Path, conversation: &str) -> PathBuf {
+    let workspace = dir.join("gemini").join(conversation);
+    workspace.join(".gemini/settings.json")
+}
 
 const TOOL_PREFIX: &str = "mcp_yardbell_";
 const SYSTEM_POLICIES: [&str; 2] = [
@@ -68,7 +73,6 @@ impl Backend for Gemini {
                 "httpUrl": yardbell_url(turn.port),
                 "headers": {
                     "Authorization": format!("Bearer {}", turn.token),
-                    CONVERSATION_HEADER: turn.conversation,
                 },
                 "timeout": crate::mcp_integrations::LONGEST.as_secs() * 1000,
                 "includeTools": TOOLS.as_slice(),
@@ -91,7 +95,7 @@ impl Backend for Gemini {
         let system_file = workspace.join("system.md");
         for (path, text) in [
             (
-                &workspace.join(".gemini/settings.json"),
+                &settings_file(turn.dir, turn.conversation),
                 settings.to_string(),
             ),
             (&policy_file, POLICY.to_string()),
@@ -333,7 +337,6 @@ mod tests {
         let server = &settings["mcpServers"]["yardbell"];
         assert_eq!(server["httpUrl"], "http://127.0.0.1:4000/mcp");
         assert_eq!(server["headers"]["Authorization"], "Bearer tok-1");
-        assert_eq!(server["headers"][CONVERSATION_HEADER], "conv1");
         assert_eq!(server["timeout"], 300000);
         assert_eq!(server["includeTools"], json!(TOOLS.as_slice()));
         assert_eq!(settings["hooksConfig"]["enabled"], false);

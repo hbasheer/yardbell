@@ -1,9 +1,10 @@
-use super::mcp_config::{yardbell_url, CONVERSATION_HEADER};
+use super::mcp_config::yardbell_url;
+use super::output::Output;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 
@@ -15,15 +16,13 @@ const LONGEST_LINE: usize = 32 * 1024 * 1024;
 pub(super) struct Line {
     url: String,
     token: String,
-    conversation: String,
 }
 
 impl Line {
-    pub(super) fn new(port: u16, token: &str, conversation: &str) -> Line {
+    pub(super) fn new(port: u16, token: &str) -> Line {
         Line {
             url: yardbell_url(port),
             token: token.into(),
-            conversation: conversation.into(),
         }
     }
 }
@@ -68,9 +67,9 @@ where
         .unwrap_or_default();
     let (line, to) = (Arc::new(line), Arc::new(Mutex::new(to)));
     let mut calls = JoinSet::new();
-    let mut lines = BufReader::new(from).lines();
-    while let Ok(Some(message)) = lines.next_line().await {
-        if message.trim().is_empty() || message.len() > LONGEST_LINE {
+    let mut lines = Output::up_to(from, LONGEST_LINE);
+    while let Ok(Some(message)) = lines.next().await {
+        if message.trim().is_empty() {
             continue;
         }
         let (client, line, to) = (client.clone(), line.clone(), to.clone());
@@ -93,7 +92,6 @@ async fn forward(client: &reqwest::Client, line: &Line, message: String) -> Opti
     let sent = client
         .post(&line.url)
         .bearer_auth(&line.token)
-        .header(CONVERSATION_HEADER, &line.conversation)
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")
         .body(message)
@@ -137,7 +135,7 @@ mod tests {
         });
         let (mut ours, theirs) = tokio::io::duplex(4096);
         let (from, to) = tokio::io::split(theirs);
-        let relay = tokio::spawn(serve(Line::new(port, "tok-1", "conv1"), from, to));
+        let relay = tokio::spawn(serve(Line::new(port, "tok-1"), from, to));
         ours.write_all(format!("{sent}\n").as_bytes())
             .await
             .unwrap();
@@ -151,12 +149,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_call_goes_to_yardbell_with_the_token_and_the_conversation() {
+    async fn a_call_goes_to_yardbell_with_the_token() {
         let answer = "HTTP/1.1 200 OK\r\ncontent-length: 36\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}";
         let (request, said) = relayed(answer, r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#).await;
         assert!(request.starts_with("post /mcp"), "{request}");
         assert!(request.contains("authorization: bearer tok-1"));
-        assert!(request.contains("x-yardbell-conversation: conv1"));
         let said: Value = serde_json::from_str(&said).unwrap();
         assert_eq!(said, json!({ "jsonrpc": "2.0", "id": 7, "result": {} }));
     }

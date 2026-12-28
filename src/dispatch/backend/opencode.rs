@@ -1,5 +1,5 @@
 use super::super::attachments::{text_block, Kind};
-use super::super::mcp_config::{yardbell_url, CONVERSATION_HEADER};
+use super::super::mcp_config::yardbell_url;
 use super::super::store::write_private;
 use super::{assistant, short, Backend, Launch, TurnSpec, TOOLS};
 use crate::config::RunsOn;
@@ -97,7 +97,6 @@ impl Backend for Opencode {
                 "timeout": crate::mcp_integrations::LONGEST.as_secs() * 1000,
                 "headers": {
                     "Authorization": format!("Bearer {{file:{}}}", token.display()),
-                    CONVERSATION_HEADER: turn.conversation,
                 },
             }},
         });
@@ -439,7 +438,6 @@ mod tests {
             server["headers"]["Authorization"],
             format!("Bearer {{file:{}}}", token.display())
         );
-        assert_eq!(server["headers"][CONVERSATION_HEADER], "conv1");
         assert_eq!(server["timeout"], 300000);
 
         assert_eq!(

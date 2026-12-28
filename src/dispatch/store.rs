@@ -1,3 +1,4 @@
+use super::started::Started;
 use super::{actions, follow, missing, Refusal};
 use crate::config::RunsOn;
 use rand::Rng;
@@ -41,15 +42,21 @@ pub(super) struct Stored {
     pub(super) follows: Vec<String>,
 }
 
+// A turn that is answering. Its token is the only thing that lets its agent call Yardbell, so it
+// stops working wherever this is dropped.
+pub(super) struct Answering {
+    pub(super) cancel: Arc<Notify>,
+    pub(super) token: String,
+}
+
 pub(super) struct Conversation {
     pub(super) stored: Stored,
     pub(super) busy: bool,
-    pub(super) cancel: Option<Arc<Notify>>,
+    pub(super) answering: Option<Answering>,
     pub(super) live: Option<mpsc::Sender<Value>>,
     // Whether the agent reached Yardbell's MCP server during the turn now running.
     pub(super) reached: bool,
-    // The process group of the agent now running.
-    pub(super) group: Option<u32>,
+    pub(super) started: Option<Arc<Started>>,
 }
 
 impl Conversation {
@@ -57,10 +64,10 @@ impl Conversation {
         Conversation {
             stored,
             busy: false,
-            cancel: None,
+            answering: None,
             live: None,
             reached: false,
-            group: None,
+            started: None,
         }
     }
 }
@@ -137,18 +144,18 @@ impl Shared {
     // From here on the turn's tool calls are refused, though the page still waits for its end.
     pub(super) fn ended(&self, id: &str) {
         if let Some(c) = self.lock().get_mut(id) {
-            c.cancel = None;
-            c.group = None;
+            c.answering = None;
+            c.started = None;
         }
     }
 
     pub(super) fn finish(&self, id: &str) {
         if let Some(c) = self.lock().get_mut(id) {
             c.busy = false;
-            c.cancel = None;
+            c.answering = None;
             c.live = None;
             c.reached = false;
-            c.group = None;
+            c.started = None;
         }
         self.save(id);
     }

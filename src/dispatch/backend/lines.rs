@@ -37,16 +37,19 @@ fn own_file(turn: &TurnSpec, name: &str, value: &Value) -> Result<PathBuf, Strin
     Ok(path)
 }
 
+pub(in crate::dispatch) fn only_text(label: &str, name: &str) -> String {
+    format!(
+        "Dispatch can give {label} only text files, so {name} cannot be sent in this conversation"
+    )
+}
+
 // The message with its text files. One that starts like a flag, a file or a command would be read
 // as that.
 fn message(label: &str, turn: &TurnSpec) -> Result<String, String> {
     let mut text = turn.prompt.to_string();
     for f in turn.files {
         if f.kind != Kind::Text {
-            return Err(format!(
-                "Dispatch can give {label} only text files, so {} cannot be sent in this conversation",
-                f.name
-            ));
+            return Err(only_text(label, &f.name));
         }
         text.push_str("\n\n");
         text.push_str(&text_block(&f.name, &f.bytes));
@@ -200,6 +203,10 @@ impl Backend for Amp {
         "amp"
     }
 
+    fn takes_pictures(&self) -> bool {
+        false
+    }
+
     fn launch(&self, mut argv: Vec<String>, turn: &TurnSpec) -> Result<Launch, String> {
         let settings = own_file(
             turn,
@@ -254,6 +261,10 @@ impl Backend for Pi {
         "pi"
     }
 
+    fn takes_pictures(&self) -> bool {
+        false
+    }
+
     fn launch(&self, mut argv: Vec<String>, turn: &TurnSpec) -> Result<Launch, String> {
         let mut servers = relay(turn);
         servers["yardbell"]["exposure"] = json!("direct");
@@ -265,6 +276,9 @@ impl Backend for Pi {
             turn.conversation,
             "--no-builtin-tools",
             "--no-extensions",
+            // Its support for tool servers is one of the extensions that go with that.
+            "-e",
+            "builtin:mcp",
             "--no-skills",
             "--no-context-files",
             // It reads the tool server from its own folder only once that is trusted. Yardbell
@@ -344,6 +358,10 @@ impl Backend for Jcode {
         "jcode"
     }
 
+    fn takes_pictures(&self) -> bool {
+        false
+    }
+
     fn launch(&self, mut argv: Vec<String>, turn: &TurnSpec) -> Result<Launch, String> {
         own_file(turn, ".mcp.json", &json!({ "mcpServers": relay(turn) }))?;
         argv.extend(words(&["run", "--ndjson"]));
@@ -418,6 +436,10 @@ impl Backend for Dsh {
 
     fn binary(&self) -> &'static str {
         "dst"
+    }
+
+    fn takes_pictures(&self) -> bool {
+        false
     }
 
     fn launch(&self, mut argv: Vec<String>, turn: &TurnSpec) -> Result<Launch, String> {
@@ -540,6 +562,9 @@ mod tests {
                 let label = backend.label();
                 let argv = launch.argv.join(" ");
                 assert!(!argv.contains(spec.token), "{label}: {argv}");
+                if label == "Pi" {
+                    assert!(argv.contains("--no-extensions -e builtin:mcp"), "{argv}");
+                }
                 assert!(
                     launch.env.iter().all(|(_, v)| !v.contains(spec.token)),
                     "{label}"

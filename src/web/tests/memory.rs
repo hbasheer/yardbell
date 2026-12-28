@@ -243,16 +243,14 @@ async fn other_mcp_clients_cannot_write_memory() {
     let result = tool_call(&r, "remember", add("x")).await;
     assert_eq!(result["isError"], true);
     assert!(entries(&r).is_empty());
-    let id = dispatch_conversation(&r).await;
     let listed = {
         let req = Request::post("/mcp")
             .header(header::HOST, "localhost:4000")
             .header(header::CONTENT_TYPE, "application/json")
             .header(
                 header::AUTHORIZATION,
-                format!("Bearer {}", r.app.dispatch.token()),
+                format!("Bearer {}", dispatch_token(&r)),
             )
-            .header(crate::dispatch::CONVERSATION_HEADER, id)
             .body(Body::from(rpc("tools/list", json!({})).to_string()))
             .unwrap();
         let (_, _, text) = send(&r.app, req).await;

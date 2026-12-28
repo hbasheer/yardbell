@@ -3,11 +3,11 @@ use crate::ai::place::{of_call, of_work_call, Place, Seen};
 use crate::config::{Approval, Config};
 use crate::dispatch::{By, ChildStart, MemoryChange, ReviewOf, Rule, Step, Verdict};
 use crate::journal::{self, Who};
-use crate::web::{find_machine, start_session, ApiError, AppState, NewSession};
+use crate::web::{find_machine, start_session, ApiError, AppState, ClientIp, NewSession};
 use axum::extract::State as AxState;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -59,22 +59,12 @@ pub fn new_token() -> String {
     format!("yb_{suffix}")
 }
 
-// Dispatch's own Claude Code, which says which conversation it works for, or any other client
+// The agent answering in a Dispatch conversation, which its token names, or any other client
 // holding the MCP token.
 enum Caller {
-    Dispatch(Option<String>),
+    Dispatch(String),
     // The client's name as its User-Agent gives it, for the person to see on its proposals.
     Client(String),
-}
-
-const ENDED: &str =
-    "This Dispatch conversation is not answering any more, so Yardbell did not do this";
-
-impl Caller {
-    // An agent that outlives its turn, after Stop for example, may do nothing more.
-    fn ended(&self, app: &AppState) -> bool {
-        matches!(self, Caller::Dispatch(Some(id)) if !app.dispatch.is_running(id))
-    }
 }
 
 fn client_name(headers: &HeaderMap) -> String {
@@ -107,6 +97,12 @@ fn bearer(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
+// A proxy on this machine makes a caller from elsewhere look like one from here.
+fn direct(headers: &HeaderMap) -> bool {
+    let proxied = ["forwarded", "x-forwarded-for", "x-real-ip"];
+    !proxied.iter().any(|name| headers.contains_key(*name))
+}
+
 #[derive(Deserialize)]
 struct Rpc {
     #[serde(default)]
@@ -118,6 +114,7 @@ struct Rpc {
 
 pub async fn handle(
     AxState(app): AxState<Arc<AppState>>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
@@ -126,7 +123,15 @@ pub async fn handle(
         Err(e) => return e.into_response(),
     };
     let given = bearer(&headers);
-    let dispatch = token_matches(app.dispatch.token(), given);
+    let conversation = app.dispatch.conversation_of(given);
+    // The agent runs beside Yardbell and calls it directly, so its token has no use elsewhere.
+    if conversation.is_some() && !(ip.to_canonical().is_loopback() && direct(&headers)) {
+        return crate::web::error(
+            StatusCode::FORBIDDEN,
+            "Dispatch's agent may call only from the machine Yardbell runs on",
+        );
+    }
+    let dispatch = conversation.is_some();
     let token = match app
         .secrets()
         .and_then(|s| cfg.mcp_token(&s).map_err(ApiError::internal))
@@ -159,18 +164,12 @@ pub async fn handle(
     let Some(id) = rpc.id else {
         return StatusCode::ACCEPTED.into_response();
     };
-    let caller = if dispatch {
-        let conversation = headers
-            .get(crate::dispatch::CONVERSATION_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .filter(|id| crate::dispatch::valid_id(id))
-            .map(str::to_string);
-        if let Some(id) = &conversation {
-            app.dispatch.reached(id);
+    let caller = match conversation {
+        Some(id) => {
+            app.dispatch.reached(&id);
+            Caller::Dispatch(id)
         }
-        Caller::Dispatch(conversation)
-    } else {
-        Caller::Client(client_name(&headers))
+        None => Caller::Client(client_name(&headers)),
     };
     let result = match rpc.method.as_str() {
         "initialize" => Ok(initialize(&rpc.params)),
@@ -180,10 +179,6 @@ pub async fn handle(
             .filter(|t| dispatch || !only_for_dispatch(t["name"].as_str().unwrap_or_default()))
             .collect::<Vec<_>>() })),
         // A call that changes something finishes, and is recorded, even when the caller hangs up.
-        "tools/call" if caller.ended(&app) => Ok(json!({
-            "content": [{ "type": "text", "text": ENDED }],
-            "isError": true,
-        })),
         "tools/call" => {
             let app = app.clone();
             tokio::spawn(async move { call(&app, &rpc.params, &caller).await })
@@ -486,7 +481,7 @@ const WAIT_FOR_PROPOSALS: [&str; 11] = [
 async fn call(app: &AppState, params: &Value, caller: &Caller) -> Value {
     let work = call_tool(app, params, caller);
     match caller {
-        Caller::Dispatch(Some(c)) if app.dispatch.is_ai(c) => journal::acting(Who::Ai, work).await,
+        Caller::Dispatch(c) if app.dispatch.is_ai(c) => journal::acting(Who::Ai, work).await,
         Caller::Dispatch(_) => journal::acting(Who::Dispatch, work).await,
         Caller::Client(from) => journal::acting_for_tool(from, work).await,
     }
@@ -500,7 +495,7 @@ async fn call_tool(app: &AppState, params: &Value, caller: &Caller) -> Value {
         .unwrap_or_else(|| json!({}));
     let outcome = match caller {
         Caller::Dispatch(conversation) if crate::mcp_ai::owns(name) => {
-            crate::mcp_ai::call(app, conversation.as_deref(), true, name, &args).await
+            crate::mcp_ai::call(app, Some(conversation), true, name, &args).await
         }
         Caller::Client(_) if crate::mcp_ai::owns(name) => {
             crate::mcp_ai::call(app, None, false, name, &args).await
@@ -512,10 +507,10 @@ async fn call_tool(app: &AppState, params: &Value, caller: &Caller) -> Value {
             client_deploy_step(app, from, name, args).await
         }
         Caller::Dispatch(conversation) if name == "start_group" => {
-            dispatch_group(app, conversation.as_deref(), args).await
+            dispatch_group(app, conversation, args).await
         }
         Caller::Dispatch(conversation) if crate::dispatch::changes_something(name) => {
-            dispatch_step(app, conversation.as_deref(), name, args).await
+            dispatch_step(app, conversation, name, args).await
         }
         Caller::Dispatch(_) if crate::mcp_integrations::owns(name) => {
             crate::mcp_integrations::read(app, name, &args)
@@ -650,14 +645,18 @@ user's next message starts with what happened to it."
 // to Dispatch to correct instead of to the person to approve.
 async fn dispatch_step(
     app: &AppState,
-    conversation: Option<&str>,
+    conversation: &str,
     name: &str,
     args: Value,
 ) -> Result<String, ApiError> {
     let outside = name == crate::mcp_integrations::CHANGE;
     let deploy_step = crate::mcp_deploy_steps::owns(name);
     if (outside || deploy_step || WAIT_FOR_PROPOSALS.contains(&name))
-        && conversation.is_some_and(|c| app.pipelines.runs().iter().any(|r| r.conversation == c))
+        && app
+            .pipelines
+            .runs()
+            .iter()
+            .any(|r| r.conversation == conversation)
     {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -672,17 +671,15 @@ pipelines, runs, deploy steps, the To do list or anything in an integration. Rep
     };
     let cfg = app.config()?;
     let (tool, input, mut review) = plan(app, &cfg, name, args)?;
-    if let Some(c) = conversation.filter(|c| ai_drives_its_run(app, &cfg, c)) {
-        if crate::ai::line::merges(name, &input) {
-            let refused = journal::steps::refused_by_line(c, &tool, &input, review.as_ref());
-            app.journal.record(refused);
-            return Err(not_the_ais(
-                "only the person merges the work of a run the AI drives",
-            ));
-        }
+    if crate::ai::line::merges(name, &input) && ai_drives_its_run(app, &cfg, conversation) {
+        let refused = journal::steps::refused_by_line(conversation, &tool, &input, review.as_ref());
+        app.journal.record(refused);
+        return Err(not_the_ais(
+            "only the person merges the work of a run the AI drives",
+        ));
     }
     let step = step_of(app, name, &input);
-    if let Some(conversation) = conversation.filter(|c| app.dispatch.is_ai(c)) {
+    if app.dispatch.is_ai(conversation) {
         let call = AiCall {
             conversation,
             name,
@@ -725,9 +722,8 @@ pipelines, runs, deploy steps, the To do list or anything in an integration. Rep
             crate::mcp_integrations::check_there(app, &cfg, &input).await?;
         }
     }
-    match (verdict.approval, conversation) {
-        (Approval::Deny, _) => {
-            let conversation = conversation.unwrap_or_default();
+    match verdict.approval {
+        Approval::Deny => {
             let barred = journal::steps::barred(conversation, &tool, &input, review.as_ref());
             app.journal.record(barred);
             Err(ApiError(
@@ -735,12 +731,7 @@ pipelines, runs, deploy steps, the To do list or anything in an integration. Rep
                 refusal(verdict.rule, &step),
             ))
         }
-        (Approval::Prompt, None) => Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "Yardbell cannot tell which Dispatch conversation this came from, so it did not run it"
-                .into(),
-        )),
-        (Approval::Prompt, Some(conversation)) => {
+        Approval::Prompt => {
             let event = app
                 .dispatch
                 .propose(
@@ -754,22 +745,14 @@ pipelines, runs, deploy steps, the To do list or anything in an integration. Rep
                 .map_err(|e| ApiError(StatusCode::NOT_FOUND, e.message().to_string()))?;
             Ok(proposal_note(event["id"].as_str().unwrap_or_default()))
         }
-        (Approval::Allow, conversation) => {
-            // Only a session that a conversation follows has someone to list them for.
-            let asked = match conversation {
-                Some(id) => {
-                    let asks = cfg.deploy_steps.ask_agents;
-                    let task = crate::followups::task(&tool, review.is_some(), input.clone(), asks);
-                    for_conversation(&tool, task, id)
-                }
-                None => input.clone(),
-            };
+        Approval::Allow => {
+            let asks = cfg.deploy_steps.ask_agents;
+            let task = crate::followups::task(&tool, review.is_some(), input.clone(), asks);
+            let asked = for_conversation(&tool, task, conversation);
             let outcome = perform(app, &tool, asked).await;
-            if let Some(conversation) = conversation {
-                let recorded = outcome.as_ref().map(Value::clone).map_err(|e| e.1.clone());
-                app.dispatch
-                    .record(conversation, &tool, input, review, verdict.rule, &recorded);
-            }
+            let recorded = outcome.as_ref().map(Value::clone).map_err(|e| e.1.clone());
+            app.dispatch
+                .record(conversation, &tool, input, review, verdict.rule, &recorded);
             outcome.map(|value| serde_json::to_string_pretty(&value).unwrap_or_default())
         }
     }
@@ -1174,13 +1157,11 @@ pub fn group_clash(app: &AppState, inputs: &[Value]) -> Result<(), ApiError> {
 // and a refused one stays there with the reason while the others go on.
 async fn dispatch_group(
     app: &AppState,
-    conversation: Option<&str>,
+    conversation: &str,
     args: Value,
 ) -> Result<String, ApiError> {
-    if let Some((c, work)) =
-        conversation.and_then(|c| Some((c, crate::web::ai_takes::work_of(app, c)?)))
-    {
-        let refused = journal::steps::refused_by_line(c, "start_group", &args, None);
+    if let Some(work) = crate::web::ai_takes::work_of(app, conversation) {
+        let refused = journal::steps::refused_by_line(conversation, "start_group", &args, None);
         app.journal.record(refused);
         return Err(not_the_ais(&format!(
             "this conversation follows {} and starts only that work, with run_pipeline or start_session",
@@ -1196,12 +1177,6 @@ async fn dispatch_group(
     }
     let inputs: Vec<Value> = plan.children.iter().map(|c| c.input.clone()).collect();
     group_clash(app, &inputs)?;
-    let Some(conversation) = conversation else {
-        return Err(bad(
-            "Yardbell cannot tell which Dispatch conversation this came from, so it started nothing"
-                .into(),
-        ));
-    };
     let ai = app.dispatch.is_ai(conversation);
     if ai {
         ai_paused(app)?;

@@ -10,6 +10,7 @@ mod lost;
 mod mcp_config;
 mod memory;
 mod noticed;
+mod output;
 pub mod progress;
 mod prompt;
 mod pull;
@@ -19,6 +20,7 @@ pub mod relay;
 mod repair;
 mod review;
 pub(crate) mod rules;
+mod started;
 mod store;
 mod tasks;
 mod turn;
@@ -38,7 +40,6 @@ pub use group::{
     Opened as GroupOpened, Outcome as GroupOutcome, Place as GroupPlace, Plan as GroupPlan,
     MAX_CHILDREN as GROUP_MAX, MAX_MINUTES as GROUP_MAX_MINUTES, MIN_CHILDREN as GROUP_MIN,
 };
-pub use mcp_config::CONVERSATION_HEADER;
 pub use memory::{Memory, MemoryChange};
 pub(crate) use progress::trouble;
 pub use repair::Own;
@@ -117,7 +118,6 @@ pub struct Dispatch {
     runner: Arc<dyn Runner>,
     commands: Mutex<HashMap<String, Vec<String>>>,
     relay: Vec<String>,
-    token: String,
     shared: Arc<Shared>,
     memory: Memory,
     on_waiting: Mutex<Option<WaitingHook>>,
@@ -155,7 +155,6 @@ impl Dispatch {
                     .to_string(),
                 relay::COMMAND.into(),
             ],
-            token: crate::mcp::new_token(),
             memory: Memory::new(&dir),
             on_waiting: Mutex::new(None),
             on_withdrawn: Mutex::new(None),
@@ -279,10 +278,6 @@ impl Dispatch {
             .as_deref()
             .map(backend::codex::models)
             .unwrap_or_default()
-    }
-
-    pub fn token(&self) -> &str {
-        &self.token
     }
 
     pub fn memory(&self) -> &Memory {
@@ -1335,36 +1330,62 @@ impl Dispatch {
             .shared
             .lock()
             .values_mut()
-            .filter_map(|c| c.cancel.take())
+            .filter_map(|c| c.answering.take())
             .collect();
-        for cancel in &answering {
-            cancel.notify_one();
+        for turn in &answering {
+            turn.cancel.notify_one();
         }
         answering.len()
     }
 
     pub fn stop(&self, id: &str) {
-        let cancel = self.shared.lock().get_mut(id).and_then(|c| c.cancel.take());
-        if let Some(cancel) = cancel {
-            cancel.notify_one();
+        let turn = self
+            .shared
+            .lock()
+            .get_mut(id)
+            .and_then(|c| c.answering.take());
+        if let Some(turn) = turn {
+            turn.cancel.notify_one();
         }
     }
 
-    // Whether the conversation's agent may still act: it is answering, and nobody pressed Stop.
-    pub fn is_running(&self, id: &str) -> bool {
+    // The conversation whose agent holds this token: it is answering, and nobody pressed Stop.
+    pub fn conversation_of(&self, token: &str) -> Option<String> {
         self.shared
             .lock()
-            .get(id)
-            .is_some_and(|c| c.cancel.is_some())
+            .iter()
+            .find(|(_, c)| {
+                let turn = c.answering.as_ref();
+                turn.is_some_and(|t| crate::mcp::token_matches(&t.token, token))
+            })
+            .map(|(id, _)| id.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn token_of(&self, id: &str) -> Option<String> {
+        let chats = self.shared.lock();
+        chats.get(id)?.answering.as_ref().map(|t| t.token.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_running(&self, id: &str) -> bool {
+        self.token_of(id).is_some()
     }
 
     // Agents run in sessions of their own, so nothing else ends them with the server.
     pub fn end_agents(&self) {
-        for c in self.shared.lock().values_mut() {
-            c.cancel = None;
-            if let Some(group) = c.group.take() {
-                crate::shell::kill_group(group, libc::SIGKILL);
+        let mut answering = Vec::new();
+        for (id, c) in self.shared.lock().iter_mut() {
+            c.answering = None;
+            if c.busy {
+                answering.push((id.clone(), c.started.take()));
             }
+        }
+        for (id, started) in answering {
+            if let Some(started) = started {
+                started.end();
+            }
+            mcp_config::forget_token(&self.shared.dir, &id);
         }
     }
 
@@ -1372,7 +1393,10 @@ impl Dispatch {
     #[cfg(test)]
     pub(crate) fn pretend_running(&self, id: &str, running: bool) {
         if let Some(c) = self.shared.lock().get_mut(id) {
-            c.cancel = running.then(|| Arc::new(tokio::sync::Notify::new()));
+            c.answering = running.then(|| store::Answering {
+                cancel: Arc::new(tokio::sync::Notify::new()),
+                token: crate::mcp::new_token(),
+            });
         }
     }
 
@@ -1808,13 +1832,6 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             .await
             .unwrap();
         drain(rx).await;
-        let config =
-            std::fs::read_to_string(dir.path().join(format!("dispatch/mcp/{id}.json"))).unwrap();
-        assert!(
-            config.contains(&format!(r#""{CONVERSATION_HEADER}":"{id}""#)),
-            "{config}"
-        );
-
         let step = dispatch
             .propose(
                 &id,

@@ -24,6 +24,7 @@ mod connectors;
 mod deploy_asks;
 mod deploy_steps;
 mod diagrams;
+mod dispatch_token;
 mod ended;
 mod files;
 mod followups;
@@ -1793,7 +1794,10 @@ async fn no_agents_token_turns_an_unconfirmed_agent_on() {
         "/api/settings/dispatch/agent",
         "/api/settings/agents/qwen/acp",
     ] {
-        for token in [r.app.dispatch.token(), "nonsense"] {
+        let id = r.app.dispatch.open_conversation("plain");
+        r.app.dispatch.pretend_running(&id, true);
+        let own = r.app.dispatch.token_of(&id).unwrap();
+        for token in [own.as_str(), "nonsense"] {
             let asked = Request::post(url)
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
@@ -2203,7 +2207,7 @@ async fn mcp_tool_errors_come_back_as_error_results() {
 #[tokio::test]
 async fn the_dispatch_token_works_while_mcp_is_off() {
     let r = rig();
-    let token = r.app.dispatch.token().to_string();
+    let token = dispatch_token(&r);
     let (status, body) = mcp(&r.app, Some(&token), None, rpc("ping", json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
@@ -2406,49 +2410,37 @@ async fn dispatch_conversation(r: &Rig) -> String {
     id
 }
 
+// The token of an agent that is answering in a conversation of its own.
+fn dispatch_token(r: &Rig) -> String {
+    let id = r.app.dispatch.open_conversation("plain");
+    r.app.dispatch.pretend_running(&id, true);
+    r.app.dispatch.token_of(&id).unwrap()
+}
+
 // Tools are only for a conversation that is answering, so one whose turn has ended goes on for the
-// time of the call.
+// time of the call. Without one the call comes from a new conversation.
 async fn dispatch_tool(
     r: &Rig,
     conversation: Option<&str>,
     name: &str,
     args: serde_json::Value,
 ) -> serde_json::Value {
-    let ended = conversation.filter(|id| !r.app.dispatch.is_running(id));
-    if let Some(id) = ended {
-        r.app.dispatch.pretend_running(id, true);
+    let id = match conversation {
+        Some(id) => id.to_string(),
+        None => r.app.dispatch.open_conversation("plain"),
+    };
+    let ended = !r.app.dispatch.is_running(&id);
+    if ended {
+        r.app.dispatch.pretend_running(&id, true);
     }
-    let result = dispatch_tool_as_is(r, conversation, name, args).await;
-    if let Some(id) = ended {
-        r.app.dispatch.pretend_running(id, false);
-    }
-    result
-}
-
-async fn dispatch_tool_as_is(
-    r: &Rig,
-    conversation: Option<&str>,
-    name: &str,
-    args: serde_json::Value,
-) -> serde_json::Value {
-    let mut req = Request::post("/mcp")
-        .header(header::HOST, "localhost:4000")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(
-            header::AUTHORIZATION,
-            format!("Bearer {}", r.app.dispatch.token()),
-        );
-    if let Some(conversation) = conversation {
-        req = req.header(crate::dispatch::CONVERSATION_HEADER, conversation);
-    }
+    let token = r.app.dispatch.token_of(&id).unwrap();
     let body = rpc("tools/call", json!({ "name": name, "arguments": args }));
-    let res = router(r.app.clone())
-        .oneshot(req.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["result"].clone()
+    let (status, body) = mcp(&r.app, Some(&token), None, body).await;
+    if ended {
+        r.app.dispatch.pretend_running(&id, false);
+    }
+    assert_eq!(status, StatusCode::OK);
+    body["result"].clone()
 }
 
 async fn step_post(
@@ -2522,18 +2514,10 @@ async fn dispatch_steps_wait_for_approval_then_run_once() {
     .await;
     assert_eq!(mistake["isError"], true);
     assert_eq!(mistake["content"][0]["text"], "hp has no folder nope");
-    let lost = dispatch_tool(
-        &r,
-        None,
-        "stop_session",
-        json!({ "machine": "hp", "name": "x" }),
-    )
-    .await;
-    assert_eq!(lost["isError"], true);
     assert_eq!(
         r.app.dispatch.pending(&id),
         std::slice::from_ref(&step_id),
-        "neither became a step"
+        "it did not become a step"
     );
 
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301\n"));
@@ -3000,10 +2984,6 @@ async fn a_group_is_checked_before_anything_starts() {
         { "label": "One", "machine": "hp", "folder": "slot2", "prompt": "a" },
         { "label": "Two", "machine": "hp", "path": "/r/app", "prompt": "b" },
     ]));
-    assert!(
-        error(dispatch_tool(&r, None, "start_group", fine.clone()).await)
-            .starts_with("Yardbell cannot tell which Dispatch conversation")
-    );
     set_rules(&r, "deny", json!([]));
     let refused = error(dispatch_tool(&r, Some(&id), "start_group", fine).await);
     assert!(
@@ -3396,34 +3376,6 @@ async fn mcp_servers_are_saved_from_settings_and_reach_new_sessions() {
         .iter()
         .flatten()
         .any(|input| input.contains("gh-mcp") && input.contains("ghp_secret")));
-}
-
-#[tokio::test]
-async fn a_conversation_that_stopped_answering_can_do_nothing_more() {
-    let r = rig();
-    let id = dispatch_conversation(&r).await;
-    let args = json!({ "change": "add", "entry": "x", "reason": "y" });
-    for (tool, args) in [("list_machines", json!({})), ("remember", args)] {
-        for from in [id.as_str(), "0123456789abcdef"] {
-            let refused = dispatch_tool_as_is(&r, Some(from), tool, args.clone()).await;
-            assert_eq!(refused["isError"], true, "{tool}");
-            assert!(refused["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("not answering any more"));
-        }
-    }
-    assert!(r.app.dispatch.get(&id).unwrap()["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|e| e["role"] != "action"));
-    r.app.dispatch.pretend_running(&id, true);
-    let done = dispatch_tool_as_is(&r, Some(&id), "list_machines", json!({})).await;
-    assert_ne!(done["isError"], true, "{done}");
-    r.app.dispatch.stop(&id);
-    let refused = dispatch_tool_as_is(&r, Some(&id), "list_machines", json!({})).await;
-    assert_eq!(refused["isError"], true, "from the moment Stop is pressed");
 }
 
 #[tokio::test]
