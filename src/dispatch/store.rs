@@ -48,6 +48,8 @@ pub(super) struct Conversation {
     pub(super) live: Option<mpsc::Sender<Value>>,
     // Whether the agent reached Yardbell's MCP server during the turn now running.
     pub(super) reached: bool,
+    // The process group of the agent now running.
+    pub(super) group: Option<u32>,
 }
 
 impl Conversation {
@@ -58,6 +60,7 @@ impl Conversation {
             cancel: None,
             live: None,
             reached: false,
+            group: None,
         }
     }
 }
@@ -131,12 +134,21 @@ impl Shared {
         *slot.lock().expect("dispatch lock") = Some(usage);
     }
 
+    // From here on the turn's tool calls are refused, though the page still waits for its end.
+    pub(super) fn ended(&self, id: &str) {
+        if let Some(c) = self.lock().get_mut(id) {
+            c.cancel = None;
+            c.group = None;
+        }
+    }
+
     pub(super) fn finish(&self, id: &str) {
         if let Some(c) = self.lock().get_mut(id) {
             c.busy = false;
             c.cancel = None;
             c.live = None;
             c.reached = false;
+            c.group = None;
         }
         self.save(id);
     }

@@ -143,6 +143,7 @@ impl Backend for Codex {
             env: vec![(TOKEN_ENV.to_string(), turn.token.to_string())],
             stdin: Some(prompt),
             cwd: None,
+            unset: &[],
         })
     }
 

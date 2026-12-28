@@ -84,6 +84,7 @@ pub(super) struct TurnSpec<'a> {
 pub(super) struct Launch {
     pub(super) argv: Vec<String>,
     pub(super) env: Vec<(String, String)>,
+    pub(super) unset: &'static [&'static str],
     pub(super) stdin: Option<String>,
     // Where it runs, when that is not Dispatch's own folder.
     pub(super) cwd: Option<PathBuf>,
@@ -102,6 +103,13 @@ pub(super) trait Backend: Sync {
     // Why this machine's setup keeps the agent from running Dispatch within its limits.
     fn refusal(&self) -> Option<String> {
         None
+    }
+    fn sign_in_with(&self) -> &'static str {
+        "Sign in to it there"
+    }
+    // Whether the agent stopped because nobody is signed in to it here, from how it exited.
+    fn signed_out(&self, _code: Option<i32>, _stderr: &str) -> bool {
+        false
     }
     fn launch(&self, binary: Vec<String>, turn: &TurnSpec) -> Result<Launch, String>;
     fn session_of(&self, line: &Value) -> Option<String>;
@@ -156,6 +164,11 @@ pub(super) fn check_version(backend: &dyn Backend, printed: &str) -> Result<(), 
         ));
     }
     Ok(())
+}
+
+pub(super) fn sign_in(backend: &dyn Backend) -> String {
+    let (label, how) = (backend.label(), backend.sign_in_with());
+    format!("{label} is not signed in on this machine. {how}, then send the message again")
 }
 
 // An agent runs on without a server it cannot reach, and only says so on stderr.

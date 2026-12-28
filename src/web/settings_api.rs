@@ -584,8 +584,11 @@ async fn add_agent(
 
 async fn dispatch(
     AxState(app): AxState<Arc<AppState>>,
-    Json(req): Json<crate::config::DispatchSettings>,
+    Json(mut sent): Json<serde_json::Value>,
 ) -> Result<Response, ApiError> {
+    app.config()?.dispatch.keep_unsent(&mut sent);
+    let req: crate::config::DispatchSettings =
+        serde_json::from_value(sent).map_err(|e| bad(e.to_string()))?;
     let rules = req
         .rules
         .into_iter()

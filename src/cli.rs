@@ -517,6 +517,7 @@ pub async fn serve_in(
     shutdown.await;
     tunnels.shutdown();
     awake.stop();
+    app.dispatch.end_agents();
     for s in servers {
         s.abort();
     }

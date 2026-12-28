@@ -7526,6 +7526,37 @@ class Suite:
         b.wait(f"document.querySelector('.s-row [data-name={json.dumps(PULL_SESSION)}]')", "the machine sections again")
         b.js("localStorage.removeItem('yardbell.dashboard.view')")
 
+    def test_the_check_for_agents_does_not_move_the_dispatch_form(self):
+        b = self.b
+        b.goto(self.url("/settings#dispatch"))
+        b.wait("document.getElementById('runs-on-note').textContent.includes('Gemini CLI is not installed on this machine')", "the answer about the agents")
+        for width in (1280, 390):
+            b.viewport(width, 800)
+            try:
+                moved = b.js("""(async () => {
+                  const watched = ['rule-add', 'rule-rows', 'dispatch-approval', 'memory-add'];
+                  const tops = () => [...watched.map((id) => document.getElementById(id)), document.querySelector('#dispatch-form button[type=submit]')]
+                    .map((el) => Math.round(el.getBoundingClientRect().top + scrollY));
+                  const after = tops();
+                  const page = new DOMParser().parseFromString(await (await fetch('/settings')).text(), 'text/html');
+                  const kept = ['runs-on-note', 'runs-on-agents'].filter((id) => page.getElementById(id)).pop();
+                  const now = document.getElementById(kept);
+                  const first = document.importNode(page.getElementById(kept), true);
+                  const options = [...document.querySelectorAll('#dispatch-runs-on option')];
+                  const words = options.map((o) => o.textContent);
+                  now.replaceWith(first);
+                  options.forEach((o) => { o.textContent = o.textContent.replace(' (not available)', ''); });
+                  const before = tops();
+                  first.replaceWith(now);
+                  options.forEach((o, i) => { o.textContent = words[i]; });
+                  return JSON.stringify([before, after]);
+                })()""")
+                before, after = json.loads(moved)
+                if before != after:
+                    raise Failure(f"at {width}px the form was at {before} before the answer and at {after} after it")
+            finally:
+                b.viewport(1280, 800)
+
     def test_settings_saves_dispatch_rules(self):
         b = self.b
         b.goto(self.url("/settings#dispatch"))

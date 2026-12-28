@@ -14,6 +14,10 @@ and the project uses [Semantic Versioning](https://semver.org).
   for again, and the message says so when it is gone. Before going back to an older version, set
   **Dispatch runs on** to Claude Code or Codex, since an older version cannot read the new names.
   It also leaves out conversations on Gemini CLI or opencode, whose files stay until you update again.
+- **Stop ends all of Dispatch's agent.** An agent installed with npm runs behind a launcher, and Stop,
+  the time limit and closing Yardbell ended only the launcher, so the agent could work on and act in
+  Yardbell. Now they end everything the agent started, on every agent, and Yardbell refuses any step
+  from a conversation that is no longer answering.
 
 ## [0.11.128] - 2026-12-26
 

@@ -778,6 +778,20 @@ pub struct DispatchSettings {
 }
 
 impl DispatchSettings {
+    // An app from before these models were there saves the settings without them, which is not the
+    // same as clearing them.
+    pub fn keep_unsent(&self, sent: &mut serde_json::Value) {
+        let Some(sent) = sent.as_object_mut() else {
+            return;
+        };
+        for (field, saved) in [
+            ("gemini_model", &self.gemini_model),
+            ("opencode_model", &self.opencode_model),
+        ] {
+            sent.entry(field).or_insert_with(|| saved.as_str().into());
+        }
+    }
+
     fn is_default(&self) -> bool {
         *self == DispatchSettings::default()
     }

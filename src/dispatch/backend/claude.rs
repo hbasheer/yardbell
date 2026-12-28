@@ -58,6 +58,7 @@ impl Backend for Claude {
             env: Vec::new(),
             stdin,
             cwd: None,
+            unset: &[],
         })
     }
 

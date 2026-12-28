@@ -124,14 +124,14 @@ pub struct RealRunner {
 // in a terminal, an interactive login shell (bash -lic) left on that terminal in a background
 // group is stopped by SIGTTOU and never runs. setsid also makes the command its own group
 // leader, so kill_group still reaches everything it started.
-fn new_session() -> std::io::Result<()> {
+pub(crate) fn new_session() -> std::io::Result<()> {
     if unsafe { libc::setsid() } == -1 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
 
-fn kill_group(pid: u32, signal: i32) {
+pub(crate) fn kill_group(pid: u32, signal: i32) {
     unsafe {
         libc::kill(-(pid as i32), signal);
     }

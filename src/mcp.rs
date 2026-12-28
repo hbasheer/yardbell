@@ -67,6 +67,16 @@ enum Caller {
     Client(String),
 }
 
+const ENDED: &str =
+    "This Dispatch conversation is not answering any more, so Yardbell did not do this";
+
+impl Caller {
+    // An agent that outlives its turn, after Stop for example, may do nothing more.
+    fn ended(&self, app: &AppState) -> bool {
+        matches!(self, Caller::Dispatch(Some(id)) if !app.dispatch.is_running(id))
+    }
+}
+
 fn client_name(headers: &HeaderMap) -> String {
     let agent = headers
         .get(header::USER_AGENT)
@@ -170,6 +180,10 @@ pub async fn handle(
             .filter(|t| dispatch || !only_for_dispatch(t["name"].as_str().unwrap_or_default()))
             .collect::<Vec<_>>() })),
         // A call that changes something finishes, and is recorded, even when the caller hangs up.
+        "tools/call" if caller.ended(&app) => Ok(json!({
+            "content": [{ "type": "text", "text": ENDED }],
+            "isError": true,
+        })),
         "tools/call" => {
             let app = app.clone();
             tokio::spawn(async move { call(&app, &rpc.params, &caller).await })

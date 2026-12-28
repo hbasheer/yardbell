@@ -5,8 +5,11 @@ use super::{assistant, short, Backend, Launch, TurnSpec, TOOLS};
 use crate::config::RunsOn;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 const TOOL_PREFIX: &str = "yardbell_";
+// opencode's own provider, which answers with free models when nobody is signed in to it.
+const FREE: &str = "opencode";
 const AGENT: &str = "yardbell-dispatch";
 
 pub(in crate::dispatch) struct Opencode;
@@ -30,6 +33,16 @@ impl Backend for Opencode {
         Some(1)
     }
 
+    fn sign_in_with(&self) -> &'static str {
+        "Run opencode auth login there, or choose a model for opencode in Settings"
+    }
+
+    fn signed_out(&self, _code: Option<i32>, stderr: &str) -> bool {
+        ["no providers found", "no models found"]
+            .iter()
+            .any(|said| stderr.contains(said))
+    }
+
     // opencode starts the MCP servers of the user's own config with its whole environment, so
     // that config is left out and the token is read from a private file. The system prompt comes
     // from a file as well, since opencode fills in {env:} and {file:} in the config itself, and a
@@ -48,8 +61,8 @@ impl Backend for Opencode {
                 .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         }
         let own = turn.dir.join("opencode");
-        let (config, work) = (own.join("config"), own.join("work"));
-        for dir in [&config, &work] {
+        let (config, work, home) = (own.join("config"), own.join("work"), own.join("home"));
+        for dir in [&config, &work, &home] {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
         }
@@ -59,8 +72,11 @@ impl Backend for Opencode {
         for tool in TOOLS {
             permission.insert(format!("{TOOL_PREFIX}{tool}"), json!("allow"));
         }
+        let model = turn.settings.model_for(RunsOn::Opencode);
+        let signed_in = has_own_key(|name| std::env::var(name).ok());
         let settings = json!({
             "share": "disabled",
+            "disabled_providers": turned_off(model, signed_in),
             "agent": { AGENT: {
                 "mode": "primary",
                 "prompt": format!("{{file:{}}}", prompt.display()),
@@ -90,7 +106,6 @@ impl Backend for Opencode {
             ]
             .map(String::from),
         );
-        let model = turn.settings.model_for(RunsOn::Opencode);
         if !model.is_empty() {
             argv.extend(["--model".into(), model.to_string()]);
         }
@@ -109,6 +124,11 @@ impl Backend for Opencode {
         let mut env = vec![
             ("XDG_CONFIG_HOME".into(), config.display().to_string()),
             ("OPENCODE_CONFIG_CONTENT".into(), settings.to_string()),
+            // The only setting that moves where opencode looks for ~/.opencode. The sign-in is in
+            // the data folder and stays where it is.
+            ("OPENCODE_TEST_HOME".into(), home.display().to_string()),
+            // Newer versions work in PWD rather than in the folder they were started in.
+            ("PWD".into(), work.display().to_string()),
         ];
         env.extend(
             [
@@ -125,6 +145,7 @@ impl Backend for Opencode {
             env,
             stdin: Some(message),
             cwd: Some(work),
+            unset: &["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"],
         })
     }
 
@@ -200,6 +221,37 @@ impl Backend for Opencode {
     }
 }
 
+// The free models are a public service, so opencode may use them only when the person picked one,
+// or has an account of their own with that provider.
+fn turned_off(model: &str, signed_in: bool) -> &'static [&'static str] {
+    let picked = model.split_once('/').is_some_and(|(p, _)| p == FREE);
+    if picked || signed_in {
+        &[]
+    } else {
+        &[FREE]
+    }
+}
+
+// An entry opencode cannot read counts as no sign-in to it, and it then goes on with the free
+// models, so only a whole one counts here.
+fn has_own_key(env: impl Fn(&str) -> Option<String>) -> bool {
+    let set = |name: &str| env(name).filter(|value| !value.is_empty());
+    if set("OPENCODE_API_KEY").is_some() {
+        return true;
+    }
+    let saved = set("OPENCODE_AUTH_CONTENT").or_else(|| {
+        let data = set("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
+        std::fs::read_to_string(data.join("opencode/auth.json")).ok()
+    });
+    let entry = saved
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .map(|all| all[FREE].clone())
+        .unwrap_or_default();
+    entry["type"] == "api" && entry["key"].as_str().is_some_and(|key| !key.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{launched, turn};
@@ -244,6 +296,48 @@ mod tests {
             (used.input, used.output, used.cache_write, used.cache_read),
             (11, 5, 5, 7)
         );
+    }
+
+    #[test]
+    fn the_free_models_are_off_unless_picked_or_signed_in_to() {
+        assert_eq!(turned_off("", false), ["opencode"]);
+        assert_eq!(
+            turned_off("anthropic/claude-sonnet-5-6", false),
+            ["opencode"]
+        );
+        assert_eq!(turned_off("opencode-go/x", false), ["opencode"]);
+        assert!(turned_off("opencode/big-pickle", false).is_empty());
+        assert!(turned_off("", true).is_empty());
+    }
+
+    #[test]
+    fn only_a_whole_sign_in_to_opencode_itself_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().display().to_string();
+        let with = |name: &'static str, value: &str| {
+            let (home, value) = (home.clone(), value.to_string());
+            has_own_key(move |asked| match asked {
+                "HOME" => Some(home.clone()),
+                other if other == name => Some(value.clone()),
+                _ => None,
+            })
+        };
+        assert!(!with("", ""), "no file at all");
+        assert!(with("OPENCODE_API_KEY", "k"));
+        assert!(!with("OPENCODE_API_KEY", ""));
+        let own = r#"{"opencode":{"type":"api","key":"k"}}"#;
+        assert!(with("OPENCODE_AUTH_CONTENT", own));
+        let file = dir.path().join(".local/share/opencode/auth.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for (saved, counts) in [
+            (own, true),
+            (r#"{"anthropic":{"type":"api","key":"k"}}"#, false),
+            (r#"{"opencode":{"type":"api"}}"#, false),
+            ("not json", false),
+        ] {
+            std::fs::write(&file, saved).unwrap();
+            assert_eq!(with("", ""), counts, "{saved}");
+        }
     }
 
     #[test]
@@ -294,6 +388,23 @@ mod tests {
         );
         assert_eq!(server["headers"][CONVERSATION_HEADER], "conv1");
         assert_eq!(server["timeout"], 300000);
+
+        assert_eq!(
+            settings["disabled_providers"],
+            json!(turned_off(
+                "gem-1",
+                has_own_key(|name| std::env::var(name).ok())
+            ))
+        );
+        assert_eq!(launch.unset, ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"]);
+        let own = dir.path().join("opencode");
+        assert_eq!(env["PWD"], own.join("work").display().to_string());
+        assert_eq!(launch.cwd, Some(own.join("work")));
+        assert_eq!(
+            env["OPENCODE_TEST_HOME"],
+            own.join("home").display().to_string()
+        );
+        assert!(own.join("home").is_dir());
 
         let refused = given.find(r#""*":"deny""#).unwrap();
         let allowed: Vec<usize> = TOOLS

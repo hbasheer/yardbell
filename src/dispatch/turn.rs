@@ -12,6 +12,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Child;
 use tokio::sync::{mpsc, Notify};
 
 const TURN_LIMIT: Duration = Duration::from_secs(900);
@@ -469,6 +470,7 @@ impl Dispatch {
             )
             .await
             .unwrap_or_else(|_| Err("Dispatch took longer than 15 minutes and was stopped".into()));
+            shared.ended(&turn);
             if runs_on == RunsOn::Codex {
                 codex_usage(&shared, &turn).await;
             }
@@ -484,24 +486,58 @@ impl Dispatch {
     }
 }
 
+// An agent installed with npm runs behind a launcher, so ending the process Yardbell started would
+// leave the agent itself at work. It gets a group of its own, which ends with this value.
+struct Group(Option<u32>);
+
+impl Group {
+    fn start(command: &mut tokio::process::Command) -> std::io::Result<(Child, Group)> {
+        unsafe {
+            command.pre_exec(crate::shell::new_session);
+        }
+        let child = command.kill_on_drop(true).spawn()?;
+        let group = Group(child.id());
+        Ok((child, group))
+    }
+
+    fn end(&mut self) {
+        if let Some(pid) = self.0.take() {
+            crate::shell::kill_group(pid, libc::SIGKILL);
+        }
+    }
+
+    // The agent ended by itself, and its number may be given to another process.
+    fn leave(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
 async fn version_of(argv: &[String], backend: &dyn Backend) -> Result<String, String> {
-    let out = tokio::time::timeout(
-        Duration::from_secs(10),
+    let (child, mut group) = Group::start(
         tokio::process::Command::new(&argv[0])
             .args(&argv[1..])
             .arg("--version")
             .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
     )
-    .await
-    .map_err(|_| {
-        format!(
-            "{} --version did not answer within 10 seconds",
-            backend.binary()
-        )
-    })?
     .map_err(|e| format!("cannot start {}: {e}", backend.label()))?;
+    let out = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
+        .await
+        .map_err(|_| {
+            format!(
+                "{} --version did not answer within 10 seconds",
+                backend.binary()
+            )
+        })?
+        .map_err(|e| format!("cannot start {}: {e}", backend.label()))?;
+    group.leave();
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -534,7 +570,11 @@ async fn run_turn(
     let backend = backend::of(runs_on);
     let label = backend.label();
     let argv = &launch.argv;
-    let mut child = tokio::process::Command::new(&argv[0])
+    let mut command = tokio::process::Command::new(&argv[0]);
+    for name in launch.unset {
+        command.env_remove(name);
+    }
+    command
         .args(&argv[1..])
         .envs(launch.env)
         .current_dir(launch.cwd.as_ref().unwrap_or(&shared.dir))
@@ -544,10 +584,12 @@ async fn run_turn(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("cannot start {label}: {e}"))?;
+        .stderr(Stdio::piped());
+    let (mut child, mut group) =
+        Group::start(&mut command).map_err(|e| format!("cannot start {label}: {e}"))?;
+    if let Some(c) = shared.lock().get_mut(id) {
+        c.group = group.0;
+    }
     if let (Some(text), Some(mut stdin)) = (launch.stdin, child.stdin.take()) {
         tokio::spawn(async move {
             let _ = stdin.write_all(text.as_bytes()).await;
@@ -573,6 +615,7 @@ async fn run_turn(
         let line = tokio::select! {
             line = lines.next_line() => line,
             _ = cancel.notified() => {
+                group.end();
                 let _ = child.kill().await;
                 say(shared, id, tx, &mut said).await;
                 return Err("stopped".into());
@@ -620,8 +663,25 @@ async fn run_turn(
         }
     }
     say(shared, id, tx, &mut said).await;
-    let status = child.wait().await.map_err(|e| e.to_string())?;
-    let stderr = stderr_text.await.unwrap_or_default();
+    let ending = async {
+        let status = child.wait().await.map_err(|e| e.to_string())?;
+        if let Some(c) = shared.lock().get_mut(id) {
+            c.group = None;
+        }
+        if status.success() && finished {
+            group.leave();
+        } else {
+            group.end();
+        }
+        Ok::<_, String>((status, stderr_text.await.unwrap_or_default()))
+    };
+    let (status, stderr) = tokio::select! {
+        ended = ending => ended?,
+        _ = cancel.notified() => return Err("stopped".into()),
+    };
+    if !finished && !failed && backend.signed_out(status.code(), &stderr) {
+        return Err(backend::sign_in(backend));
+    }
     let reached = shared.lock().get(id).is_some_and(|c| c.reached);
     let cut_off = !reached
         && match runs_on {
@@ -829,6 +889,130 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
                 json!({ "role": "done" }),
             ]
         );
+    }
+
+    // An agent behind a launcher, as npm installs it: the shell Yardbell starts waits for a child
+    // that does the work, here a line in a file every 20 ms.
+    fn behind_a_launcher(dir: &Path, then: &str) -> Arc<Dispatch> {
+        let work = dir.join("work");
+        let script = format!(
+            "(i=0; while [ $i -lt 1000 ]; do i=$((i+1)); echo x >> {}; sleep 0.02; done) >/dev/null 2>&1 &\necho '{{\"type\":\"system\"}}'\n{then}",
+            work.display()
+        );
+        Arc::new(fake_claude(dir, &script))
+    }
+
+    async fn lines(dir: &Path) -> usize {
+        std::fs::read_to_string(dir.join("work")).map_or(0, |t| t.lines().count())
+    }
+
+    async fn at_work(dir: &Path) {
+        for _ in 0..500 {
+            if lines(dir).await > 2 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the agent never started");
+    }
+
+    async fn at_rest(dir: &Path) -> bool {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let before = lines(dir).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        lines(dir).await == before
+    }
+
+    #[tokio::test]
+    async fn stop_ends_an_agent_behind_a_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = behind_a_launcher(dir.path(), "wait");
+        let settings = DispatchSettings::default();
+        let (id, rx) = dispatch.ask(None, "hi", 9, &settings, None).await.unwrap();
+        at_work(dir.path()).await;
+        assert!(dispatch.is_running(&id));
+        dispatch.stop(&id);
+        assert!(!dispatch.is_running(&id));
+        let events = drain(rx).await;
+        assert_eq!(events[0]["text"], "stopped");
+        assert!(at_rest(dir.path()).await);
+    }
+
+    #[tokio::test]
+    async fn the_server_ending_ends_the_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = behind_a_launcher(dir.path(), "wait");
+        let settings = DispatchSettings::default();
+        let (id, rx) = dispatch.ask(None, "hi", 9, &settings, None).await.unwrap();
+        at_work(dir.path()).await;
+        dispatch.end_agents();
+        assert!(!dispatch.is_running(&id));
+        tokio::time::timeout(Duration::from_secs(5), drain(rx))
+            .await
+            .expect("the turn ends with its agent");
+        assert!(at_rest(dir.path()).await);
+    }
+
+    #[tokio::test]
+    async fn a_launcher_that_fails_takes_the_agent_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = behind_a_launcher(dir.path(), "sleep 0.2\necho broken >&2\nexit 3");
+        let settings = DispatchSettings::default();
+        let (_, rx) = dispatch.ask(None, "hi", 9, &settings, None).await.unwrap();
+        let events = drain(rx).await;
+        assert_eq!(events[0]["text"], "Claude Code stopped: broken");
+        assert!(at_rest(dir.path()).await);
+    }
+
+    #[tokio::test]
+    async fn the_time_limit_ends_an_agent_behind_a_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch = behind_a_launcher(dir.path(), "wait");
+        let launch = Launch {
+            argv: dispatch.agent(RunsOn::Claude).await.unwrap(),
+            env: Vec::new(),
+            unset: &[],
+            stdin: None,
+            cwd: Some(dir.path().into()),
+        };
+        let (tx, _rx) = mpsc::channel(64);
+        let turn = run_turn(
+            launch,
+            RunsOn::Claude,
+            &dispatch.shared,
+            "none",
+            &tx,
+            Arc::new(Notify::new()),
+        );
+        tokio::select! {
+            _ = turn => panic!("it waits"),
+            _ = at_work(dir.path()) => {}
+        }
+        assert!(at_rest(dir.path()).await);
+    }
+
+    #[tokio::test]
+    async fn an_agent_nobody_is_signed_in_to_says_so() {
+        for (runs_on, end, wanted) in [
+            (
+                RunsOn::Gemini,
+                "echo 'Manual authorization is required' >&2; exit 41",
+                "Gemini CLI is not signed in on this machine. Run gemini in a terminal there and sign in, then send the message again",
+            ),
+            (
+                RunsOn::Opencode,
+                "echo 'error: no providers found' >&2",
+                "opencode is not signed in on this machine. Run opencode auth login there, or choose a model for opencode in Settings, then send the message again",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let script =
+                format!("[ \"$1\" = --version ] && echo 1.14.41 && exit 0\ncat >/dev/null\n{end}");
+            let dispatch = running_on(dir.path(), runs_on, &script);
+            let settings = settings_on(runs_on);
+            let (_, rx) = dispatch.ask(None, "y", 9, &settings, None).await.unwrap();
+            assert_eq!(drain(rx).await[0], json!({ "role": "error", "text": wanted }));
+        }
     }
 
     #[tokio::test]

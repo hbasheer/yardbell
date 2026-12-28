@@ -301,10 +301,11 @@ fn known<T: DeserializeOwned>(value: &Value, path: &str, extras: &[&str]) -> Res
 }
 
 // Puts an area's new value into the config; the config is validated after.
-fn put(cfg: &mut Config, area: &str, value: Value) -> Result<(), String> {
+fn put(cfg: &mut Config, area: &str, mut value: Value) -> Result<(), String> {
     match area {
         "dispatch" => {
             known::<crate::config::DispatchSettings>(&value, area, &[])?;
+            cfg.dispatch.keep_unsent(&mut value);
             let mut d: crate::config::DispatchSettings = read(area, value)?;
             if cfg.dispatch.agent.is_empty() && d.agent == cfg.default_agent() {
                 d.agent.clear();
@@ -867,6 +868,21 @@ mod tests {
         let parts = diff(&json!({ "wait_minutes": 2 }), &json!({ "wait_minutes": 7 }));
         let text = serde_json::to_string(&parts).unwrap();
         assert!(text.contains('2') && text.contains('7'), "{text}");
+    }
+
+    #[test]
+    fn a_dispatch_change_without_the_newer_models_keeps_them() {
+        let mut cfg = crate::agent_mode::tests::two_machines();
+        cfg.dispatch.gemini_model = "gemini-2.5-pro".into();
+        cfg.dispatch.opencode_model = "a/b".into();
+        put(
+            &mut cfg,
+            "dispatch",
+            json!({ "model": "opus", "opencode_model": "" }),
+        )
+        .unwrap();
+        assert_eq!(cfg.dispatch.gemini_model, "gemini-2.5-pro");
+        assert_eq!(cfg.dispatch.opencode_model, "");
     }
 
     #[test]

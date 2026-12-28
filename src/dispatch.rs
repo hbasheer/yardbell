@@ -1313,8 +1313,8 @@ impl Dispatch {
         let answering: Vec<_> = self
             .shared
             .lock()
-            .values()
-            .filter_map(|c| c.cancel.clone())
+            .values_mut()
+            .filter_map(|c| c.cancel.take())
             .collect();
         for cancel in &answering {
             cancel.notify_one();
@@ -1323,8 +1323,35 @@ impl Dispatch {
     }
 
     pub fn stop(&self, id: &str) {
-        if let Some(cancel) = self.shared.lock().get(id).and_then(|c| c.cancel.clone()) {
+        let cancel = self.shared.lock().get_mut(id).and_then(|c| c.cancel.take());
+        if let Some(cancel) = cancel {
             cancel.notify_one();
+        }
+    }
+
+    // Whether the conversation's agent may still act: it is answering, and nobody pressed Stop.
+    pub fn is_running(&self, id: &str) -> bool {
+        self.shared
+            .lock()
+            .get(id)
+            .is_some_and(|c| c.cancel.is_some())
+    }
+
+    // Agents run in sessions of their own, so nothing else ends them with the server.
+    pub fn end_agents(&self) {
+        for c in self.shared.lock().values_mut() {
+            c.cancel = None;
+            if let Some(group) = c.group.take() {
+                crate::shell::kill_group(group, libc::SIGKILL);
+            }
+        }
+    }
+
+    // Lets a test call a tool as a conversation whose turn has ended.
+    #[cfg(test)]
+    pub(crate) fn pretend_running(&self, id: &str, running: bool) {
+        if let Some(c) = self.shared.lock().get_mut(id) {
+            c.cancel = running.then(|| Arc::new(tokio::sync::Notify::new()));
         }
     }
 

@@ -158,15 +158,17 @@ function dispatchRunsOn() {
     const absent = problems[a.name];
     return `<option value="${esc(a.name)}"${absent && a.name !== current ? " disabled" : ""}>${esc(a.label)}${absent ? " (not available)" : ""}</option>`;
   }).join("");
-  const notes = agents.filter((a) => problems[a.name] && a.name !== current).map((a) => `${problems[a.name]}.`);
-  if (runnable?.others.length) notes.push(`Also installed there, but Dispatch cannot run on it: ${runnable.others.map((a) => a.label).join(", ")}.`);
-  $("runs-on-note").textContent = notes.join(" ");
-  $("runs-on-note").hidden = !notes.length;
+  // Folded, so that the answer, which can take seconds, does not move the form under a click.
+  if (runnable) {
+    const notes = runnable.agents.map((a) => (a.ready ? `${a.label} is ready.` : `${a.problem}.`));
+    if (runnable.others.length) notes.push(`Also installed, but Dispatch cannot run on it: ${runnable.others.map((a) => a.label).join(", ")}.`);
+    $("runs-on-note").innerHTML = notes.map((note) => `<li>${esc(note)}</li>`).join("");
+  }
   select.value = current;
   for (const label of f.querySelectorAll("[data-runs-on]")) label.hidden = label.dataset.runsOn !== current;
   const name = agents.find((a) => a.name === current)?.label || current;
   $("dispatch-foot").textContent = problems[current]
-    ? `Dispatch cannot answer now. ${problems[current]}.`
+    ? `${problems[current]}.`
     : `Dispatch runs ${name} on this machine. The agent it starts can be any of yours.`;
   $("codex-models").innerHTML = (data.codex_models || []).map((m) => `<option value="${esc(m)}"></option>`).join("");
   codexModelNote();
@@ -212,6 +214,7 @@ async function loadInstalled() {
 
 async function loadRunnable() {
   runnable = await api("GET", "/dispatch/agents").catch(() => null);
+  if (!runnable) $("runs-on-note").innerHTML = "<li>Could not check this machine.</li>";
   dispatchRunsOn();
 }
 

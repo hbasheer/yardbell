@@ -918,7 +918,7 @@ Dispatch starts.
 
 #### Agents Dispatch can run on
 
-Dispatch runs on an agent installed on the machine Yardbell runs on, signed in there as you:
+Dispatch runs on an agent installed on the machine Yardbell runs on, with your sign-in there:
 
 | agent | needs | how it runs |
 |---|---|---|
@@ -931,11 +931,24 @@ Settings, **Dispatch** looks at that machine each time you open it. An agent tha
 old is shown with the reason and cannot be picked. Other agents installed there are named below the
 list: sessions can use them, but Dispatch cannot run on them, because Yardbell has no checked way to
 hold them to its own tools. If the chosen agent goes missing later, Dispatch says so when you send a
-message, and nothing else starts in its place.
+message, and nothing else starts in its place. Settings cannot see whether you are signed in: an
+agent nobody is signed in to says so when you send a message.
+
+opencode has free models of its own, a public service that works with no account. Dispatch uses them
+only when you pick one as the model for opencode, like `opencode/big-pickle`, or when you are signed
+in to opencode's own service there. Otherwise that service is turned off, so with no other sign-in
+the message is refused and is not sent anywhere.
+
+Stop, the 15 minute limit and closing Yardbell end the agent with everything it started, and Yardbell
+refuses any step from a conversation that is no longer answering.
 
 The approval setting and the rules are kept by Yardbell itself, so they are the same on every agent.
-Your own MCP servers, hooks and plugins are left out on all of them. Gemini CLI still reads your
-`~/.gemini/GEMINI.md`. It does not run Dispatch on a machine with system policy files in
+Your own MCP servers, hooks and plugins are left out on all of them, for opencode also those in
+`~/.opencode` and in a config named by `OPENCODE_CONFIG` or `OPENCODE_CONFIG_DIR`. Yardbell cannot turn
+off what an administrator or an organization gives opencode: a managed config on the machine
+(`/etc/opencode`, `/Library/Application Support/opencode` or a device profile on a Mac) and the config
+of an organization or company sign-in. MCP servers named there still start, but Dispatch cannot use
+their tools. Gemini CLI still reads your `~/.gemini/GEMINI.md`. It does not run Dispatch on a machine with system policy files in
 `/etc/gemini-cli/policies` (`/Library/Application Support/GeminiCli/policies` on a Mac), since those
 replace the limits Yardbell sets. Gemini CLI and opencode do not report plan limits, so the status
 bar shows none for them.

@@ -24,6 +24,8 @@ toolName = "*"
 decision = "allow"
 priority = 2
 "#;
+// The exit code Gemini CLI keeps for a missing or refused sign-in.
+const SIGNED_OUT: i32 = 41;
 const AT_SIGNS: &str = "In the messages you get, an at sign is written \\@. Read it as a plain @, \
 and write a plain @ yourself.";
 
@@ -44,6 +46,14 @@ impl Backend for Gemini {
 
     fn refusal(&self) -> Option<String> {
         refused_by(&SYSTEM_POLICIES.map(Path::new))
+    }
+
+    fn sign_in_with(&self) -> &'static str {
+        "Run gemini in a terminal there and sign in"
+    }
+
+    fn signed_out(&self, code: Option<i32>, _stderr: &str) -> bool {
+        code == Some(SIGNED_OUT)
     }
 
     // The user's ~/.gemini stays in use for their sign-in, so the limits have to outrank it. The
@@ -119,10 +129,14 @@ impl Backend for Gemini {
             argv,
             env: vec![
                 ("GEMINI_CLI_TRUST_WORKSPACE".into(), "true".into()),
+                // Without this, a signed-out Gemini asks whether to open a browser and takes the
+                // message on stdin as the answer.
+                ("NO_BROWSER".into(), "true".into()),
                 ("GEMINI_SYSTEM_MD".into(), system_file.display().to_string()),
             ],
             stdin: Some(message(turn)),
             cwd: Some(workspace),
+            unset: &[],
         })
     }
 
@@ -347,6 +361,7 @@ mod tests {
         assert!(launch
             .env
             .contains(&("GEMINI_CLI_TRUST_WORKSPACE".into(), "true".into())));
+        assert!(launch.env.contains(&("NO_BROWSER".into(), "true".into())));
         let system = std::fs::read_to_string(workspace.join("system.md")).unwrap();
         assert!(system.starts_with("You are Dispatch {env:HOME}"));
     }

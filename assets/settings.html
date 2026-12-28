@@ -247,7 +247,7 @@
           <div class="set-text"><label class="set-label" for="dispatch-runs-on">Dispatch runs on</label><span class="set-desc" id="runs-on-help">The agent that reads your messages and proposes steps, with only Yardbell's tools, and the model it runs. Each agent keeps its own model. Your approval setting and rules work the same on all of them. A conversation stays on the agent it started on, so a new agent applies to new conversations, while a new model applies from the next message.</span></div>
           <select name="runs_on" id="dispatch-runs-on"></select>
         </div>
-        <p class="set-note" id="runs-on-note" hidden></p>
+        <details class="set-note" id="runs-on-agents"><summary>Agents on this machine</summary><ul id="runs-on-note"><li>Checking this machine…</li></ul></details>
         <div class="set-row" data-runs-on="claude">
           <label class="set-text" for="dispatch-model"><span class="set-label">Model</span></label>
           <select name="model" id="dispatch-model">

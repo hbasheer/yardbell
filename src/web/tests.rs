@@ -2383,7 +2383,26 @@ async fn dispatch_conversation(r: &Rig) -> String {
     id
 }
 
+// Tools are only for a conversation that is answering, so one whose turn has ended goes on for the
+// time of the call.
 async fn dispatch_tool(
+    r: &Rig,
+    conversation: Option<&str>,
+    name: &str,
+    args: serde_json::Value,
+) -> serde_json::Value {
+    let ended = conversation.filter(|id| !r.app.dispatch.is_running(id));
+    if let Some(id) = ended {
+        r.app.dispatch.pretend_running(id, true);
+    }
+    let result = dispatch_tool_as_is(r, conversation, name, args).await;
+    if let Some(id) = ended {
+        r.app.dispatch.pretend_running(id, false);
+    }
+    result
+}
+
+async fn dispatch_tool_as_is(
     r: &Rig,
     conversation: Option<&str>,
     name: &str,
@@ -3354,6 +3373,65 @@ async fn mcp_servers_are_saved_from_settings_and_reach_new_sessions() {
         .iter()
         .flatten()
         .any(|input| input.contains("gh-mcp") && input.contains("ghp_secret")));
+}
+
+#[tokio::test]
+async fn a_conversation_that_stopped_answering_can_do_nothing_more() {
+    let r = rig();
+    let id = dispatch_conversation(&r).await;
+    let args = json!({ "change": "add", "entry": "x", "reason": "y" });
+    for (tool, args) in [("list_machines", json!({})), ("remember", args)] {
+        for from in [id.as_str(), "0123456789abcdef"] {
+            let refused = dispatch_tool_as_is(&r, Some(from), tool, args.clone()).await;
+            assert_eq!(refused["isError"], true, "{tool}");
+            assert!(refused["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("not answering any more"));
+        }
+    }
+    assert!(r.app.dispatch.get(&id).unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["role"] != "action"));
+    r.app.dispatch.pretend_running(&id, true);
+    let done = dispatch_tool_as_is(&r, Some(&id), "list_machines", json!({})).await;
+    assert_ne!(done["isError"], true, "{done}");
+    r.app.dispatch.stop(&id);
+    let refused = dispatch_tool_as_is(&r, Some(&id), "list_machines", json!({})).await;
+    assert_eq!(refused["isError"], true, "from the moment Stop is pressed");
+}
+
+#[tokio::test]
+async fn a_save_without_the_newer_models_keeps_them() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let save = |body: serde_json::Value| {
+        Request::post("/api/settings/dispatch")
+            .header(header::COOKIE, &c)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let models = || {
+        let d = r.app.config().unwrap().dispatch;
+        (d.gemini_model, d.opencode_model, d.model)
+    };
+    let all = json!({ "gemini_model": "gemini-2.5-pro", "opencode_model": "a/b", "model": "opus" });
+    assert_eq!(send(&r.app, save(all)).await.0, StatusCode::OK);
+    let older = json!({ "instructions": "", "agent": "", "runs_on": "claude", "model": "haiku", "codex_model": "", "rules": [] });
+    assert_eq!(send(&r.app, save(older)).await.0, StatusCode::OK);
+    assert_eq!(
+        models(),
+        ("gemini-2.5-pro".into(), "a/b".into(), "haiku".into())
+    );
+    let cleared = json!({ "gemini_model": "", "model": "haiku" });
+    assert_eq!(send(&r.app, save(cleared)).await.0, StatusCode::OK);
+    assert_eq!(models(), ("".into(), "a/b".into(), "haiku".into()));
+    let (status, _, body) = send(&r.app, save(json!({ "runs_on": "aider" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("aider"), "{body}");
 }
 
 #[tokio::test]
