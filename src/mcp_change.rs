@@ -574,7 +574,7 @@ mod tests {
             ("pipelines", json!({ "per_machine": 3, "minutes": 90 })),
             (
                 "dispatch",
-                json!({ "instructions": "Be brief.", "approval": "prompt", "rules": [], "agent": "claude", "runs_on": "claude", "model": "", "codex_model": "" }),
+                json!({ "instructions": "Be brief.", "approval": "prompt", "rules": [], "agent": "claude", "runs_on": "claude", "model": "", "codex_model": "", "gemini_model": "", "opencode_model": "" }),
             ),
             (
                 "worktree_setup",

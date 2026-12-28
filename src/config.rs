@@ -690,10 +690,17 @@ pub enum RunsOn {
     #[default]
     Claude,
     Codex,
+    Gemini,
+    Opencode,
 }
 
 impl RunsOn {
-    pub const ALL: [RunsOn; 2] = [RunsOn::Claude, RunsOn::Codex];
+    pub const ALL: [RunsOn; 4] = [
+        RunsOn::Claude,
+        RunsOn::Codex,
+        RunsOn::Gemini,
+        RunsOn::Opencode,
+    ];
 
     pub fn is_default(&self) -> bool {
         *self == RunsOn::default()
@@ -703,6 +710,8 @@ impl RunsOn {
         match self {
             RunsOn::Claude => "claude",
             RunsOn::Codex => "codex",
+            RunsOn::Gemini => "gemini",
+            RunsOn::Opencode => "opencode",
         }
     }
 
@@ -710,6 +719,8 @@ impl RunsOn {
         match self {
             RunsOn::Claude => "Claude Code",
             RunsOn::Codex => "Codex",
+            RunsOn::Gemini => "Gemini CLI",
+            RunsOn::Opencode => "opencode",
         }
     }
 }
@@ -752,6 +763,10 @@ pub struct DispatchSettings {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub codex_model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gemini_model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub opencode_model: String,
     #[serde(
         default,
         skip_serializing_if = "Approval::is_default",
@@ -773,6 +788,8 @@ impl DispatchSettings {
         match runs_on {
             RunsOn::Claude => &self.model,
             RunsOn::Codex => &self.codex_model,
+            RunsOn::Gemini => &self.gemini_model,
+            RunsOn::Opencode => &self.opencode_model,
         }
     }
 }
@@ -1238,11 +1255,28 @@ impl Config {
                 DISPATCH_MODELS.join(", ")
             ));
         }
-        let codex_model = Regex::new("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").expect("static regex");
-        if !d.codex_model.is_empty() && !codex_model.is_match(&d.codex_model) {
+        let plain_model = Regex::new("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").expect("static regex");
+        if !d.codex_model.is_empty() && !plain_model.is_match(&d.codex_model) {
             return Err(format!(
                 "dispatch.codex_model {:?} is not a Codex model name like gpt-6.1-sol: up to 64 letters, digits, dots, dashes and underscores, or empty for Codex's default",
                 d.codex_model
+            ));
+        }
+        if !d.gemini_model.is_empty() && !plain_model.is_match(&d.gemini_model) {
+            return Err(format!(
+                "dispatch.gemini_model {:?} is not a Gemini model name like gemini-2.5-pro: up to 64 letters, digits, dots, dashes and underscores, or empty for Gemini CLI's default",
+                d.gemini_model
+            ));
+        }
+        let opencode_model =
+            Regex::new("^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9@][A-Za-z0-9._:@-]*)+$")
+                .expect("static regex");
+        if !d.opencode_model.is_empty()
+            && (d.opencode_model.len() > 128 || !opencode_model.is_match(&d.opencode_model))
+        {
+            return Err(format!(
+                "dispatch.opencode_model {:?} is not an opencode model like anthropic/claude-sonnet-5-6, a provider and a model of up to 128 characters, or empty for opencode's default",
+                d.opencode_model
             ));
         }
         crate::dispatch::validate_rules(&d.rules, |m| self.machine(m).is_some())
@@ -2518,6 +2552,34 @@ mod tests {
     }
 
     #[test]
+    fn gemini_and_opencode_keep_models_of_their_own() {
+        let with = |text: &str| load_str(&format!("dispatch:\n{text}{BASE}"));
+        let cfg = with(
+            "  runs_on: opencode\n  codex_model: gpt-6.1-sol\n  gemini_model: gemini-2.5-pro\n  opencode_model: openrouter/qwen/qwen3:free\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.dispatch.runs_on, RunsOn::Opencode);
+        for (runs_on, model) in [
+            (RunsOn::Claude, ""),
+            (RunsOn::Codex, "gpt-6.1-sol"),
+            (RunsOn::Gemini, "gemini-2.5-pro"),
+            (RunsOn::Opencode, "openrouter/qwen/qwen3:free"),
+        ] {
+            assert_eq!(cfg.dispatch.model_for(runs_on), model);
+        }
+        for bad in [
+            "gemini_model: --yolo",
+            "opencode_model: sonnet",
+            "opencode_model: --share/x",
+            "opencode_model: 'a/b c'",
+        ] {
+            let field = bad.split(':').next().unwrap();
+            let err = with(&format!("  {bad}\n")).unwrap_err().to_string();
+            assert!(err.contains(&format!("dispatch.{field}")), "{err}");
+        }
+    }
+
+    #[test]
     fn dispatch_can_run_on_codex_with_its_own_model() {
         let cfg = load_str(&format!(
             "dispatch:\n  runs_on: codex\n  model: haiku\n  codex_model: gpt-6.1-sol\n{BASE}"
@@ -2527,12 +2589,12 @@ mod tests {
         assert_eq!(cfg.dispatch.model, "haiku", "the Claude model is kept");
         assert_eq!(cfg.dispatch.codex_model, "gpt-6.1-sol");
         assert_eq!(load_str(BASE).unwrap().dispatch.runs_on, RunsOn::Claude);
-        match load_str(&format!("dispatch:\n  runs_on: gemini\n{BASE}")) {
+        match load_str(&format!("dispatch:\n  runs_on: aider\n{BASE}")) {
             Err(ConfigError::Parse { source, .. }) => {
                 let text = source.to_string();
                 assert!(
                     text.contains(
-                        "dispatch.runs_on: unknown variant `gemini`, expected `claude` or `codex`"
+                        "dispatch.runs_on: unknown variant `aider`, expected one of `claude`, `codex`, `gemini`, `opencode`"
                     ),
                     "{text}"
                 );

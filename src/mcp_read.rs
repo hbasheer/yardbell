@@ -1047,5 +1047,7 @@ fn dispatch_view(cfg: &Config) -> Value {
         "runs_on": d.runs_on,
         "model": d.model,
         "codex_model": d.codex_model,
+        "gemini_model": d.gemini_model,
+        "opencode_model": d.opencode_model,
     })
 }

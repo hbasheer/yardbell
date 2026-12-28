@@ -5612,7 +5612,7 @@ class Suite:
             if self.api("GET", "/api/settings")["dispatch"].get("model") != "sonnet":
                 raise Failure("the picked model was not saved")
         finally:
-            restore = {k: before.get(k, d) for k, d in (("instructions", ""), ("agent", ""), ("runs_on", "claude"), ("model", ""), ("codex_model", ""), ("approval", None), ("rules", []))}
+            restore = {k: before.get(k, d) for k, d in (("instructions", ""), ("agent", ""), ("runs_on", "claude"), ("model", ""), ("codex_model", ""), ("gemini_model", ""), ("opencode_model", ""), ("approval", None), ("rules", []))}
             self.api("POST", "/api/settings/dispatch", {k: v for k, v in restore.items() if v is not None})
 
     def test_wide_dispatch_is_an_app_layout(self):
@@ -5684,8 +5684,10 @@ class Suite:
         try:
             b.goto(self.url("/settings#dispatch"))
             b.wait("document.querySelector('#dispatch-form [name=runs_on]').value === 'claude'", "Claude Code, the default")
-            b.wait("[...document.querySelectorAll('#dispatch-form [name=runs_on] option')].map((o) => o.textContent).join() === 'Claude Code,Codex'",
-                   "only the agents Dispatch can run on, named as sessions name them")
+            b.wait("[...document.querySelectorAll('#dispatch-form [name=runs_on] option')].map((o) => o.textContent).join() === 'Claude Code,Codex,Gemini CLI (not available),opencode (not available)'",
+                   "the agents Dispatch can run on, named as sessions name them, with the missing ones marked")
+            b.wait("[...document.querySelectorAll('#dispatch-form [name=runs_on] option')].map((o) => o.disabled).join() === 'false,false,true,true'", "only the installed agents to pick")
+            b.wait("document.getElementById('runs-on-note').textContent.includes('Gemini CLI is not installed on this machine')", "why one cannot be picked")
             b.wait("!document.querySelector('[data-runs-on=claude]').hidden && document.querySelector('[data-runs-on=codex]').hidden", "the Claude model")
             b.js("(() => { const s = document.querySelector('#dispatch-form [name=runs_on]'); s.value = 'codex'; s.dispatchEvent(new Event('change')); })()")
             b.wait("document.querySelector('[data-runs-on=claude]').hidden && !document.querySelector('[data-runs-on=codex]').hidden", "the Codex model in its place")
@@ -7614,6 +7616,27 @@ class Suite:
         b.js(save)
         saved("phone.session_stuck", True)
         self.check_errors("the settings for sessions that stopped moving")
+
+    def test_dispatch_settings_offer_the_agents_that_can_answer(self):
+        b = self.b
+        before = self.api("GET", "/api/settings")["dispatch"]
+        row = lambda name: f"[...document.querySelectorAll('[role=radio]')].find((x) => x.textContent.startsWith('{name}'))"
+        try:
+            b.goto(self.url("/ui/settings#dispatch"))
+            b.wait(f"{row('Claude Code')}?.textContent.includes('Installed where Dispatch runs')", "Claude Code, ready")
+            b.wait(f"{row('Gemini CLI')}?.disabled && {row('Gemini CLI')}.textContent.includes('Gemini CLI is not installed on this machine')",
+                   "Gemini CLI out of reach, with the reason")
+            b.wait(f"!{row('Codex')}.disabled", "Codex to pick")
+            self.api("POST", "/api/settings/dispatch", {**before, "rules": [], "runs_on": "opencode", "opencode_model": "a/b"})
+            b.goto(self.url("/ui/dispatch"))
+            b.goto(self.url("/ui/settings#dispatch"))
+            b.wait(f"{row('opencode')}?.getAttribute('aria-checked') === 'true'", "the saved agent, though it is missing")
+            b.wait("document.body.innerText.includes('Dispatch cannot answer now. opencode is not installed on this machine')", "that Dispatch cannot answer")
+            b.wait("document.body.innerText.includes('a/b')", "its own model")
+        finally:
+            restore = {k: before.get(k, d) for k, d in (("runs_on", "claude"), ("model", ""), ("codex_model", ""), ("gemini_model", ""), ("opencode_model", ""), ("rules", []))}
+            self.api("POST", "/api/settings/dispatch", {**before, **restore})
+        self.check_errors("the Dispatch settings")
 
     def test_agent_mode_is_saved(self):
         b = self.b

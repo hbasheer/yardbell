@@ -1,5 +1,5 @@
-import { CLAUDE_MODELS, CODEX_MODELS, type ModelChoice } from '../../dispatch/composer/models'
-import type { DispatchRule, DispatchSettings, ServerSettings } from '../serverApi'
+import { CLAUDE_MODELS, CODEX_MODELS, currentModel, dispatchAgentName, typesModel, type ModelChoice } from '../../dispatch/composer/models'
+import type { DispatchAgents, DispatchRule, DispatchSettings, ServerSettings } from '../serverApi'
 
 export const INSTRUCTIONS_LIMIT = 4000
 
@@ -143,7 +143,7 @@ export function codexChoices(listed: string[] | undefined): ModelChoice[] {
 }
 
 export function modelChoices(runsOn: string | undefined, settings: ServerSettings | undefined, agentName: string): ModelChoice[] {
-  const base = runsOn === 'codex' ? codexChoices(settings?.codex_models) : CLAUDE_MODELS
+  const base = typesModel(runsOn) ? [] : runsOn === 'codex' ? codexChoices(settings?.codex_models) : CLAUDE_MODELS
   return [{ id: '', label: 'Default', description: `Whatever ${agentName} picks on its own` }, ...base]
 }
 
@@ -162,14 +162,13 @@ export function codexWarning(runsOn: string | undefined, model: string | undefin
 }
 
 export const agentName = (settings: ServerSettings | undefined, runsOn: string | undefined) =>
-  settings?.agents?.find((a) => a.name === runsOn)?.label ?? (runsOn === 'codex' ? 'Codex' : runsOn === 'claude' || !runsOn ? 'Claude Code' : runsOn)
+  settings?.agents?.find((a) => a.name === runsOn)?.label ?? dispatchAgentName(runsOn)
 
 export function modelSummary(settings: ServerSettings | undefined): string {
   const d: DispatchSettings = settings?.dispatch ?? {}
-  const codex = d.runs_on === 'codex'
-  const id = (codex ? d.codex_model : d.model)?.trim() ?? ''
+  const id = currentModel(d).trim()
   const choices = modelChoices(d.runs_on, settings, agentName(settings, d.runs_on))
-  if (!id) return codex ? "Codex's default model" : "Claude Code's default model"
+  if (!id) return `${dispatchAgentName(d.runs_on)}'s default model`
   return choices.find((c) => c.id === id)?.label ?? id
 }
 
@@ -180,6 +179,22 @@ export function agentNote(footprint: AgentFootprint, agent: string): { text: str
   return footprint.installed.includes(agent)
     ? { text: `Installed on ${footprint.here}`, missing: false }
     : { text: `Not found on ${footprint.here}`, missing: true }
+}
+
+// An older server does not answer which agents can run Dispatch, so what is installed there stands in.
+export function runsOnNote(found: DispatchAgents | undefined, footprint: AgentFootprint, agent: string): { text: string; missing: boolean } {
+  const here = found?.agents.find((a) => a.name === agent)
+  if (!here) return agentNote(footprint, agent)
+  return here.ready ? { text: 'Installed where Dispatch runs', missing: false } : { text: here.problem ?? 'Not available', missing: true }
+}
+
+export const othersNote = (found: DispatchAgents | undefined) =>
+  found?.others.length ? `Also installed there, but Dispatch cannot run on it: ${found.others.map((a) => a.label).join(', ')}.` : null
+
+export const MODEL_NOTES: Record<string, string> = {
+  codex: 'Pick one Codex lists for your account, or type another.',
+  gemini: 'Type a Gemini model, like gemini-2.5-pro.',
+  opencode: 'Type a provider and a model, like anthropic/claude-sonnet-5-6.'
 }
 
 export function newSessionAgents(

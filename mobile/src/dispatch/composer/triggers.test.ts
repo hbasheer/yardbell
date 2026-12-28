@@ -147,6 +147,9 @@ describe('settings helpers', () => {
     expect(modelChange({ runs_on: 'claude' }, 'opus')).toEqual({ model: 'opus' })
     expect(modelChange({ runs_on: 'codex' }, 'gpt-5.5')).toEqual({ codex_model: 'gpt-5.5' })
     expect(currentModel({ runs_on: 'codex', model: 'opus', codex_model: 'gpt-5.5' })).toBe('gpt-5.5')
+    expect(modelChange({ runs_on: 'opencode' }, 'a/b')).toEqual({ opencode_model: 'a/b' })
+    expect(currentModel({ runs_on: 'gemini', model: 'opus' })).toBe('')
+    expect(modelsFor('gemini')).toEqual([])
     expect(modelsFor('codex')[0].id).toBe('gpt-5.6-sol')
   })
 

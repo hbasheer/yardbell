@@ -2,7 +2,7 @@ import type { SessionCounts } from '../deploy-steps/model'
 import type { FollowUpGroup } from '../followups/model'
 import type { Activity, PullView } from '../state/types'
 
-export type Backend = 'claude' | 'codex'
+export type Backend = 'claude' | 'codex' | 'gemini' | 'opencode'
 
 export type TaskMark = { name: string; version: number }
 export type ImproveMark = { machine: string; name: string; task?: TaskMark }

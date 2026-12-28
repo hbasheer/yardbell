@@ -1,5 +1,5 @@
 use super::attachments::{self, Attachment, File};
-use super::backend::{self, codex, Launch, TurnSpec};
+use super::backend::{self, codex, Backend, Launch, TurnSpec};
 use super::prompt::{memory_section, system_prompt};
 use super::store::{new_id, now, title_of, Conversation, Shared, Stored};
 use super::{actions, Dispatch};
@@ -8,6 +8,7 @@ use crate::config::{DispatchSettings, RunsOn};
 use crate::shell::{login_shell, Duration};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -70,7 +71,7 @@ impl Author<'_> {
 }
 
 impl Dispatch {
-    async fn agent(&self, runs_on: RunsOn) -> Result<Vec<String>, String> {
+    pub(super) async fn agent(&self, runs_on: RunsOn) -> Result<Vec<String>, String> {
         let backend = backend::of(runs_on);
         let cached = self
             .commands
@@ -78,7 +79,9 @@ impl Dispatch {
             .expect("dispatch lock")
             .get(&runs_on)
             .cloned();
-        let argv = match cached {
+        // A program that was moved or removed since is looked for again.
+        let gone = |argv: &Vec<String>| argv[0].starts_with('/') && !Path::new(&argv[0]).exists();
+        let argv = match cached.filter(|argv| !gone(argv)) {
             Some(argv) => argv,
             None => {
                 let out = self
@@ -113,8 +116,11 @@ impl Dispatch {
                 vec![path]
             }
         };
-        if runs_on == RunsOn::Codex {
-            codex::check_version(&version_of(&argv).await?)?;
+        if let Some(why) = backend.refusal() {
+            return Err(why);
+        }
+        if backend.min_version().is_some() {
+            backend::check_version(backend, &version_of(&argv, backend).await?)?;
         }
         Ok(argv)
     }
@@ -417,7 +423,7 @@ impl Dispatch {
                     return Err(e);
                 }
             },
-            RunsOn::Codex => None,
+            RunsOn::Codex | RunsOn::Gemini | RunsOn::Opencode => None,
         };
         let (remembered, omitted) = self.memory.for_prompt();
         let instructions = system_prompt(
@@ -439,6 +445,7 @@ impl Dispatch {
                 system_prompt: &instructions,
                 settings,
                 resume: resume.as_deref(),
+                dir: &self.shared.dir,
                 port,
                 conversation: &id,
                 token: &self.token,
@@ -477,7 +484,7 @@ impl Dispatch {
     }
 }
 
-async fn version_of(argv: &[String]) -> Result<String, String> {
+async fn version_of(argv: &[String], backend: &dyn Backend) -> Result<String, String> {
     let out = tokio::time::timeout(
         Duration::from_secs(10),
         tokio::process::Command::new(&argv[0])
@@ -488,8 +495,13 @@ async fn version_of(argv: &[String]) -> Result<String, String> {
             .output(),
     )
     .await
-    .map_err(|_| "codex --version did not answer within 10 seconds".to_string())?
-    .map_err(|e| format!("cannot start Codex: {e}"))?;
+    .map_err(|_| {
+        format!(
+            "{} --version did not answer within 10 seconds",
+            backend.binary()
+        )
+    })?
+    .map_err(|e| format!("cannot start {}: {e}", backend.label()))?;
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -500,6 +512,14 @@ async fn codex_usage(shared: &Shared, id: &str) {
     };
     if let Some(usage) = codex::usage_after(home, thread).await {
         shared.keep_usage(RunsOn::Codex, usage);
+    }
+}
+
+// An agent that prints its answer in pieces gets one message for the pieces between two steps.
+async fn say(shared: &Shared, id: &str, tx: &mpsc::Sender<Value>, said: &mut String) {
+    if let Some(event) = backend::assistant(&std::mem::take(said)) {
+        shared.push(id, event.clone());
+        let _ = tx.send(event).await;
     }
 }
 
@@ -517,7 +537,7 @@ async fn run_turn(
     let mut child = tokio::process::Command::new(&argv[0])
         .args(&argv[1..])
         .envs(launch.env)
-        .current_dir(&shared.dir)
+        .current_dir(launch.cwd.as_ref().unwrap_or(&shared.dir))
         .stdin(if launch.stdin.is_some() {
             Stdio::piped()
         } else {
@@ -547,11 +567,14 @@ async fn run_turn(
     let mut lines = BufReader::new(stdout).lines();
     let mut tools = HashMap::new();
     let mut finished = false;
+    let mut failed = false;
+    let mut said = String::new();
     loop {
         let line = tokio::select! {
             line = lines.next_line() => line,
             _ = cancel.notified() => {
                 let _ = child.kill().await;
+                say(shared, id, tx, &mut said).await;
                 return Err("stopped".into());
             }
         };
@@ -586,15 +609,28 @@ async fn run_turn(
             {
                 continue;
             }
+            if event["delta"] == true {
+                said.push_str(event["text"].as_str().unwrap_or_default());
+                continue;
+            }
+            say(shared, id, tx, &mut said).await;
+            failed |= event["role"] == "error";
             shared.push(id, event.clone());
             let _ = tx.send(event).await;
         }
     }
+    say(shared, id, tx, &mut said).await;
     let status = child.wait().await.map_err(|e| e.to_string())?;
     let stderr = stderr_text.await.unwrap_or_default();
     let reached = shared.lock().get(id).is_some_and(|c| c.reached);
-    if runs_on == RunsOn::Codex && !reached && (status.success() || codex::mentions_mcp(&stderr)) {
-        return Err(codex::unreachable(&stderr));
+    let cut_off = !reached
+        && match runs_on {
+            RunsOn::Claude => false,
+            RunsOn::Codex => status.success() || codex::mentions_mcp(&stderr),
+            RunsOn::Gemini | RunsOn::Opencode => status.success() && !failed,
+        };
+    if cut_off {
+        return Err(backend::unreachable(label, &stderr));
     }
     if !status.success() && !finished {
         let detail = stderr.trim();
@@ -613,7 +649,6 @@ mod tests {
     use crate::dispatch::tests::{conversation, drain, fake_argv, fake_claude, start_input};
     use crate::dispatch::{By, Refusal};
     use crate::testing::FakeRunner;
-    use std::path::Path;
     use tokio::io::AsyncReadExt;
 
     const VERSION: &str = r#"[ "$1" = --version ] && echo 'codex-cli 0.165.0' && exit 0"#;
@@ -667,6 +702,152 @@ cat <&3 >/dev/null"#;
             }
         });
         port
+    }
+
+    // What the real Gemini CLI does first with a reachable server, with the header from the private
+    // settings file in the folder it is started in.
+    const GEMINI_REACH: &str = r#"[ "$1" = --version ] && echo 0.61.0 && exit 0
+echo x >> "$RUNS"
+settings=$(cat .gemini/settings.json)
+id=${settings#*x-yardbell-conversation\":\"}; id=${id%%\"*}
+port=${settings#*127.0.0.1:}; port=${port%%/*}
+exec 3<>"/dev/tcp/127.0.0.1/$port"
+printf 'POST /mcp HTTP/1.0\r\nx-yardbell-conversation: %s\r\n\r\n' "$id" >&3
+cat <&3 >/dev/null"#;
+
+    fn running_on(dir: &Path, runs_on: RunsOn, script: &str) -> Arc<Dispatch> {
+        let argv = fake_argv(
+            dir,
+            runs_on.name(),
+            "/bin/bash",
+            &script.replace("$RUNS", &dir.join("runs").display().to_string()),
+        );
+        Arc::new(
+            Dispatch::new(Arc::new(FakeRunner::default()), dir.join("dispatch"))
+                .with_agent(runs_on, argv),
+        )
+    }
+
+    fn settings_on(runs_on: RunsOn) -> DispatchSettings {
+        DispatchSettings {
+            runs_on,
+            ..DispatchSettings::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gemini_turn_joins_its_answer_and_keeps_its_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!(
+            r#"{GEMINI_REACH}
+echo "$@" >> {}
+echo '{{"type":"init","session_id":"g1"}}'
+echo '{{"type":"message","role":"assistant","content":"Loo","delta":true}}'
+echo '{{"type":"message","role":"assistant","content":"king","delta":true}}'
+echo '{{"type":"tool_use","tool_name":"mcp_yardbell_list_machines","tool_id":"1","parameters":{{}}}}'
+echo '{{"type":"tool_result","tool_id":"1","status":"success","output":"hp is up"}}'
+echo '{{"type":"message","role":"assistant","content":"Done","delta":true}}'
+echo '{{"type":"result","status":"success","stats":{{"input":5,"output_tokens":2,"cached":0}}}}'"#,
+            dir.path().join("args").display()
+        );
+        let dispatch = running_on(dir.path(), RunsOn::Gemini, &script);
+        let port = mcp_stub(dispatch.clone()).await;
+        let settings = settings_on(RunsOn::Gemini);
+        let (id, rx) = dispatch
+            .ask(None, "hi", port, &settings, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            drain(rx).await,
+            [
+                json!({ "role": "assistant", "text": "Looking" }),
+                json!({ "role": "tool", "name": "list_machines", "input": {} }),
+                json!({ "role": "tool_result", "name": "list_machines", "text": "hp is up", "is_error": false }),
+                json!({ "role": "assistant", "text": "Done" }),
+                json!({ "role": "done" }),
+            ]
+        );
+        let claude = DispatchSettings::default();
+        let (_, rx) = dispatch
+            .ask(Some(&id), "more", port, &claude, None)
+            .await
+            .unwrap();
+        drain(rx).await;
+        let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+        let runs: Vec<&str> = args.lines().collect();
+        assert_eq!(runs.len(), 2, "it stays on Gemini CLI: {args}");
+        assert!(!runs[0].contains("--resume") && runs[1].ends_with("--resume g1"));
+        let files = dir.path().join("dispatch/gemini").join(&id);
+        assert!(files.exists());
+        dispatch.delete(&id).unwrap();
+        assert!(!files.exists(), "the token goes with the conversation");
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_never_reached_yardbell_fails_on_every_agent_that_hides_it() {
+        for (runs_on, said) in [
+            (
+                RunsOn::Gemini,
+                r#"{"type":"result","status":"success","stats":{}}"#,
+            ),
+            (
+                RunsOn::Opencode,
+                r#"{"type":"step_finish","sessionID":"s","part":{"reason":"stop"}}"#,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let script = format!(
+                "[ \"$1\" = --version ] && echo 1.14.41 && exit 0\ncat >/dev/null\necho '{said}'"
+            );
+            let dispatch = running_on(dir.path(), runs_on, &script);
+            let settings = settings_on(runs_on);
+            let (_, rx) = dispatch.ask(None, "hi", 9, &settings, None).await.unwrap();
+            let events = drain(rx).await;
+            assert_eq!(
+                events[0]["text"],
+                format!(
+                    "{} could not reach Yardbell's tools, so Dispatch could not act on this message",
+                    runs_on.label()
+                )
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_opencode_reports_is_shown_once_and_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"[ "$1" = --version ] && echo 1.14.41 && exit 0
+cat >/dev/null
+echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"message":"Model not found: a/b."}}}'"#;
+        let dispatch = running_on(dir.path(), RunsOn::Opencode, script);
+        let settings = settings_on(RunsOn::Opencode);
+        let (_, rx) = dispatch.ask(None, "hi", 9, &settings, None).await.unwrap();
+        assert_eq!(
+            drain(rx).await,
+            [
+                json!({ "role": "error", "text": "Model not found: a/b." }),
+                json!({ "role": "done" }),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_is_missing_or_too_new_is_named_before_anything_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let none = Dispatch::new(Arc::new(FakeRunner::default()), dir.path().join("dispatch"));
+        let asked = none
+            .ask(None, "hi", 9, &settings_on(RunsOn::Gemini), None)
+            .await;
+        assert_eq!(
+            asked.err().unwrap(),
+            "Gemini CLI is not installed on this machine, Dispatch needs it"
+        );
+        let newer = running_on(dir.path(), RunsOn::Opencode, "echo 2.0.0");
+        let asked = newer
+            .ask(None, "hi", 9, &settings_on(RunsOn::Opencode), None)
+            .await;
+        assert!(asked.err().unwrap().contains("has not been checked"));
+        assert_eq!(newer.list(), json!([]), "no conversation is left behind");
     }
 
     fn codex_settings(model: &str) -> DispatchSettings {

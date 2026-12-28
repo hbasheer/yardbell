@@ -11,6 +11,7 @@ import { KeepTheLog } from './ActivityLog'
 import type { SettingsData } from './Integrations'
 import { saved } from './saved'
 import { catalogFor } from '@/lib/agent-models'
+import { cannotRunDispatch, modelField, typesModel, type DispatchAgents } from '@/lib/dispatch-agents'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { areaClass, EmptyState, Field, Group, inputClass, Pill, Row, Section, Segmented, type Tone } from './ui'
 
@@ -1087,6 +1088,11 @@ const RULE_THEN: [string, string][] = [
   ['deny', 'Deny']
 ]
 
+const MODEL_HELP: Record<string, string> = {
+  gemini: "Type a Gemini model, like gemini-2.5-pro, or keep Gemini CLI's own choice.",
+  opencode: "Type a provider and model, like anthropic/claude-sonnet-5-6, or keep opencode's own choice."
+}
+
 export function DispatchSection({ data, reload }: Props) {
   const d = D(data).dispatch || {}
   const agents = (D(data).agents || []) as { name: string; label: string }[]
@@ -1097,6 +1103,8 @@ export function DispatchSection({ data, reload }: Props) {
     runs_on: d.runs_on || 'claude',
     model: d.model || '',
     codex_model: d.codex_model || '',
+    gemini_model: d.gemini_model || '',
+    opencode_model: d.opencode_model || '',
     approval: ({ ask: 'prompt', auto: 'allow' } as Record<string, string>)[d.approval] || d.approval || 'prompt'
   })
   const initialRules = (): Rule[] =>
@@ -1105,6 +1113,11 @@ export function DispatchSection({ data, reload }: Props) {
   const [rules, setRules] = useState<Rule[]>(initialRules)
   const [installedOn, setInstalledOn] = useState<Record<string, string[]> | null>(null)
   const [busy, setBusy] = useState(false)
+  const [found, setFound] = useState<DispatchAgents | null>(null)
+  const [unchecked, setUnchecked] = useState(false)
+  useEffect(() => {
+    api<DispatchAgents>('GET', '/dispatch/agents').then(setFound, () => setUnchecked(true))
+  }, [])
   useEffect(() => {
     Promise.all(
       data.machines.map((m) =>
@@ -1120,17 +1133,18 @@ export function DispatchSection({ data, reload }: Props) {
   }, [])
   const where = (a: { name: string }) => (installedOn ? Object.keys(installedOn).filter((m) => installedOn[m].includes(a.name)) : [])
   const fallback = agents.find((a) => a.name === D(data).default_agent)
-  const here = data.machines.find((m: any) => m.local)
-  const known = here && installedOn?.[here.name]
+  const problemOf = (name: string) => found?.agents.find((a) => a.name === name)?.problem
+  const field = modelField(v.runs_on) as 'model' | 'codex_model' | 'gemini_model' | 'opencode_model'
+  const typed = typesModel(v.runs_on)
   const runsName = runsOnList.find((a) => a.name === v.runs_on)?.label || v.runs_on
   const codexListed = (D(data).codex_models || []) as string[]
   const codexNote = v.runs_on === 'codex' && v.codex_model.trim() && codexListed.length && !codexListed.includes(v.codex_model.trim())
   const claudeModels = catalogFor('claude')?.models || []
   const modelName =
-    v.runs_on === 'codex' ? v.codex_model.trim() || "Codex's default model" : claudeModels.find((m) => m.id === v.model)?.label || v.model || "Claude Code's default model"
+    (v.runs_on === 'claude' && claudeModels.find((m) => m.id === v.model)?.label) || v[field] || `${runsName}'s default model`
   const approval = APPROVALS.find((x) => x.value === v.approval) || APPROVALS[0]
   const dirty = JSON.stringify([v, rules]) !== JSON.stringify([initial(), initialRules()])
-  const missing = known && !known.includes(v.runs_on)
+  const problem = problemOf(v.runs_on)
   const setRule = (i: number, change: Partial<Rule>) =>
     setRules((list) =>
       list.map((r, j) => {
@@ -1143,7 +1157,7 @@ export function DispatchSection({ data, reload }: Props) {
   const save = async () => {
     setBusy(true)
     try {
-      await api('POST', '/api/settings/dispatch', { ...v, codex_model: v.codex_model.trim(), rules: rules.map((r) => ({ ...r, folder: r.folder.trim() })) })
+      await api('POST', '/api/settings/dispatch', { ...v, rules: rules.map((r) => ({ ...r, folder: r.folder.trim() })) })
       const before = d.runs_on || 'claude'
       saved(
         v.runs_on === before
@@ -1181,9 +1195,9 @@ export function DispatchSection({ data, reload }: Props) {
             <ApprovalIcon className={cn('size-3.5', approval.tone)} /> {approval.label}: {approval.detail}
             {rules.length > 0 && <span>· {rules.length === 1 ? '1 rule' : `${rules.length} rules`}</span>}
           </p>
-          {missing && (
+          {problem && (
             <p className="mt-1.5 flex items-center gap-1.5 text-xs text-destructive">
-              <AlertCircle className="size-3.5" /> {runsName} is not installed on {here!.name}, where Dispatch runs, so it cannot answer until it is.
+              <AlertCircle className="size-3.5 shrink-0" /> Dispatch cannot answer now. {problem}.
             </p>
           )}
         </div>
@@ -1196,21 +1210,22 @@ export function DispatchSection({ data, reload }: Props) {
         <div className="grid gap-2 py-4 sm:grid-cols-2">
           {runsOnList.map((a) => {
             const on = v.runs_on === a.name
-            const absent = known && !known.includes(a.name)
+            const absent = problemOf(a.name)
             return (
               <button
                 key={a.name}
                 type="button"
                 role="radio"
                 aria-checked={on}
+                disabled={Boolean(absent) && !on}
                 onClick={() => setV({ ...v, runs_on: a.name })}
-                className={cn('flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors', on ? 'border-foreground ring-2 ring-foreground/15' : 'border-border hover:border-foreground/30')}
+                className={cn('flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:opacity-60', on ? 'border-foreground ring-2 ring-foreground/15' : 'border-border hover:border-foreground/30')}
               >
                 <SquareTerminal className="size-4 shrink-0 text-muted-foreground" />
                 <span className="grid min-w-0 flex-1">
                   <span className="text-[13px] font-medium">{a.label}</span>
-                  <span className={cn('text-[11px]', absent ? 'text-destructive' : 'text-muted-foreground')}>
-                    {!known ? 'Checking this machine…' : absent ? `Not found on ${here!.name}` : `Installed on ${here!.name}`}
+                  <span className={cn('text-[11px]', absent && on ? 'text-destructive' : 'text-muted-foreground')}>
+                    {absent || (found ? 'Installed where Dispatch runs' : unchecked ? 'Could not check this machine' : 'Checking this machine…')}
                   </span>
                 </span>
                 {on && <Check className="size-4 shrink-0" />}
@@ -1218,20 +1233,23 @@ export function DispatchSection({ data, reload }: Props) {
             )
           })}
         </div>
+        {found && found.others.length > 0 && <p className="pb-3 text-xs text-muted-foreground">{cannotRunDispatch(found.others)}</p>}
         <Row
           label="Model"
-          description={v.runs_on === 'codex' ? 'Pick one Codex lists for your account, or type another.' : 'The model Dispatch thinks with. Sessions it starts pick their own.'}
+          description={typed ? MODEL_HELP[v.runs_on] : v.runs_on === 'codex' ? 'Pick one Codex lists for your account, or type another.' : 'The model Dispatch thinks with. Sessions it starts pick their own.'}
           control={
             <ModelMenu
               agent={runsName}
-              value={v.runs_on === 'codex' ? v.codex_model : v.model}
+              value={v[field]}
               models={
-                v.runs_on === 'codex'
+                typed
+                  ? []
+                  : v.runs_on === 'codex'
                   ? [...(catalogFor('codex')?.models || []).map((m) => ({ id: m.id, label: m.label, description: m.description })), ...codexListed.filter((id) => !catalogFor('codex')?.models.some((m) => m.id === id)).map((id) => ({ id, label: id, description: 'Listed by Codex for your account' }))]
                   : claudeModels.map((m) => ({ id: m.id, label: m.label, description: m.description }))
               }
-              allowCustom={v.runs_on === 'codex'}
-              onChange={(id) => setV(v.runs_on === 'codex' ? { ...v, codex_model: id } : { ...v, model: id })}
+              allowCustom={typed || v.runs_on === 'codex'}
+              onChange={(id) => setV({ ...v, [field]: id.trim() })}
             />
           }
         />

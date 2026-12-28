@@ -1,5 +1,6 @@
 mod actions;
 pub(crate) mod attachments;
+mod available;
 mod backend;
 pub(crate) mod diff;
 mod follow;
@@ -132,8 +133,8 @@ impl Dispatch {
         mcp_config::remove_left_over(&dir);
         let chats = Mutex::new(load(&dir));
         let usage = |runs_on| {
-            std::fs::read(Shared::usage_file(&dir, runs_on))
-                .ok()
+            Shared::usage_file(&dir, runs_on)
+                .and_then(|file| std::fs::read(file).ok())
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         };
         let (claude_usage, codex_usage) = (usage(RunsOn::Claude), usage(RunsOn::Codex));
@@ -1346,7 +1347,7 @@ impl Dispatch {
             self.shared.save(c);
         }
         self.opened(id);
-        let _ = std::fs::remove_file(self.mcp_config_file(id));
+        self.forget_turn_files(id);
         let _ = std::fs::remove_dir_all(self.evidence_dir(id));
         let _ = std::fs::remove_dir_all(attachments::folder(&self.shared.dir, id));
         match std::fs::remove_file(self.shared.file(id)) {

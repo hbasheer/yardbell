@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Hint } from '@/components/ui/tooltip'
 import { cn } from '@/lib/class-names'
 import { confirmAction } from '@/lib/confirm'
+import { MODEL_FIELDS } from '@/lib/dispatch-agents'
 import { Markdown } from '@/lib/markdown'
 import type { YardbellState } from '@/lib/state'
 import { Composer, type Attached, type ComposerHandle } from './Composer'
@@ -563,6 +564,8 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
         runs_on: d.runs_on || 'claude',
         model: d.model || '',
         codex_model: d.codex_model || '',
+        gemini_model: d.gemini_model || '',
+        opencode_model: d.opencode_model || '',
         ...(d.approval ? { approval: d.approval } : {}),
         rules: d.rules || [],
         ...change
@@ -571,8 +574,8 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
       if (change.approval) return void toast(({ prompt: 'Dispatch asks before each step', allow: 'Dispatch goes ahead without asking', deny: 'Dispatch refuses each step unless a rule allows it' } as Record<string, string>)[change.approval])
       toast(
         change.runs_on
-          ? `New conversations start on ${change.runs_on === 'codex' ? 'Codex' : 'Claude Code'}`
-          : `Dispatch now uses ${CLAUDE_MODELS[change.model || ''] || change.model || change.codex_model || 'the default model'}`
+          ? `New conversations start on ${agentLabel(change.runs_on)}`
+          : `Dispatch now uses ${CLAUDE_MODELS[change.model || ''] || MODEL_FIELDS.map((f) => change[f]).find(Boolean) || 'the default model'}`
       )
     } catch (e) {
       toast.error((e as Error).message)
@@ -651,7 +654,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
   const shownTasks = tasks.filter((t) => !t.hidden)
   const openConvo = conversations.find((c) => c.id === current)
   const openAsks = events.current.filter((e) => e.role === 'ask' && (e.status === 'open' || e.status === 'joined')).length
-  const agentLabel = (name: string) => runsOn?.agents?.[name]?.label || (name === 'codex' ? 'Codex' : 'Claude Code')
+  const agentLabel = (name: string) => runsOn?.agents?.[name]?.label || name
   const agentModel = (name: string) => {
     const m = runsOn?.agents?.[name]?.model || ''
     return CLAUDE_MODELS[m] || m || 'default model'

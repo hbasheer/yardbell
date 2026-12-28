@@ -3357,6 +3357,41 @@ async fn mcp_servers_are_saved_from_settings_and_reach_new_sessions() {
 }
 
 #[tokio::test]
+async fn dispatch_names_the_agents_that_can_answer_and_only_when_signed_in() {
+    let r = rig();
+    r.fake
+        .stub("command -v claude", Output::ok_with("/bin/claude\n"));
+    let c = cookie(&r.app).await;
+    let ask = |cookie: &str| {
+        Request::get("/dispatch/agents")
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, _, _) = send(&r.app, ask("")).await;
+    assert_ne!(status, StatusCode::OK);
+    let (status, _, body) = send(&r.app, ask(&c)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found: Value = serde_json::from_str(&body).unwrap();
+    let ready: Vec<_> = found["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["name"].as_str().unwrap(), a["ready"] == true))
+        .collect();
+    assert_eq!(
+        ready,
+        [
+            ("claude", true),
+            ("codex", false),
+            ("gemini", false),
+            ("opencode", false)
+        ]
+    );
+    assert_eq!(found["others"], json!([]));
+}
+
+#[tokio::test]
 async fn dispatch_settings_are_saved_and_checked() {
     let r = rig();
     let c = cookie(&r.app).await;
@@ -3397,7 +3432,10 @@ async fn dispatch_settings_are_saved_and_checked() {
         .unwrap()
         .iter()
         .any(|a| a["name"] == "codex"));
-    assert_eq!(shown["dispatch_runs_on"], json!(["claude", "codex"]));
+    assert_eq!(
+        shown["dispatch_runs_on"],
+        json!(["claude", "codex", "gemini", "opencode"])
+    );
 }
 
 #[tokio::test]
@@ -3523,6 +3561,8 @@ async fn dispatch_says_which_agent_and_model_it_runs_on() {
             "agents": {
                 "claude": { "label": "Claude Code", "model": "" },
                 "codex": { "label": "Codex", "model": "" },
+                "gemini": { "label": "Gemini CLI", "model": "" },
+                "opencode": { "label": "opencode", "model": "" },
             },
             "voice_input": false,
             "voice_mode": "auto",
@@ -3552,6 +3592,8 @@ async fn dispatch_says_which_agent_and_model_it_runs_on() {
             "agents": {
                 "claude": { "label": "Claude Code", "model": "haiku" },
                 "codex": { "label": "Codex CLI", "model": "gpt-6.1-sol" },
+                "gemini": { "label": "Gemini CLI", "model": "" },
+                "opencode": { "label": "opencode", "model": "" },
             },
             "voice_input": false,
             "voice_mode": "auto",

@@ -787,6 +787,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         )
         .route("/dispatch/usage", get(dispatch_usage))
         .route("/dispatch/runs-on", get(dispatch_runs_on))
+        .route("/dispatch/agents", get(dispatch_agents))
         .route("/dispatch/usage/refresh", post(dispatch_usage_refresh))
         .route("/api/usage/stats", get(usage_stats))
         .route(
@@ -1371,6 +1372,13 @@ async fn dispatch_runs_on(AxState(app): AxState<Arc<AppState>>) -> Response {
         "voice_mode": voice_mode,
     }))
     .into_response()
+}
+
+// The agents Dispatch can run on where Yardbell runs, asked of the machine each time so that one
+// installed or removed a moment ago is right.
+async fn dispatch_agents(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+    let known = app.config()?.agents();
+    Ok(Json(app.dispatch.agents(&known).await).into_response())
 }
 
 async fn dispatch_transcribe(

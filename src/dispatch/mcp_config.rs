@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 
 pub const CONVERSATION_HEADER: &str = "x-yardbell-conversation";
 
+pub(super) fn yardbell_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/mcp")
+}
+
 impl Dispatch {
     pub(super) fn mcp_config_file(&self, id: &str) -> PathBuf {
         self.shared.dir.join("mcp").join(format!("{id}.json"))
@@ -16,7 +20,7 @@ impl Dispatch {
     pub(super) fn write_mcp_config(&self, port: u16, id: &str) -> Result<PathBuf, String> {
         let config = json!({ "mcpServers": { "yardbell": {
             "type": "http",
-            "url": format!("http://127.0.0.1:{port}/mcp"),
+            "url": yardbell_url(port),
             "timeout": crate::mcp_integrations::LONGEST.as_secs() * 1000,
             "headers": {
                 "Authorization": format!("Bearer {}", self.token),
@@ -28,6 +32,15 @@ impl Dispatch {
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         Ok(path)
     }
+
+    // What any of the agents was given to reach Yardbell in this conversation.
+    pub(super) fn forget_turn_files(&self, id: &str) {
+        let mcp = self.shared.dir.join("mcp");
+        for kind in ["json", "token", "prompt"] {
+            let _ = std::fs::remove_file(mcp.join(format!("{id}.{kind}")));
+        }
+        let _ = std::fs::remove_dir_all(self.shared.dir.join("gemini").join(id));
+    }
 }
 
 // Earlier versions wrote the user's keys into these files. The token in them is a new one at every
@@ -35,4 +48,5 @@ impl Dispatch {
 pub(super) fn remove_left_over(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir.join("mcp"));
     let _ = std::fs::remove_file(dir.join("mcp.json"));
+    let _ = std::fs::remove_dir_all(dir.join("gemini"));
 }

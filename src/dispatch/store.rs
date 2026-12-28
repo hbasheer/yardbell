@@ -104,11 +104,13 @@ impl Shared {
         }
     }
 
-    pub(super) fn usage_file(dir: &Path, runs_on: RunsOn) -> PathBuf {
-        dir.join(match runs_on {
-            RunsOn::Claude => "usage.json",
-            RunsOn::Codex => "usage-codex.json",
-        })
+    // Gemini CLI and opencode say nothing about plan limits, so they have no file.
+    pub(super) fn usage_file(dir: &Path, runs_on: RunsOn) -> Option<PathBuf> {
+        match runs_on {
+            RunsOn::Claude => Some(dir.join("usage.json")),
+            RunsOn::Codex => Some(dir.join("usage-codex.json")),
+            RunsOn::Gemini | RunsOn::Opencode => None,
+        }
     }
 
     pub(super) fn set_usage(&self, usage: Value) {
@@ -116,16 +118,16 @@ impl Shared {
     }
 
     pub(super) fn keep_usage(&self, runs_on: RunsOn, usage: Value) {
-        if let Err(e) = write_private(
-            &Shared::usage_file(&self.dir, runs_on),
-            &serde_json::to_vec(&usage).unwrap_or_default(),
-        ) {
-            tracing::warn!(error = %e, "could not save the {} usage", runs_on.label());
-        }
         let slot = match runs_on {
             RunsOn::Claude => &self.usage,
             RunsOn::Codex => &self.codex_usage,
+            RunsOn::Gemini | RunsOn::Opencode => return,
         };
+        if let Some(Err(e)) = Shared::usage_file(&self.dir, runs_on)
+            .map(|file| write_private(&file, &serde_json::to_vec(&usage).unwrap_or_default()))
+        {
+            tracing::warn!(error = %e, "could not save the {} usage", runs_on.label());
+        }
         *slot.lock().expect("dispatch lock") = Some(usage);
     }
 

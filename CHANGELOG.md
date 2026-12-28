@@ -5,6 +5,16 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Dispatch can run on Gemini CLI and opencode too** (TODO-11). Settings, **Dispatch** offers the
+  agents installed on the machine Yardbell runs on, says why one cannot be picked (missing, too old,
+  or set up so that Yardbell's limits would not hold), and names the other installed agents Dispatch
+  cannot run on. Each agent keeps a model of its own (`gemini_model`, `opencode_model`). They get
+  only Yardbell's tools, and approvals and rules work as before. Claude Code and Codex settings and
+  conversations are unchanged. An agent that was moved or removed since the last message is looked
+  for again, and the message says so when it is gone. Before going back to an older version, set
+  **Dispatch runs on** to Claude Code or Codex, since an older version cannot read the new names.
+  It also leaves out conversations on Gemini CLI or opencode, whose files stay until you update again.
+
 ## [0.11.128] - 2026-12-26
 
 - **Take over on a hand-back summary takes the work it came from.** On a **Ready to merge** card

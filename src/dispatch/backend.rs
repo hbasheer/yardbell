@@ -1,10 +1,12 @@
 mod claude;
 pub(super) mod codex;
+mod gemini;
+mod opencode;
 
 use crate::config::{DispatchSettings, RunsOn};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const RESULT_PREVIEW: usize = 4000;
 pub(super) const TOOLS: [&str; 56] = [
@@ -71,6 +73,7 @@ pub(super) struct TurnSpec<'a> {
     pub(super) system_prompt: &'a str,
     pub(super) settings: &'a DispatchSettings,
     pub(super) resume: Option<&'a str>,
+    pub(super) dir: &'a Path,
     pub(super) port: u16,
     pub(super) conversation: &'a str,
     pub(super) token: &'a str,
@@ -82,11 +85,24 @@ pub(super) struct Launch {
     pub(super) argv: Vec<String>,
     pub(super) env: Vec<(String, String)>,
     pub(super) stdin: Option<String>,
+    // Where it runs, when that is not Dispatch's own folder.
+    pub(super) cwd: Option<PathBuf>,
 }
 
 pub(super) trait Backend: Sync {
     fn label(&self) -> &'static str;
     fn binary(&self) -> &'static str;
+    // The oldest version the flags, settings and output were checked against.
+    fn min_version(&self) -> Option<[u64; 3]> {
+        None
+    }
+    fn checked_major(&self) -> Option<u64> {
+        None
+    }
+    // Why this machine's setup keeps the agent from running Dispatch within its limits.
+    fn refusal(&self) -> Option<String> {
+        None
+    }
     fn launch(&self, binary: Vec<String>, turn: &TurnSpec) -> Result<Launch, String>;
     fn session_of(&self, line: &Value) -> Option<String>;
     fn finished(&self, line: &Value) -> bool;
@@ -104,6 +120,58 @@ pub(super) fn of(runs_on: RunsOn) -> &'static dyn Backend {
     match runs_on {
         RunsOn::Claude => &claude::Claude,
         RunsOn::Codex => &codex::Codex,
+        RunsOn::Gemini => &gemini::Gemini,
+        RunsOn::Opencode => &opencode::Opencode,
+    }
+}
+
+pub(super) fn check_version(backend: &dyn Backend, printed: &str) -> Result<(), String> {
+    let Some(min) = backend.min_version() else {
+        return Ok(());
+    };
+    let (label, binary) = (backend.label(), backend.binary());
+    let wanted = min.map(|n| n.to_string()).join(".");
+    let found = printed.split_whitespace().last().unwrap_or_default();
+    let parts: Vec<u64> = found
+        .split('.')
+        .map_while(|part| {
+            let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+        .collect();
+    if parts.len() < 3 {
+        return Err(format!(
+            "Dispatch needs {label} {wanted} or newer, and cannot tell which version this machine has ({binary} --version printed {:?})",
+            printed.trim()
+        ));
+    }
+    if parts[..3] < min[..] {
+        return Err(format!(
+            "Dispatch needs {label} {wanted} or newer, and this machine has {found}. Update {label}, then send the message again"
+        ));
+    }
+    if let Some(major) = backend.checked_major().filter(|major| parts[0] > *major) {
+        return Err(format!(
+            "Dispatch works with {label} {major}, and this machine has {found}, which has not been checked to keep to Yardbell's tools"
+        ));
+    }
+    Ok(())
+}
+
+// An agent runs on without a server it cannot reach, and only says so on stderr.
+pub(super) fn unreachable(label: &str, stderr: &str) -> String {
+    let said = stderr
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| line.to_lowercase().contains("mcp"))
+        .map(|line| line.chars().take(300).collect::<String>());
+    let base = format!(
+        "{label} could not reach Yardbell's tools, so Dispatch could not act on this message"
+    );
+    match said {
+        Some(said) => format!("{base}. {label} said: {said}"),
+        None => base,
     }
 }
 
@@ -130,4 +198,58 @@ pub(super) fn tool_text(content: &Value) -> String {
 
 pub(super) fn assistant(text: &str) -> Option<Value> {
     (!text.trim().is_empty()).then(|| json!({ "role": "assistant", "text": text }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(super) fn turn<'a>(
+        dir: &'a Path,
+        prompt: &'a str,
+        files: &'a [super::super::attachments::File],
+    ) -> TurnSpec<'a> {
+        static SETTINGS: std::sync::LazyLock<DispatchSettings> =
+            std::sync::LazyLock::new(|| DispatchSettings {
+                gemini_model: "gem-1".into(),
+                opencode_model: "gem-1".into(),
+                ..DispatchSettings::default()
+            });
+        TurnSpec {
+            prompt,
+            system_prompt: "You are Dispatch {env:HOME}",
+            settings: &SETTINGS,
+            resume: Some("s1"),
+            dir,
+            port: 4000,
+            conversation: "conv1",
+            token: "tok-1",
+            mcp_config: None,
+            files,
+        }
+    }
+
+    pub(super) fn launched(backend: &dyn Backend, turn: &TurnSpec) -> Launch {
+        match backend.launch(Vec::new(), turn) {
+            Ok(launch) => launch,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    #[test]
+    fn a_version_outside_the_checked_ones_is_refused() {
+        let check = |runs_on, printed| check_version(of(runs_on), printed);
+        assert_eq!(check(RunsOn::Claude, "whatever"), Ok(()));
+        assert_eq!(check(RunsOn::Gemini, "0.61.0\n"), Ok(()));
+        assert_eq!(
+            check(RunsOn::Gemini, "0.60.9"),
+            Err("Dispatch needs Gemini CLI 0.61.0 or newer, and this machine has 0.60.9. Update Gemini CLI, then send the message again".into())
+        );
+        assert_eq!(check(RunsOn::Opencode, "1.15.0"), Ok(()));
+        assert!(check(RunsOn::Opencode, "1.14.40").is_err());
+        assert_eq!(
+            check(RunsOn::Opencode, "2.0.1"),
+            Err("Dispatch works with opencode 1, and this machine has 2.0.1, which has not been checked to keep to Yardbell's tools".into())
+        );
+    }
 }

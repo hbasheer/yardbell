@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
 import { Text, View } from 'react-native'
 import { NoticeBanner } from '../../changes/NoticeBanner'
 import { ModelSheet } from '../../dispatch/composer/ModelSheet'
-import { type ModelChoice } from '../../dispatch/composer/models'
+import { currentModel, modelChange, typesModel, type ModelChoice } from '../../dispatch/composer/models'
 import type { PairedServer } from '../../servers/store'
 import { ActionButton } from '../../ui/ActionButton'
 import { ConfirmModal } from '../../ui/ConfirmModal'
@@ -18,7 +18,6 @@ import { SettingsScreen } from '../SettingsScreen'
 import { installedAgents, setDispatchSettings, type DispatchRule, type DispatchSettings } from '../serverApi'
 import {
   agentName,
-  agentNote,
   AGENT_HELP,
   APPROVAL_CHOICES,
   choiceLabel,
@@ -30,18 +29,21 @@ import {
   instructionsCounter,
   instructionsDirty,
   modelChoices,
+  MODEL_NOTES,
   modelSummary,
   newSessionAgents,
   normalizeApproval,
   normalizeRule,
+  othersNote,
   RULES_HELP,
   ruleSummary,
   ruleNotice,
+  runsOnNote,
   savedNotice,
   withTyped
 } from './dispatchModel'
 import { memoryHref } from './hrefs'
-import { useMemory, useServerSettings, useSettingsTask } from './queries'
+import { useDispatchAgents, useMemory, useServerSettings, useSettingsTask } from './queries'
 import { capBar } from './memoryModel'
 import { Failed, Help, Loading, messageOf } from './parts'
 import { RuleSheet } from './RuleSheet'
@@ -92,6 +94,8 @@ export function DispatchSettingsScreen({ server, serverCount }: { server: Paired
   const [draft, setDraft] = useState('')
   const savedInstructions = saved.instructions
   const [draftTouched, setDraftTouched] = useState(false)
+  const dispatchAgents = useDispatchAgents(server)
+
   useEffect(() => {
     if (!draftTouched) setDraft(savedInstructions ?? '')
   }, [savedInstructions, draftTouched])
@@ -127,13 +131,14 @@ export function DispatchSettingsScreen({ server, serverCount }: { server: Paired
   }
 
   const label = agentName(settings, runsOn)
-  const modelId = (runsOn === 'codex' ? d.codex_model : d.model) ?? ''
+  const modelId = currentModel(d)
   const claudeChoices = withTyped(modelChoices(runsOn, settings, label), modelId)
   const agentChoices: ModelChoice[] = [defaultAgentChoice(settings), ...newSessionAgents(settings, installed, d.agent ?? '')]
   const approval = normalizeApproval(d.approval)
   const rules = (d.rules ?? []).map(normalizeRule)
   const warning = codexWarning(runsOn, modelId, settings?.codex_models)
-  const missing = footprint && !footprint.installed.includes(runsOn)
+  const runs = runsOnNote(dispatchAgents.data, footprint, runsOn)
+  const others = othersNote(dispatchAgents.data)
   const counter = instructionsCounter(draft)
   const dirty = instructionsDirty(draft, savedInstructions)
   usePreventRemove(dirty && !discarded, ({ data }) => setLeaving(() => () => navigation.dispatch(data.action)))
@@ -165,27 +170,28 @@ export function DispatchSettingsScreen({ server, serverCount }: { server: Paired
             <Text style={styles.summaryMeta}>
               {`${approvalWord.label}: ${approvalWord.detail}${rules.length ? ` · ${rules.length === 1 ? '1 rule' : `${rules.length} rules`}` : ''}`}
             </Text>
-            {missing ? <Text style={styles.summaryWarn}>{`${label} is not installed on ${footprint.here}, where Dispatch runs, so it cannot answer until it is.`}</Text> : null}
+            {runs.missing ? <Text style={styles.summaryWarn}>{`Dispatch cannot answer now. ${runs.text}.`}</Text> : null}
           </View>
         </View>
 
         <SectionHeader title="Agent" />
         <ListGroup>
           {(settings.dispatch_runs_on ?? ['claude']).map((name) => {
-            const note = agentNote(footprint, name)
+            const note = runsOnNote(dispatchAgents.data, footprint, name)
             return (
               <ListRow
                 key={name}
                 title={agentName(settings, name)}
                 subtitle={note.text}
-                subtitleColor={note.missing ? colors.statusRed : undefined}
+                subtitleColor={note.missing && runsOn === name ? colors.statusRed : undefined}
                 selected={runsOn === name}
-                disabled={busy}
+                disabled={busy || (note.missing && runsOn !== name)}
                 onPress={() => void save('agent', { runs_on: name })}
               />
             )
           })}
         </ListGroup>
+        {others ? <Help>{others}</Help> : null}
         <ListGroup style={styles.gap}>
           <ListRow key="model" title="Model" value={choiceLabel(claudeChoices, modelId)} navigates disabled={busy} onPress={() => setSheet('model')} />
           <ListRow
@@ -277,9 +283,9 @@ export function DispatchSettingsScreen({ server, serverCount }: { server: Paired
           models={claudeChoices}
           current={modelId}
           agentLabel={label}
-          allowCustom={runsOn === 'codex'}
-          note={runsOn === 'codex' ? 'Pick one Codex lists for your account, or type another.' : 'The model Dispatch thinks with. Sessions it starts pick their own.'}
-          onPick={(id) => void save('model', runsOn === 'codex' ? { codex_model: id.trim() } : { model: id })}
+          allowCustom={runsOn === 'codex' || typesModel(runsOn)}
+          note={MODEL_NOTES[runsOn] ?? 'The model Dispatch thinks with. Sessions it starts pick their own.'}
+          onPick={(id) => void save('model', modelChange(d, id.trim()))}
           onClose={() => setSheet(null)}
         />
         <ModelSheet

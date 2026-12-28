@@ -22,7 +22,7 @@ import { AttachmentStrip } from './AttachmentStrip'
 import { asyncDrafts, draftKey, restoreText, saveDraft, switchDraft } from './drafts'
 import { MentionMenu } from './MentionMenu'
 import { ModelSheet } from './ModelSheet'
-import { APPROVALS, approvalOf, currentModel, modelChange, modelsFor, type ApprovalMode } from './models'
+import { APPROVALS, approvalOf, currentModel, dispatchAgentName, modelChange, modelsFor, typesModel, type ApprovalMode } from './models'
 import { insertAtCursor } from '../voice/model'
 import { applyToken, findTrigger, nameItems, pickedTask, taskItems, type MenuItem } from './triggers'
 import {
@@ -271,14 +271,14 @@ export function Composer({ server, conversationId, busy, backend, onSend, onStop
 
   const onSelectionChange = (event: TextInputSelectionChangeEvent) => setSelection(event.nativeEvent.selection)
 
-  const runsOn: Backend = dispatch?.runs_on === 'codex' ? 'codex' : 'claude'
+  const runsOn = dispatch?.runs_on || 'claude'
   const models = modelsFor(runsOn)
   const modelId = currentModel(dispatch)
   const modelLabel = models.find((m) => m.id === modelId)?.label ?? (modelId || 'Default')
   const approval = approvalOf(dispatch)
   const approvalLabel = APPROVALS.find((a) => a.id === approval)?.label ?? 'Ask first'
   const ApprovalIcon = APPROVAL_ICON[approval]
-  const agentLabel = runsOn === 'codex' ? 'Codex' : 'Claude Code'
+  const agentLabel = dispatchAgentName(runsOn)
   const keyboardUp = keyboardHeight > 0
   const canSend = !empty && !checking
 
@@ -370,6 +370,7 @@ export function Composer({ server, conversationId, busy, backend, onSend, onStop
         models={models}
         current={modelId}
         agentLabel={agentLabel}
+        allowCustom={typesModel(runsOn)}
         onPick={(id) => save.mutate(modelChange(dispatch, id))}
         onClose={() => setSheet(null)}
       />

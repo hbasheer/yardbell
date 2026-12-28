@@ -144,24 +144,29 @@ function dispatchRunsOnAgents() {
   return (data.dispatch_runs_on || ["claude"]).map((name) => data.agents.find((a) => a.name === name) || { name, label: name });
 }
 
-// Dispatch itself runs on the machine Yardbell runs on, whichever agent the sessions use, so it
-// offers the agents it can run on from the same list as sessions, marked when one is not there.
+let runnable = null;
+
+// Dispatch itself runs on the machine Yardbell runs on, whichever agent the sessions use, so only
+// an agent that can answer there can be picked.
 function dispatchRunsOn() {
   const f = $("dispatch-form");
   const select = f.elements.runs_on;
   const current = select.value || (data.dispatch || {}).runs_on || "claude";
   const agents = dispatchRunsOnAgents();
-  const here = (data.machines || []).find((m) => m.local);
-  const known = here && installedOn?.[here.name];
+  const problems = Object.fromEntries((runnable?.agents || []).filter((a) => !a.ready).map((a) => [a.name, a.problem]));
   select.innerHTML = agents.map((a) => {
-    const absent = known && !known.includes(a.name) ? ` (not found on ${here.name})` : "";
-    return `<option value="${esc(a.name)}">${esc(a.label)}${esc(absent)}</option>`;
+    const absent = problems[a.name];
+    return `<option value="${esc(a.name)}"${absent && a.name !== current ? " disabled" : ""}>${esc(a.label)}${absent ? " (not available)" : ""}</option>`;
   }).join("");
+  const notes = agents.filter((a) => problems[a.name] && a.name !== current).map((a) => `${problems[a.name]}.`);
+  if (runnable?.others.length) notes.push(`Also installed there, but Dispatch cannot run on it: ${runnable.others.map((a) => a.label).join(", ")}.`);
+  $("runs-on-note").textContent = notes.join(" ");
+  $("runs-on-note").hidden = !notes.length;
   select.value = current;
   for (const label of f.querySelectorAll("[data-runs-on]")) label.hidden = label.dataset.runsOn !== current;
   const name = agents.find((a) => a.name === current)?.label || current;
-  $("dispatch-foot").textContent = known && !known.includes(current)
-    ? `${name} is not installed on ${here.name}, where Dispatch runs, so Dispatch cannot answer until it is.`
+  $("dispatch-foot").textContent = problems[current]
+    ? `Dispatch cannot answer now. ${problems[current]}.`
     : `Dispatch runs ${name} on this machine. The agent it starts can be any of yours.`;
   $("codex-models").innerHTML = (data.codex_models || []).map((m) => `<option value="${esc(m)}"></option>`).join("");
   codexModelNote();
@@ -203,6 +208,10 @@ async function loadInstalled() {
   if (!found.length) return;
   installedOn = Object.fromEntries(found);
   dispatchAgents();
+}
+
+async function loadRunnable() {
+  runnable = await api("GET", "/dispatch/agents").catch(() => null);
   dispatchRunsOn();
 }
 
@@ -215,12 +224,13 @@ function renderDispatch() {
   f.elements.agent.value = d.agent || "";
   f.elements.runs_on.value = "";
   f.elements.model.value = d.model || "";
-  f.elements.codex_model.value = d.codex_model || "";
+  for (const field of ["codex_model", "gemini_model", "opencode_model"]) f.elements[field].value = d[field] || "";
   dispatchRunsOn();
   f.elements.approval.value = { ask: "prompt", auto: "allow" }[d.approval] || d.approval || "prompt";
   rules = (d.rules || []).map((r) => ({ action: "any", machine: "any", folder: "", ...r }));
   renderRules();
   loadInstalled();
+  loadRunnable();
   loadDiagramMachines();
 }
 
@@ -1441,6 +1451,8 @@ $("dispatch-form").addEventListener("submit", async (e) => {
       runs_on: f.elements.runs_on.value,
       model: f.elements.model.value,
       codex_model: f.elements.codex_model.value.trim(),
+      gemini_model: f.elements.gemini_model.value.trim(),
+      opencode_model: f.elements.opencode_model.value.trim(),
       approval: f.elements.approval.value,
       rules: rules.map((r) => ({ ...r, folder: r.folder.trim() })),
     });

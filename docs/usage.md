@@ -899,7 +899,7 @@ list, each run's conversation has the pipeline mark.
 ![Dispatch with a conversation that started an agent, the session's card, and a message being written with a session picked by @](screenshots/dispatch.png)
 
 The **Dispatch** page takes a task in plain words, like "fix the flaky checkout test in acme/web on a
-new branch eng-1234-checkout-flake". It runs Claude Code (`claude -p`) or Codex (`codex exec`) on
+new branch eng-1234-checkout-flake". It runs Claude Code, Codex, Gemini CLI or opencode on
 the host, as **Dispatch runs on** in Settings says, with only Yardbell's own tools, so it can look
 at machines, folders and sessions and start, read and answer sessions, but cannot change files
 itself. It picks a machine that is up and has the repository,
@@ -912,9 +912,33 @@ the message box, or pick them with **+**, **Attach files**. Each one sits above 
 or a file chip until you send, with **×** to take it back, and a message can be only files. Dispatch reads images, PDFs and text files
 (anything that is UTF-8 text: logs, code, JSON, CSV). A message takes up to 10 files, images up to
 5 MB each, PDFs up to 32 MB, text files up to 256 KB, and 40 MB in all. Codex cannot read PDFs, so
-a conversation on Codex refuses them. Files stay with their conversation, open from the message
+a conversation on Codex refuses them, and on opencode it depends on the model. Files stay with their conversation, open from the message
 they came with, and go when the conversation is deleted. They are not passed on to the sessions
 Dispatch starts.
+
+#### Agents Dispatch can run on
+
+Dispatch runs on an agent installed on the machine Yardbell runs on, signed in there as you:
+
+| agent | needs | how it runs |
+|---|---|---|
+| Claude Code | any version | `claude -p` |
+| Codex | 0.165.0 or newer | `codex exec` |
+| Gemini CLI | 0.61.0 or newer | `gemini`, with its JSON output |
+| opencode | 1.14.41 or newer, not 2 | `opencode run` |
+
+Settings, **Dispatch** looks at that machine each time you open it. An agent that is missing or too
+old is shown with the reason and cannot be picked. Other agents installed there are named below the
+list: sessions can use them, but Dispatch cannot run on them, because Yardbell has no checked way to
+hold them to its own tools. If the chosen agent goes missing later, Dispatch says so when you send a
+message, and nothing else starts in its place.
+
+The approval setting and the rules are kept by Yardbell itself, so they are the same on every agent.
+Your own MCP servers, hooks and plugins are left out on all of them. Gemini CLI still reads your
+`~/.gemini/GEMINI.md`. It does not run Dispatch on a machine with system policy files in
+`/etc/gemini-cli/policies` (`/Library/Application Support/GeminiCli/policies` on a Mac), since those
+replace the limits Yardbell sets. Gemini CLI and opencode do not report plan limits, so the status
+bar shows none for them.
 
 You can also talk instead of typing. **Settings, Voice** sets it up in one click: **Set up**
 downloads the recommended Whisper model, finds whisper.cpp on the machine Yardbell runs on and

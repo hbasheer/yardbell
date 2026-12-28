@@ -57,6 +57,7 @@ impl Backend for Claude {
             argv,
             env: Vec::new(),
             stdin,
+            cwd: None,
         })
     }
 

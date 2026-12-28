@@ -1,6 +1,6 @@
 import type { StateView } from '../state/types'
 import type { LiveLookup } from './cards/model'
-import { CLAUDE_MODELS } from './composer/models'
+import { CLAUDE_MODELS, dispatchAgentName } from './composer/models'
 import type {
   ActionEvent,
   AskAttachment,
@@ -153,7 +153,7 @@ export function promptSave(events: readonly DispatchEvent[], index: number, prom
 }
 
 export function agentLabel(runsOn: RunsOn | null | undefined, name: string): string {
-  return runsOn?.agents?.[name]?.label || (name === 'codex' ? 'Codex' : 'Claude Code')
+  return runsOn?.agents?.[name]?.label || dispatchAgentName(name)
 }
 
 export function runsOnText(runsOn: RunsOn | null | undefined, name: string): string {

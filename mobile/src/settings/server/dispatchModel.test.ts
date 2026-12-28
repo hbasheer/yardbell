@@ -17,6 +17,8 @@ import {
   ruleSummary,
   newRule,
   ruleNotice,
+  runsOnNote,
+  othersNote,
   savedNotice,
   withStep,
   withTyped
@@ -124,6 +126,28 @@ describe('models and agents', () => {
     expect(agentNote(null, 'codex')).toEqual({ text: 'Checking this machine...', missing: false })
     expect(agentNote({ here: 'hp', installed: ['claude'] }, 'claude')).toEqual({ text: 'Installed on hp', missing: false })
     expect(agentNote({ here: 'hp', installed: ['claude'] }, 'codex')).toEqual({ text: 'Not found on hp', missing: true })
+  })
+
+  it('says why an agent cannot run Dispatch, and falls back on an older server', () => {
+    const found = {
+      agents: [
+        { name: 'claude', label: 'Claude Code', ready: true, problem: null },
+        { name: 'gemini', label: 'Gemini CLI', ready: false, problem: 'Gemini CLI is not installed on this machine, Dispatch needs it' }
+      ],
+      others: [{ name: 'freebuff', label: 'Freebuff' }]
+    }
+    expect(runsOnNote(found, null, 'claude')).toEqual({ text: 'Installed where Dispatch runs', missing: false })
+    expect(runsOnNote(found, null, 'gemini')).toEqual({ text: 'Gemini CLI is not installed on this machine, Dispatch needs it', missing: true })
+    expect(runsOnNote(undefined, { here: 'hp', installed: ['claude'] }, 'codex')).toEqual({ text: 'Not found on hp', missing: true })
+    expect(othersNote(found)).toBe('Also installed there, but Dispatch cannot run on it: Freebuff.')
+    expect(othersNote(undefined)).toBeNull()
+  })
+
+  it('keeps a model for each agent and lets one be typed where no list is known', () => {
+    const dispatch = { runs_on: 'gemini', model: 'opus', gemini_model: 'gemini-2.5-pro' }
+    expect(modelSummary({ ...settings, dispatch })).toBe('gemini-2.5-pro')
+    expect(modelSummary({ ...settings, dispatch: { runs_on: 'opencode' } })).toBe("opencode's default model")
+    expect(modelChoices('gemini', settings, 'Gemini CLI').map((c) => c.id)).toEqual([''])
   })
 
   it('lists agents for new sessions, hiding ones installed nowhere unless chosen', () => {
