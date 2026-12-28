@@ -1,6 +1,7 @@
 mod claude;
 pub(super) mod codex;
 mod gemini;
+pub(super) mod lines;
 mod opencode;
 
 use crate::config::{DispatchSettings, RunsOn};
@@ -78,6 +79,8 @@ pub(super) struct TurnSpec<'a> {
     pub(super) conversation: &'a str,
     pub(super) token: &'a str,
     pub(super) mcp_config: Option<&'a Path>,
+    // What an agent starts to reach Yardbell's tools without being told the token.
+    pub(super) relay: &'a [String],
     pub(super) files: &'a [super::attachments::File],
 }
 
@@ -85,7 +88,7 @@ pub(super) struct Launch {
     pub(super) argv: Vec<String>,
     pub(super) env: Vec<(String, String)>,
     pub(super) unset: &'static [&'static str],
-    // Whether nothing here shows a sign-in the agent could use.
+    // Whether an error without a cause may come from a missing sign-in.
     pub(super) no_sign_in: bool,
     pub(super) stdin: Option<String>,
     // Where it runs, when that is not Dispatch's own folder.
@@ -136,6 +139,7 @@ pub(super) fn of(runs_on: RunsOn) -> &'static dyn Backend {
         RunsOn::Codex => &codex::Codex,
         RunsOn::Gemini => &gemini::Gemini,
         RunsOn::Opencode => &opencode::Opencode,
+        RunsOn::Other(_) => unreachable!("ways::plan names the backend of the others"),
     }
 }
 
@@ -143,7 +147,22 @@ pub(super) fn check_version(backend: &dyn Backend, printed: &str) -> Result<(), 
     let Some(min) = backend.min_version() else {
         return Ok(());
     };
-    let (label, binary) = (backend.label(), backend.binary());
+    check_oldest(
+        backend.label(),
+        backend.binary(),
+        min,
+        backend.checked_major(),
+        printed,
+    )
+}
+
+pub(super) fn check_oldest(
+    label: &str,
+    binary: &str,
+    min: [u64; 3],
+    checked_major: Option<u64>,
+    printed: &str,
+) -> Result<(), String> {
     let wanted = min.map(|n| n.to_string()).join(".");
     let found = printed.split_whitespace().last().unwrap_or_default();
     let parts: Vec<u64> = found
@@ -164,7 +183,7 @@ pub(super) fn check_version(backend: &dyn Backend, printed: &str) -> Result<(), 
             "Dispatch needs {label} {wanted} or newer, and this machine has {found}. Update {label}, then send the message again"
         ));
     }
-    if let Some(major) = backend.checked_major().filter(|major| parts[0] > *major) {
+    if let Some(major) = checked_major.filter(|major| parts[0] > *major) {
         return Err(format!(
             "Dispatch works with {label} {major}, and this machine has {found}, which has not been checked to keep to Yardbell's tools"
         ));
@@ -173,7 +192,10 @@ pub(super) fn check_version(backend: &dyn Backend, printed: &str) -> Result<(), 
 }
 
 pub(super) fn sign_in(backend: &dyn Backend) -> String {
-    let (label, how) = (backend.label(), backend.sign_in_with());
+    not_signed_in(backend.label(), backend.sign_in_with())
+}
+
+pub(super) fn not_signed_in(label: &str, how: &str) -> String {
     format!("{label} is not signed in on this machine. {how}, then send the message again")
 }
 
@@ -244,6 +266,7 @@ mod tests {
             conversation: "conv1",
             token: "tok-1",
             mcp_config: None,
+            relay: &[],
             files,
         }
     }

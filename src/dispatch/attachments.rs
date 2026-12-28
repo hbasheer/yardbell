@@ -88,6 +88,12 @@ pub fn check(files: &[Attachment], runs_on: RunsOn) -> Result<(), String> {
         if kind == Kind::Pdf && runs_on == RunsOn::Codex {
             return Err(codex_pdf(name));
         }
+        if kind == Kind::Pdf && !runs_on.confirmed() {
+            return Err(format!(
+                "Dispatch cannot give a PDF to {}, so {name} cannot be sent in this conversation",
+                runs_on.label()
+            ));
+        }
         let (limit, words) = kind.limit();
         if f.bytes.len() > limit {
             return Err(format!("{name} is over {words}"));

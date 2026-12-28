@@ -514,6 +514,7 @@ async fn a_refused_change_never_quotes_a_kept_credential() {
         resume: "claude --continue".into(),
         process: Some("claude".into()),
         prompt_arg: None,
+        acp: None,
     }];
     cfg.save(&path).unwrap();
     let read = dispatch_tool(&r, Some(&id), "read_settings", json!({ "area": "agents" })).await;

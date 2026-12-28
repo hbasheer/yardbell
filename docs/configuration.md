@@ -438,7 +438,7 @@ dispatch:
     acme/web work goes to devbox unless it is down.
     Branch names look like eng-1234-short-name.
   agent: codex                    # agent it starts in new sessions; empty uses default_agent
-  runs_on: codex                  # what Dispatch itself runs on: claude (the default), codex, gemini or opencode
+  runs_on: codex                  # what Dispatch itself runs on: claude (the default), codex, gemini, opencode or another agent
   model: haiku                    # sonnet, opus or haiku; empty uses Claude Code's default
   codex_model: gpt-6.1-sol        # the Codex model when runs_on is codex; empty uses Codex's default
   gemini_model: gemini-2.5-pro    # the same for gemini
@@ -456,8 +456,8 @@ dispatch:
 ```
 
 `instructions` is at most 4000 characters. `runs_on` chooses the agent Dispatch itself runs on the
-host, `claude`, `codex`, `gemini` or `opencode` (see
-[Agents Dispatch can run on](usage.md#agents-dispatch-can-run-on)); `agent` only chooses what it
+host: `claude`, `codex`, `gemini`, `opencode`, or the name of another agent you turned on in Settings
+(see [Agents Dispatch can run on](usage.md#agents-dispatch-can-run-on)); `agent` only chooses what it
 starts on the machines. `model` stays the
 Claude Code model whichever `runs_on` says, so switching never leaves an invalid model behind.
 `codex_model` is any Codex model name, up to 64 letters, digits, dots, dashes and underscores, and
@@ -467,7 +467,10 @@ follows the same rule, and `opencode_model` is a provider and a model, up to 128
 A change to a model applies from the next message, in open conversations too. With
 `runs_on` and these models at their defaults none is written to `yardbell.yml`, so an older version
 still reads it. A version from before `gemini` and `opencode` refuses the file while `runs_on` names
-one of them, so switch back to `claude` or `codex` before you go back to it.
+any agent but `claude` and `codex`, so switch back to one of those before you go back to it.
+
+`turned_on` holds the agents without confirmed limits that you turned on, each with the command you
+agreed to. Settings writes it. An entry whose command is not what Yardbell would start now is dropped.
 
 `approval` decides what happens when Dispatch starts, stops, types into or reviews a session:
 `prompt` makes it a step that waits for you to approve, edit or reject it, `allow` runs it at once

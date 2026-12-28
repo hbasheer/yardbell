@@ -49,9 +49,22 @@ export type ServerSettings = {
   machines?: { name: string; local?: boolean }[]
 }
 
+// A server before unconfirmed agents sends only the first four.
+export type DispatchAgent = {
+  name: string
+  label: string
+  ready: boolean
+  problem: string | null
+  installed?: boolean
+  confirmed?: boolean
+  on?: boolean
+  command?: string | null
+  limits?: string | null
+}
+
 export type DispatchAgents = {
-  agents: { name: string; label: string; ready: boolean; problem: string | null }[]
-  others: { name: string; label: string }[]
+  agents: DispatchAgent[]
+  others: { name: string; label: string; reason?: string }[]
 }
 
 export type DispatchChange = Partial<DispatchSettings> | ((current: DispatchSettings) => Partial<DispatchSettings>)
@@ -108,6 +121,10 @@ export function getServerSettings(server: PairedServer): Promise<ServerSettings>
 
 export function getDispatchAgents(server: PairedServer): Promise<DispatchAgents> {
   return client(server).get('/dispatch/agents')
+}
+
+export function turnDispatchAgent(server: PairedServer, agent: { name: string; command?: string | null }, on: boolean): Promise<unknown> {
+  return client(server).post('/api/settings/dispatch/agent', { name: agent.name, command: agent.command ?? '', on })
 }
 
 export async function setDispatchSettings(server: PairedServer, change: DispatchChange): Promise<ServerSettings> {

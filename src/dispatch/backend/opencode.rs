@@ -154,7 +154,7 @@ impl Backend for Opencode {
             stdin: Some(message),
             cwd: Some(work),
             unset: &["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"],
-            no_sign_in: nobody_signed_in(model, &logins),
+            no_sign_in: may_lack_sign_in(model, &logins),
         })
     }
 
@@ -268,8 +268,22 @@ fn has_own_key(logins: &Value) -> bool {
     entry["type"] == "api" && entry["key"].as_str().is_some_and(|key| !key.is_empty())
 }
 
-fn nobody_signed_in(model: &str, logins: &Value) -> bool {
-    model.is_empty() && logins.as_object().is_none_or(Map::is_empty)
+// Only a guess: a key in the environment is one opencode may or may not use.
+fn may_lack_sign_in(model: &str, logins: &Value) -> bool {
+    model.is_empty()
+        && !logins
+            .as_object()
+            .is_some_and(|all| all.values().any(usable))
+}
+
+fn usable(login: &Value) -> bool {
+    let has = |key: &str| login[key].as_str().is_some_and(|value| !value.is_empty());
+    match login["type"].as_str() {
+        Some("api") => has("key"),
+        Some("oauth") => has("refresh") || has("access"),
+        Some("wellknown") => has("token"),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -361,12 +375,22 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_sign_in_is_only_supposed_without_a_model_or_any_login() {
+    fn a_missing_sign_in_is_only_supposed_without_a_model_or_a_usable_login() {
         let other = json!({ "anthropic": { "type": "api", "key": "k" } });
-        assert!(nobody_signed_in("", &json!({})));
-        assert!(!nobody_signed_in("anthropic/claude-sonnet-5-6", &json!({})));
-        assert!(!nobody_signed_in("opencode/big-pickle", &json!({})));
-        assert!(!nobody_signed_in("", &other));
+        assert!(may_lack_sign_in("", &json!({})));
+        assert!(!may_lack_sign_in("anthropic/claude-sonnet-5-6", &json!({})));
+        assert!(!may_lack_sign_in("opencode/big-pickle", &json!({})));
+        assert!(!may_lack_sign_in("", &other));
+        for unusable in [
+            json!({ "anthropic": { "type": "api" } }),
+            json!({ "anthropic": { "type": "api", "key": "" } }),
+            json!({ "openai": { "type": "oauth" } }),
+            json!({ "openai": "k" }),
+        ] {
+            assert!(may_lack_sign_in("", &unusable), "{unusable}");
+        }
+        let account = json!({ "openai": { "type": "oauth", "refresh": "r" } });
+        assert!(!may_lack_sign_in("", &account));
     }
 
     #[test]

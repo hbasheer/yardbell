@@ -2,7 +2,8 @@ use super::attachments::{self, Attachment, File};
 use super::backend::{self, codex, Backend, Launch, TurnSpec};
 use super::prompt::{memory_section, system_prompt};
 use super::store::{new_id, now, title_of, Conversation, Shared, Stored};
-use super::{actions, Dispatch};
+use super::ways::{self, Plan};
+use super::{acp, actions, Dispatch};
 use crate::ai::Answer;
 use crate::config::{DispatchSettings, RunsOn};
 use crate::shell::{login_shell, Duration};
@@ -19,6 +20,8 @@ const TURN_LIMIT: Duration = Duration::from_secs(900);
 const INSTRUCTIONS_CHANGED: &str = "Yardbell's instructions for you have changed since this \
 conversation started, for example your memory or the user's rules. These replace the earlier ones:";
 const ONLY_FILES: &str = "See the attached files.";
+const EARLIER: &str = "This conversation began earlier, and you do not remember it. This is what was said, oldest first:";
+const EARLIER_CHARS: usize = 20_000;
 
 // A conversation that a trigger starts, rather than the person: its title, the trigger's mark,
 // and a note for Claude that nobody typed the message.
@@ -49,6 +52,8 @@ impl<'a> From<&'a str> for Message<'a> {
 #[derive(Clone, Copy)]
 enum Author<'a> {
     Person(Option<&'a Value>),
+    // A pipeline, which asks the way the person would and reads the answer itself.
+    Pipeline,
     Trigger(&'a Opening<'a>),
     Yardbell(&'a str),
     Ai(&'a str),
@@ -57,9 +62,20 @@ enum Author<'a> {
 impl Author<'_> {
     fn note(&self) -> Option<&str> {
         match self {
-            Author::Person(_) => None,
+            Author::Person(_) | Author::Pipeline => None,
             Author::Trigger(o) => Some(o.note),
             Author::Yardbell(note) | Author::Ai(note) => Some(note),
+        }
+    }
+
+    // What sends the message when the person does not.
+    fn not_the_person(&self) -> Option<&'static str> {
+        match self {
+            Author::Person(_) => None,
+            Author::Pipeline => Some("the pipeline's question"),
+            Author::Trigger(_) => Some("the trigger"),
+            Author::Yardbell(_) => Some("Yardbell's own follow-up"),
+            Author::Ai(_) => Some("AI mode"),
         }
     }
 
@@ -72,58 +88,125 @@ impl Author<'_> {
 }
 
 impl Dispatch {
-    pub(super) async fn agent(&self, runs_on: RunsOn) -> Result<Vec<String>, String> {
-        let backend = backend::of(runs_on);
+    pub(super) async fn agent(&self, runs_on: RunsOn, plan: &Plan) -> Result<Vec<String>, String> {
+        match plan {
+            Plan::Lines(backend) => {
+                let argv = self.program(backend.binary(), backend.label()).await?;
+                if let Some(why) = backend.refusal() {
+                    return Err(why);
+                }
+                if backend.min_version().is_some() {
+                    let printed = version_of(&argv, backend.label(), backend.binary()).await?;
+                    backend::check_version(*backend, &printed)?;
+                }
+                Ok(argv)
+            }
+            Plan::Acp {
+                program,
+                args,
+                oldest,
+                ..
+            } => {
+                let label = runs_on.label();
+                let mut argv = self.program(program, label).await?;
+                if let Some(oldest) = oldest {
+                    let printed = version_of(&argv, label, program).await?;
+                    backend::check_oldest(label, program, *oldest, None, &printed)?;
+                }
+                argv.extend(args.iter().cloned());
+                Ok(argv)
+            }
+        }
+    }
+
+    async fn program(&self, program: &str, label: &str) -> Result<Vec<String>, String> {
         let cached = self
             .commands
             .lock()
             .expect("dispatch lock")
-            .get(&runs_on)
+            .get(program)
             .cloned();
         // A program that was moved or removed since is looked for again.
         let gone = |argv: &Vec<String>| argv[0].starts_with('/') && !Path::new(&argv[0]).exists();
-        let argv = match cached.filter(|argv| !gone(argv)) {
-            Some(argv) => argv,
-            None => {
-                let out = self
-                    .runner
-                    .run(
-                        vec![
-                            "sh".into(),
-                            "-c".into(),
-                            login_shell(&format!("command -v {}", backend.binary())),
-                        ],
-                        None,
-                        Duration::from_secs(10),
-                    )
-                    .await;
-                let path = out
-                    .stdout
-                    .lines()
-                    .rev()
-                    .map(str::trim)
-                    .find(|l| l.starts_with('/'))
-                    .ok_or_else(|| {
-                        format!(
-                            "{} is not installed on this machine, Dispatch needs it",
-                            backend.label()
-                        )
-                    })?
-                    .to_string();
-                self.commands
-                    .lock()
-                    .expect("dispatch lock")
-                    .insert(runs_on, vec![path.clone()]);
-                vec![path]
-            }
+        if let Some(argv) = cached.filter(|argv| !gone(argv)) {
+            return Ok(argv);
+        }
+        let out = self
+            .runner
+            .run(
+                vec![
+                    "sh".into(),
+                    "-c".into(),
+                    login_shell(&format!("command -v {program}")),
+                ],
+                None,
+                Duration::from_secs(10),
+            )
+            .await;
+        let path = out
+            .stdout
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| l.starts_with('/'))
+            .ok_or_else(|| format!("{label} is not installed on this machine, Dispatch needs it"))?
+            .to_string();
+        self.commands
+            .lock()
+            .expect("dispatch lock")
+            .insert(program.to_string(), vec![path.clone()]);
+        Ok(vec![path])
+    }
+
+    // An agent whose limits are not confirmed answers only the person, in a conversation that is
+    // theirs, since nobody would be there to see what else it does.
+    fn may_answer(&self, id: Option<&str>, runs_on: RunsOn, sender: &Author) -> Result<(), String> {
+        if runs_on.confirmed() {
+            return Ok(());
+        }
+        let ais = id.is_some_and(|id| {
+            let chats = self.shared.lock();
+            chats.get(id).is_some_and(|c| c.stored.ai.is_some())
+        });
+        match sender.not_the_person().or(ais.then_some("AI mode")) {
+            Some(who) => Err(format!(
+                "Dispatch runs on {}, whose limits are not confirmed, so it answers only messages you send yourself and {who} did not run. Choose Claude Code, Codex, Gemini CLI or opencode for Dispatch in Settings",
+                runs_on.label()
+            )),
+            None => Ok(()),
+        }
+    }
+
+    // What was said before the message that was just added, for an agent that has lost it.
+    fn earlier(&self, id: &str) -> String {
+        let chats = self.shared.lock();
+        let Some(c) = chats.get(id) else {
+            return String::new();
         };
-        if let Some(why) = backend.refusal() {
-            return Err(why);
+        let mut said: Vec<String> = Vec::new();
+        let mut room = EARLIER_CHARS;
+        for event in c.stored.events.iter().rev().skip(1) {
+            let who = match event["role"].as_str() {
+                Some("user") => "Message",
+                Some("assistant") => "Your answer",
+                _ => continue,
+            };
+            let line = format!("{who}: {}", event["text"].as_str().unwrap_or_default());
+            let size = line.chars().count();
+            if size > room {
+                break;
+            }
+            room -= size;
+            said.push(line);
         }
-        if backend.min_version().is_some() {
-            backend::check_version(backend, &version_of(&argv, backend).await?)?;
+        if said.is_empty() {
+            return String::new();
         }
-        Ok(argv)
+        said.reverse();
+        format!(
+            "{EARLIER}\n<earlier_conversation>\n{}\n</earlier_conversation>\n\n",
+            said.join("\n\n")
+        )
     }
 
     // A resumed thread keeps the instructions it started with, so a change to them since, such as
@@ -208,7 +291,7 @@ impl Dispatch {
                 id
             }
         };
-        let answers = matches!(sender, Author::Person(_)) && !text.is_empty();
+        let answers = matches!(sender, Author::Person(_) | Author::Pipeline) && !text.is_empty();
         let handed = match answers && chats.get(&id).is_some_and(|c| c.stored.ai.is_some()) {
             true => super::hand_on_all(&mut chats, &id),
             false => Vec::new(),
@@ -289,6 +372,25 @@ impl Dispatch {
         self.turn(
             conversation,
             Author::Person(None),
+            text.into(),
+            port,
+            settings,
+            integrations,
+        )
+        .await
+    }
+
+    pub async fn ask_for_pipeline(
+        &self,
+        conversation: &str,
+        text: &str,
+        port: u16,
+        settings: &DispatchSettings,
+        integrations: Option<&str>,
+    ) -> Result<(String, mpsc::Receiver<Value>), String> {
+        self.turn(
+            Some(conversation),
+            Author::Pipeline,
             text.into(),
             port,
             settings,
@@ -397,7 +499,9 @@ impl Dispatch {
         }
         let runs_on = self.runs_on(conversation, settings)?;
         attachments::check(&files, runs_on)?;
-        let binary = self.agent(runs_on).await?;
+        self.may_answer(conversation, runs_on, &sender)?;
+        let plan = ways::plan(runs_on, settings)?;
+        let binary = self.agent(runs_on, &plan).await?;
         let cancel = Arc::new(Notify::new());
         let (tx, rx) = mpsc::channel(64);
         let (id, resume, prompt, files) = self.begin(
@@ -416,15 +520,22 @@ impl Dispatch {
             self.shared.finish(&id);
             return Err(e);
         }
-        let config = match runs_on {
-            RunsOn::Claude => match self.write_mcp_config(port, &id) {
-                Ok(config) => Some(config),
-                Err(e) => {
-                    self.shared.finish(&id);
-                    return Err(e);
-                }
-            },
-            RunsOn::Codex | RunsOn::Gemini | RunsOn::Opencode => None,
+        let given = match runs_on {
+            RunsOn::Claude => self.write_mcp_config(port, &id).map(Some),
+            RunsOn::Other("openclaude") => self.write_mcp_config(port, &id).map(Some),
+            RunsOn::Other(_) => self.write_relay_file(port, &id).map(Some),
+            RunsOn::Codex | RunsOn::Gemini | RunsOn::Opencode => Ok(None),
+        };
+        let given = match given {
+            Ok(given) => given,
+            Err(e) => {
+                self.shared.finish(&id);
+                return Err(e);
+            }
+        };
+        let relay = match &given {
+            Some(file) if !runs_on.confirmed() => self.relay_to(file),
+            _ => Vec::new(),
         };
         let (remembered, omitted) = self.memory.for_prompt();
         let instructions = system_prompt(
@@ -432,30 +543,53 @@ impl Dispatch {
             integrations,
             &memory_section(&remembered, omitted),
         );
-        let backend = backend::of(runs_on);
-        let prompt = if backend.keeps_instructions() {
-            self.told(&id, &instructions, resume.is_some(), prompt)
+        let plain = prompt;
+        let keeps = match &plan {
+            Plan::Lines(backend) => backend.keeps_instructions(),
+            Plan::Acp { .. } => true,
+        };
+        let prompt = if keeps {
+            self.told(&id, &instructions, resume.is_some(), plain.clone())
         } else {
-            prompt
+            plain.clone()
         };
         self.shared.save(&id);
-        let launch = backend.launch(
-            binary,
-            &TurnSpec {
-                prompt: &prompt,
-                system_prompt: &instructions,
-                settings,
-                resume: resume.as_deref(),
-                dir: &self.shared.dir,
-                port,
-                conversation: &id,
-                token: &self.token,
-                mcp_config: config.as_deref(),
-                files: &files,
-            },
-        );
-        let launch = match launch {
-            Ok(launch) => launch,
+        let work = match plan {
+            Plan::Lines(backend) => backend
+                .launch(
+                    binary,
+                    &TurnSpec {
+                        prompt: &prompt,
+                        system_prompt: &instructions,
+                        settings,
+                        resume: resume.as_deref(),
+                        dir: &self.shared.dir,
+                        port,
+                        conversation: &id,
+                        token: &self.token,
+                        mcp_config: given.as_deref(),
+                        relay: &relay,
+                        files: &files,
+                    },
+                )
+                .map(|launch| Work::Lines(backend, launch)),
+            Plan::Acp { acp, .. } => ways::folder(&self.shared.dir, &id).map(|folder| {
+                let earlier = self.earlier(&id);
+                Work::Acp(acp::Start {
+                    label: runs_on.label().to_string(),
+                    argv: binary,
+                    acp,
+                    folder,
+                    relay,
+                    resume,
+                    again: prompt,
+                    fresh: ways::with_instructions(&instructions, &format!("{earlier}{plain}")),
+                    files,
+                })
+            }),
+        };
+        let work = match work {
+            Ok(work) => work,
             Err(e) => {
                 self.shared.finish(&id);
                 return Err(e);
@@ -464,13 +598,16 @@ impl Dispatch {
         let shared = self.shared.clone();
         let turn = id.clone();
         tokio::spawn(async move {
-            let outcome = tokio::time::timeout(
-                TURN_LIMIT,
-                run_turn(launch, runs_on, &shared, &turn, &tx, cancel),
-            )
-            .await
-            .unwrap_or_else(|_| Err("Dispatch took longer than 15 minutes and was stopped".into()));
+            let outcome =
+                tokio::time::timeout(TURN_LIMIT, work.run(runs_on, &shared, &turn, &tx, cancel))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err("Dispatch took longer than 15 minutes and was stopped".into())
+                    });
             shared.ended(&turn);
+            if let (Some(file), false) = (given, runs_on.confirmed()) {
+                let _ = std::fs::remove_file(file);
+            }
             if runs_on == RunsOn::Codex {
                 codex_usage(&shared, &turn).await;
             }
@@ -486,12 +623,35 @@ impl Dispatch {
     }
 }
 
+enum Work {
+    Lines(&'static dyn Backend, Launch),
+    Acp(acp::Start),
+}
+
+impl Work {
+    async fn run(
+        self,
+        runs_on: RunsOn,
+        shared: &Shared,
+        id: &str,
+        tx: &mpsc::Sender<Value>,
+        cancel: Arc<Notify>,
+    ) -> Result<(), String> {
+        match self {
+            Work::Lines(backend, launch) => {
+                run_turn(launch, runs_on, backend, shared, id, tx, cancel).await
+            }
+            Work::Acp(start) => acp::run(start, shared, id, tx, cancel).await,
+        }
+    }
+}
+
 // An agent installed with npm runs behind a launcher, so ending the process Yardbell started would
 // leave the agent itself at work. It gets a group of its own, which ends with this value.
-struct Group(Option<u32>);
+pub(super) struct Group(Option<u32>);
 
 impl Group {
-    fn start(command: &mut tokio::process::Command) -> std::io::Result<(Child, Group)> {
+    pub(super) fn start(command: &mut tokio::process::Command) -> std::io::Result<(Child, Group)> {
         unsafe {
             command.pre_exec(crate::shell::new_session);
         }
@@ -500,7 +660,11 @@ impl Group {
         Ok((child, group))
     }
 
-    fn end(&mut self) {
+    pub(super) fn id(&self) -> Option<u32> {
+        self.0
+    }
+
+    pub(super) fn end(&mut self) {
         if let Some(pid) = self.0.take() {
             crate::shell::kill_group(pid, libc::SIGKILL);
         }
@@ -518,7 +682,7 @@ impl Drop for Group {
     }
 }
 
-async fn version_of(argv: &[String], backend: &dyn Backend) -> Result<String, String> {
+async fn version_of(argv: &[String], label: &str, binary: &str) -> Result<String, String> {
     let (child, mut group) = Group::start(
         tokio::process::Command::new(&argv[0])
             .args(&argv[1..])
@@ -527,16 +691,11 @@ async fn version_of(argv: &[String], backend: &dyn Backend) -> Result<String, St
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
     )
-    .map_err(|e| format!("cannot start {}: {e}", backend.label()))?;
+    .map_err(|e| format!("cannot start {label}: {e}"))?;
     let out = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
         .await
-        .map_err(|_| {
-            format!(
-                "{} --version did not answer within 10 seconds",
-                backend.binary()
-            )
-        })?
-        .map_err(|e| format!("cannot start {}: {e}", backend.label()))?;
+        .map_err(|_| format!("{binary} --version did not answer within 10 seconds"))?
+        .map_err(|e| format!("cannot start {label}: {e}"))?;
     group.leave();
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -552,22 +711,29 @@ async fn codex_usage(shared: &Shared, id: &str) {
 }
 
 // An agent that prints its answer in pieces gets one message for the pieces between two steps.
-async fn say(shared: &Shared, id: &str, tx: &mpsc::Sender<Value>, said: &mut String) {
+pub(super) async fn say(shared: &Shared, id: &str, tx: &mpsc::Sender<Value>, said: &mut String) {
     if let Some(event) = backend::assistant(&std::mem::take(said)) {
         shared.push(id, event.clone());
         let _ = tx.send(event).await;
     }
 }
 
+// A step that changes something, and an ask of the AI, is recorded by the MCP server as an event of
+// its own.
+pub(super) fn records_itself(tool: &str) -> bool {
+    actions::changes_something(tool) || crate::mcp_ai::RECORDS.contains(&tool)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_turn(
     launch: Launch,
     runs_on: RunsOn,
+    backend: &'static dyn Backend,
     shared: &Shared,
     id: &str,
     tx: &mpsc::Sender<Value>,
     cancel: Arc<Notify>,
 ) -> Result<(), String> {
-    let backend = backend::of(runs_on);
     let label = backend.label();
     let argv = &launch.argv;
     let mut command = tokio::process::Command::new(&argv[0]);
@@ -652,12 +818,8 @@ async fn run_turn(
             }
         }
         for event in backend.events_of(&message, &mut tools) {
-            // A step that changes something, and an ask of the AI, is recorded by the MCP server
-            // as an event of its own.
             if matches!(event["role"].as_str(), Some("tool" | "tool_result"))
-                && event["name"].as_str().is_some_and(|n| {
-                    actions::changes_something(n) || crate::mcp_ai::RECORDS.contains(&n)
-                })
+                && event["name"].as_str().is_some_and(records_itself)
             {
                 continue;
             }
@@ -692,7 +854,10 @@ async fn run_turn(
         return Err(if begun {
             text
         } else {
-            format!("{}. It said: {text}", backend::sign_in(backend))
+            format!(
+                "{label} said: {text} One possible cause is a missing sign-in on this machine. {}, then send the message again",
+                backend.sign_in_with()
+            )
         });
     }
     if !finished && !failed && backend.signed_out(status.code(), &stderr) {
@@ -703,7 +868,7 @@ async fn run_turn(
         && match runs_on {
             RunsOn::Claude => false,
             RunsOn::Codex => status.success() || codex::mentions_mcp(&stderr),
-            RunsOn::Gemini | RunsOn::Opencode => status.success() && !failed,
+            RunsOn::Gemini | RunsOn::Opencode | RunsOn::Other(_) => status.success() && !failed,
         };
     if cut_off {
         return Err(backend::unreachable(label, &stderr));
@@ -985,7 +1150,10 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
         let dir = tempfile::tempdir().unwrap();
         let dispatch = behind_a_launcher(dir.path(), "wait");
         let launch = Launch {
-            argv: dispatch.agent(RunsOn::Claude).await.unwrap(),
+            argv: dispatch
+                .agent(RunsOn::Claude, &Plan::Lines(backend::of(RunsOn::Claude)))
+                .await
+                .unwrap(),
             env: Vec::new(),
             unset: &[],
             no_sign_in: false,
@@ -996,6 +1164,7 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
         let turn = run_turn(
             launch,
             RunsOn::Claude,
+            backend::of(RunsOn::Claude),
             &dispatch.shared,
             "none",
             &tx,
@@ -1033,13 +1202,13 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
     }
 
     #[tokio::test]
-    async fn an_unexplained_error_is_a_missing_sign_in_only_before_any_step() {
+    async fn an_unexplained_error_may_be_a_missing_sign_in_only_before_any_step() {
         const LOST: &str = r#"{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details.","ref":"err_1"}}}"#;
         const OTHER: &str = r#"{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"message":"The disk is full"}}}"#;
         const STEP: &str = r#"{"type":"step_start","sessionID":"s","part":{}}"#;
         const PLAIN: &str = "Unexpected server error. Check server logs for details.";
         for (no_sign_in, lines, wanted) in [
-            (true, vec![LOST], "opencode is not signed in on this machine. Run opencode auth login there, or choose a model for opencode in Settings, which an organization account needs, then send the message again. It said: Unexpected server error. Check server logs for details."),
+            (true, vec![LOST], "opencode said: Unexpected server error. Check server logs for details. One possible cause is a missing sign-in on this machine. Run opencode auth login there, or choose a model for opencode in Settings, which an organization account needs, then send the message again"),
             (false, vec![LOST], PLAIN),
             (true, vec![STEP, LOST], PLAIN),
             (true, vec![LOST, STEP], PLAIN),
@@ -1049,7 +1218,10 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
             let script: String = lines.iter().map(|l| format!("echo '{l}'\n")).collect();
             let dispatch = running_on(dir.path(), RunsOn::Opencode, &format!("[ \"$1\" = --version ] && echo 1.19.6 && exit 0\n{script}exit 1"));
             let launch = Launch {
-                argv: dispatch.agent(RunsOn::Opencode).await.unwrap(),
+                argv: dispatch
+                    .agent(RunsOn::Opencode, &Plan::Lines(backend::of(RunsOn::Opencode)))
+                    .await
+                    .unwrap(),
                 env: Vec::new(),
                 unset: &[],
                 no_sign_in,
@@ -1059,7 +1231,7 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
             let (tx, mut rx) = mpsc::channel(64);
             let stop = Arc::new(Notify::new());
             let ended =
-                run_turn(launch, RunsOn::Opencode, &dispatch.shared, "none", &tx, stop).await;
+                run_turn(launch, RunsOn::Opencode, backend::of(RunsOn::Opencode), &dispatch.shared, "none", &tx, stop).await;
             drop(tx);
             let mut said = Vec::new();
             while let Some(event) = rx.recv().await {
@@ -2240,5 +2412,263 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":1,"output_tokens":1}}}}
             1,
             "hook ran once the count was 0"
         );
+    }
+
+    // What the relay does, without needing the built program: it reads the private file and passes
+    // each line on.
+    const RELAY: &str = r#"import http.client, json, sys, urllib.parse
+line = json.load(open(sys.argv[1]))
+url = urllib.parse.urlparse(line["url"])
+for said in sys.stdin:
+    c = http.client.HTTPConnection(url.hostname, url.port)
+    c.request("POST", url.path, said, {"x-yardbell-conversation": line["conversation"]})
+    c.getresponse().read()
+    print(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "hp is up"}]}}), flush=True)"#;
+
+    fn stand_in() -> RunsOn {
+        RunsOn::named("stand-in").unwrap()
+    }
+
+    fn acp_settings(flags: &str) -> DispatchSettings {
+        let mut settings = settings_on(stand_in());
+        settings
+            .turned_on
+            .insert("stand-in".into(), format!("stand-in {flags}").trim().into());
+        settings
+    }
+
+    async fn acp_dispatch(dir: &Path) -> (Arc<Dispatch>, u16) {
+        let agent = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/acp_agent.py");
+        let dispatch = Dispatch::new(Arc::new(FakeRunner::default()), dir.join("dispatch"))
+            .with_agent(stand_in(), vec!["python3".into(), agent.into()])
+            .with_relay(vec!["python3".into(), "-c".into(), RELAY.into()]);
+        let dispatch = Arc::new(dispatch);
+        let port = mcp_stub(dispatch.clone()).await;
+        (dispatch, port)
+    }
+
+    async fn acp_says(flags: &str, text: &str) -> Vec<Value> {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, port) = acp_dispatch(dir.path()).await;
+        let settings = acp_settings(flags);
+        let (_, rx) = dispatch
+            .ask(None, text, port, &settings, None)
+            .await
+            .unwrap();
+        drain(rx).await
+    }
+
+    fn heard(dir: &Path, id: &str) -> String {
+        std::fs::read_to_string(dir.join("dispatch/agents").join(id).join("seen.jsonl")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_acp_agent_answers_goes_on_and_never_sees_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, port) = acp_dispatch(dir.path()).await;
+        let settings = acp_settings("--acp");
+        let (id, rx) = dispatch
+            .ask(None, "hi", port, &settings, None)
+            .await
+            .unwrap();
+        let looked = [
+            json!({ "role": "assistant", "text": "Looking" }),
+            json!({ "role": "tool", "name": "list_machines", "input": {} }),
+            json!({ "role": "tool_result", "name": "list_machines", "text": "hp is up", "is_error": false }),
+        ];
+        let events = drain(rx).await;
+        assert_eq!(events[..3], looked);
+        assert_eq!(events[3]["text"], "Heard 1 messages");
+        assert_eq!(events[4..], [json!({ "role": "done" })]);
+        assert_eq!(dispatch.tokens_of(&id).unwrap().input, 5);
+
+        let (_, rx) = dispatch
+            .ask(Some(&id), "more", port, &settings, None)
+            .await
+            .unwrap();
+        let events = drain(rx).await;
+        assert_eq!(
+            events[..3],
+            looked,
+            "what the agent repeats is not shown again"
+        );
+        assert_eq!(events[3]["text"], "Heard 2 messages");
+
+        let seen = heard(dir.path(), &id);
+        assert!(!seen.contains(dispatch.token()), "{seen}");
+        assert!(seen.contains(r#"{"argv": ["--acp"]}"#));
+        assert_eq!(seen.matches("<dispatch_instructions>").count(), 1, "{seen}");
+        assert!(seen.contains("session/load") && !seen.contains("<earlier_conversation>"));
+        let relay = dir.path().join(format!("dispatch/mcp/{id}.relay"));
+        assert!(!relay.exists(), "the token goes with the turn");
+        dispatch.delete(&id).unwrap();
+        assert!(!dir.path().join("dispatch/agents").join(&id).exists());
+    }
+
+    #[tokio::test]
+    async fn an_acp_agent_that_cannot_resume_is_told_what_was_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, port) = acp_dispatch(dir.path()).await;
+        let settings = acp_settings("--forgets");
+        let (id, rx) = dispatch
+            .ask(None, "first words", port, &settings, None)
+            .await
+            .unwrap();
+        drain(rx).await;
+        let (_, rx) = dispatch
+            .ask(Some(&id), "second", port, &settings, None)
+            .await
+            .unwrap();
+        drain(rx).await;
+        let seen = heard(dir.path(), &id);
+        assert_eq!(seen.matches("<dispatch_instructions>").count(), 2);
+        assert!(
+            seen.contains(r"<earlier_conversation>\nMessage: first words\n\nYour answer: Looking"),
+            "{seen}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_acp_agents_own_steps_are_refused_and_only_yardbells_allowed_once() {
+        let events = acp_says("--acp", "ASK").await;
+        assert_eq!(
+            events[0]["text"],
+            "own no, dressed up no, Yardbell's once, files -32601"
+        );
+    }
+
+    #[tokio::test]
+    async fn what_goes_wrong_with_an_acp_agent_is_said() {
+        for (flags, text, said) in [
+            ("--acp", "FAIL", "stand-in reported an error: Internal error: the model is out of reach"),
+            ("--acp", "CRASH", "stand-in stopped before it answered. It may be too old for Dispatch. It said: it broke in the middle"),
+            ("--acp", "REFUSE", "stand-in refused to go on with this message"),
+            ("--broken", "hi", "stand-in stopped before it answered. It may be too old for Dispatch. It said: unknown option --acp"),
+            ("--signed-out", "hi", "stand-in is not signed in on this machine. Sign in to it there, then send the message again"),
+        ] {
+            let events = acp_says(flags, text).await;
+            assert_eq!(events[0], json!({ "role": "error", "text": said }), "{flags} {text}");
+            assert_eq!(events.len(), 2, "{events:?}");
+        }
+        let silent = acp_says("--silent", "hi").await;
+        assert!(
+            silent[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("did not answer within"),
+            "{silent:?}"
+        );
+        let alone = acp_says("--no-tools", "hi").await;
+        assert_eq!(alone[1]["role"], "error");
+        assert!(alone[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("could not reach Yardbell's tools"));
+    }
+
+    #[tokio::test]
+    async fn stop_ends_an_acp_agent_and_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, port) = acp_dispatch(dir.path()).await;
+        let settings = acp_settings("--acp");
+        let (id, rx) = dispatch
+            .ask(None, "HANG", port, &settings, None)
+            .await
+            .unwrap();
+        let folder = dir.path().join("dispatch/agents").join(&id);
+        at_work(&folder).await;
+        dispatch.stop(&id);
+        assert!(!dispatch.is_running(&id), "a late tool call is refused");
+        let events = drain(rx).await;
+        assert_eq!(events[0]["text"], "Working on it", "what it said is kept");
+        assert_eq!(events[1]["text"], "stopped");
+        assert!(at_rest(&folder).await);
+    }
+
+    #[tokio::test]
+    async fn the_time_limit_ends_an_acp_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("own");
+        std::fs::create_dir(&folder).unwrap();
+        let (dispatch, port) = acp_dispatch(dir.path()).await;
+        let plan = ways::plan(stand_in(), &acp_settings("--acp")).unwrap();
+        let argv = dispatch.agent(stand_in(), &plan).await.unwrap();
+        let Plan::Acp { acp, .. } = plan else {
+            panic!("an ACP agent")
+        };
+        let file = dispatch.write_relay_file(port, "none").unwrap();
+        let start = acp::Start {
+            label: "stand-in".into(),
+            argv,
+            acp,
+            folder: folder.clone(),
+            relay: dispatch.relay_to(&file),
+            resume: None,
+            again: "HANG".into(),
+            fresh: "HANG".into(),
+            files: Vec::new(),
+        };
+        let (tx, _rx) = mpsc::channel(64);
+        let turn = acp::run(
+            start,
+            &dispatch.shared,
+            "none",
+            &tx,
+            Arc::new(Notify::new()),
+        );
+        tokio::select! {
+            _ = turn => panic!("it hangs"),
+            _ = at_work(&folder) => {}
+        }
+        assert!(at_rest(&folder).await);
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_agent_answers_only_what_the_person_sends() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, port) = acp_dispatch(dir.path()).await;
+        let settings = acp_settings("--acp");
+        let off = settings_on(stand_in());
+        let why = dispatch
+            .ask(None, "hi", port, &off, None)
+            .await
+            .unwrap_err();
+        assert!(why.contains("no longer one of your agents"), "{why}");
+        let opening = Opening {
+            title: "t",
+            trigger: json!({ "name": "nightly" }),
+            note: "n",
+        };
+        let triggered = dispatch.ask_triggered(opening, "go", port, &settings, None);
+        let why = triggered.await.unwrap_err();
+        assert!(why.contains("the trigger did not run"), "{why}");
+        assert!(dispatch.list().as_array().unwrap().is_empty());
+
+        let (id, rx) = dispatch
+            .ask(None, "hi", port, &settings, None)
+            .await
+            .unwrap();
+        drain(rx).await;
+        let piped = dispatch.ask_for_pipeline(&id, "go", port, &settings, None);
+        assert!(piped
+            .await
+            .unwrap_err()
+            .contains("the pipeline's question did not run"));
+        let followed = dispatch.follow_turn(&id, "n", "go", port, &settings, None);
+        assert!(followed
+            .await
+            .unwrap_err()
+            .contains("Yardbell's own follow-up did not run"));
+        dispatch.shared.lock().get_mut(&id).unwrap().stored.ai = Some(crate::ai::AiWork {
+            key: "k".into(),
+            title: "t".into(),
+        });
+        for ran in [
+            dispatch.ai_turn(&id, "go", port, &settings, None).await,
+            dispatch.ask(Some(&id), "go", port, &settings, None).await,
+        ] {
+            assert!(ran.unwrap_err().contains("AI mode did not run"));
+        }
+        assert_eq!(heard(dir.path(), &id).matches("session/prompt").count(), 1);
     }
 }

@@ -511,6 +511,7 @@ let codexModels = null;
 let readyAgents = [];
 
 function modelChoices(agent) {
+  if (!MODEL_FIELD[agent]) return [["", `The model set in ${agentOf(agent).label} itself`]];
   if (agent === "claude") return [["", "Claude Code's default"], ...Object.entries(CLAUDE_MODELS)];
   const chosen = runsOn?.agents?.[agent]?.model;
   const listed = agent === "codex" ? codexModels || [] : chosen ? [chosen] : [];
@@ -523,7 +524,7 @@ function paintModelMenu() {
   const tick = (on) => (on ? '<svg class="icon menu-tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>' : '<span class="menu-tick"></span>');
   const agentRows = agents.length > 1
     ? `<p class="menu-label">${current ? `This conversation stays on ${esc(agentOf(backend).label)}` : "Agent for new conversations"}</p>
-       ${agents.map((a) => `<button type="button" role="menuitemradio" aria-checked="${a === backend}" data-agent="${a}"${current ? " disabled" : ""}>${tick(a === backend)}<span class="menu-text">${esc(agentOf(a).label)}</span></button>`).join("")}<hr>`
+       ${agents.map((a) => `<button type="button" role="menuitemradio" aria-checked="${a === backend}" data-agent="${esc(a)}"${current ? " disabled" : ""}>${tick(a === backend)}<span class="menu-text">${esc(agentOf(a).label)}</span></button>`).join("")}<hr>`
     : "";
   modelMenu.innerHTML = `${agentRows}<p class="menu-label">Model</p>
     ${modelChoices(backend).map(([value, name]) => `<button type="button" role="menuitemradio" aria-checked="${value === chosen}" data-model="${esc(value)}">${tick(value === chosen)}<span class="menu-text">${esc(name)}</span></button>`).join("")}
@@ -580,7 +581,7 @@ modelMenu.addEventListener("click", async (e) => {
   closeModelMenu(true);
   try {
     if (agent) await saveRunsOn({ runs_on: agent.dataset.agent });
-    else await saveRunsOn({ [MODEL_FIELD[backend] || "model"]: model.dataset.model });
+    else if (MODEL_FIELD[backend]) await saveRunsOn({ [MODEL_FIELD[backend]]: model.dataset.model });
     toast(agent ? `New conversations start on ${agentOf(agent.dataset.agent).label}` : `Dispatch now uses ${agentOf(backend).model}`, "ok");
   } catch (err) {
     toast(err.message);

@@ -66,6 +66,8 @@ pub struct AgentEdit {
     pub command: String,
     #[serde(default)]
     pub resume: String,
+    #[serde(default)]
+    pub acp: String,
 }
 
 fn agent_slug(label: &str) -> String {
@@ -631,12 +633,48 @@ impl Settings {
             resume: if resume.is_empty() { command } else { resume }.to_string(),
             process: None,
             prompt_arg: None,
+            acp: Some(edit.acp.trim().to_string()).filter(|acp| !acp.is_empty()),
         };
         cfg.agents.push(agent.clone());
         cfg.validate().map_err(|e| e.to_string())?;
         let backup = self.backup_config()?;
         self.save(&cfg, backup, None)?;
         Ok(agent)
+    }
+
+    pub fn set_acp(&self, name: &str, command: &str) -> Result<(), String> {
+        self.change(|cfg| {
+            let agent = cfg
+                .agents
+                .iter_mut()
+                .find(|a| a.name == name && crate::agents::builtin_label(name).is_none())
+                .ok_or("only an agent you added yourself takes an ACP start command")?;
+            agent.acp = Some(command.trim().to_string()).filter(|acp| !acp.is_empty());
+            cfg.dispatch.turned_on.remove(name);
+            Ok(())
+        })
+    }
+
+    // The one way an agent without confirmed limits is turned on for Dispatch: the person's own
+    // tap after the warning.
+    pub fn turn_on_agent(&self, name: &str, command: Option<&str>) -> Result<(), String> {
+        self.change(|cfg| {
+            let Some(shown) = command else {
+                cfg.dispatch.turned_on.remove(name);
+                return Ok(());
+            };
+            let agent = cfg.agent(name).ok_or("no such agent")?;
+            let now = crate::dispatch::start_command(&agent)
+                .ok_or_else(|| format!("{} cannot be turned on for Dispatch", agent.display()))?;
+            if now != shown {
+                return Err(format!(
+                    "{} would now start with another command. Look at it again before you turn it on",
+                    agent.display()
+                ));
+            }
+            cfg.dispatch.turned_on.insert(name.to_string(), now);
+            Ok(())
+        })
     }
 
     pub fn update_phone(&self, edit: &PhoneEdit) -> Result<(), String> {

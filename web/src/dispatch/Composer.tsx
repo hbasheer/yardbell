@@ -782,7 +782,7 @@ function ModelPicker({
   const catalog = base && live[backend] ? liveCatalog(base, live[backend]) : base
   const known = catalog?.models || []
   const extra = backend === 'codex' ? (codexModels || []).filter((m) => !known.some((k) => k.id === m)).map((m) => ({ id: m, label: m, description: undefined as string | undefined })) : []
-  const all = [{ id: '', label: 'Default', description: `Whatever ${label(backend)} picks on its own` }, ...known.map((m) => ({ id: m.id, label: m.label, description: m.description })), ...extra]
+  const all = [{ id: '', label: 'Default', description: modelField(backend) ? `Whatever ${label(backend)} picks on its own` : `The model set in ${label(backend)} itself` }, ...known.map((m) => ({ id: m.id, label: m.label, description: m.description })), ...extra]
   if (chosen && !all.some((m) => m.id === chosen)) all.push({ id: chosen, label: chosen, description: undefined })
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
   const shown = all.filter((m) => terms.every((t) => `${m.id} ${m.label} ${m.description || ''}`.toLowerCase().includes(t)))
@@ -791,7 +791,8 @@ function ModelPicker({
   const name = all.find((m) => m.id === chosen)?.label || CLAUDE_MODELS[chosen] || chosen || 'Default'
   const pick = (id: string) => {
     setOpen(false)
-    if (id !== chosen) onChange({ [modelField(backend)]: id })
+    const field = modelField(backend)
+    if (field && id !== chosen) onChange({ [field]: id })
   }
   return (
     <Popover
@@ -818,7 +819,7 @@ function ModelPicker({
         {agents.length > 1 && (
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 px-3 py-2">
             <span className="text-xs text-muted-foreground">{inChat ? 'This chat stays on' : 'New chats run on'}</span>
-            <div role="radiogroup" aria-label="Agent" className="inline-flex rounded-md bg-muted p-0.5">
+            <div role="radiogroup" aria-label="Agent" className="inline-flex flex-wrap rounded-md bg-muted p-0.5">
               {agents.map((a) => (
                 <button
                   key={a}

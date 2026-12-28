@@ -140,36 +140,41 @@ function dispatchAgents() {
   f.elements.agent.value = current;
 }
 
+let runnable = null;
+let shownRunsOn = "";
+
+// Dispatch runs on the machine Yardbell runs on, whichever agent the sessions use, so only agents
+// installed there are offered, and the saved one even when it is gone.
 function dispatchRunsOnAgents() {
-  return (data.dispatch_runs_on || ["claude"]).map((name) => data.agents.find((a) => a.name === name) || { name, label: name });
+  const saved = (data.dispatch || {}).runs_on || "claude";
+  if (runnable?.agents.length) return runnable.agents;
+  const { name, label } = data.agents.find((a) => a.name === saved) || { name: saved, label: saved };
+  return [{ name, label, installed: true, ready: true, on: true, confirmed: true }];
 }
 
-let runnable = null;
-
-// Dispatch itself runs on the machine Yardbell runs on, whichever agent the sessions use, so only
-// an agent that can answer there can be picked.
 function dispatchRunsOn() {
   const f = $("dispatch-form");
   const select = f.elements.runs_on;
-  const current = select.value || (data.dispatch || {}).runs_on || "claude";
   const agents = dispatchRunsOnAgents();
-  const problems = Object.fromEntries((runnable?.agents || []).filter((a) => !a.ready).map((a) => [a.name, a.problem]));
+  const current = agents.some((a) => a.name === select.value) ? select.value : (data.dispatch || {}).runs_on || "claude";
   select.innerHTML = agents.map((a) => {
-    const absent = problems[a.name];
-    return `<option value="${esc(a.name)}"${absent && a.name !== current ? " disabled" : ""}>${esc(a.label)}${absent ? " (not available)" : ""}</option>`;
+    const note = !a.installed ? " (not installed)" : !a.on ? " (turn on first)" : a.ready ? "" : " (not available)";
+    const out = (!a.installed || (a.on && !a.ready)) && a.name !== current;
+    return `<option value="${esc(a.name)}"${out ? " disabled" : ""}>${esc(a.label)}${note}</option>`;
   }).join("");
   // Folded, so that the answer, which can take seconds, does not move the form under a click.
   if (runnable) {
-    const notes = runnable.agents.map((a) => (a.ready ? `${a.label} is ready.` : `${a.problem}.`));
-    if (runnable.others.length) notes.push(`Also installed, but Dispatch cannot run on it: ${runnable.others.map((a) => a.label).join(", ")}.`);
-    $("runs-on-note").innerHTML = notes.map((note) => `<li>${esc(note)}</li>`).join("");
+    const can = runnable.agents.map((a) => `<li>${esc(a.ready ? `${a.label} is ready.` : `${a.problem}.`)}${!a.confirmed && a.on ? ` <button class="btn quiet" type="button" data-turn-off="${esc(a.name)}">Turn off</button>` : ""}</li>`);
+    const cannot = runnable.others.map((a) => `<li>${esc(`Dispatch cannot run on ${a.label}: ${a.reason}.`)}${a.custom ? ' <a href="/ui/settings#agents">Give it one</a>' : ""}</li>`);
+    $("runs-on-note").innerHTML = [...can, ...cannot].join("");
   }
   select.value = current;
+  shownRunsOn = current;
   for (const label of f.querySelectorAll("[data-runs-on]")) label.hidden = label.dataset.runsOn !== current;
-  const name = agents.find((a) => a.name === current)?.label || current;
-  $("dispatch-foot").textContent = problems[current]
-    ? `${problems[current]}.`
-    : `Dispatch runs ${name} on this machine. The agent it starts can be any of yours.`;
+  const agent = agents.find((a) => a.name === current);
+  $("dispatch-foot").textContent = agent?.problem
+    ? `${agent.problem}.`
+    : `Dispatch runs ${agent?.label || current} on this machine. The agent it starts can be any of yours.`;
   $("codex-models").innerHTML = (data.codex_models || []).map((m) => `<option value="${esc(m)}"></option>`).join("");
   codexModelNote();
 }
@@ -1473,7 +1478,36 @@ $("dispatch-form").addEventListener("submit", async (e) => {
   }
 });
 
-$("dispatch-form").elements.runs_on.addEventListener("change", dispatchRunsOn);
+$("dispatch-form").elements.runs_on.addEventListener("change", async (e) => {
+  const select = e.target;
+  const agent = dispatchRunsOnAgents().find((a) => a.name === select.value);
+  if (agent && !agent.on) {
+    const before = shownRunsOn;
+    select.value = before;
+    const limits = agent.limits || "Yardbell knows nothing about its limits.";
+    const ok = await Nav.confirm(`Let Dispatch run on ${agent.label}?`, `Yardbell has not confirmed that ${agent.label} keeps to Yardbell's tools. It could run commands, change files or use the internet on this machine outside your approval rules. ${limits} It answers only messages you send, never triggers, pipelines or AI mode. It starts with: ${agent.command}`, { confirm: "Turn on", danger: true });
+    if (!ok) return;
+    try {
+      await api("POST", "/api/settings/dispatch/agent", { name: agent.name, command: agent.command, on: true });
+    } catch (err) {
+      toast(err.message);
+      return;
+    }
+    await loadRunnable();
+    select.value = agent.name;
+  }
+  dispatchRunsOn();
+});
+$("runs-on-note").addEventListener("click", async (e) => {
+  const name = e.target.closest("[data-turn-off]")?.dataset.turnOff;
+  if (!name) return;
+  try {
+    await api("POST", "/api/settings/dispatch/agent", { name, on: false });
+  } catch (err) {
+    toast(err.message);
+  }
+  loadRunnable();
+});
 $("dispatch-form").elements.codex_model.addEventListener("input", codexModelNote);
 
 const QUALITY = ["Poor", "Fair", "Good", "Very good", "Excellent"];

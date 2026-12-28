@@ -79,6 +79,7 @@ async fn no_secret_reaches_read_settings() {
             resume: "claude --continue".into(),
             process: Some("claude".into()),
             prompt_arg: None,
+            acp: None,
         }];
         cfg.worktree_setup = vec![crate::worktrees::setup::WorktreeSetup {
             teardown: String::new(),

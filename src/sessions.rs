@@ -2069,6 +2069,7 @@ mod tests {
         let agent = Agent {
             command: format!("sh -c {} agent", quote(&writes)),
             prompt_arg: Some(String::new()),
+            acp: None,
             ..claude()
         };
         let run = agent.with_task(&read_task("task-long2222")).unwrap();

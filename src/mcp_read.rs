@@ -352,7 +352,7 @@ async fn settings(app: &AppState, area: &str) -> Result<Value, ApiError> {
         "dispatch" => json!({
             "approval": ["allow", "prompt", "deny"],
             "agents": cfg.agents().into_iter().map(|a| a.name).collect::<Vec<_>>(),
-            "runs_on": crate::config::RunsOn::ALL,
+            "runs_on": crate::config::RunsOn::CONFIRMED,
             "models": crate::config::DISPATCH_MODELS,
         }),
         "triggers" => {

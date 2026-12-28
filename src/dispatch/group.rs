@@ -1042,9 +1042,18 @@ impl Dispatch {
 gather instruction you gave when you started the group; I did not type it. I may read it later, \
 so say what you did and what waits for my approval."
         );
-        let (_, mut rx) = self
+        let started = self
             .follow_turn(id, &note, &instruction, port, settings, integrations)
-            .await?;
+            .await;
+        let (_, mut rx) = match started {
+            Ok(started) => started,
+            Err(e) => {
+                self.shared
+                    .push(id, json!({ "role": "error", "text": e.clone() }));
+                self.shared.save(id);
+                return Err(e);
+            }
+        };
         tokio::spawn(async move { while rx.recv().await.is_some() {} });
         Ok(true)
     }

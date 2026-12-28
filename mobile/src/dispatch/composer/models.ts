@@ -24,7 +24,10 @@ const MODEL_FIELD: Record<string, 'model' | 'codex_model' | 'gemini_model' | 'op
   opencode: 'opencode_model'
 }
 
-const fieldOf = (runsOn: string | undefined) => MODEL_FIELD[runsOn || 'claude'] ?? 'model'
+const fieldOf = (runsOn: string | undefined) => MODEL_FIELD[runsOn || 'claude']
+
+// Any other agent uses the model chosen in the agent itself.
+export const picksModel = (runsOn: string | undefined) => fieldOf(runsOn) !== undefined
 
 const AGENT_NAMES: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', opencode: 'opencode' }
 
@@ -48,16 +51,18 @@ export function approvalOf(settings: DispatchSettings | undefined): ApprovalMode
 }
 
 export function modelsFor(backend: string | undefined): ModelChoice[] {
-  if (typesModel(backend)) return []
+  if (typesModel(backend) || !picksModel(backend)) return []
   return backend === 'codex' ? CODEX_MODELS : CLAUDE_MODELS
 }
 
 export function currentModel(settings: DispatchSettings | undefined): string {
-  return settings?.[fieldOf(settings.runs_on)] ?? ''
+  const field = fieldOf(settings?.runs_on)
+  return (field && settings?.[field]) ?? ''
 }
 
 export function modelChange(settings: DispatchSettings | undefined, id: string): Partial<DispatchSettings> {
-  return { [fieldOf(settings?.runs_on)]: id }
+  const field = fieldOf(settings?.runs_on)
+  return field ? { [field]: id } : {}
 }
 
 export function filterModels(models: ModelChoice[], query: string): ModelChoice[] {

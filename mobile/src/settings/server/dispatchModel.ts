@@ -1,5 +1,5 @@
-import { CLAUDE_MODELS, CODEX_MODELS, currentModel, dispatchAgentName, typesModel, type ModelChoice } from '../../dispatch/composer/models'
-import type { DispatchAgents, DispatchRule, DispatchSettings, ServerSettings } from '../serverApi'
+import { CLAUDE_MODELS, CODEX_MODELS, currentModel, dispatchAgentName, picksModel, typesModel, type ModelChoice } from '../../dispatch/composer/models'
+import type { DispatchAgent, DispatchAgents, DispatchRule, DispatchSettings, ServerSettings } from '../serverApi'
 
 export const INSTRUCTIONS_LIMIT = 4000
 
@@ -143,7 +143,7 @@ export function codexChoices(listed: string[] | undefined): ModelChoice[] {
 }
 
 export function modelChoices(runsOn: string | undefined, settings: ServerSettings | undefined, agentName: string): ModelChoice[] {
-  const base = typesModel(runsOn) ? [] : runsOn === 'codex' ? codexChoices(settings?.codex_models) : CLAUDE_MODELS
+  const base = typesModel(runsOn) || !picksModel(runsOn) ? [] : runsOn === 'codex' ? codexChoices(settings?.codex_models) : CLAUDE_MODELS
   return [{ id: '', label: 'Default', description: `Whatever ${agentName} picks on its own` }, ...base]
 }
 
@@ -185,11 +185,24 @@ export function agentNote(footprint: AgentFootprint, agent: string): { text: str
 export function runsOnNote(found: DispatchAgents | undefined, footprint: AgentFootprint, agent: string): { text: string; missing: boolean } {
   const here = found?.agents.find((a) => a.name === agent)
   if (!here) return agentNote(footprint, agent)
-  return here.ready ? { text: 'Installed where Dispatch runs', missing: false } : { text: here.problem ?? 'Not available', missing: true }
+  if (here.ready) return { text: here.confirmed === false ? 'Limits not confirmed, turned on by you' : 'Installed where Dispatch runs', missing: false }
+  return { text: here.problem ?? 'Not available', missing: true }
 }
 
 export const othersNote = (found: DispatchAgents | undefined) =>
-  found?.others.length ? `Also installed there, but Dispatch cannot run on it: ${found.others.map((a) => a.label).join(', ')}.` : null
+  found?.others.length ? found.others.map((a) => `Dispatch cannot run on ${a.label}${a.reason ? `: ${a.reason}` : ''}.`).join('\n') : null
+
+export const mustTurnOn = (agent: DispatchAgent) => agent.on === false && agent.installed !== false
+
+// The agents to offer, the saved one always among them. Before the server answers, only that one.
+export function runsOnChoices(found: DispatchAgents | undefined, settings: ServerSettings | undefined, current: string): DispatchAgent[] {
+  const list = (found?.agents ?? []).filter((a) => a.name === current || a.installed !== false)
+  if (list.some((a) => a.name === current)) return list
+  return [{ name: current, label: agentName(settings, current), ready: true, problem: null }, ...list]
+}
+
+export const turnOnWarning = (agent: DispatchAgent) =>
+  `Yardbell has not confirmed that ${agent.label} keeps to Yardbell's tools. It could run commands, change files or use the internet on that machine outside your approval rules.\n\n${agent.limits || 'Yardbell knows nothing about its limits.'} It answers only messages you send, never triggers, pipelines or AI mode.\n\nIt starts with:\n${agent.command}`
 
 export const MODEL_NOTES: Record<string, string> = {
   codex: 'Pick one Codex lists for your account, or type another.',

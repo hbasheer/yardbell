@@ -33,13 +33,31 @@ impl Dispatch {
         Ok(path)
     }
 
+    // What the relay reads. The agent is given only the path, so the token is not in what it is
+    // started with or told.
+    pub(super) fn write_relay_file(&self, port: u16, id: &str) -> Result<PathBuf, String> {
+        let path = self.shared.dir.join("mcp").join(format!("{id}.relay"));
+        let line = serde_json::to_vec(&super::relay::Line::new(port, &self.token, id));
+        write_private(&path, &line.unwrap_or_default())
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        Ok(path)
+    }
+
+    pub(super) fn relay_to(&self, file: &Path) -> Vec<String> {
+        let mut argv = self.relay.clone();
+        argv.push(file.display().to_string());
+        argv
+    }
+
     // What any of the agents was given to reach Yardbell in this conversation.
     pub(super) fn forget_turn_files(&self, id: &str) {
         let mcp = self.shared.dir.join("mcp");
-        for kind in ["json", "token", "prompt"] {
+        for kind in ["json", "token", "prompt", "relay"] {
             let _ = std::fs::remove_file(mcp.join(format!("{id}.{kind}")));
         }
-        let _ = std::fs::remove_dir_all(self.shared.dir.join("gemini").join(id));
+        for kept in ["gemini", "agents"] {
+            let _ = std::fs::remove_dir_all(self.shared.dir.join(kept).join(id));
+        }
     }
 }
 

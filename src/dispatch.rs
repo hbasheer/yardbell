@@ -1,3 +1,4 @@
+mod acp;
 mod actions;
 pub(crate) mod attachments;
 mod available;
@@ -14,6 +15,7 @@ mod prompt;
 mod pull;
 pub use pull::Place as PullPlace;
 mod read_only;
+pub mod relay;
 mod repair;
 mod review;
 pub(crate) mod rules;
@@ -21,10 +23,12 @@ mod store;
 mod tasks;
 mod turn;
 mod usage;
+mod ways;
 
 pub use actions::{changes_something, result as step_result, valid_id as valid_action_id, By};
 pub(crate) use actions::{review_told, subject as step_subject};
 pub use attachments::{Attachment, Kind as AttachmentKind};
+pub use available::offered;
 pub use diff::{Op as DiffOp, Part as DiffPart};
 pub(crate) use follow::{question, tail};
 pub use follow::{Change, Heard};
@@ -64,6 +68,7 @@ pub use store::write_private;
 pub use tasks::{History as TaskHistory, SavedTask, Version as TaskVersion, MAX_VERSIONS};
 pub use turn::{Message, Opening};
 pub use usage::ClaudeAccount;
+pub use ways::start_command;
 
 use crate::ai::answers::{day, fold, Remembered, Scope};
 use crate::ai::{AiWork, Answer, Ask};
@@ -110,7 +115,8 @@ fn missing(what: &str) -> Refusal {
 
 pub struct Dispatch {
     runner: Arc<dyn Runner>,
-    commands: Mutex<HashMap<RunsOn, Vec<String>>>,
+    commands: Mutex<HashMap<String, Vec<String>>>,
+    relay: Vec<String>,
     token: String,
     shared: Arc<Shared>,
     memory: Memory,
@@ -141,6 +147,14 @@ impl Dispatch {
         Dispatch {
             runner,
             commands: Mutex::new(HashMap::new()),
+            // Read now: after an update the running program's path can name another file.
+            relay: vec![
+                std::env::current_exe()
+                    .unwrap_or_else(|_| "yardbell".into())
+                    .display()
+                    .to_string(),
+                relay::COMMAND.into(),
+            ],
             token: crate::mcp::new_token(),
             memory: Memory::new(&dir),
             on_waiting: Mutex::new(None),
@@ -230,10 +244,17 @@ impl Dispatch {
     }
 
     pub fn with_agent(self, runs_on: RunsOn, argv: Vec<String>) -> Dispatch {
+        let program = ways::way(runs_on.name()).map_or(runs_on.name(), |w| w.program);
         self.commands
             .lock()
             .expect("dispatch lock")
-            .insert(runs_on, argv);
+            .insert(program.to_string(), argv);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_relay(mut self, argv: Vec<String>) -> Dispatch {
+        self.relay = argv;
         self
     }
 

@@ -107,12 +107,12 @@ impl Shared {
         }
     }
 
-    // Gemini CLI and opencode say nothing about plan limits, so they have no file.
+    // The others say nothing about plan limits, so they have no file.
     pub(super) fn usage_file(dir: &Path, runs_on: RunsOn) -> Option<PathBuf> {
         match runs_on {
             RunsOn::Claude => Some(dir.join("usage.json")),
             RunsOn::Codex => Some(dir.join("usage-codex.json")),
-            RunsOn::Gemini | RunsOn::Opencode => None,
+            RunsOn::Gemini | RunsOn::Opencode | RunsOn::Other(_) => None,
         }
     }
 
@@ -124,7 +124,7 @@ impl Shared {
         let slot = match runs_on {
             RunsOn::Claude => &self.usage,
             RunsOn::Codex => &self.codex_usage,
-            RunsOn::Gemini | RunsOn::Opencode => return,
+            RunsOn::Gemini | RunsOn::Opencode | RunsOn::Other(_) => return,
         };
         if let Some(Err(e)) = Shared::usage_file(&self.dir, runs_on)
             .map(|file| write_private(&file, &serde_json::to_vec(&usage).unwrap_or_default()))

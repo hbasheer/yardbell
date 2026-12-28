@@ -1783,6 +1783,29 @@ async fn phone_settings_need_a_login_and_the_page_origin() {
     assert_eq!(send(&r.app, foreign).await.0, StatusCode::FORBIDDEN);
 }
 
+// Neither the token Dispatch's own agent holds nor the one other agents use opens these.
+#[tokio::test]
+async fn no_agents_token_turns_an_unconfirmed_agent_on() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let body = r#"{"name":"qwen","command":"x","on":true,"acp":"x"}"#;
+    for url in [
+        "/api/settings/dispatch/agent",
+        "/api/settings/agents/qwen/acp",
+    ] {
+        for token in [r.app.dispatch.token(), "nonsense"] {
+            let asked = Request::post(url)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(body))
+                .unwrap();
+            assert_eq!(send(&r.app, asked).await.0, StatusCode::UNAUTHORIZED);
+        }
+        let (status, _, said) = post_json(&r.app, &c, url, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+    }
+}
+
 #[tokio::test]
 async fn deploy_steps_settings_are_saved_one_switch_at_a_time() {
     let r = rig();
@@ -3429,9 +3452,9 @@ async fn a_save_without_the_newer_models_keeps_them() {
     let cleared = json!({ "gemini_model": "", "model": "haiku" });
     assert_eq!(send(&r.app, save(cleared)).await.0, StatusCode::OK);
     assert_eq!(models(), ("".into(), "a/b".into(), "haiku".into()));
-    let (status, _, body) = send(&r.app, save(json!({ "runs_on": "aider" }))).await;
+    let (status, _, body) = send(&r.app, save(json!({ "runs_on": "Not A Name" }))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("aider"), "{body}");
+    assert!(body.contains("Not A Name"), "{body}");
 }
 
 #[tokio::test]
@@ -3439,6 +3462,10 @@ async fn dispatch_names_the_agents_that_can_answer_and_only_when_signed_in() {
     let r = rig();
     r.fake
         .stub("command -v claude", Output::ok_with("/bin/claude\n"));
+    r.fake.stub(
+        "agent aider",
+        Output::ok_with("agent claude\nagent qwen\nagent aider\n"),
+    );
     let c = cookie(&r.app).await;
     let ask = |cookie: &str| {
         Request::get("/dispatch/agents")
@@ -3457,16 +3484,8 @@ async fn dispatch_names_the_agents_that_can_answer_and_only_when_signed_in() {
         .iter()
         .map(|a| (a["name"].as_str().unwrap(), a["ready"] == true))
         .collect();
-    assert_eq!(
-        ready,
-        [
-            ("claude", true),
-            ("codex", false),
-            ("gemini", false),
-            ("opencode", false)
-        ]
-    );
-    assert_eq!(found["others"], json!([]));
+    assert_eq!(ready, [("claude", true), ("qwen", false)]);
+    assert_eq!(found["others"][0]["name"], "aider");
 }
 
 #[tokio::test]
@@ -3628,7 +3647,16 @@ async fn dispatch_says_which_agent_and_model_it_runs_on() {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        let mut body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let agents = body["agents"].as_object_mut().unwrap();
+        assert_eq!(
+            agents["qwen"],
+            json!({ "label": "Qwen Code", "model": "" }),
+            "an agent without confirmed limits uses its own model"
+        );
+        assert!(!agents.contains_key("aider"));
+        agents.retain(|name, _| crate::config::RunsOn::named(name).unwrap().confirmed());
+        body
     };
     assert_eq!(
         runs_on().await,
@@ -3659,6 +3687,7 @@ async fn dispatch_says_which_agent_and_model_it_runs_on() {
         resume: "codex resume --last".into(),
         process: None,
         prompt_arg: None,
+        acp: None,
     });
     cfg.save(&r.app.cfg_path).unwrap();
     assert_eq!(

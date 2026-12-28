@@ -5684,10 +5684,9 @@ class Suite:
         try:
             b.goto(self.url("/settings#dispatch"))
             b.wait("document.querySelector('#dispatch-form [name=runs_on]').value === 'claude'", "Claude Code, the default")
-            b.wait("[...document.querySelectorAll('#dispatch-form [name=runs_on] option')].map((o) => o.textContent).join() === 'Claude Code,Codex,Gemini CLI (not available),opencode (not available)'",
-                   "the agents Dispatch can run on, named as sessions name them, with the missing ones marked")
-            b.wait("[...document.querySelectorAll('#dispatch-form [name=runs_on] option')].map((o) => o.disabled).join() === 'false,false,true,true'", "only the installed agents to pick")
-            b.wait("document.getElementById('runs-on-note').textContent.includes('Gemini CLI is not installed on this machine')", "why one cannot be picked")
+            b.wait("[...document.querySelectorAll('#dispatch-form [name=runs_on] option')].map((o) => o.textContent).join() === 'Claude Code,Codex'",
+                   "only the installed agents, named as sessions name them")
+            b.wait("document.getElementById('runs-on-note').textContent.includes('Dispatch cannot run on Shell')", "why another installed one is left out")
             b.wait("!document.querySelector('[data-runs-on=claude]').hidden && document.querySelector('[data-runs-on=codex]').hidden", "the Claude model")
             b.js("(() => { const s = document.querySelector('#dispatch-form [name=runs_on]'); s.value = 'codex'; s.dispatchEvent(new Event('change')); })()")
             b.wait("document.querySelector('[data-runs-on=claude]').hidden && !document.querySelector('[data-runs-on=codex]').hidden", "the Codex model in its place")
@@ -7529,7 +7528,7 @@ class Suite:
     def test_the_check_for_agents_does_not_move_the_dispatch_form(self):
         b = self.b
         b.goto(self.url("/settings#dispatch"))
-        b.wait("document.getElementById('runs-on-note').textContent.includes('Gemini CLI is not installed on this machine')", "the answer about the agents")
+        b.wait("document.getElementById('runs-on-note').textContent.includes('Claude Code is ready')", "the answer about the agents")
         for width in (1280, 390):
             b.viewport(width, 800)
             try:
@@ -7648,37 +7647,128 @@ class Suite:
         saved("phone.session_stuck", True)
         self.check_errors("the settings for sessions that stopped moving")
 
+    def open_agent_menu(self):
+        self.b.wait("document.querySelector('button[aria-label^=\"Dispatch runs on\"]')", "the menu of agents")
+        self.b.js("document.querySelector('button[aria-label^=\"Dispatch runs on\"]').click()")
+        self.b.wait("document.querySelector('[role=option]')", "the agents to choose from")
+
+    def choice(self, name):
+        return f"[...document.querySelectorAll('[role=option]')].find((x) => x.textContent.startsWith({json.dumps(name)}))"
+
+    def restore_dispatch(self, before):
+        restore = {k: before.get(k, d) for k, d in (("runs_on", "claude"), ("model", ""), ("codex_model", ""), ("gemini_model", ""), ("opencode_model", ""), ("rules", []))}
+        self.api("POST", "/api/settings/dispatch", {**before, **restore})
+
     def test_dispatch_settings_offer_the_agents_that_can_answer(self):
         b = self.b
         before = self.api("GET", "/api/settings")["dispatch"]
-        row = lambda name: f"[...document.querySelectorAll('[role=radio]')].find((x) => x.textContent.startsWith('{name}'))"
+        why = "[...document.querySelectorAll('button[aria-expanded]')].find((x) => /Agents on this machine|See why/.test(x.textContent))"
         try:
             b.goto(self.url("/ui/settings#dispatch"))
-            b.wait(f"{row('Claude Code')}?.textContent.includes('Installed where Dispatch runs')", "Claude Code, ready")
-            b.wait(f"{row('Gemini CLI')}?.disabled && {row('Gemini CLI')}.textContent.includes('Not available')", "Gemini CLI out of reach")
-            why = "[...document.querySelectorAll('button[aria-expanded]')].find((x) => /Agents on this machine|See why/.test(x.textContent))"
-            b.js(f"{why}.click()")
-            b.wait("document.body.innerText.includes('Gemini CLI is not installed on this machine')", "the reason")
-            b.wait(f"!{row('Codex')}.disabled", "Codex to pick")
+            b.wait("document.querySelector('button[aria-label^=\"Dispatch runs on\"]')?.textContent.includes('Installed where Dispatch runs')", "Claude Code, ready")
+            self.open_agent_menu()
+            offered = b.js("JSON.stringify([...document.querySelectorAll('[role=option]')].map((x) => x.textContent))")
+            if "Codex" not in offered or "Gemini CLI" in offered or "Qwen" in offered:
+                raise Failure(f"the menu offers {offered}")
             self.api("POST", "/api/settings/dispatch", {**before, "rules": [], "runs_on": "opencode", "opencode_model": "a/b"})
             b.goto(self.url("/ui/dispatch"))
             b.goto(self.url("/ui/settings#dispatch"))
-            b.wait(f"{row('opencode')}?.getAttribute('aria-checked') === 'true'", "the saved agent, though it is missing")
+            b.wait("document.querySelector('button[aria-label=\"Dispatch runs on: opencode\"]')?.textContent.includes('Not installed where Dispatch runs')", "the saved agent, shown as missing")
             b.wait("document.body.innerText.includes('Dispatch cannot answer now. See why')", "that Dispatch cannot answer")
             b.js(f"{why}.click()")
             b.wait("document.body.innerText.includes('opencode is not installed on this machine')", "why it cannot")
             b.wait("document.body.innerText.includes('a/b')", "its own model")
+            b.goto(self.url("/settings#dispatch"))
+            b.wait("[...document.querySelectorAll('#dispatch-runs-on option')].some((o) => o.selected && o.textContent === 'opencode (not installed)')", "it missing on the older page too")
+            older = b.js("document.getElementById('dispatch-runs-on').textContent")
+            if "Codex" not in older or "Gemini CLI" in older:
+                raise Failure(f"the older page offers {older}")
         finally:
-            restore = {k: before.get(k, d) for k, d in (("runs_on", "claude"), ("model", ""), ("codex_model", ""), ("gemini_model", ""), ("opencode_model", ""), ("rules", []))}
-            self.api("POST", "/api/settings/dispatch", {**before, **restore})
+            self.restore_dispatch(before)
         self.check_errors("the Dispatch settings")
+
+    def test_an_agent_of_ones_own_answers_dispatch_once_it_is_turned_on(self):
+        b = self.b
+        before = self.api("GET", "/api/settings")["dispatch"]
+        program = os.path.join(self.y.fake_bin, "stand-in")
+        shutil.copy(os.path.join(REPO, "tests", "fixtures", "acp_agent.py"), program)
+        os.chmod(program, 0o755)
+        agent = self.api("POST", "/api/settings/agents", {"label": "Stand-in", "command": "stand-in", "resume": ""})["name"]
+        found = lambda: self.api("GET", "/dispatch/agents")
+        try:
+            reason = next(a["reason"] for a in found()["others"] if a["name"] == agent)
+            if "no ACP start command" not in reason:
+                raise Failure(f"without a command it says {reason!r}")
+            b.goto(self.url("/ui/settings#agents"))
+            setup = "document.querySelector('[aria-label=\"Set up Stand-in for Dispatch\"]')"
+            b.wait(setup, "the button on the person's own agent")
+            b.js(f"{setup}.click()")
+            b.wait("document.querySelector('[role=dialog] input')", "the field for its command")
+            b.js("document.querySelector('[role=dialog] input').focus()")
+            b.type("stand-in --acp")
+            press = lambda words: f"[...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent.trim() === {json.dumps(words)})"
+            b.js(f"{press('Save')}.click()")
+            b.wait("document.querySelector('[aria-label=\"Edit the ACP command of Stand-in\"]')", "the command saved")
+
+            def pick():
+                b.goto(self.url("/ui/dispatch"))
+                b.goto(self.url("/ui/settings#dispatch"))
+                b.wait("document.querySelector('button[aria-label^=\"Dispatch runs on\"]')?.textContent.includes('Installed where')", "the answer about the agents")
+                self.open_agent_menu()
+                b.wait(f"{self.choice('Stand-in')}?.textContent.includes('turn it on first')", "that it is off")
+                b.js(f"{self.choice('Stand-in')}.click()")
+                b.wait("document.querySelector('[role=dialog]')?.innerText.includes('outside your approval rules') && document.querySelector('[role=dialog]').innerText.includes('stand-in --acp')", "the warning with the command")
+
+            pick()
+            b.js(f"{press('Cancel')}.click()")
+            b.wait("!document.querySelector('[role=dialog]')", "the warning closed")
+            if next(a for a in found()["agents"] if a["name"] == agent)["on"]:
+                raise Failure("it was turned on without a yes")
+            pick()
+            b.js(f"{press('Turn on')}.click()")
+            b.wait("document.querySelector('button[aria-label=\"Dispatch runs on: Stand-in\"]')", "it chosen")
+            b.js("[...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Save').click()")
+            b.wait(f"(async () => (await (await fetch('/api/settings')).json()).dispatch.runs_on === {json.dumps(agent)})()", "it saved")
+
+            b.goto(self.url("/dispatch"))
+            for said, heard in (("How is hp?", "Heard 1 messages"), ("And now?", "Heard 2 messages")):
+                b.wait("document.getElementById('dispatch-input')", "the message box")
+                b.click("#dispatch-input")
+                b.type(said)
+                b.click("#dispatch-form button[type=submit]")
+                b.wait(f"[...document.querySelectorAll('#dispatch-log .msg')].some((m) => m.textContent.includes('{heard}'))", f"the answer to {said!r}", timeout=20)
+            id = b.js("new URLSearchParams(location.search).get('c')")
+            convo = self.api("GET", f"/dispatch/conversations/{id}")
+            if convo["backend"] != agent or any(e["role"] == "error" for e in convo["events"]):
+                raise Failure(f"the conversation is {convo}")
+            results = [e for e in convo["events"] if e["role"] == "tool_result"]
+            if len(results) != 2 or MACHINE not in results[0]["text"]:
+                raise Failure(f"Yardbell's tools answered {results}")
+
+            self.api("POST", f"/api/settings/agents/{agent}/acp", {"acp": "stand-in --other"})
+            if next(a for a in found()["agents"] if a["name"] == agent)["on"]:
+                raise Failure("another command is still turned on")
+
+            b.goto(self.url("/settings#dispatch"))
+            older = "document.getElementById('dispatch-runs-on')"
+            b.wait(f"[...{older}.options].some((o) => o.textContent === 'Stand-in (turn on first)')", "it off on the older page")
+            choose = f"(() => {{ const s = {older}; s.value = 'claude'; s.dispatchEvent(new Event('change')); s.value = {json.dumps(agent)}; s.dispatchEvent(new Event('change')); }})()"
+            b.js(choose)
+            b.wait("[...document.querySelectorAll('dialog[open]')].some((d) => d.textContent.includes('outside your approval rules') && d.textContent.includes('stand-in --other'))", "the older page's warning")
+            if b.js(f"{older}.value") != "claude":
+                raise Failure("the older page chose it before a yes")
+            b.js("[...document.querySelectorAll('dialog[open] button')].find((x) => x.textContent.trim() === 'Turn on').click()")
+            b.wait(f"{older}.value === {json.dumps(agent)} && [...{older}.options].some((o) => o.textContent === 'Stand-in')", "it on and chosen")
+        finally:
+            self.restore_dispatch(before)
+        self.check_errors("Dispatch on an agent of one's own")
 
     def test_the_check_for_agents_moves_nothing_in_the_new_settings(self):
         b = self.b
         answer = {
-            "agents": [{"name": n, "label": l, "ready": False, "problem": f"{l} on this machine is too old for Dispatch, which needs 1.14.41 or newer, so update it there first"}
+            "agents": [{"name": n, "label": l, "installed": True, "confirmed": True, "on": True, "ready": False, "problem": f"{l} on this machine is too old for Dispatch, which needs 1.14.41 or newer, so update it there first"}
                        for n, l in (("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini CLI"), ("opencode", "opencode"))],
-            "others": [{"name": n, "label": n} for n in ("Aider", "Amp", "Cursor", "Goose", "Copilot")],
+            "others": [{"name": n, "label": n, "reason": "it takes no outside tools", "custom": False} for n in ("Aider", "Amp", "Cursor", "Goose", "Copilot")],
         }
         held = f"""() => {{
           const real = window.fetch;
@@ -7703,7 +7793,7 @@ class Suite:
                 strip = lambda rows: [r[1:] for r in rows]
                 if strip(before) != strip(after):
                     moved = [(x, y) for x, y in zip(before, after) if x[1:] != y[1:]][:3]
-                    raise Failure(f"at {width}px the answer moved the page: {moved or (len(before), len(after))}")
+                    raise Failure(f"at {width}px the answer moved the page: {moved or (len(before), len(after))}: {[x for x in after if x not in before][:6]}")
         finally:
             b.call("script.removePreloadScript", script=script)
             b.viewport(1280, 800)

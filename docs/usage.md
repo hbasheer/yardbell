@@ -927,11 +927,34 @@ Dispatch runs on an agent installed on the machine Yardbell runs on, with your s
 | Gemini CLI | 0.61.0 or newer | `gemini`, with its JSON output |
 | opencode | 1.14.41 or newer, not 2 | `opencode run` |
 
-Settings, **Dispatch** looks at that machine each time you open it. An agent that is missing or too
-old cannot be picked. **Agents on this machine**, below the list, opens the reasons and names the
-other agents installed there: sessions can use them, but Dispatch cannot run on them, because
-Yardbell has no checked way to hold them to its own tools. If the chosen agent goes missing later,
-Dispatch says so when you send a message, and nothing else starts in its place. Settings cannot see
+These four are confirmed to keep to Yardbell's tools. Dispatch can also run on 33 more of the agents
+Yardbell knows, and on your own agents that speak the Agent Client Protocol, but those are **not
+confirmed and were never tested**: Yardbell's authors only read their documentation or source. See
+[the table](agents.md#dispatch-on-these-agents) for each one.
+
+An agent that is not confirmed is off until you turn it on. Choosing it shows a warning, that it could
+run commands, change files or use the internet outside your approval rules, and the command Yardbell
+would start. Only you can turn it on, in Settings on the web page or the phone: Dispatch and other agents are
+refused, even as a proposal. If the command changes later, it is off again. Then:
+
+- Yardbell turns off the agent's own shell, file, web and extension tools where it has a way, and
+  refuses the permissions it asks for. An agent that acts without asking is not stopped by that.
+- It answers only messages you send. Triggers, pipelines, AI mode and Yardbell's own follow-ups do not
+  run on it, and say why. Pipelines and AI mode start their conversations on Claude Code.
+- It uses the model set in the agent itself, and takes text files but no PDFs. Whether it can see an
+  image depends on the agent.
+- It gets Yardbell's tools through a small relay, so Yardbell's token is not in its messages,
+  arguments or environment. The token is in a file only your user can read, which goes when the turn
+  ends. OpenClaude reads the file itself. An agent that runs commands of its own could read it while
+  it answers.
+- An agent that hands work to a background service of its own could go on after Stop. Yardbell then
+  refuses its calls.
+
+Settings, **Dispatch** looks at that machine each time you open it, and **Dispatch runs on** offers
+only the agents installed there. One that is too old cannot be picked. **Agents on this machine**,
+below the list, opens the reasons, names the installed agents Dispatch cannot run on with why, and
+turns an agent that is not confirmed off again. If the chosen agent goes missing later, it stays in the
+list as not installed, Dispatch says so when you send a message, and nothing else starts in its place. Settings cannot see
 whether you are signed in: an agent nobody is signed in to says so when you send a message.
 
 opencode has free models of its own, a public service that works with no account. Dispatch uses them

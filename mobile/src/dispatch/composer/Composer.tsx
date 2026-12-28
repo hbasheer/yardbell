@@ -22,7 +22,7 @@ import { AttachmentStrip } from './AttachmentStrip'
 import { asyncDrafts, draftKey, restoreText, saveDraft, switchDraft } from './drafts'
 import { MentionMenu } from './MentionMenu'
 import { ModelSheet } from './ModelSheet'
-import { APPROVALS, approvalOf, currentModel, dispatchAgentName, modelChange, modelsFor, typesModel, type ApprovalMode } from './models'
+import { APPROVALS, approvalOf, currentModel, dispatchAgentName, modelChange, modelsFor, picksModel, typesModel, type ApprovalMode } from './models'
 import { insertAtCursor } from '../voice/model'
 import { applyToken, findTrigger, nameItems, pickedTask, taskItems, type MenuItem } from './triggers'
 import {
@@ -312,12 +312,12 @@ export function Composer({ server, conversationId, busy, backend, onSend, onStop
           </RoundButton>
           {micSlot?.({ insert: insertText, notify: setNotice })}
           <View style={styles.pills}>
-            <Pill label={`Model: ${modelLabel}`} onPress={() => setSheet('model')}>
+            {picksModel(runsOn) ? <Pill label={`Model: ${modelLabel}`} onPress={() => setSheet('model')}>
               <Text style={styles.pillText} numberOfLines={1}>
                 {modelLabel}
               </Text>
               <ChevronDown size={13} color={colors.textMuted} />
-            </Pill>
+            </Pill> : null}
             <Pill label={`Approval: ${approvalLabel}`} onPress={() => setSheet('approval')}>
               <ApprovalIcon size={14} color={colors.textSecondary} />
               <Text style={styles.pillText} numberOfLines={1}>

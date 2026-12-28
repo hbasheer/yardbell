@@ -14,6 +14,16 @@ and the project uses [Semantic Versioning](https://semver.org).
   for again, and the message says so when it is gone. Before going back to an older version, set
   **Dispatch runs on** to Claude Code or Codex, since an older version cannot read the new names.
   It also leaves out conversations on Gemini CLI or opencode, whose files stay until you update again.
+- **Dispatch can run on 33 more agents, and on your own** (TODO-11). **Dispatch runs on** is now a menu
+  of the agents installed on the machine Yardbell runs on, on the web page, the older page and the
+  phone. Besides the four confirmed ones, it offers agents such as Qwen Code, Copilot CLI and Cursor
+  Agent, which Yardbell's authors only read about and never tested. Each is off until you turn it on,
+  after a warning that it could act outside your approval rules. Only you can turn one on, and it
+  answers only messages you send, never triggers, pipelines or AI mode. An agent you added yourself
+  works once you give it an ACP start command in Settings, **Agents**. Installed agents Dispatch cannot
+  run on are listed with the reason. An older version cannot read a config that names one of them.
+- **An unexplained opencode error is shown as it is** (TODO-11), with a missing sign-in named only as a
+  possible cause.
 - **Stop ends all of Dispatch's agent.** An agent installed with npm runs behind a launcher, and Stop,
   the time limit and closing Yardbell ended only the launcher, so the agent could work on and act in
   Yardbell. Now they end everything the agent started, on every agent, and Yardbell refuses any step
