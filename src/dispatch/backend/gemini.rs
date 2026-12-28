@@ -137,6 +137,7 @@ impl Backend for Gemini {
             stdin: Some(message(turn)),
             cwd: Some(workspace),
             unset: &[],
+            no_sign_in: false,
         })
     }
 

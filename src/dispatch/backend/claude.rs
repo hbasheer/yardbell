@@ -59,6 +59,7 @@ impl Backend for Claude {
             stdin,
             cwd: None,
             unset: &[],
+            no_sign_in: false,
         })
     }
 

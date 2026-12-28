@@ -144,6 +144,7 @@ impl Backend for Codex {
             stdin: Some(prompt),
             cwd: None,
             unset: &[],
+            no_sign_in: false,
         })
     }
 

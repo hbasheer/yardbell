@@ -85,6 +85,8 @@ pub(super) struct Launch {
     pub(super) argv: Vec<String>,
     pub(super) env: Vec<(String, String)>,
     pub(super) unset: &'static [&'static str],
+    // Whether nothing here shows a sign-in the agent could use.
+    pub(super) no_sign_in: bool,
     pub(super) stdin: Option<String>,
     // Where it runs, when that is not Dispatch's own folder.
     pub(super) cwd: Option<PathBuf>,
@@ -110,6 +112,10 @@ pub(super) trait Backend: Sync {
     // Whether the agent stopped because nobody is signed in to it here, from how it exited.
     fn signed_out(&self, _code: Option<i32>, _stderr: &str) -> bool {
         false
+    }
+    // The text of an error that says nothing of its cause, which a missing sign-in also gives.
+    fn unexplained<'a>(&self, _line: &'a Value) -> Option<&'a str> {
+        None
     }
     fn launch(&self, binary: Vec<String>, turn: &TurnSpec) -> Result<Launch, String>;
     fn session_of(&self, line: &Value) -> Option<String>;

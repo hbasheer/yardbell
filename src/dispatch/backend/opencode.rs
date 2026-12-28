@@ -10,6 +10,8 @@ use std::path::PathBuf;
 const TOOL_PREFIX: &str = "yardbell_";
 // opencode's own provider, which answers with free models when nobody is signed in to it.
 const FREE: &str = "opencode";
+// Since 1.19 opencode answers this when it finds no provider, as for any fault inside it.
+const SERVER_ERROR: &str = "Unexpected server error. Check server logs for details.";
 const AGENT: &str = "yardbell-dispatch";
 
 pub(in crate::dispatch) struct Opencode;
@@ -34,13 +36,18 @@ impl Backend for Opencode {
     }
 
     fn sign_in_with(&self) -> &'static str {
-        "Run opencode auth login there, or choose a model for opencode in Settings"
+        "Run opencode auth login there, or choose a model for opencode in Settings, which an organization account needs"
     }
 
     fn signed_out(&self, _code: Option<i32>, stderr: &str) -> bool {
         ["no providers found", "no models found"]
             .iter()
             .any(|said| stderr.contains(said))
+    }
+
+    fn unexplained<'a>(&self, line: &'a Value) -> Option<&'a str> {
+        let said = line["error"]["data"]["message"].as_str()?;
+        (line["type"] == "error" && said == SERVER_ERROR).then_some(said)
     }
 
     // opencode starts the MCP servers of the user's own config with its whole environment, so
@@ -73,10 +80,11 @@ impl Backend for Opencode {
             permission.insert(format!("{TOOL_PREFIX}{tool}"), json!("allow"));
         }
         let model = turn.settings.model_for(RunsOn::Opencode);
-        let signed_in = has_own_key(|name| std::env::var(name).ok());
+        let logins = saved_logins(|name| std::env::var(name).ok());
+        let off = turned_off(model, has_own_key(&logins));
         let settings = json!({
             "share": "disabled",
-            "disabled_providers": turned_off(model, signed_in),
+            "disabled_providers": off,
             "agent": { AGENT: {
                 "mode": "primary",
                 "prompt": format!("{{file:{}}}", prompt.display()),
@@ -146,6 +154,7 @@ impl Backend for Opencode {
             stdin: Some(message),
             cwd: Some(work),
             unset: &["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"],
+            no_sign_in: nobody_signed_in(model, &logins),
         })
     }
 
@@ -232,24 +241,35 @@ fn turned_off(model: &str, signed_in: bool) -> &'static [&'static str] {
     }
 }
 
-// An entry opencode cannot read counts as no sign-in to it, and it then goes on with the free
-// models, so only a whole one counts here.
-fn has_own_key(env: impl Fn(&str) -> Option<String>) -> bool {
+// What opencode has saved for each provider, with a key from the environment in its place.
+fn saved_logins(env: impl Fn(&str) -> Option<String>) -> Value {
     let set = |name: &str| env(name).filter(|value| !value.is_empty());
-    if set("OPENCODE_API_KEY").is_some() {
-        return true;
-    }
     let saved = set("OPENCODE_AUTH_CONTENT").or_else(|| {
         let data = set("XDG_DATA_HOME")
             .map(PathBuf::from)
             .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
         std::fs::read_to_string(data.join("opencode/auth.json")).ok()
     });
-    let entry = saved
+    let mut logins = saved
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .map(|all| all[FREE].clone())
-        .unwrap_or_default();
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if let Some(key) = set("OPENCODE_API_KEY") {
+        logins[FREE] = json!({ "type": "api", "key": key });
+    }
+    logins
+}
+
+// An entry opencode cannot read counts as no sign-in to it, and it then goes on with the free
+// models, so only a whole one counts here. An organization account does not count: its key comes
+// with a config opencode fetches at each start, and without that it goes on with the free models.
+fn has_own_key(logins: &Value) -> bool {
+    let entry = &logins[FREE];
     entry["type"] == "api" && entry["key"].as_str().is_some_and(|key| !key.is_empty())
+}
+
+fn nobody_signed_in(model: &str, logins: &Value) -> bool {
+    model.is_empty() && logins.as_object().is_none_or(Map::is_empty)
 }
 
 #[cfg(test)]
@@ -316,11 +336,11 @@ mod tests {
         let home = dir.path().display().to_string();
         let with = |name: &'static str, value: &str| {
             let (home, value) = (home.clone(), value.to_string());
-            has_own_key(move |asked| match asked {
+            has_own_key(&saved_logins(move |asked| match asked {
                 "HOME" => Some(home.clone()),
                 other if other == name => Some(value.clone()),
                 _ => None,
-            })
+            }))
         };
         assert!(!with("", ""), "no file at all");
         assert!(with("OPENCODE_API_KEY", "k"));
@@ -338,6 +358,15 @@ mod tests {
             std::fs::write(&file, saved).unwrap();
             assert_eq!(with("", ""), counts, "{saved}");
         }
+    }
+
+    #[test]
+    fn a_missing_sign_in_is_only_supposed_without_a_model_or_any_login() {
+        let other = json!({ "anthropic": { "type": "api", "key": "k" } });
+        assert!(nobody_signed_in("", &json!({})));
+        assert!(!nobody_signed_in("anthropic/claude-sonnet-5-6", &json!({})));
+        assert!(!nobody_signed_in("opencode/big-pickle", &json!({})));
+        assert!(!nobody_signed_in("", &other));
     }
 
     #[test]
@@ -393,7 +422,7 @@ mod tests {
             settings["disabled_providers"],
             json!(turned_off(
                 "gem-1",
-                has_own_key(|name| std::env::var(name).ok())
+                has_own_key(&saved_logins(|name| std::env::var(name).ok()))
             ))
         );
         assert_eq!(launch.unset, ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"]);

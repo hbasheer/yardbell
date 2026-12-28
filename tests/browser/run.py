@@ -7655,19 +7655,59 @@ class Suite:
         try:
             b.goto(self.url("/ui/settings#dispatch"))
             b.wait(f"{row('Claude Code')}?.textContent.includes('Installed where Dispatch runs')", "Claude Code, ready")
-            b.wait(f"{row('Gemini CLI')}?.disabled && {row('Gemini CLI')}.textContent.includes('Gemini CLI is not installed on this machine')",
-                   "Gemini CLI out of reach, with the reason")
+            b.wait(f"{row('Gemini CLI')}?.disabled && {row('Gemini CLI')}.textContent.includes('Not available')", "Gemini CLI out of reach")
+            why = "[...document.querySelectorAll('button[aria-expanded]')].find((x) => /Agents on this machine|See why/.test(x.textContent))"
+            b.js(f"{why}.click()")
+            b.wait("document.body.innerText.includes('Gemini CLI is not installed on this machine')", "the reason")
             b.wait(f"!{row('Codex')}.disabled", "Codex to pick")
             self.api("POST", "/api/settings/dispatch", {**before, "rules": [], "runs_on": "opencode", "opencode_model": "a/b"})
             b.goto(self.url("/ui/dispatch"))
             b.goto(self.url("/ui/settings#dispatch"))
             b.wait(f"{row('opencode')}?.getAttribute('aria-checked') === 'true'", "the saved agent, though it is missing")
-            b.wait("document.body.innerText.includes('Dispatch cannot answer now. opencode is not installed on this machine')", "that Dispatch cannot answer")
+            b.wait("document.body.innerText.includes('Dispatch cannot answer now. See why')", "that Dispatch cannot answer")
+            b.js(f"{why}.click()")
+            b.wait("document.body.innerText.includes('opencode is not installed on this machine')", "why it cannot")
             b.wait("document.body.innerText.includes('a/b')", "its own model")
         finally:
             restore = {k: before.get(k, d) for k, d in (("runs_on", "claude"), ("model", ""), ("codex_model", ""), ("gemini_model", ""), ("opencode_model", ""), ("rules", []))}
             self.api("POST", "/api/settings/dispatch", {**before, **restore})
         self.check_errors("the Dispatch settings")
+
+    def test_the_check_for_agents_moves_nothing_in_the_new_settings(self):
+        b = self.b
+        answer = {
+            "agents": [{"name": n, "label": l, "ready": False, "problem": f"{l} on this machine is too old for Dispatch, which needs 1.14.41 or newer, so update it there first"}
+                       for n, l in (("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini CLI"), ("opencode", "opencode"))],
+            "others": [{"name": n, "label": n} for n in ("Aider", "Amp", "Cursor", "Goose", "Copilot")],
+        }
+        held = f"""() => {{
+          const real = window.fetch;
+          window.fetch = (url, init) => String(url) === '/dispatch/agents'
+            ? new Promise((done) => {{ window.__answer = () => done(new Response({json.dumps(json.dumps(answer))}, {{ headers: {{ 'Content-Type': 'application/json' }} }})); }})
+            : real(url, init);
+        }}"""
+        places = """JSON.stringify([...document.querySelectorAll('h2, h3, [role=radio], [role=radiogroup], button, select, textarea')]
+          .map((el) => { const r = el.getBoundingClientRect(); return [el.tagName + ' ' + (el.ariaLabel || el.textContent).slice(0, 12), Math.round(r.top), Math.round(r.height)]; }))"""
+        script = b.call("script.addPreloadScript", functionDeclaration=held)["script"]
+        try:
+            for width in (1280, 390):
+                b.viewport(width, 800)
+                b.goto(self.url("/ui/settings#dispatch"))
+                b.wait("window.__answer && document.body.innerText.includes('Checking this machine') && document.body.innerText.includes('Add rule')", "the form before the answer")
+                b.pump(1.5)
+                before = json.loads(b.js(places))
+                b.js("window.__answer()")
+                b.wait("/Not available|too old for Dispatch/.test(document.body.innerText)", "the answer on the page")
+                b.pump(0.3)
+                after = json.loads(b.js(places))
+                strip = lambda rows: [r[1:] for r in rows]
+                if strip(before) != strip(after):
+                    moved = [(x, y) for x, y in zip(before, after) if x[1:] != y[1:]][:3]
+                    raise Failure(f"at {width}px the answer moved the page: {moved or (len(before), len(after))}")
+        finally:
+            b.call("script.removePreloadScript", script=script)
+            b.viewport(1280, 800)
+        self.check_errors("the Dispatch settings while the agents are checked")
 
     def test_agent_mode_is_saved(self):
         b = self.b

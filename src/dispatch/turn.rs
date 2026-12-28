@@ -611,6 +611,8 @@ async fn run_turn(
     let mut finished = false;
     let mut failed = false;
     let mut said = String::new();
+    let mut unexplained = None;
+    let mut begun = false;
     loop {
         let line = tokio::select! {
             line = lines.next_line() => line,
@@ -631,6 +633,13 @@ async fn run_turn(
             }
         }
         finished |= backend.finished(&message);
+        if launch.no_sign_in && !begun {
+            if let Some(text) = backend.unexplained(&message) {
+                unexplained = Some(text.to_string());
+                continue;
+            }
+        }
+        begun = true;
         if let Some(found) = backend.usage_of(&message) {
             shared.set_usage(found);
         }
@@ -679,6 +688,13 @@ async fn run_turn(
         ended = ending => ended?,
         _ = cancel.notified() => return Err("stopped".into()),
     };
+    if let Some(text) = unexplained {
+        return Err(if begun {
+            text
+        } else {
+            format!("{}. It said: {text}", backend::sign_in(backend))
+        });
+    }
     if !finished && !failed && backend.signed_out(status.code(), &stderr) {
         return Err(backend::sign_in(backend));
     }
@@ -972,6 +988,7 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
             argv: dispatch.agent(RunsOn::Claude).await.unwrap(),
             env: Vec::new(),
             unset: &[],
+            no_sign_in: false,
             stdin: None,
             cwd: Some(dir.path().into()),
         };
@@ -1002,7 +1019,7 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
             (
                 RunsOn::Opencode,
                 "echo 'error: no providers found' >&2",
-                "opencode is not signed in on this machine. Run opencode auth login there, or choose a model for opencode in Settings, then send the message again",
+                "opencode is not signed in on this machine. Run opencode auth login there, or choose a model for opencode in Settings, which an organization account needs, then send the message again",
             ),
         ] {
             let dir = tempfile::tempdir().unwrap();
@@ -1012,6 +1029,44 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
             let settings = settings_on(runs_on);
             let (_, rx) = dispatch.ask(None, "y", 9, &settings, None).await.unwrap();
             assert_eq!(drain(rx).await[0], json!({ "role": "error", "text": wanted }));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unexplained_error_is_a_missing_sign_in_only_before_any_step() {
+        const LOST: &str = r#"{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details.","ref":"err_1"}}}"#;
+        const OTHER: &str = r#"{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"message":"The disk is full"}}}"#;
+        const STEP: &str = r#"{"type":"step_start","sessionID":"s","part":{}}"#;
+        const PLAIN: &str = "Unexpected server error. Check server logs for details.";
+        for (no_sign_in, lines, wanted) in [
+            (true, vec![LOST], "opencode is not signed in on this machine. Run opencode auth login there, or choose a model for opencode in Settings, which an organization account needs, then send the message again. It said: Unexpected server error. Check server logs for details."),
+            (false, vec![LOST], PLAIN),
+            (true, vec![STEP, LOST], PLAIN),
+            (true, vec![LOST, STEP], PLAIN),
+            (true, vec![OTHER], "The disk is full"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let script: String = lines.iter().map(|l| format!("echo '{l}'\n")).collect();
+            let dispatch = running_on(dir.path(), RunsOn::Opencode, &format!("[ \"$1\" = --version ] && echo 1.19.6 && exit 0\n{script}exit 1"));
+            let launch = Launch {
+                argv: dispatch.agent(RunsOn::Opencode).await.unwrap(),
+                env: Vec::new(),
+                unset: &[],
+                no_sign_in,
+                stdin: None,
+                cwd: Some(dir.path().into()),
+            };
+            let (tx, mut rx) = mpsc::channel(64);
+            let stop = Arc::new(Notify::new());
+            let ended =
+                run_turn(launch, RunsOn::Opencode, &dispatch.shared, "none", &tx, stop).await;
+            drop(tx);
+            let mut said = Vec::new();
+            while let Some(event) = rx.recv().await {
+                said.push(event["text"].as_str().unwrap_or_default().to_string());
+            }
+            said.extend(ended.err());
+            assert_eq!(said, [wanted], "{no_sign_in} {lines:?}");
         }
     }
 

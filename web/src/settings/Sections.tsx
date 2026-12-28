@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, Bot, Brain, Check, ChevronDown, Copy, ExternalLink, GitBranch, ListChecks, Network, Pencil, Plus, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Trash2, X } from 'lucide-react'
+import { AlertCircle, Bot, Brain, Check, ChevronDown, ChevronRight, Copy, ExternalLink, GitBranch, ListChecks, Network, Pencil, Plus, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
@@ -1115,6 +1115,7 @@ export function DispatchSection({ data, reload }: Props) {
   const [busy, setBusy] = useState(false)
   const [found, setFound] = useState<DispatchAgents | null>(null)
   const [unchecked, setUnchecked] = useState(false)
+  const [showFound, setShowFound] = useState(false)
   useEffect(() => {
     api<DispatchAgents>('GET', '/dispatch/agents').then(setFound, () => setUnchecked(true))
   }, [])
@@ -1195,11 +1196,6 @@ export function DispatchSection({ data, reload }: Props) {
             <ApprovalIcon className={cn('size-3.5', approval.tone)} /> {approval.label}: {approval.detail}
             {rules.length > 0 && <span>· {rules.length === 1 ? '1 rule' : `${rules.length} rules`}</span>}
           </p>
-          {problem && (
-            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-destructive">
-              <AlertCircle className="size-3.5 shrink-0" /> Dispatch cannot answer now. {problem}.
-            </p>
-          )}
         </div>
         <Button size="sm" variant="outline" onClick={() => follow('/ui/dispatch')}>
           <ExternalLink /> Open Dispatch
@@ -1218,14 +1214,15 @@ export function DispatchSection({ data, reload }: Props) {
                 role="radio"
                 aria-checked={on}
                 disabled={Boolean(absent) && !on}
+                title={absent || undefined}
                 onClick={() => setV({ ...v, runs_on: a.name })}
                 className={cn('flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:opacity-60', on ? 'border-foreground ring-2 ring-foreground/15' : 'border-border hover:border-foreground/30')}
               >
                 <SquareTerminal className="size-4 shrink-0 text-muted-foreground" />
                 <span className="grid min-w-0 flex-1">
                   <span className="text-[13px] font-medium">{a.label}</span>
-                  <span className={cn('text-[11px]', absent && on ? 'text-destructive' : 'text-muted-foreground')}>
-                    {absent || (found ? 'Installed where Dispatch runs' : unchecked ? 'Could not check this machine' : 'Checking this machine…')}
+                  <span className={cn('truncate text-[11px]', absent && on ? 'text-destructive' : 'text-muted-foreground')}>
+                    {absent ? 'Not available' : found ? 'Installed where Dispatch runs' : unchecked ? 'Could not check this machine' : 'Checking this machine…'}
                   </span>
                 </span>
                 {on && <Check className="size-4 shrink-0" />}
@@ -1233,7 +1230,27 @@ export function DispatchSection({ data, reload }: Props) {
             )
           })}
         </div>
-        {found && found.others.length > 0 && <p className="pb-3 text-xs text-muted-foreground">{cannotRunDispatch(found.others)}</p>}
+        {/* The answer can take seconds, so it fills lines that are already there and nothing moves under a click. */}
+        <div className="py-3 text-xs text-muted-foreground">
+          <button
+            type="button"
+            disabled={!found}
+            aria-expanded={showFound}
+            onClick={() => setShowFound(!showFound)}
+            className={cn('flex max-w-full items-center gap-1.5 enabled:hover:text-foreground', problem && 'text-destructive')}
+          >
+            <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', showFound && 'rotate-90')} />
+            <span className="truncate">{problem ? 'Dispatch cannot answer now. See why' : 'Agents on this machine'}</span>
+          </button>
+          {found && showFound && (
+            <ul className="mt-2 grid gap-1 pl-5">
+              {found.agents.map((a) => (
+                <li key={a.name}>{a.ready ? `${a.label} is ready.` : `${a.problem}.`}</li>
+              ))}
+              {found.others.length > 0 && <li>{cannotRunDispatch(found.others)}</li>}
+            </ul>
+          )}
+        </div>
         <Row
           label="Model"
           description={typed ? MODEL_HELP[v.runs_on] : v.runs_on === 'codex' ? 'Pick one Codex lists for your account, or type another.' : 'The model Dispatch thinks with. Sessions it starts pick their own.'}

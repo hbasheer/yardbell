@@ -928,16 +928,19 @@ Dispatch runs on an agent installed on the machine Yardbell runs on, with your s
 | opencode | 1.14.41 or newer, not 2 | `opencode run` |
 
 Settings, **Dispatch** looks at that machine each time you open it. An agent that is missing or too
-old is shown with the reason and cannot be picked. Other agents installed there are named below the
-list: sessions can use them, but Dispatch cannot run on them, because Yardbell has no checked way to
-hold them to its own tools. If the chosen agent goes missing later, Dispatch says so when you send a
-message, and nothing else starts in its place. Settings cannot see whether you are signed in: an
-agent nobody is signed in to says so when you send a message.
+old cannot be picked. **Agents on this machine**, below the list, opens the reasons and names the
+other agents installed there: sessions can use them, but Dispatch cannot run on them, because
+Yardbell has no checked way to hold them to its own tools. If the chosen agent goes missing later,
+Dispatch says so when you send a message, and nothing else starts in its place. Settings cannot see
+whether you are signed in: an agent nobody is signed in to says so when you send a message.
 
 opencode has free models of its own, a public service that works with no account. Dispatch uses them
 only when you pick one as the model for opencode, like `opencode/big-pickle`, or when you are signed
 in to opencode's own service there. Otherwise that service is turned off, so with no other sign-in
-the message is refused and is not sent anywhere.
+the message is refused and is not sent anywhere. An organization account in opencode does not count
+as that sign-in, because its key comes with settings opencode fetches at each start, and without
+them opencode would go on with the free models. With such an account, choose a model for opencode in
+Settings.
 
 Stop, the 15 minute limit and closing Yardbell end the agent with everything it started, and Yardbell
 refuses any step from a conversation that is no longer answering.
