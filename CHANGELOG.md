@@ -12,7 +12,8 @@ and the project uses [Semantic Versioning](https://semver.org).
   settings give them no other tools, and approvals and rules work as before. Claude Code and Codex
   settings and conversations are unchanged. [The docs](docs/usage.md#what-the-four-agents-keep-of-yours)
   and Settings now say what each agent still keeps of your own setup: Claude Code follows your Claude
-  Code settings, so your hooks, plugins and allowed commands can still run, as before. An agent that
+  Code settings, so your hooks, plugins and allowed commands can still run, as before, and Codex can
+  still read files, in a read-only sandbox, as before. An agent that
   was moved or removed since the last message is looked for again, and the message says so when it is
   gone. Before going back to an older version, set **Dispatch runs on** to Claude Code or Codex, since
   an older version cannot read the new names. It also leaves out conversations on Gemini CLI or

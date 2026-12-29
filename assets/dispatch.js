@@ -53,7 +53,7 @@ const PAST = { blocked: "Asked you something", idle: "Stopped", ended: "Closed" 
 
 const intro = () => html`<div class="dispatch-intro">
   <h2>What should your agents work on?</h2>
-  <p>Describe a task in plain words. Dispatch finds the machine that has the repository and the most room, and offers to start an agent there. You approve each step before it runs, unless Settings lets Dispatch go ahead on its own.</p>
+  <p>Describe a task in plain words. Dispatch finds the machine that has the repository and the most room, and offers to start an agent there. Each step it proposes in Yardbell waits for you, unless Settings lets Dispatch go ahead on its own.</p>
   <p class="help">Dispatch runs ${runsOnText(backend)} on this machine with Yardbell's own tools. It can start, read and answer sessions.</p>
   <p class="help">Type <kbd>/</kbd> to use one of your tasks, or <kbd>@</kbd> to name a machine, session or folder.</p>
 </div>`;

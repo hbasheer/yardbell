@@ -123,6 +123,11 @@ impl Backend for OpenClaude {
     }
 
     fn launch(&self, argv: Vec<String>, turn: &TurnSpec) -> Result<Launch, String> {
+        let prompt = ways::as_message(turn.prompt.to_string());
+        let turn = &TurnSpec {
+            prompt: &prompt,
+            ..*turn
+        };
         let mut launch = claude::launch(argv, turn, "")?;
         launch.argv.extend(words(&["--tools", ""]));
         launch.cwd = Some(ways::folder(turn.dir, turn.conversation)?);
@@ -523,6 +528,7 @@ impl Backend for Dsh {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::attachments::File;
     use super::super::tests::turn;
     use super::*;
 
@@ -566,10 +572,8 @@ mod tests {
                 );
                 let folder = ways::folder(dir.path(), spec.conversation).unwrap();
                 assert_eq!(launch.cwd.as_deref(), Some(folder.as_path()), "{label}");
-                if label != "OpenClaude" {
-                    let said = format!("{argv}{}", launch.stdin.unwrap_or_default());
-                    assert!(said.contains("My message: --help me"), "{label}: {said}");
-                }
+                let said = format!("{argv}{}", launch.stdin.unwrap_or_default());
+                assert!(said.contains("My message: --help me"), "{label}: {said}");
                 if resume.is_some() && label != "Pi" {
                     assert!(argv.contains("s1"), "{label} goes on: {argv}");
                 }
@@ -589,6 +593,42 @@ mod tests {
             "{held}"
         );
         assert!(!held.contains(turn(dir.path(), "", &[]).token), "{held}");
+    }
+
+    #[test]
+    fn openclaude_never_reads_a_message_as_a_command_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = [File {
+            kind: Kind::Text,
+            shown: "ci.log".into(),
+            name: "ci.log".into(),
+            file: "1.txt".into(),
+            path: dir.path().join("1.txt"),
+            bytes: b"red".to_vec(),
+        }];
+        for resume in [None, Some("s1")] {
+            let spec = |files| TurnSpec {
+                resume,
+                ..turn(dir.path(), "/ship", files)
+            };
+            let launch = |files| {
+                OpenClaude
+                    .launch(vec!["openclaude".into()], &spec(files))
+                    .unwrap()
+            };
+            let argv = launch(&[]).argv;
+            assert!(argv.contains(&"My message: /ship".into()), "{argv:?}");
+            assert!(!argv.contains(&"/ship".into()), "{argv:?}");
+            assert_eq!(argv.contains(&"--resume".into()), resume.is_some());
+
+            let sent: Value = serde_json::from_str(&launch(&file).stdin.unwrap()).unwrap();
+            let content = &sent["message"]["content"];
+            assert_eq!(content[0]["text"], "My message: /ship");
+            assert_eq!(content[1]["text"], text_block("ci.log", b"red"));
+
+            let claude = Claude.launch(vec!["claude".into()], &spec(&[])).unwrap();
+            assert!(claude.argv.contains(&"/ship".into()), "as the person's own");
+        }
     }
 
     #[test]

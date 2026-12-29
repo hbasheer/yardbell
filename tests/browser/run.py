@@ -7529,6 +7529,9 @@ class Suite:
         b.goto(self.url("/settings#dispatch"))
         b.wait("document.getElementById('runs-on-note').textContent.includes('Claude Code is ready. Checked: ')", "the answer about the agents")
         b.wait("document.getElementById('runs-on-note').textContent.includes('your hooks and plugins run')", "what Claude Code keeps")
+        about = b.js("document.getElementById('runs-on-help').textContent")
+        if about != "Dispatch works with Yardbell's own tools. Agents on this machine, below, says what else each agent could use. A conversation stays on the agent it started on; a new model applies from the next message.":
+            raise Failure(f"Dispatch runs on is explained as: {about}")
         for width in (1280, 390):
             b.viewport(width, 800)
             try:

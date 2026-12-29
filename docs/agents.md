@@ -105,7 +105,7 @@ except its own tools, and gives it no files and no terminal.
 | Muse | ACP | 1.5.5 | Its shell and file tools stay on. It is told to ask before it uses them, and Yardbell refuses, but it may not ask every time. Your own tool servers may load too. |
 | OMP | ACP | main on 2026-12-28 | Its shell and file tools stay on, since the switch for them hides Yardbell's tools as well. Yardbell refuses the commands and edits it asks about, but it does not ask before every tool. Its extensions, skills and rules are switched off. Your own tool servers may load too. |
 | Open Interpreter | ACP | main on 2026-12-28 | Its shell stays on, in its read-only sandbox, so it can still read your files. Yardbell refuses what it asks permission for. Your own tool servers may load too. |
-| OpenClaude | own message mode | 0.40.0 | Its own tools are switched off and only Yardbell's tool server is loaded. |
+| OpenClaude | own message mode | 0.40.0 | Its own tools are switched off and only Yardbell's tool server is loaded. Your own OpenClaude hooks and plugins still run. |
 | OpenCode 2 | ACP | documentation of 2026-12-28 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too. |
 | OpenHands | ACP | main on 2026-12-28 | Its shell and file tools stay on. It asks before each step, and Yardbell refuses. Your own tool servers may load too. |
 | Pi | own message mode | 1.12.0 | Its own tools, extensions and skills are switched off when it starts, apart from its support for tool servers. Your own Pi tool servers load too. |

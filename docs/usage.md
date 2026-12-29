@@ -927,9 +927,9 @@ Dispatch runs on an agent installed on the machine Yardbell runs on, with your s
 | Gemini CLI | 0.61.0 or newer | `gemini`, with its JSON output |
 | opencode | 1.14.41 or newer, not 2 | `opencode run` |
 
-The limits of these four were checked, and [they differ](#what-the-four-agents-keep-of-yours). Codex,
-Gemini CLI and opencode keep to Yardbell's tools unless an administrator set them up otherwise. Claude
-Code still follows your own Claude Code settings.
+The limits of these four were checked, and [they differ](#what-the-four-agents-keep-of-yours). Gemini
+CLI and opencode keep to Yardbell's tools unless an administrator set them up otherwise. Codex can also
+read files, in a read-only sandbox. Claude Code still follows your own Claude Code settings.
 
 Dispatch can also run on 33 more of the agents Yardbell knows, and on your own agents that speak the
 Agent Client Protocol, but those are **not confirmed and were never tested**: Yardbell's authors only
@@ -1002,9 +1002,10 @@ question from Yardbell, and so can Claude Code's own tools that ask for no permi
 files. A message that starts with `/` can run one of your Claude Code commands or skills. To limit
 this, change what you allow in Claude Code, or run Dispatch on one of the other three.
 
-**Codex** does not read your `config.toml` and rules, its shell and file tools are switched off, and so
-are its hooks and plugins. Settings an administrator gives Codex, such as in `/etc/codex`, still apply,
-and MCP servers named there can start.
+**Codex** does not read your `config.toml` and rules, and its hooks and plugins are switched off. Its
+shell is switched off. What remains, such as its file edits and sub-agents, runs in a read-only sandbox,
+so it can still read files but not change them. Settings an administrator gives Codex, such as in
+`/etc/codex`, still apply, and MCP servers named there can start.
 
 **Gemini CLI** is held to Yardbell's tools by a policy, and your own MCP servers, hooks, extensions and
 skills are left out. Settings an administrator gives it, in `/etc/gemini-cli/settings.json`
@@ -1111,8 +1112,10 @@ also dropped after 30 days. The trash icon in a follow-up card's corner deletes 
 or every one on the card, and **Clear decided** also removes decided follow-ups, except those of work
 that is still going.
 
-Dispatch asks before it acts. Each step that starts, stops or types into a session appears as a
-card with the machine, folder, branch, agent and task (or the text to type), and waits for you:
+Dispatch asks before it acts in Yardbell. Each step that starts, stops or types into a session appears
+as a card with the machine, folder, branch, agent and task (or the text to type), and waits for you.
+What an agent does with tools of its own is not such a step and gets no card, see
+[What the four agents keep of yours](#what-the-four-agents-keep-of-yours).
 
 - **Approve** runs it. The card then says what happened, with **Open** for a session it started.
 - **Edit** lets you change the machine, folder, branch, agent and task, or the text, and then
@@ -1238,10 +1241,10 @@ conversation never stops the sessions it started. The agent Dispatch runs on mus
 signed in on the host.
 
 On Codex, Dispatch needs Codex 0.165.0 or newer and says so when the host has an older one. It
-starts Codex without your `~/.codex/config.toml`, with a read-only sandbox, Codex's own shell,
-browser and other tools that act outside it turned off, and Yardbell's tools allowed without Codex
-asking, so every step still goes through your approval setting and rules here, exactly as on Claude
-Code. Codex can still read files and use its sub-agents, which the sandbox keeps from writing. Codex
+starts Codex without your `~/.codex/config.toml`, with Codex's own shell, browser and other tools that
+act outside its sandbox turned off. What remains, such as its file edits and sub-agents, runs in a
+read-only sandbox, so it can still read files but not change them. Codex does not ask before it uses
+Yardbell's tools, since your approval setting and rules here decide those steps, as on every agent. Codex
 replies arrive whole rather than as they are written. When Codex cannot reach Yardbell's tools, the
 message fails with an error that says so, instead of a reply that could not do anything.
 
@@ -1427,7 +1430,7 @@ after it. {url}". A task without them gets the ticket added at the end. Each tic
 conversation per event, also after a restart, and the tickets that already match when a trigger
 starts watching (when you add it, change what it watches, or turn it back on) are left alone.
 
-A triggered conversation runs like one you typed: each step follows your Dispatch rules, so nothing
+A triggered conversation runs like one you typed: each step follows your Dispatch rules, so no step
 starts, stops or types into a session unless the rules allow it, and steps that ask wait for you.
 It is named after the task, marked with a clock in the list, and opens with **Started by the
 trigger** and its name, the task and the version of it that ran, what set it off and when, with

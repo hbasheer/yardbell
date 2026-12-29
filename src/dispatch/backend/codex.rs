@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 
 pub(in crate::dispatch) const TOKEN_ENV: &str = "YARDBELL_DISPATCH_TOKEN";
 const SERVER: &str = "yardbell";
-// Codex's own tools that act outside the read-only sandbox, so that Dispatch acts only through
-// Yardbell's tools and their approvals. Code mode stays on: Codex's models call MCP tools through
-// it. Codex refuses an unknown name, so a rename in a later release fails the turn instead of
-// leaving a tool on.
+// Codex's own tools that act outside the read-only sandbox. What remains can read files but change
+// nothing, so that Dispatch acts only through Yardbell's tools and their approvals. Code mode stays
+// on: Codex's models call MCP tools through it. Codex refuses an unknown name, so a rename in a
+// later release fails the turn instead of leaving a tool on.
 const BUILT_IN: [&str; 14] = [
     "shell_tool",
     "unified_exec",

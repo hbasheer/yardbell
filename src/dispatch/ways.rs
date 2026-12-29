@@ -127,7 +127,7 @@ pub(super) static WAYS: [Way; 47] = [
     confirmed(
         "codex",
         "0.165.0",
-        "Checked: its shell and file tools are switched off, and your own tool servers, hooks and plugins are left out. Settings an administrator gives Codex still apply.",
+        "Checked: its shell is switched off. What remains, such as its file edits and sub-agents, runs in a read-only sandbox, so it can still read files but not change them. Your own tool servers, hooks and plugins are left out. Settings an administrator gives Codex still apply.",
     ),
     confirmed(
         "gemini",
@@ -444,7 +444,7 @@ pub(super) static WAYS: [Way; 47] = [
         "openclaude",
         "openclaude",
         "0.40.0",
-        "Its own tools are switched off and only Yardbell's tool server is loaded.",
+        "Its own tools are switched off and only Yardbell's tool server is loaded. Your own OpenClaude hooks and plugins still run.",
         &lines::OpenClaude,
         "openclaude -p --output-format stream-json --tools \"\" --strict-mcp-config",
     ),
@@ -731,6 +731,7 @@ mod tests {
 
     #[test]
     fn a_warning_says_what_stays_on() {
+        const CODEX: &str = "shell is switched off. What remains, such as its file edits and sub-agents, runs in a read-only sandbox, so it can still read files but not change them";
         let limits = |name: &str| way(name).unwrap().limits;
         for name in [
             "cursor",
@@ -759,6 +760,8 @@ mod tests {
         // Claude Code is started without a limit on these, so nothing may promise one.
         assert!(limits("claude").contains("your hooks and plugins run"));
         assert!(limits("claude").contains("commands and tools you allowed there"));
+        assert!(limits("openclaude").contains("hooks and plugins still run"));
+        assert!(limits("codex").contains(CODEX));
         for name in ["codex", "gemini", "opencode"] {
             assert!(limits(name).contains("administrator"), "{name}");
         }
@@ -770,6 +773,24 @@ mod tests {
                 w.name
             );
         }
+        for (place, text) in [
+            ("usage.md", include_str!("../../docs/usage.md")),
+            ("SECURITY.md", include_str!("../../SECURITY.md")),
+        ] {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(text.contains(CODEX), "{place}");
+        }
+        let security = include_str!("../../SECURITY.md");
+        let rows = docs.lines().skip_while(|l| !l.starts_with("| Agent | How"));
+        let unconfirmed: Vec<&str> = rows
+            .skip(2)
+            .map_while(|l| l.strip_prefix("| ")?.split(" |").next())
+            .collect();
+        assert_eq!(unconfirmed.len(), 33);
+        let listed = security.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (last, others) = unconfirmed.split_last().unwrap();
+        let all = format!("{} and {last}", others.join(", "));
+        assert!(listed.contains(&all), "SECURITY.md does not name {all}");
     }
 
     // As both merge settings: a key that is there keeps its place, a new one goes to the end.
