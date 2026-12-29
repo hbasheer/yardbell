@@ -5,12 +5,12 @@ import { Check, Download, ExternalLink, Loader2, RefreshCw, Search } from 'lucid
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/class-names'
-import { confirmAction } from '@/lib/confirm'
+import { askText, confirmAction } from '@/lib/confirm'
 import { api } from '@/pipelines/model'
 import type { SettingsData } from './Integrations'
 import { Section } from './ui'
 
-type Entry = { name: string; label: string; command: string; install?: string | null; homepage?: string | null; open_source: boolean; custom: boolean }
+type Entry = { name: string; label: string; command: string; install?: string | null; homepage?: string | null; open_source: boolean; custom: boolean; acp?: string | null }
 type Filter = 'all' | 'installed' | 'missing' | 'open'
 
 const TILE = ['bg-sky-500/15 text-sky-700 dark:text-sky-300', 'bg-violet-500/15 text-violet-700 dark:text-violet-300', 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300', 'bg-amber-500/15 text-amber-700 dark:text-amber-300', 'bg-rose-500/15 text-rose-700 dark:text-rose-300']
@@ -37,8 +37,9 @@ export function AgentsSection({ data }: { data: SettingsData }) {
       () => setInstalled((x) => ({ ...x, [m]: [] }))
     )
   }
+  const read = () => api<{ agents: Entry[] }>('GET', '/api/agents/catalog').then((r) => setList(r.agents), (e) => toast.error(e.message))
   useEffect(() => {
-    api<{ agents: Entry[] }>('GET', '/api/agents/catalog').then((r) => setList(r.agents), (e) => toast.error(e.message))
+    void read()
     machines.forEach((m) => check(m))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -74,6 +75,24 @@ export function AgentsSection({ data }: { data: SettingsData }) {
       toast.error((e as Error).message)
     } finally {
       setBusy('')
+    }
+  }
+
+  const editAcp = async (a: Entry) => {
+    const acp = await askText({
+      title: `ACP start command for ${a.label}`,
+      body: "The command that starts it as an Agent Client Protocol agent, like my-agent --acp, without quotes or shell signs. Dispatch can then run on it once you turn it on in Settings, Dispatch. Changing it turns it off again.",
+      confirm: 'Save',
+      value: a.acp || '',
+      optional: true
+    })
+    if (acp === null) return
+    try {
+      await api('POST', `/api/settings/agents/${encodeURIComponent(a.name)}/acp`, { acp })
+      toast(acp.trim() ? `Saved. Turn ${a.label} on in Settings, Dispatch to use it there.` : `Dispatch can no longer run on ${a.label}.`)
+      await read()
+    } catch (e) {
+      toast.error((e as Error).message)
     }
   }
 
@@ -142,6 +161,11 @@ export function AgentsSection({ data }: { data: SettingsData }) {
                   {also.length > 0 && <span> · also on {also.join(', ')}</span>}
                 </p>
               </div>
+              {a.custom && (
+                <Button size="xs" variant="ghost" title={a.acp || undefined} aria-label={a.acp ? `Edit the ACP command of ${a.label}` : `Set up ${a.label} for Dispatch`} onClick={() => editAcp(a)}>
+                  {a.acp ? 'Edit ACP command' : 'Set up for Dispatch'}
+                </Button>
+              )}
               {a.homepage && (on || a.install) && (
                 <a href={a.homepage} target="_blank" rel="noopener noreferrer" title="Docs" aria-label={`${a.label} docs`} className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
                   <ExternalLink className="size-3.5" />

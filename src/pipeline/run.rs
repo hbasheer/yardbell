@@ -1906,8 +1906,8 @@ impl World for Live {
             let (id, mut rx) = self
                 .app
                 .dispatch
-                .ask(
-                    Some(conversation),
+                .ask_for_pipeline(
+                    conversation,
                     text,
                     self.cfg.port,
                     &self.cfg.dispatch,

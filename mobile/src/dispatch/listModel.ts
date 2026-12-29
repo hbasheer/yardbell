@@ -1,3 +1,4 @@
+import { dispatchAgentName } from './composer/models'
 import type { ConversationSummary } from './types'
 
 export type ConversationRow = ConversationSummary & { serverId: string; machine: string; pipeline?: boolean }
@@ -42,7 +43,7 @@ export function stateWord(chat: ConversationSummary, now: number = Date.now()): 
 }
 
 export function footerOf(chat: ConversationSummary): string {
-  const backend = chat.backend === 'codex' ? 'Codex' : chat.backend === 'claude' ? 'Claude' : ''
+  const backend = chat.backend === 'claude' ? 'Claude' : chat.backend ? dispatchAgentName(chat.backend) : ''
   return [chat.ai ? "The AI's" : '', chat.trigger ? `Trigger ${chat.trigger}` : '', backend].filter(Boolean).join(' · ')
 }
 

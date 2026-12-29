@@ -11,6 +11,25 @@ pub struct Agent {
     pub process: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_arg: Option<String>,
+    // What starts it as an Agent Client Protocol agent, which is how Dispatch can run on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<String>,
+}
+
+// The command is split at its spaces and started without a shell.
+pub fn acp_problem(command: &str) -> Option<String> {
+    if command.split_whitespace().next().is_none() {
+        return Some("has an empty ACP start command, leave it out instead".into());
+    }
+    let shell = |c: char| c.is_control() || "'\"`$;&|<>(){}*?[]!#\\".contains(c);
+    command.contains(shell).then(|| {
+        "has an ACP start command with quotes or shell signs, which Yardbell does not read. Give a program and plain arguments, or put the rest in a script"
+            .into()
+    })
+}
+
+pub fn builtin_label(name: &str) -> Option<&'static str> {
+    BUILTIN.iter().find(|b| b.0 == name).map(|b| b.1)
 }
 
 impl Agent {
@@ -452,6 +471,7 @@ pub fn builtin() -> Vec<Agent> {
                 resume: resume.to_string(),
                 process: process.map(str::to_string),
                 prompt_arg: prompt_arg.map(str::to_string),
+                acp: None,
             },
         )
         .collect()
@@ -524,6 +544,7 @@ mod tests {
             resume: resume.into(),
             process: None,
             prompt_arg: None,
+            acp: None,
         }
     }
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { modelChange } from '../../dispatch/composer/models'
 import {
   agentNote,
   cleanRule,
@@ -9,6 +10,7 @@ import {
   instructionsCounter,
   modelChoices,
   modelSummary,
+  mustTurnOn,
   newSessionAgents,
   normalizeApproval,
   normalizeRule,
@@ -17,7 +19,11 @@ import {
   ruleSummary,
   newRule,
   ruleNotice,
+  runsOnChoices,
+  runsOnNote,
+  othersNote,
   savedNotice,
+  turnOnWarning,
   withStep,
   withTyped
 } from './dispatchModel'
@@ -124,6 +130,50 @@ describe('models and agents', () => {
     expect(agentNote(null, 'codex')).toEqual({ text: 'Checking this machine...', missing: false })
     expect(agentNote({ here: 'hp', installed: ['claude'] }, 'claude')).toEqual({ text: 'Installed on hp', missing: false })
     expect(agentNote({ here: 'hp', installed: ['claude'] }, 'codex')).toEqual({ text: 'Not found on hp', missing: true })
+  })
+
+  it('says why an agent cannot run Dispatch, and falls back on an older server', () => {
+    const found = {
+      agents: [
+        { name: 'claude', label: 'Claude Code', ready: true, problem: null },
+        { name: 'gemini', label: 'Gemini CLI', ready: false, problem: 'Gemini CLI is not installed on this machine, Dispatch needs it' }
+      ],
+      others: [{ name: 'freebuff', label: 'Freebuff' }]
+    }
+    expect(runsOnNote(found, null, 'claude')).toEqual({ text: 'Installed where Dispatch runs', missing: false })
+    expect(runsOnNote(found, null, 'gemini')).toEqual({ text: 'Gemini CLI is not installed on this machine, Dispatch needs it', missing: true })
+    expect(runsOnNote(undefined, { here: 'hp', installed: ['claude'] }, 'codex')).toEqual({ text: 'Not found on hp', missing: true })
+    expect(othersNote(found)).toBe('Dispatch cannot run on Freebuff.')
+    expect(othersNote({ agents: [], others: [{ name: 'aider', label: 'Aider', reason: 'it takes no outside tools' }] })).toBe('Dispatch cannot run on Aider: it takes no outside tools.')
+    expect(othersNote(undefined)).toBeNull()
+  })
+
+  it('offers the installed agents, and the saved one when it is gone', () => {
+    const agent = (name: string, more = {}) => ({ name, label: name, ready: true, problem: null, installed: true, confirmed: true, on: true, ...more })
+    const qwen = agent('qwen', { ready: false, confirmed: false, on: false, problem: 'off', command: 'qwen --acp' })
+    const gone = agent('codex', { ready: false, installed: false, problem: 'Codex is not installed' })
+    const found = { agents: [agent('claude'), qwen, gone], others: [] }
+    expect(runsOnChoices(found, settings, 'claude').map((a) => a.name)).toEqual(['claude', 'qwen'])
+    expect(runsOnChoices(found, settings, 'codex').map((a) => a.name)).toEqual(['claude', 'qwen', 'codex'])
+    expect(runsOnChoices(undefined, settings, 'codex').map((a) => a.label)).toEqual(['Codex'])
+    expect([qwen, gone, agent('claude')].map(mustTurnOn)).toEqual([true, false, false])
+    expect(turnOnWarning(qwen)).toMatch('outside your approval rules')
+    expect(turnOnWarning(qwen)).toMatch('read your saved secrets and change Yardbell\'s settings')
+    expect(turnOnWarning(qwen)).toMatch('qwen --acp')
+  })
+
+  it('leaves the model of any other agent to the agent', () => {
+    const dispatch = { runs_on: 'qwen', model: 'opus' }
+    expect(modelSummary({ ...settings, dispatch })).toBe("qwen's default model")
+    expect(modelChange(dispatch, 'x')).toEqual({})
+    expect(modelChoices('qwen', settings, 'Qwen').map((c) => c.id)).toEqual([''])
+  })
+
+  it('keeps a model for each agent and lets one be typed where no list is known', () => {
+    const dispatch = { runs_on: 'gemini', model: 'opus', gemini_model: 'gemini-2.5-pro' }
+    expect(modelSummary({ ...settings, dispatch })).toBe('gemini-2.5-pro')
+    expect(modelSummary({ ...settings, dispatch: { runs_on: 'opencode' } })).toBe("opencode's default model")
+    expect(modelChoices('gemini', settings, 'Gemini CLI').map((c) => c.id)).toEqual([''])
   })
 
   it('lists agents for new sessions, hiding ones installed nowhere unless chosen', () => {

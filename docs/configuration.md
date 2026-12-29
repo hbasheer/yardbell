@@ -438,9 +438,11 @@ dispatch:
     acme/web work goes to devbox unless it is down.
     Branch names look like eng-1234-short-name.
   agent: codex                    # agent it starts in new sessions; empty uses default_agent
-  runs_on: codex                  # claude (the default) or codex: what Dispatch itself runs on
+  runs_on: codex                  # what Dispatch itself runs on: claude (the default), codex, gemini, opencode or another agent
   model: haiku                    # sonnet, opus or haiku; empty uses Claude Code's default
   codex_model: gpt-6.1-sol        # the Codex model when runs_on is codex; empty uses Codex's default
+  gemini_model: gemini-2.5-pro    # the same for gemini
+  opencode_model: anthropic/claude-sonnet-5-6  # the same for opencode, as provider/model
   approval: prompt                # prompt (the default), allow or deny
   rules:                          # optional, see below
     - action: stop_session
@@ -454,14 +456,21 @@ dispatch:
 ```
 
 `instructions` is at most 4000 characters. `runs_on` chooses the agent Dispatch itself runs on the
-host, `claude` or `codex`; `agent` only chooses what it starts on the machines. `model` stays the
+host: `claude`, `codex`, `gemini`, `opencode`, or the name of another agent you turned on in Settings
+(see [Agents Dispatch can run on](usage.md#agents-dispatch-can-run-on)); `agent` only chooses what it
+starts on the machines. `model` stays the
 Claude Code model whichever `runs_on` says, so switching never leaves an invalid model behind.
 `codex_model` is any Codex model name, up to 64 letters, digits, dots, dashes and underscores, and
-Settings suggests the ones in Codex's own list and says when the name is not in it. A change to
+Settings suggests the ones in Codex's own list and says when the name is not in it. `gemini_model`
+follows the same rule, and `opencode_model` is a provider and a model, up to 128 characters. A change to
 `runs_on` only applies to new conversations, since a conversation stays on the agent it started on.
-A change to either model applies from the next message, in open conversations too. With
-`runs_on` and `codex_model` at their defaults neither is written to `yardbell.yml`, so 0.7.5 still
-reads it.
+A change to a model applies from the next message, in open conversations too. With
+`runs_on` and these models at their defaults none is written to `yardbell.yml`, so an older version
+still reads it. A version from before `gemini` and `opencode` refuses the file while `runs_on` names
+any agent but `claude` and `codex`, so switch back to one of those before you go back to it.
+
+`turned_on` holds the agents without confirmed limits that you turned on, each with the command you
+agreed to. Settings writes it. An entry whose command is not what Yardbell would start now is dropped.
 
 `approval` decides what happens when Dispatch starts, stops, types into or reviews a session:
 `prompt` makes it a step that waits for you to approve, edit or reject it, `allow` runs it at once

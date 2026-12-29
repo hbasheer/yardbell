@@ -787,6 +787,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         )
         .route("/dispatch/usage", get(dispatch_usage))
         .route("/dispatch/runs-on", get(dispatch_runs_on))
+        .route("/dispatch/agents", get(dispatch_agents))
         .route("/dispatch/usage/refresh", post(dispatch_usage_refresh))
         .route("/api/usage/stats", get(usage_stats))
         .route(
@@ -1350,9 +1351,12 @@ async fn dispatch_runs_on(AxState(app): AxState<Arc<AppState>>) -> Response {
             .map(|a| a.display())
             .unwrap_or_else(|| runs_on.label().to_string())
     };
-    let agents: serde_json::Map<String, Value> = crate::config::RunsOn::ALL
-        .iter()
-        .map(|&r| {
+    let others = cfg.iter().flat_map(|c| c.agents());
+    let others = others.filter(|a| crate::dispatch::start_command(a).is_some());
+    let agents: serde_json::Map<String, Value> = crate::config::RunsOn::CONFIRMED
+        .into_iter()
+        .chain(others.filter_map(|a| crate::config::RunsOn::named(&a.name)))
+        .map(|r| {
             let agent = json!({ "label": label(r), "model": settings.model_for(r) });
             (r.name().to_string(), agent)
         })
@@ -1371,6 +1375,15 @@ async fn dispatch_runs_on(AxState(app): AxState<Arc<AppState>>) -> Response {
         "voice_mode": voice_mode,
     }))
     .into_response()
+}
+
+// The agents Dispatch can run on where Yardbell runs, asked of the machine each time so that one
+// installed or removed a moment ago is right.
+async fn dispatch_agents(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError> {
+    let cfg = app.config()?;
+    let found = app.dispatch.agents(&cfg.agents(), &cfg.dispatch).await;
+    let found = found.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(found).into_response())
 }
 
 async fn dispatch_transcribe(
@@ -2962,6 +2975,7 @@ async fn agent_catalog(AxState(app): AxState<Arc<AppState>>) -> Result<Response,
                 "homepage": g.as_ref().map(|g| g.homepage),
                 "open_source": g.as_ref().is_some_and(|g| g.open_source),
                 "custom": g.is_none(),
+                "acp": a.acp,
             })
         })
         .collect();

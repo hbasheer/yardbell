@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useRef } from 'react'
 import type { PairedServer } from '../../servers/store'
-import { getMemory, getServerSettings, getTriggers, type ServerSettings } from '../serverApi'
+import { getDispatchAgents, getMemory, getServerSettings, getTriggers, type ServerSettings } from '../serverApi'
 import { useGuardedTask } from '../../pipelines/queries'
 
 export const serverSettingsKey = (serverId: string) => ['server-settings', serverId] as const
@@ -34,6 +34,10 @@ export function useServerSettings(server: PairedServer) {
 
 export function useMemory(server: PairedServer) {
   return useQuery({ queryKey: memoryKey(server.id), queryFn: () => getMemory(server), meta: { serverId: server.id } })
+}
+
+export function useDispatchAgents(server: PairedServer) {
+  return useQuery({ queryKey: ['dispatch-agents', server.id], queryFn: () => getDispatchAgents(server), retry: false, meta: { serverId: server.id } })
 }
 
 export function useTriggers(server: PairedServer, poll: boolean) {

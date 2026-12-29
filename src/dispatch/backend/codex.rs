@@ -1,19 +1,16 @@
 use super::super::attachments::{codex_pdf, text_block, Kind};
-use super::super::mcp_config::CONVERSATION_HEADER;
 use super::{assistant, short, tool_text, Backend, Launch, TurnSpec, TOOLS};
 use crate::config::RunsOn;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-// The oldest Codex these flags, feature names and event shapes were checked against.
-pub(in crate::dispatch) const MIN_VERSION: [u64; 3] = [0, 165, 0];
 pub(in crate::dispatch) const TOKEN_ENV: &str = "YARDBELL_DISPATCH_TOKEN";
 const SERVER: &str = "yardbell";
-// Codex's own tools that act outside the read-only sandbox, so that Dispatch acts only through
-// Yardbell's tools and their approvals. Code mode stays on: Codex's models call MCP tools through
-// it. Codex refuses an unknown name, so a rename in a later release fails the turn instead of
-// leaving a tool on.
+// Codex's own tools that act outside the read-only sandbox. What remains can read files but change
+// nothing, so that Dispatch acts only through Yardbell's tools and their approvals. Code mode stays
+// on: Codex's models call MCP tools through it. Codex refuses an unknown name, so a rename in a
+// later release fails the turn instead of leaving a tool on.
 const BUILT_IN: [&str; 14] = [
     "shell_tool",
     "unified_exec",
@@ -49,6 +46,10 @@ impl Backend for Codex {
 
     fn binary(&self) -> &'static str {
         "codex"
+    }
+
+    fn min_version(&self) -> Option<[u64; 3]> {
+        Some([0, 165, 0])
     }
 
     // The user's ~/.codex/config.toml is never read, so their own profiles and approval
@@ -92,15 +93,6 @@ impl Backend for Codex {
         );
         set(
             &mut argv,
-            &format!("{server}.http_headers"),
-            format!(
-                "{{{}={}}}",
-                toml_str(CONVERSATION_HEADER),
-                toml_str(turn.conversation)
-            ),
-        );
-        set(
-            &mut argv,
             &format!("{server}.enabled_tools"),
             format!("[{}]", TOOLS.map(toml_str).join(","),),
         );
@@ -140,6 +132,9 @@ impl Backend for Codex {
             argv,
             env: vec![(TOKEN_ENV.to_string(), turn.token.to_string())],
             stdin: Some(prompt),
+            cwd: None,
+            unset: &[],
+            no_sign_in: false,
         })
     }
 
@@ -241,46 +236,6 @@ fn completed(item: &Value, tools: &mut HashMap<String, String>) -> Vec<Value> {
             Vec::new()
         }
         None => Vec::new(),
-    }
-}
-
-// `codex --version` prints `codex-cli 0.165.0`.
-pub(in crate::dispatch) fn check_version(printed: &str) -> Result<(), String> {
-    let wanted = MIN_VERSION.map(|n| n.to_string()).join(".");
-    let found = printed.split_whitespace().last().unwrap_or_default();
-    let parts: Vec<u64> = found
-        .split('.')
-        .map_while(|part| {
-            let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
-            digits.parse().ok()
-        })
-        .collect();
-    if parts.len() < 3 {
-        return Err(format!(
-            "Dispatch needs Codex {wanted} or newer, and cannot tell which version this machine has (codex --version printed {:?})",
-            printed.trim()
-        ));
-    }
-    if parts[..3] < MIN_VERSION[..] {
-        return Err(format!(
-            "Dispatch needs Codex {wanted} or newer, and this machine has {found}. Update Codex, then send the message again"
-        ));
-    }
-    Ok(())
-}
-
-// Codex runs on without a server it cannot reach, and only says so on stderr.
-pub(in crate::dispatch) fn unreachable(stderr: &str) -> String {
-    let said = stderr
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| line.to_lowercase().contains("mcp"))
-        .map(|line| line.chars().take(300).collect::<String>());
-    let base = "Codex could not reach Yardbell's tools, so Dispatch could not act on this message";
-    match said {
-        Some(said) => format!("{base}. Codex said: {said}"),
-        None => base.to_string(),
     }
 }
 
@@ -412,7 +367,13 @@ pub(in crate::dispatch) async fn usage_after(home: PathBuf, thread: String) -> O
 
 #[cfg(test)]
 mod tests {
+    use super::super::unreachable;
     use super::*;
+
+    // `codex --version` prints `codex-cli 0.165.0`.
+    fn check_version(printed: &str) -> Result<(), String> {
+        super::super::check_version(&Codex, printed)
+    }
 
     // Lines a real `codex exec --json` printed (codex-cli 0.165.0) for a turn that called
     // Yardbell's list_machines, one that Codex refused to run, and the warnings it gives.
@@ -606,12 +567,12 @@ mod tests {
     fn an_unreachable_server_is_explained() {
         let stderr = "2026-10-28T21:18:45Z ERROR rmcp::transport::worker: worker quit\nError: thread/start failed: required MCP servers failed to initialize: yardbell: handshaking failed\n";
         assert_eq!(
-            unreachable(stderr),
+            unreachable("Codex", stderr),
             "Codex could not reach Yardbell's tools, so Dispatch could not act on this message. Codex said: Error: thread/start failed: required MCP servers failed to initialize: yardbell: handshaking failed"
         );
         assert!(mentions_mcp(stderr));
         assert_eq!(
-            unreachable(""),
+            unreachable("Codex", ""),
             "Codex could not reach Yardbell's tools, so Dispatch could not act on this message"
         );
     }

@@ -36,6 +36,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/settings/linear", post(linear_save))
         .route("/api/settings/deploy-steps", post(deploy_steps_save))
         .route("/api/settings/agents", post(add_agent))
+        .route("/api/settings/agents/{name}/acp", post(agent_acp))
         .route("/api/settings/devices", get(devices))
         .route("/api/settings/devices/{id}/revoke", post(device_revoke))
         .route("/api/settings/mcp/on", post(mcp_on))
@@ -46,6 +47,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/settings/linear/check", post(linear_check))
         .route("/api/settings/secrets/move", post(secrets_move))
         .route("/api/settings/dispatch", post(dispatch))
+        .route("/api/settings/dispatch/agent", post(dispatch_agent))
         .route("/api/settings/voice", post(voice))
         .route("/api/settings/voice/check", post(voice_check))
         .route("/api/settings/keep-awake", post(keep_awake))
@@ -134,7 +136,7 @@ async fn show(AxState(app): AxState<Arc<AppState>>) -> Result<Response, ApiError
         "voice": cfg.voice,
         "keep_awake": app.awake.status(),
         "codex_models": app.dispatch.codex_models(),
-        "dispatch_runs_on": crate::config::RunsOn::ALL.map(|r| r.name()),
+        "dispatch_runs_on": crate::dispatch::offered(&cfg.dispatch),
         "agents": cfg
             .agents()
             .iter()
@@ -582,10 +584,46 @@ async fn add_agent(
     Ok(Json(json!({ "name": agent.name, "label": agent.display() })).into_response())
 }
 
+#[derive(Deserialize)]
+struct AcpEdit {
+    acp: String,
+}
+
+async fn agent_acp(
+    AxState(app): AxState<Arc<AppState>>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    Json(edit): Json<AcpEdit>,
+) -> Result<Response, ApiError> {
+    app.settings.set_acp(&name, &edit.acp).map_err(bad)?;
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+// The command is the one the person was shown with the warning, so they never agree to another.
+#[derive(Deserialize)]
+struct TurnOn {
+    name: String,
+    on: bool,
+    #[serde(default)]
+    command: String,
+}
+
+async fn dispatch_agent(
+    AxState(app): AxState<Arc<AppState>>,
+    Json(req): Json<TurnOn>,
+) -> Result<Response, ApiError> {
+    app.settings
+        .turn_on_agent(&req.name, req.on.then_some(req.command.as_str()))
+        .map_err(bad)?;
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
 async fn dispatch(
     AxState(app): AxState<Arc<AppState>>,
-    Json(req): Json<crate::config::DispatchSettings>,
+    Json(mut sent): Json<serde_json::Value>,
 ) -> Result<Response, ApiError> {
+    app.config()?.dispatch.keep_unsent(&mut sent);
+    let req: crate::config::DispatchSettings =
+        serde_json::from_value(sent).map_err(|e| bad(e.to_string()))?;
     let rules = req
         .rules
         .into_iter()

@@ -1,5 +1,5 @@
-import { CLAUDE_MODELS, CODEX_MODELS, type ModelChoice } from '../../dispatch/composer/models'
-import type { DispatchRule, DispatchSettings, ServerSettings } from '../serverApi'
+import { CLAUDE_MODELS, CODEX_MODELS, currentModel, dispatchAgentName, picksModel, typesModel, type ModelChoice } from '../../dispatch/composer/models'
+import type { DispatchAgent, DispatchAgents, DispatchRule, DispatchSettings, ServerSettings } from '../serverApi'
 
 export const INSTRUCTIONS_LIMIT = 4000
 
@@ -71,7 +71,7 @@ export const RULES_HELP =
 export const INSTRUCTIONS_HELP = "Added to Dispatch's prompt for every conversation, and followed before its own defaults."
 
 export const AGENT_HELP =
-  "Dispatch only uses Yardbell's own tools, whichever agent it runs on. A conversation stays on the agent it started on; a new model applies from the next message."
+  "Dispatch works with Yardbell's own tools. What else an agent could use depends on the agent. A conversation stays on the agent it started on; a new model applies from the next message."
 
 export const stepLabel = (action: string) => RULE_STEPS.find(([id]) => id === action)?.[1] ?? action
 
@@ -143,7 +143,7 @@ export function codexChoices(listed: string[] | undefined): ModelChoice[] {
 }
 
 export function modelChoices(runsOn: string | undefined, settings: ServerSettings | undefined, agentName: string): ModelChoice[] {
-  const base = runsOn === 'codex' ? codexChoices(settings?.codex_models) : CLAUDE_MODELS
+  const base = typesModel(runsOn) || !picksModel(runsOn) ? [] : runsOn === 'codex' ? codexChoices(settings?.codex_models) : CLAUDE_MODELS
   return [{ id: '', label: 'Default', description: `Whatever ${agentName} picks on its own` }, ...base]
 }
 
@@ -162,14 +162,13 @@ export function codexWarning(runsOn: string | undefined, model: string | undefin
 }
 
 export const agentName = (settings: ServerSettings | undefined, runsOn: string | undefined) =>
-  settings?.agents?.find((a) => a.name === runsOn)?.label ?? (runsOn === 'codex' ? 'Codex' : runsOn === 'claude' || !runsOn ? 'Claude Code' : runsOn)
+  settings?.agents?.find((a) => a.name === runsOn)?.label ?? dispatchAgentName(runsOn)
 
 export function modelSummary(settings: ServerSettings | undefined): string {
   const d: DispatchSettings = settings?.dispatch ?? {}
-  const codex = d.runs_on === 'codex'
-  const id = (codex ? d.codex_model : d.model)?.trim() ?? ''
+  const id = currentModel(d).trim()
   const choices = modelChoices(d.runs_on, settings, agentName(settings, d.runs_on))
-  if (!id) return codex ? "Codex's default model" : "Claude Code's default model"
+  if (!id) return `${dispatchAgentName(d.runs_on)}'s default model`
   return choices.find((c) => c.id === id)?.label ?? id
 }
 
@@ -180,6 +179,35 @@ export function agentNote(footprint: AgentFootprint, agent: string): { text: str
   return footprint.installed.includes(agent)
     ? { text: `Installed on ${footprint.here}`, missing: false }
     : { text: `Not found on ${footprint.here}`, missing: true }
+}
+
+// An older server does not answer which agents can run Dispatch, so what is installed there stands in.
+export function runsOnNote(found: DispatchAgents | undefined, footprint: AgentFootprint, agent: string): { text: string; missing: boolean } {
+  const here = found?.agents.find((a) => a.name === agent)
+  if (!here) return agentNote(footprint, agent)
+  if (here.ready) return { text: here.confirmed === false ? 'Limits not confirmed, turned on by you' : 'Installed where Dispatch runs', missing: false }
+  return { text: here.problem ?? 'Not available', missing: true }
+}
+
+export const othersNote = (found: DispatchAgents | undefined) =>
+  found?.others.length ? found.others.map((a) => `Dispatch cannot run on ${a.label}${a.reason ? `: ${a.reason}` : ''}.`).join('\n') : null
+
+export const mustTurnOn = (agent: DispatchAgent) => agent.on === false && agent.installed !== false
+
+// The agents to offer, the saved one always among them. Before the server answers, only that one.
+export function runsOnChoices(found: DispatchAgents | undefined, settings: ServerSettings | undefined, current: string): DispatchAgent[] {
+  const list = (found?.agents ?? []).filter((a) => a.name === current || a.installed !== false)
+  if (list.some((a) => a.name === current)) return list
+  return [{ name: current, label: agentName(settings, current), ready: true, problem: null }, ...list]
+}
+
+export const turnOnWarning = (agent: DispatchAgent) =>
+  `Yardbell has not confirmed that ${agent.label} keeps to Yardbell's tools. It could run commands, change files or use the internet on that machine outside your approval rules. An agent whose shell or file tools may stay on runs as you. It could read your saved secrets and change Yardbell's settings, including turning agents on and switching approval off.\n\n${agent.limits || 'Yardbell knows nothing about its limits.'} It answers only messages you send, never triggers, pipelines or AI mode.\n\nIt starts with:\n${agent.command}`
+
+export const MODEL_NOTES: Record<string, string> = {
+  codex: 'Pick one Codex lists for your account, or type another.',
+  gemini: 'Type a Gemini model, like gemini-2.5-pro.',
+  opencode: 'Type a provider and a model, like anthropic/claude-sonnet-5-6.'
 }
 
 export function newSessionAgents(

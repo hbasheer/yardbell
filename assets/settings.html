@@ -244,9 +244,10 @@
       <h3 class="set-group-title">Agent</h3>
       <div class="panel set-card">
         <div class="set-row">
-          <div class="set-text"><label class="set-label" for="dispatch-runs-on">Dispatch runs on</label><span class="set-desc" id="runs-on-help">The agent that reads your messages and proposes steps, with only Yardbell's tools, and the model it runs. Each agent keeps its own model. Your approval setting and rules work the same on both. A conversation stays on the agent it started on, so a new agent applies to new conversations, while a new model applies from the next message.</span></div>
+          <div class="set-text"><label class="set-label" for="dispatch-runs-on">Dispatch runs on</label><span class="set-desc" id="runs-on-help">Dispatch works with Yardbell's own tools. Agents on this machine, below, says what else each agent could use. A conversation stays on the agent it started on; a new model applies from the next message.</span></div>
           <select name="runs_on" id="dispatch-runs-on"></select>
         </div>
+        <details class="set-note" id="runs-on-agents"><summary>Agents on this machine</summary><ul id="runs-on-note"><li>Checking this machine…</li></ul></details>
         <div class="set-row" data-runs-on="claude">
           <label class="set-text" for="dispatch-model"><span class="set-label">Model</span></label>
           <select name="model" id="dispatch-model">
@@ -261,13 +262,21 @@
           <input type="text" name="codex_model" id="dispatch-codex-model" list="codex-models" maxlength="64" placeholder="Codex's default" autocomplete="off" autocapitalize="off" spellcheck="false">
           <datalist id="codex-models"></datalist>
         </div>
+        <div class="set-row" data-runs-on="gemini" hidden>
+          <label class="set-text" for="dispatch-gemini-model"><span class="set-label">Model</span></label>
+          <input type="text" name="gemini_model" id="dispatch-gemini-model" maxlength="64" placeholder="Gemini CLI's default" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
+        <div class="set-row" data-runs-on="opencode" hidden>
+          <label class="set-text" for="dispatch-opencode-model"><span class="set-label">Model</span><span class="set-desc">A provider and a model, like anthropic/claude-sonnet-5-6.</span></label>
+          <input type="text" name="opencode_model" id="dispatch-opencode-model" maxlength="128" placeholder="opencode's default" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
         <p class="set-note warn-note" id="codex-model-note" role="status" hidden></p>
         <div class="set-row">
           <label class="set-text" for="dispatch-agent"><span class="set-label">Agent for new sessions</span></label>
           <select name="agent" id="dispatch-agent"></select>
         </div>
         <div class="set-row">
-          <div class="set-text"><label class="set-label" for="dispatch-approval">Before Dispatch starts, stops or types into a session</label><span class="set-desc">Each step shows up in the conversation as a card. When Dispatch asks, you can approve it, edit it first or reject it, and nothing runs until you approve. A change to Dispatch's memory always asks, even when this is set to go ahead, unless a rule for it says otherwise.</span></div>
+          <div class="set-text"><label class="set-label" for="dispatch-approval">Before Dispatch starts, stops or types into a session</label><span class="set-desc">Each step shows up in the conversation as a card. When Dispatch asks, you can approve it, edit it first or reject it, and that step does not run until you approve it. A change to Dispatch's memory always asks, even when this is set to go ahead, unless a rule for it says otherwise.</span></div>
           <select name="approval" id="dispatch-approval">
             <option value="prompt">Ask me to approve each step</option>
             <option value="allow">Go ahead without asking</option>

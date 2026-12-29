@@ -1,3 +1,4 @@
+use super::started::Started;
 use super::{actions, follow, missing, Refusal};
 use crate::config::RunsOn;
 use rand::Rng;
@@ -41,13 +42,21 @@ pub(super) struct Stored {
     pub(super) follows: Vec<String>,
 }
 
+// A turn that is answering. Its token is the only thing that lets its agent call Yardbell, so it
+// stops working wherever this is dropped.
+pub(super) struct Answering {
+    pub(super) cancel: Arc<Notify>,
+    pub(super) token: String,
+}
+
 pub(super) struct Conversation {
     pub(super) stored: Stored,
     pub(super) busy: bool,
-    pub(super) cancel: Option<Arc<Notify>>,
+    pub(super) answering: Option<Answering>,
     pub(super) live: Option<mpsc::Sender<Value>>,
     // Whether the agent reached Yardbell's MCP server during the turn now running.
     pub(super) reached: bool,
+    pub(super) started: Option<Arc<Started>>,
 }
 
 impl Conversation {
@@ -55,9 +64,10 @@ impl Conversation {
         Conversation {
             stored,
             busy: false,
-            cancel: None,
+            answering: None,
             live: None,
             reached: false,
+            started: None,
         }
     }
 }
@@ -104,11 +114,13 @@ impl Shared {
         }
     }
 
-    pub(super) fn usage_file(dir: &Path, runs_on: RunsOn) -> PathBuf {
-        dir.join(match runs_on {
-            RunsOn::Claude => "usage.json",
-            RunsOn::Codex => "usage-codex.json",
-        })
+    // The others say nothing about plan limits, so they have no file.
+    pub(super) fn usage_file(dir: &Path, runs_on: RunsOn) -> Option<PathBuf> {
+        match runs_on {
+            RunsOn::Claude => Some(dir.join("usage.json")),
+            RunsOn::Codex => Some(dir.join("usage-codex.json")),
+            RunsOn::Gemini | RunsOn::Opencode | RunsOn::Other(_) => None,
+        }
     }
 
     pub(super) fn set_usage(&self, usage: Value) {
@@ -116,25 +128,34 @@ impl Shared {
     }
 
     pub(super) fn keep_usage(&self, runs_on: RunsOn, usage: Value) {
-        if let Err(e) = write_private(
-            &Shared::usage_file(&self.dir, runs_on),
-            &serde_json::to_vec(&usage).unwrap_or_default(),
-        ) {
-            tracing::warn!(error = %e, "could not save the {} usage", runs_on.label());
-        }
         let slot = match runs_on {
             RunsOn::Claude => &self.usage,
             RunsOn::Codex => &self.codex_usage,
+            RunsOn::Gemini | RunsOn::Opencode | RunsOn::Other(_) => return,
         };
+        if let Some(Err(e)) = Shared::usage_file(&self.dir, runs_on)
+            .map(|file| write_private(&file, &serde_json::to_vec(&usage).unwrap_or_default()))
+        {
+            tracing::warn!(error = %e, "could not save the {} usage", runs_on.label());
+        }
         *slot.lock().expect("dispatch lock") = Some(usage);
+    }
+
+    // From here on the turn's tool calls are refused, though the page still waits for its end.
+    pub(super) fn ended(&self, id: &str) {
+        if let Some(c) = self.lock().get_mut(id) {
+            c.answering = None;
+            c.started = None;
+        }
     }
 
     pub(super) fn finish(&self, id: &str) {
         if let Some(c) = self.lock().get_mut(id) {
             c.busy = false;
-            c.cancel = None;
+            c.answering = None;
             c.live = None;
             c.reached = false;
+            c.started = None;
         }
         self.save(id);
     }

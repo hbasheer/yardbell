@@ -298,7 +298,7 @@ fn scroll_command(name: &str, lines: i32) -> String {
     )
 }
 
-fn installed_script(agents: &[Agent]) -> String {
+pub(crate) fn installed_script(agents: &[Agent]) -> String {
     let mut script = String::new();
     for agent in agents {
         let program = agent.command.split_whitespace().next().unwrap_or_default();
@@ -2069,6 +2069,7 @@ mod tests {
         let agent = Agent {
             command: format!("sh -c {} agent", quote(&writes)),
             prompt_arg: Some(String::new()),
+            acp: None,
             ..claude()
         };
         let run = agent.with_task(&read_task("task-long2222")).unwrap();

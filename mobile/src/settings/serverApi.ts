@@ -9,6 +9,8 @@ export type DispatchSettings = {
   runs_on?: string
   model?: string
   codex_model?: string
+  gemini_model?: string
+  opencode_model?: string
   approval?: string
   rules?: DispatchRule[]
 }
@@ -45,6 +47,24 @@ export type ServerSettings = {
   agents?: { name: string; label: string }[]
   default_agent?: string
   machines?: { name: string; local?: boolean }[]
+}
+
+// A server before unconfirmed agents sends only the first four.
+export type DispatchAgent = {
+  name: string
+  label: string
+  ready: boolean
+  problem: string | null
+  installed?: boolean
+  confirmed?: boolean
+  on?: boolean
+  command?: string | null
+  limits?: string | null
+}
+
+export type DispatchAgents = {
+  agents: DispatchAgent[]
+  others: { name: string; label: string; reason?: string }[]
 }
 
 export type DispatchChange = Partial<DispatchSettings> | ((current: DispatchSettings) => Partial<DispatchSettings>)
@@ -99,6 +119,14 @@ export function getServerSettings(server: PairedServer): Promise<ServerSettings>
   return client(server).get('/api/settings')
 }
 
+export function getDispatchAgents(server: PairedServer): Promise<DispatchAgents> {
+  return client(server).get('/dispatch/agents')
+}
+
+export function turnDispatchAgent(server: PairedServer, agent: { name: string; command?: string | null }, on: boolean): Promise<unknown> {
+  return client(server).post('/api/settings/dispatch/agent', { name: agent.name, command: agent.command ?? '', on })
+}
+
 export async function setDispatchSettings(server: PairedServer, change: DispatchChange): Promise<ServerSettings> {
   const api = client(server)
   const current = await api.get<ServerSettings>('/api/settings')
@@ -109,6 +137,8 @@ export async function setDispatchSettings(server: PairedServer, change: Dispatch
     runs_on: d.runs_on ?? 'claude',
     model: d.model ?? '',
     codex_model: d.codex_model ?? '',
+    ...(d.gemini_model ? { gemini_model: d.gemini_model } : {}),
+    ...(d.opencode_model ? { opencode_model: d.opencode_model } : {}),
     ...(d.approval ? { approval: d.approval } : {}),
     rules: d.rules ?? [],
     ...(typeof change === 'function' ? change(d) : change)

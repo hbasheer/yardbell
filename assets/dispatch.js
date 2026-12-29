@@ -38,7 +38,8 @@ let triggerInfo = null;
 let backend = "claude";
 let runsOn = null;
 
-const AGENTS = { claude: "Claude Code", codex: "Codex" };
+const AGENTS = { claude: "Claude Code", codex: "Codex", gemini: "Gemini CLI", opencode: "opencode" };
+const MODEL_FIELD = { claude: "model", codex: "codex_model", gemini: "gemini_model", opencode: "opencode_model" };
 const CLAUDE_MODELS = { sonnet: "Sonnet", opus: "Opus", haiku: "Haiku" };
 
 let editingTask = null;
@@ -52,8 +53,8 @@ const PAST = { blocked: "Asked you something", idle: "Stopped", ended: "Closed" 
 
 const intro = () => html`<div class="dispatch-intro">
   <h2>What should your agents work on?</h2>
-  <p>Describe a task in plain words. Dispatch finds the machine that has the repository and the most room, and offers to start an agent there. You approve each step before it runs, unless Settings lets Dispatch go ahead on its own.</p>
-  <p class="help">Dispatch runs ${runsOnText(backend)} on this machine with Yardbell's own tools. It can start, read and answer sessions, but never edits files itself.</p>
+  <p>Describe a task in plain words. Dispatch finds the machine that has the repository and the most room, and offers to start an agent there. Each step it proposes in Yardbell waits for you, unless Settings lets Dispatch go ahead on its own.</p>
+  <p class="help">Dispatch runs ${runsOnText(backend)} on this machine with Yardbell's own tools. It can start, read and answer sessions.</p>
   <p class="help">Type <kbd>/</kbd> to use one of your tasks, or <kbd>@</kbd> to name a machine, session or folder.</p>
 </div>`;
 
@@ -507,19 +508,23 @@ modelMenu.setAttribute("role", "menu");
 modelMenu.hidden = true;
 document.body.append(modelMenu);
 let codexModels = null;
+let readyAgents = [];
 
 function modelChoices(agent) {
+  if (!MODEL_FIELD[agent]) return [["", `The model set in ${agentOf(agent).label} itself`]];
   if (agent === "claude") return [["", "Claude Code's default"], ...Object.entries(CLAUDE_MODELS)];
-  return [["", "Codex's default"], ...(codexModels || []).map((m) => [m, m])];
+  const chosen = runsOn?.agents?.[agent]?.model;
+  const listed = agent === "codex" ? codexModels || [] : chosen ? [chosen] : [];
+  return [["", `${agentOf(agent).label}'s default`], ...listed.map((m) => [m, m])];
 }
 
 function paintModelMenu() {
-  const agents = Object.keys(runsOn?.agents || {});
+  const agents = Object.keys(runsOn?.agents || {}).filter((a) => a === backend || readyAgents.includes(a));
   const chosen = runsOn?.agents?.[backend]?.model || "";
   const tick = (on) => (on ? '<svg class="icon menu-tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>' : '<span class="menu-tick"></span>');
   const agentRows = agents.length > 1
     ? `<p class="menu-label">${current ? `This conversation stays on ${esc(agentOf(backend).label)}` : "Agent for new conversations"}</p>
-       ${agents.map((a) => `<button type="button" role="menuitemradio" aria-checked="${a === backend}" data-agent="${a}"${current ? " disabled" : ""}>${tick(a === backend)}<span class="menu-text">${esc(agentOf(a).label)}</span></button>`).join("")}<hr>`
+       ${agents.map((a) => `<button type="button" role="menuitemradio" aria-checked="${a === backend}" data-agent="${esc(a)}"${current ? " disabled" : ""}>${tick(a === backend)}<span class="menu-text">${esc(agentOf(a).label)}</span></button>`).join("")}<hr>`
     : "";
   modelMenu.innerHTML = `${agentRows}<p class="menu-label">Model</p>
     ${modelChoices(backend).map(([value, name]) => `<button type="button" role="menuitemradio" aria-checked="${value === chosen}" data-model="${esc(value)}">${tick(value === chosen)}<span class="menu-text">${esc(name)}</span></button>`).join("")}
@@ -530,6 +535,7 @@ async function openModelMenu() {
   if (backend === "codex" && codexModels === null) {
     codexModels = (await api("GET", "/api/settings").catch(() => ({}))).codex_models || [];
   }
+  if (!current) readyAgents = ((await api("GET", "/dispatch/agents").catch(() => ({}))).agents || []).filter((a) => a.ready).map((a) => a.name);
   paintModelMenu();
   modelMenu.hidden = false;
   const r = $("runs-on").getBoundingClientRect();
@@ -553,6 +559,8 @@ async function saveRunsOn(change) {
     runs_on: d.runs_on || "claude",
     model: d.model || "",
     codex_model: d.codex_model || "",
+    gemini_model: d.gemini_model || "",
+    opencode_model: d.opencode_model || "",
     ...(d.approval ? { approval: d.approval } : {}),
     rules: d.rules || [],
     ...change,
@@ -573,7 +581,7 @@ modelMenu.addEventListener("click", async (e) => {
   closeModelMenu(true);
   try {
     if (agent) await saveRunsOn({ runs_on: agent.dataset.agent });
-    else await saveRunsOn({ [backend === "codex" ? "codex_model" : "model"]: model.dataset.model });
+    else if (MODEL_FIELD[backend]) await saveRunsOn({ [MODEL_FIELD[backend]]: model.dataset.model });
     toast(agent ? `New conversations start on ${agentOf(agent.dataset.agent).label}` : `Dispatch now uses ${agentOf(backend).model}`, "ok");
   } catch (err) {
     toast(err.message);

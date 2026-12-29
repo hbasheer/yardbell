@@ -76,6 +76,7 @@
           <label>Command <input type="text" id="agent-command" placeholder="amp" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
         </div>
         <label>Command to continue the last conversation (optional) <input type="text" id="agent-resume" placeholder="amp threads continue" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <label>ACP start command, for Dispatch (optional) <input type="text" id="agent-acp" placeholder="my-agent --acp" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
         <p class="help">Saved in Yardbell's settings and offered on every machine where the command is installed.</p>
         <div class="row-actions">
           <button class="btn" type="button" id="agent-cancel">Cancel</button>
@@ -156,7 +157,7 @@
   function showAddAgent(open) {
     $("agent-add").hidden = !open;
     if (!open) return;
-    for (const id of ["agent-label", "agent-command", "agent-resume"]) $(id).value = "";
+    for (const id of ["agent-label", "agent-command", "agent-resume", "agent-acp"]) $(id).value = "";
     $("agent-label").focus();
   }
 
@@ -168,6 +169,7 @@
         label: $("agent-label").value,
         command: $("agent-command").value,
         resume: $("agent-resume").value,
+        acp: $("agent-acp").value,
       });
       nm.opts.agents = [...nm.opts.agents, added];
       remember("agent", added.name);

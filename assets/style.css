@@ -1595,6 +1595,11 @@ dialog.shot-view { width: fit-content; min-width: min(320px, calc(100vw - 32px))
 .help { margin: 8px 0 0; color: var(--muted); font-size: 12.5px; }
 .form-foot { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
 .form-foot .help { flex: 1; margin: 0; }
+/* Both take a text that comes later, which must not move the form. */
+#dispatch-foot { min-height: 2lh; }
+.set-row > #dispatch-runs-on { width: 260px; }
+#runs-on-agents > summary { cursor: pointer; width: fit-content; }
+#runs-on-agents ul { margin: 6px 0 0; padding-left: 18px; }
 #mapping { margin-top: 14px; display: grid; gap: 10px; }
 #mapping[hidden] { display: none; }
 .map-table { width: 100%; border-collapse: collapse; }

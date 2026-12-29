@@ -121,7 +121,7 @@ export function Intro({ prompts, runsOn, onPick }: { prompts: SavedPrompt[]; run
           What should your agents work on?
         </Text>
         <Text style={styles.introText}>
-          Describe a task in plain words. Dispatch finds the machine with the repository and the most room, and proposes each step for you to approve.
+          Describe a task in plain words. Dispatch finds the machine with the repository and the most room, and proposes steps in Yardbell, which follow your approval setting.
         </Text>
       </View>
       {prompts.length > 0 ? (

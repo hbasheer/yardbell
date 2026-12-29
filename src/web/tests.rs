@@ -24,6 +24,7 @@ mod connectors;
 mod deploy_asks;
 mod deploy_steps;
 mod diagrams;
+mod dispatch_token;
 mod ended;
 mod files;
 mod followups;
@@ -1783,6 +1784,32 @@ async fn phone_settings_need_a_login_and_the_page_origin() {
     assert_eq!(send(&r.app, foreign).await.0, StatusCode::FORBIDDEN);
 }
 
+// Neither the token Dispatch's own agent holds nor the one other agents use opens these.
+#[tokio::test]
+async fn no_agents_token_turns_an_unconfirmed_agent_on() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let body = r#"{"name":"qwen","command":"x","on":true,"acp":"x"}"#;
+    for url in [
+        "/api/settings/dispatch/agent",
+        "/api/settings/agents/qwen/acp",
+    ] {
+        let id = r.app.dispatch.open_conversation("plain");
+        r.app.dispatch.pretend_running(&id, true);
+        let own = r.app.dispatch.token_of(&id).unwrap();
+        for token in [own.as_str(), "nonsense"] {
+            let asked = Request::post(url)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(body))
+                .unwrap();
+            assert_eq!(send(&r.app, asked).await.0, StatusCode::UNAUTHORIZED);
+        }
+        let (status, _, said) = post_json(&r.app, &c, url, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+    }
+}
+
 #[tokio::test]
 async fn deploy_steps_settings_are_saved_one_switch_at_a_time() {
     let r = rig();
@@ -2180,7 +2207,7 @@ async fn mcp_tool_errors_come_back_as_error_results() {
 #[tokio::test]
 async fn the_dispatch_token_works_while_mcp_is_off() {
     let r = rig();
-    let token = r.app.dispatch.token().to_string();
+    let token = dispatch_token(&r);
     let (status, body) = mcp(&r.app, Some(&token), None, rpc("ping", json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
@@ -2383,30 +2410,37 @@ async fn dispatch_conversation(r: &Rig) -> String {
     id
 }
 
+// The token of an agent that is answering in a conversation of its own.
+fn dispatch_token(r: &Rig) -> String {
+    let id = r.app.dispatch.open_conversation("plain");
+    r.app.dispatch.pretend_running(&id, true);
+    r.app.dispatch.token_of(&id).unwrap()
+}
+
+// Tools are only for a conversation that is answering, so one whose turn has ended goes on for the
+// time of the call. Without one the call comes from a new conversation.
 async fn dispatch_tool(
     r: &Rig,
     conversation: Option<&str>,
     name: &str,
     args: serde_json::Value,
 ) -> serde_json::Value {
-    let mut req = Request::post("/mcp")
-        .header(header::HOST, "localhost:4000")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(
-            header::AUTHORIZATION,
-            format!("Bearer {}", r.app.dispatch.token()),
-        );
-    if let Some(conversation) = conversation {
-        req = req.header(crate::dispatch::CONVERSATION_HEADER, conversation);
+    let id = match conversation {
+        Some(id) => id.to_string(),
+        None => r.app.dispatch.open_conversation("plain"),
+    };
+    let ended = !r.app.dispatch.is_running(&id);
+    if ended {
+        r.app.dispatch.pretend_running(&id, true);
     }
+    let token = r.app.dispatch.token_of(&id).unwrap();
     let body = rpc("tools/call", json!({ "name": name, "arguments": args }));
-    let res = router(r.app.clone())
-        .oneshot(req.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["result"].clone()
+    let (status, body) = mcp(&r.app, Some(&token), None, body).await;
+    if ended {
+        r.app.dispatch.pretend_running(&id, false);
+    }
+    assert_eq!(status, StatusCode::OK);
+    body["result"].clone()
 }
 
 async fn step_post(
@@ -2480,18 +2514,10 @@ async fn dispatch_steps_wait_for_approval_then_run_once() {
     .await;
     assert_eq!(mistake["isError"], true);
     assert_eq!(mistake["content"][0]["text"], "hp has no folder nope");
-    let lost = dispatch_tool(
-        &r,
-        None,
-        "stop_session",
-        json!({ "machine": "hp", "name": "x" }),
-    )
-    .await;
-    assert_eq!(lost["isError"], true);
     assert_eq!(
         r.app.dispatch.pending(&id),
         std::slice::from_ref(&step_id),
-        "neither became a step"
+        "it did not become a step"
     );
 
     r.fake.stub("tmux new", Output::ok_with("hp-eng-1301\n"));
@@ -2958,10 +2984,6 @@ async fn a_group_is_checked_before_anything_starts() {
         { "label": "One", "machine": "hp", "folder": "slot2", "prompt": "a" },
         { "label": "Two", "machine": "hp", "path": "/r/app", "prompt": "b" },
     ]));
-    assert!(
-        error(dispatch_tool(&r, None, "start_group", fine.clone()).await)
-            .starts_with("Yardbell cannot tell which Dispatch conversation")
-    );
     set_rules(&r, "deny", json!([]));
     let refused = error(dispatch_tool(&r, Some(&id), "start_group", fine).await);
     assert!(
@@ -3357,6 +3379,68 @@ async fn mcp_servers_are_saved_from_settings_and_reach_new_sessions() {
 }
 
 #[tokio::test]
+async fn a_save_without_the_newer_models_keeps_them() {
+    let r = rig();
+    let c = cookie(&r.app).await;
+    let save = |body: serde_json::Value| {
+        Request::post("/api/settings/dispatch")
+            .header(header::COOKIE, &c)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let models = || {
+        let d = r.app.config().unwrap().dispatch;
+        (d.gemini_model, d.opencode_model, d.model)
+    };
+    let all = json!({ "gemini_model": "gemini-2.5-pro", "opencode_model": "a/b", "model": "opus" });
+    assert_eq!(send(&r.app, save(all)).await.0, StatusCode::OK);
+    let older = json!({ "instructions": "", "agent": "", "runs_on": "claude", "model": "haiku", "codex_model": "", "rules": [] });
+    assert_eq!(send(&r.app, save(older)).await.0, StatusCode::OK);
+    assert_eq!(
+        models(),
+        ("gemini-2.5-pro".into(), "a/b".into(), "haiku".into())
+    );
+    let cleared = json!({ "gemini_model": "", "model": "haiku" });
+    assert_eq!(send(&r.app, save(cleared)).await.0, StatusCode::OK);
+    assert_eq!(models(), ("".into(), "a/b".into(), "haiku".into()));
+    let (status, _, body) = send(&r.app, save(json!({ "runs_on": "Not A Name" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("Not A Name"), "{body}");
+}
+
+#[tokio::test]
+async fn dispatch_names_the_agents_that_can_answer_and_only_when_signed_in() {
+    let r = rig();
+    r.fake
+        .stub("command -v claude", Output::ok_with("/bin/claude\n"));
+    r.fake.stub(
+        "agent aider",
+        Output::ok_with("agent claude\nagent qwen\nagent aider\n"),
+    );
+    let c = cookie(&r.app).await;
+    let ask = |cookie: &str| {
+        Request::get("/dispatch/agents")
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, _, _) = send(&r.app, ask("")).await;
+    assert_ne!(status, StatusCode::OK);
+    let (status, _, body) = send(&r.app, ask(&c)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found: Value = serde_json::from_str(&body).unwrap();
+    let ready: Vec<_> = found["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["name"].as_str().unwrap(), a["ready"] == true))
+        .collect();
+    assert_eq!(ready, [("claude", true), ("qwen", false)]);
+    assert_eq!(found["others"][0]["name"], "aider");
+}
+
+#[tokio::test]
 async fn dispatch_settings_are_saved_and_checked() {
     let r = rig();
     let c = cookie(&r.app).await;
@@ -3397,7 +3481,10 @@ async fn dispatch_settings_are_saved_and_checked() {
         .unwrap()
         .iter()
         .any(|a| a["name"] == "codex"));
-    assert_eq!(shown["dispatch_runs_on"], json!(["claude", "codex"]));
+    assert_eq!(
+        shown["dispatch_runs_on"],
+        json!(["claude", "codex", "gemini", "opencode"])
+    );
 }
 
 #[tokio::test]
@@ -3512,7 +3599,16 @@ async fn dispatch_says_which_agent_and_model_it_runs_on() {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        let mut body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let agents = body["agents"].as_object_mut().unwrap();
+        assert_eq!(
+            agents["qwen"],
+            json!({ "label": "Qwen Code", "model": "" }),
+            "an agent without confirmed limits uses its own model"
+        );
+        assert!(!agents.contains_key("aider"));
+        agents.retain(|name, _| crate::config::RunsOn::named(name).unwrap().confirmed());
+        body
     };
     assert_eq!(
         runs_on().await,
@@ -3523,6 +3619,8 @@ async fn dispatch_says_which_agent_and_model_it_runs_on() {
             "agents": {
                 "claude": { "label": "Claude Code", "model": "" },
                 "codex": { "label": "Codex", "model": "" },
+                "gemini": { "label": "Gemini CLI", "model": "" },
+                "opencode": { "label": "opencode", "model": "" },
             },
             "voice_input": false,
             "voice_mode": "auto",
@@ -3541,6 +3639,7 @@ async fn dispatch_says_which_agent_and_model_it_runs_on() {
         resume: "codex resume --last".into(),
         process: None,
         prompt_arg: None,
+        acp: None,
     });
     cfg.save(&r.app.cfg_path).unwrap();
     assert_eq!(
@@ -3552,6 +3651,8 @@ async fn dispatch_says_which_agent_and_model_it_runs_on() {
             "agents": {
                 "claude": { "label": "Claude Code", "model": "haiku" },
                 "codex": { "label": "Codex CLI", "model": "gpt-6.1-sol" },
+                "gemini": { "label": "Gemini CLI", "model": "" },
+                "opencode": { "label": "opencode", "model": "" },
             },
             "voice_input": false,
             "voice_mode": "auto",

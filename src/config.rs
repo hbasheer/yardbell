@@ -684,25 +684,53 @@ impl PullRequests {
 pub const DISPATCH_MODELS: [&str; 3] = ["sonnet", "opus", "haiku"];
 const DISPATCH_INSTRUCTIONS_MAX: usize = 4000;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum RunsOn {
     #[default]
     Claude,
     Codex,
+    Gemini,
+    Opencode,
+    // Any other agent in the settings, by name. Yardbell has not confirmed that it keeps to
+    // Yardbell's tools, so it answers only once the person turned it on.
+    Other(&'static str),
 }
 
 impl RunsOn {
-    pub const ALL: [RunsOn; 2] = [RunsOn::Claude, RunsOn::Codex];
+    // The agents whose limits were checked against the real programs.
+    pub const CONFIRMED: [RunsOn; 4] = [
+        RunsOn::Claude,
+        RunsOn::Codex,
+        RunsOn::Gemini,
+        RunsOn::Opencode,
+    ];
 
     pub fn is_default(&self) -> bool {
         *self == RunsOn::default()
+    }
+
+    pub fn confirmed(&self) -> bool {
+        !matches!(self, RunsOn::Other(_))
+    }
+
+    pub fn named(name: &str) -> Option<RunsOn> {
+        if let Some(known) = RunsOn::CONFIRMED.into_iter().find(|r| r.name() == name) {
+            return Some(known);
+        }
+        let valid = (1..=64).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        valid.then(|| RunsOn::Other(kept_name(name)))
     }
 
     pub fn name(&self) -> &'static str {
         match self {
             RunsOn::Claude => "claude",
             RunsOn::Codex => "codex",
+            RunsOn::Gemini => "gemini",
+            RunsOn::Opencode => "opencode",
+            RunsOn::Other(name) => name,
         }
     }
 
@@ -710,7 +738,38 @@ impl RunsOn {
         match self {
             RunsOn::Claude => "Claude Code",
             RunsOn::Codex => "Codex",
+            RunsOn::Gemini => "Gemini CLI",
+            RunsOn::Opencode => "opencode",
+            RunsOn::Other(name) => agents::builtin_label(name).unwrap_or(name),
         }
+    }
+}
+
+// Each name is kept once for as long as Yardbell runs, so that RunsOn stays a plain value.
+fn kept_name(name: &str) -> &'static str {
+    static NAMES: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut names = NAMES.lock().expect("agent names lock");
+    if let Some(kept) = names.get(name) {
+        return kept;
+    }
+    let kept: &'static str = Box::leak(name.to_string().into_boxed_str());
+    names.insert(kept);
+    kept
+}
+
+impl Serialize for RunsOn {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for RunsOn {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        RunsOn::named(&name).ok_or_else(|| {
+            serde::de::Error::custom(format!("{name:?} is not the name of an agent"))
+        })
     }
 }
 
@@ -752,6 +811,14 @@ pub struct DispatchSettings {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub codex_model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gemini_model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub opencode_model: String,
+    // The agents without confirmed limits that the person turned on, each with the command they
+    // agreed to. Only the person changes it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub turned_on: BTreeMap<String, String>,
     #[serde(
         default,
         skip_serializing_if = "Approval::is_default",
@@ -763,6 +830,22 @@ pub struct DispatchSettings {
 }
 
 impl DispatchSettings {
+    // An app from before these models were there saves the settings without them, which is not the
+    // same as clearing them.
+    pub fn keep_unsent(&self, sent: &mut serde_json::Value) {
+        let Some(sent) = sent.as_object_mut() else {
+            return;
+        };
+        for (field, saved) in [
+            ("gemini_model", &self.gemini_model),
+            ("opencode_model", &self.opencode_model),
+        ] {
+            sent.entry(field).or_insert_with(|| saved.as_str().into());
+        }
+        // Turning an agent on is a step of its own, which no save of the other settings takes.
+        sent.insert("turned_on".into(), serde_json::json!(self.turned_on));
+    }
+
     fn is_default(&self) -> bool {
         *self == DispatchSettings::default()
     }
@@ -773,6 +856,9 @@ impl DispatchSettings {
         match runs_on {
             RunsOn::Claude => &self.model,
             RunsOn::Codex => &self.codex_model,
+            RunsOn::Gemini => &self.gemini_model,
+            RunsOn::Opencode => &self.opencode_model,
+            RunsOn::Other(_) => "",
         }
     }
 }
@@ -1022,12 +1108,25 @@ impl Config {
             path: path.display().to_string(),
             source,
         })?;
-        let cfg: Config = serde_yaml::from_str(&text).map_err(|source| ConfigError::Parse {
+        let mut cfg: Config = serde_yaml::from_str(&text).map_err(|source| ConfigError::Parse {
             path: path.display().to_string(),
             source,
         })?;
+        cfg.forget_changed_agents();
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    // The person agreed to one command, so an agent that would now start another is off again.
+    fn forget_changed_agents(&mut self) {
+        let agents = self.agents();
+        self.dispatch.turned_on.retain(|name, command| {
+            agents
+                .iter()
+                .find(|a| a.name == *name)
+                .and_then(crate::dispatch::start_command)
+                .is_some_and(|now| now == *command)
+        });
     }
 
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
@@ -1143,6 +1242,9 @@ impl Config {
             if a.command.trim().is_empty() || a.resume.trim().is_empty() {
                 return invalid(format!("agent {:?} needs a command and a resume", a.name));
             }
+            if let Some(why) = a.acp.as_deref().and_then(agents::acp_problem) {
+                return invalid(format!("agent {:?} {why}", a.name));
+            }
             if !process_re.is_match(&a.process_name()) {
                 return invalid(format!(
                     "agent {:?} process {:?} must be a plain program name",
@@ -1238,11 +1340,28 @@ impl Config {
                 DISPATCH_MODELS.join(", ")
             ));
         }
-        let codex_model = Regex::new("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").expect("static regex");
-        if !d.codex_model.is_empty() && !codex_model.is_match(&d.codex_model) {
+        let plain_model = Regex::new("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").expect("static regex");
+        if !d.codex_model.is_empty() && !plain_model.is_match(&d.codex_model) {
             return Err(format!(
                 "dispatch.codex_model {:?} is not a Codex model name like gpt-6.1-sol: up to 64 letters, digits, dots, dashes and underscores, or empty for Codex's default",
                 d.codex_model
+            ));
+        }
+        if !d.gemini_model.is_empty() && !plain_model.is_match(&d.gemini_model) {
+            return Err(format!(
+                "dispatch.gemini_model {:?} is not a Gemini model name like gemini-2.5-pro: up to 64 letters, digits, dots, dashes and underscores, or empty for Gemini CLI's default",
+                d.gemini_model
+            ));
+        }
+        let opencode_model =
+            Regex::new("^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9@][A-Za-z0-9._:@-]*)+$")
+                .expect("static regex");
+        if !d.opencode_model.is_empty()
+            && (d.opencode_model.len() > 128 || !opencode_model.is_match(&d.opencode_model))
+        {
+            return Err(format!(
+                "dispatch.opencode_model {:?} is not an opencode model like anthropic/claude-sonnet-5-6, a provider and a model of up to 128 characters, or empty for opencode's default",
+                d.opencode_model
             ));
         }
         crate::dispatch::validate_rules(&d.rules, |m| self.machine(m).is_some())
@@ -2518,6 +2637,68 @@ mod tests {
     }
 
     #[test]
+    fn gemini_and_opencode_keep_models_of_their_own() {
+        let with = |text: &str| load_str(&format!("dispatch:\n{text}{BASE}"));
+        let cfg = with(
+            "  runs_on: opencode\n  codex_model: gpt-6.1-sol\n  gemini_model: gemini-2.5-pro\n  opencode_model: openrouter/qwen/qwen3:free\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.dispatch.runs_on, RunsOn::Opencode);
+        for (runs_on, model) in [
+            (RunsOn::Claude, ""),
+            (RunsOn::Codex, "gpt-6.1-sol"),
+            (RunsOn::Gemini, "gemini-2.5-pro"),
+            (RunsOn::Opencode, "openrouter/qwen/qwen3:free"),
+        ] {
+            assert_eq!(cfg.dispatch.model_for(runs_on), model);
+        }
+        for bad in [
+            "gemini_model: --yolo",
+            "opencode_model: sonnet",
+            "opencode_model: --share/x",
+            "opencode_model: 'a/b c'",
+        ] {
+            let field = bad.split(':').next().unwrap();
+            let err = with(&format!("  {bad}\n")).unwrap_err().to_string();
+            assert!(err.contains(&format!("dispatch.{field}")), "{err}");
+        }
+    }
+
+    #[test]
+    fn an_agent_turned_on_is_off_again_once_its_command_is_another() {
+        let mine = "agents:\n  - {name: mine, command: mine, resume: mine, acp: mine --acp}\n";
+        let on = |text: &str| {
+            let turned_on = "dispatch:\n  runs_on: mine\n  turned_on:\n    mine: mine --acp\n    gone: x\n    qwen: qwen\n    claude: claude\n";
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("yardbell.yml");
+            std::fs::write(&path, format!("{text}{turned_on}{BASE}")).unwrap();
+            Config::load(&path).unwrap().dispatch
+        };
+        let kept = on(mine);
+        assert_eq!(kept.runs_on.name(), "mine");
+        assert!(!kept.runs_on.confirmed());
+        assert_eq!(
+            kept.turned_on.into_iter().collect::<Vec<_>>(),
+            [("mine".to_string(), "mine --acp".to_string())]
+        );
+        assert!(on(&mine.replace("mine --acp", "mine --other"))
+            .turned_on
+            .is_empty());
+        let removed = on("");
+        assert_eq!(
+            removed.runs_on.name(),
+            "mine",
+            "a removed agent does not break the settings"
+        );
+        assert!(removed.turned_on.is_empty());
+        for bad in ["''", "'mine | sh'", "\"mine 'x y'\""] {
+            let text = mine.replace("acp: mine --acp", &format!("acp: {bad}"));
+            let err = load_str(&format!("{text}{BASE}")).unwrap_err().to_string();
+            assert!(err.contains("ACP start command"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
     fn dispatch_can_run_on_codex_with_its_own_model() {
         let cfg = load_str(&format!(
             "dispatch:\n  runs_on: codex\n  model: haiku\n  codex_model: gpt-6.1-sol\n{BASE}"
@@ -2527,13 +2708,11 @@ mod tests {
         assert_eq!(cfg.dispatch.model, "haiku", "the Claude model is kept");
         assert_eq!(cfg.dispatch.codex_model, "gpt-6.1-sol");
         assert_eq!(load_str(BASE).unwrap().dispatch.runs_on, RunsOn::Claude);
-        match load_str(&format!("dispatch:\n  runs_on: gemini\n{BASE}")) {
+        match load_str(&format!("dispatch:\n  runs_on: Not A Name\n{BASE}")) {
             Err(ConfigError::Parse { source, .. }) => {
                 let text = source.to_string();
                 assert!(
-                    text.contains(
-                        "dispatch.runs_on: unknown variant `gemini`, expected `claude` or `codex`"
-                    ),
+                    text.contains("\"Not A Name\" is not the name of an agent"),
                     "{text}"
                 );
             }

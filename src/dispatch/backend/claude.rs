@@ -19,45 +19,8 @@ impl Backend for Claude {
         "claude"
     }
 
-    fn launch(&self, mut argv: Vec<String>, turn: &TurnSpec) -> Result<Launch, String> {
-        let allowed = TOOLS.map(|t| format!("{TOOL_PREFIX}{t}"));
-        let config = turn
-            .mcp_config
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        let stdin = (!turn.files.is_empty()).then(|| stream_message(turn));
-        argv.push("-p".into());
-        match stdin {
-            Some(_) => argv.extend(["--input-format".into(), "stream-json".into()]),
-            None => argv.push(turn.prompt.to_string()),
-        }
-        argv.extend(
-            [
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--mcp-config",
-                &config,
-                "--strict-mcp-config",
-                "--allowedTools",
-                &allowed.join(","),
-                "--append-system-prompt",
-                turn.system_prompt,
-            ]
-            .map(String::from),
-        );
-        let model = turn.settings.model_for(RunsOn::Claude);
-        if !model.is_empty() {
-            argv.extend(["--model".into(), model.to_string()]);
-        }
-        if let Some(session) = turn.resume {
-            argv.extend(["--resume".into(), session.to_string()]);
-        }
-        Ok(Launch {
-            argv,
-            env: Vec::new(),
-            stdin,
-        })
+    fn launch(&self, argv: Vec<String>, turn: &TurnSpec) -> Result<Launch, String> {
+        launch(argv, turn, turn.settings.model_for(RunsOn::Claude))
     }
 
     fn session_of(&self, line: &Value) -> Option<String> {
@@ -121,6 +84,53 @@ impl Backend for Claude {
             _ => Vec::new(),
         }
     }
+}
+
+pub(super) fn launch(
+    mut argv: Vec<String>,
+    turn: &TurnSpec,
+    model: &str,
+) -> Result<Launch, String> {
+    let allowed = TOOLS.map(|t| format!("{TOOL_PREFIX}{t}"));
+    let config = turn
+        .mcp_config
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let stdin = (!turn.files.is_empty()).then(|| stream_message(turn));
+    argv.push("-p".into());
+    match stdin {
+        Some(_) => argv.extend(["--input-format".into(), "stream-json".into()]),
+        None => argv.push(turn.prompt.to_string()),
+    }
+    argv.extend(
+        [
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--mcp-config",
+            &config,
+            "--strict-mcp-config",
+            "--allowedTools",
+            &allowed.join(","),
+            "--append-system-prompt",
+            turn.system_prompt,
+        ]
+        .map(String::from),
+    );
+    if !model.is_empty() {
+        argv.extend(["--model".into(), model.to_string()]);
+    }
+    if let Some(session) = turn.resume {
+        argv.extend(["--resume".into(), session.to_string()]);
+    }
+    Ok(Launch {
+        argv,
+        env: Vec::new(),
+        stdin,
+        cwd: None,
+        unset: &[],
+        no_sign_in: false,
+    })
 }
 
 fn stream_message(turn: &TurnSpec) -> String {

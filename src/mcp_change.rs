@@ -18,6 +18,7 @@ pub const CHANGEABLE: [&str; 10] = [
 ];
 
 const HIDDEN: &str = "(hidden)";
+const ONLY_THE_PERSON: &str = "is for the person alone to choose, in Settings, since the limits of that agent are not confirmed";
 
 // An area as stored, in the shape read_settings shows it, with nothing hidden.
 pub fn stored(cfg: &Config, area: &str) -> Value {
@@ -301,11 +302,24 @@ fn known<T: DeserializeOwned>(value: &Value, path: &str, extras: &[&str]) -> Res
 }
 
 // Puts an area's new value into the config; the config is validated after.
-fn put(cfg: &mut Config, area: &str, value: Value) -> Result<(), String> {
+fn put(cfg: &mut Config, area: &str, mut value: Value) -> Result<(), String> {
     match area {
         "dispatch" => {
             known::<crate::config::DispatchSettings>(&value, area, &[])?;
+            if value
+                .get("turned_on")
+                .is_some_and(|sent| *sent != json!(cfg.dispatch.turned_on))
+            {
+                return Err(format!("dispatch.turned_on {ONLY_THE_PERSON}"));
+            }
+            cfg.dispatch.keep_unsent(&mut value);
             let mut d: crate::config::DispatchSettings = read(area, value)?;
+            if d.runs_on != cfg.dispatch.runs_on && !d.runs_on.confirmed() {
+                return Err(format!(
+                    "dispatch.runs_on {:?} {ONLY_THE_PERSON}",
+                    d.runs_on.name()
+                ));
+            }
             if cfg.dispatch.agent.is_empty() && d.agent == cfg.default_agent() {
                 d.agent.clear();
             }
@@ -333,7 +347,17 @@ fn put(cfg: &mut Config, area: &str, value: Value) -> Result<(), String> {
                 .unwrap_or_default()
                 .to_string();
             known::<crate::agents::Agent>(&value["custom"], "agents.custom", &[])?;
-            let custom: Vec<crate::agents::Agent> = read("agents.custom", value["custom"].clone())?;
+            let mut custom: Vec<crate::agents::Agent> =
+                read("agents.custom", value["custom"].clone())?;
+            for (i, a) in custom.iter_mut().enumerate() {
+                let was = cfg.agents.iter().find(|c| c.name == a.name);
+                let was = was.and_then(|c| c.acp.clone());
+                if value["custom"][i].get("acp").is_none() {
+                    a.acp = was;
+                } else if a.acp != was {
+                    return Err(format!("agents.custom[{i}].acp {ONLY_THE_PERSON}"));
+                }
+            }
             let builtin = crate::agents::builtin();
             if let Some(a) = custom.iter().find(|a| {
                 builtin.iter().any(|b| b.name == a.name)
@@ -574,7 +598,7 @@ mod tests {
             ("pipelines", json!({ "per_machine": 3, "minutes": 90 })),
             (
                 "dispatch",
-                json!({ "instructions": "Be brief.", "approval": "prompt", "rules": [], "agent": "claude", "runs_on": "claude", "model": "", "codex_model": "" }),
+                json!({ "instructions": "Be brief.", "approval": "prompt", "rules": [], "agent": "claude", "runs_on": "claude", "model": "", "codex_model": "", "gemini_model": "", "opencode_model": "" }),
             ),
             (
                 "worktree_setup",
@@ -624,6 +648,75 @@ mod tests {
             err.contains("linear cannot be changed through tools"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn only_the_person_turns_on_an_agent_without_confirmed_limits() {
+        let (settings, _dir) = settings();
+        let refused = |area: &str, value: Value| {
+            let cfg = settings.load().unwrap();
+            let proposed = check(&cfg, area, &value, &[]).unwrap_err().join(" ");
+            assert!(
+                proposed.contains("for the person alone to choose"),
+                "{proposed}"
+            );
+            let err = apply(&settings, area, value, &[]).unwrap_err();
+            assert!(err.contains("for the person alone to choose"), "{err}");
+        };
+        let command = |name: &str| {
+            let agent = settings.load().unwrap().agent(name).unwrap();
+            crate::dispatch::start_command(&agent).unwrap()
+        };
+        let qwen = command("qwen");
+        refused("dispatch", json!({ "turned_on": { "qwen": qwen } }));
+        refused("dispatch", json!({ "runs_on": "qwen" }));
+        let mine = json!({ "name": "mine", "command": "mine", "resume": "mine" });
+        let mut acp = mine.clone();
+        acp["acp"] = json!("mine --acp");
+        refused(
+            "agents",
+            json!({ "default_agent": "claude", "custom": [acp] }),
+        );
+
+        assert!(settings.turn_on_agent("qwen", Some("qwen --yolo")).is_err());
+        assert!(settings.turn_on_agent("aider", Some("aider")).is_err());
+        assert!(settings.turn_on_agent("claude", Some("claude")).is_err());
+        settings.turn_on_agent("qwen", Some(&qwen)).unwrap();
+        refused("dispatch", json!({ "turned_on": {} }));
+        apply(&settings, "dispatch", json!({ "model": "haiku" }), &[]).unwrap();
+        assert_eq!(settings.load().unwrap().dispatch.turned_on["qwen"], qwen);
+
+        apply(
+            &settings,
+            "agents",
+            json!({ "default_agent": "claude", "custom": [mine] }),
+            &[],
+        )
+        .unwrap();
+        settings.set_acp("mine", " mine --acp ").unwrap();
+        settings.turn_on_agent("mine", Some("mine --acp")).unwrap();
+        let mut other = mine.clone();
+        other["acp"] = json!("other --acp");
+        refused(
+            "agents",
+            json!({ "default_agent": "claude", "custom": [other] }),
+        );
+        apply(
+            &settings,
+            "agents",
+            json!({ "default_agent": "claude", "custom": [mine] }),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(command("mine"), "mine --acp", "left out, it stays");
+        settings.set_acp("mine", "other --acp").unwrap();
+        assert!(!settings
+            .load()
+            .unwrap()
+            .dispatch
+            .turned_on
+            .contains_key("mine"));
+        assert!(settings.set_acp("qwen", "x").is_err());
     }
 
     #[test]
@@ -721,6 +814,7 @@ mod tests {
             resume: "claude --continue".into(),
             process: Some("claude".into()),
             prompt_arg: None,
+            acp: None,
         }];
         cfg.mcp_servers = vec![crate::config::McpServer {
             name: "lin".into(),
@@ -867,6 +961,21 @@ mod tests {
         let parts = diff(&json!({ "wait_minutes": 2 }), &json!({ "wait_minutes": 7 }));
         let text = serde_json::to_string(&parts).unwrap();
         assert!(text.contains('2') && text.contains('7'), "{text}");
+    }
+
+    #[test]
+    fn a_dispatch_change_without_the_newer_models_keeps_them() {
+        let mut cfg = crate::agent_mode::tests::two_machines();
+        cfg.dispatch.gemini_model = "gemini-2.5-pro".into();
+        cfg.dispatch.opencode_model = "a/b".into();
+        put(
+            &mut cfg,
+            "dispatch",
+            json!({ "model": "opus", "opencode_model": "" }),
+        )
+        .unwrap();
+        assert_eq!(cfg.dispatch.gemini_model, "gemini-2.5-pro");
+        assert_eq!(cfg.dispatch.opencode_model, "");
     }
 
     #[test]

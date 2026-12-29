@@ -42,6 +42,8 @@ import { Hint } from '@/components/ui/tooltip'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { catalogFor, liveCatalog, type Listed } from '@/lib/agent-models'
 import { cn } from '@/lib/class-names'
+import { modelField, typesModel, type DispatchAgents } from '@/lib/dispatch-agents'
+import { api } from '@/pipelines/model'
 import type { YardbellState } from '@/lib/state'
 import type { Legacy } from './legacy'
 import { CLAUDE_MODELS, type RunsOn, type Task } from './model'
@@ -738,7 +740,7 @@ export const Composer = forwardRef<
   )
 })
 
-const AGENT_LABEL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex' }
+const AGENT_LABEL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', opencode: 'opencode' }
 
 // The model picker follows Orca's composer pill: the model's name, and above the box a searchable
 // list with each model's description. Dispatch has no effort setting, so there is no effort row.
@@ -769,21 +771,28 @@ function ModelPicker({
     if (!open || live[backend]) return
     listModels(backend).then((list) => list?.length && setLive((l) => ({ ...l, [backend]: list })), () => {})
   }, [open, backend])
-  const agents = Object.keys(runsOn.agents || {})
+  const [ready, setReady] = useState<string[]>([])
+  useEffect(() => {
+    if (open && !inChat) api<DispatchAgents>('GET', '/dispatch/agents').then((r) => setReady(r.agents.filter((a) => a.ready).map((a) => a.name)), () => {})
+  }, [open, inChat])
+  const agents = Object.keys(runsOn.agents || {}).filter((a) => a === backend || ready.includes(a))
   const label = (a: string) => runsOn.agents?.[a]?.label || AGENT_LABEL[a] || a
   const chosen = runsOn.agents?.[backend]?.model || ''
   const base = catalogFor(backend)
   const catalog = base && live[backend] ? liveCatalog(base, live[backend]) : base
   const known = catalog?.models || []
   const extra = backend === 'codex' ? (codexModels || []).filter((m) => !known.some((k) => k.id === m)).map((m) => ({ id: m, label: m, description: undefined as string | undefined })) : []
-  const all = [{ id: '', label: 'Default', description: `Whatever ${label(backend)} picks on its own` }, ...known.map((m) => ({ id: m.id, label: m.label, description: m.description })), ...extra]
+  const all = [{ id: '', label: 'Default', description: modelField(backend) ? `Whatever ${label(backend)} picks on its own` : `The model set in ${label(backend)} itself` }, ...known.map((m) => ({ id: m.id, label: m.label, description: m.description })), ...extra]
   if (chosen && !all.some((m) => m.id === chosen)) all.push({ id: chosen, label: chosen, description: undefined })
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
   const shown = all.filter((m) => terms.every((t) => `${m.id} ${m.label} ${m.description || ''}`.toLowerCase().includes(t)))
+  const typed = query.trim()
+  if (typesModel(backend) && typed && !all.some((m) => m.id === typed)) shown.push({ id: typed, label: `Use ${typed}`, description: undefined })
   const name = all.find((m) => m.id === chosen)?.label || CLAUDE_MODELS[chosen] || chosen || 'Default'
   const pick = (id: string) => {
     setOpen(false)
-    if (id !== chosen) onChange({ [backend === 'codex' ? 'codex_model' : 'model']: id })
+    const field = modelField(backend)
+    if (field && id !== chosen) onChange({ [field]: id })
   }
   return (
     <Popover
@@ -808,9 +817,9 @@ function ModelPicker({
       </Hint>
       <PopoverContent side="top" align="end" collisionPadding={8} className="flex w-96 max-w-(--radix-popover-content-available-width) flex-col p-0">
         {agents.length > 1 && (
-          <div className="flex items-center justify-between gap-3 border-b border-border/60 px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/60 px-3 py-2">
             <span className="text-xs text-muted-foreground">{inChat ? 'This chat stays on' : 'New chats run on'}</span>
-            <div role="radiogroup" aria-label="Agent" className="inline-flex rounded-md bg-muted p-0.5">
+            <div role="radiogroup" aria-label="Agent" className="inline-flex flex-wrap rounded-md bg-muted p-0.5">
               {agents.map((a) => (
                 <button
                   key={a}
@@ -847,7 +856,7 @@ function ModelPicker({
               pick(shown[active].id)
             }
           }}
-          placeholder="Search models…"
+          placeholder={typesModel(backend) ? 'Type a model…' : 'Search models…'}
           aria-label="Search models"
           className="h-9 border-b border-border/60 bg-transparent px-3 text-sm outline-none placeholder:text-muted-foreground"
         />

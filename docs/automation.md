@@ -354,7 +354,9 @@ the most free memory.
 Rules are not part of that order. They are not advice to the model: whatever Dispatch decides,
 Yardbell checks each step against them before it runs. A refused step never runs and never becomes
 a card; Dispatch is told which rule refused it and tells you. This also holds for triggered
-conversations, which is what makes it safe to let a trigger fire while you are away.
+conversations. Rules cover Yardbell's steps, not what the agent Dispatch runs on does with tools of its
+own, so before you let a trigger fire while you are away, see
+[what that agent keeps of yours](usage.md#what-the-four-agents-keep-of-yours).
 
 ### How a rule decides
 

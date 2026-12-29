@@ -445,7 +445,7 @@ async fn the_settings_route_takes_no_token_of_a_tool_and_no_other_site() {
     let r = rig();
     let token = mcp_on(&r);
     let body = json!({ "own_only": false }).to_string();
-    for bearer in [token, r.app.dispatch.token().to_string()] {
+    for bearer in [token, dispatch_token(&r)] {
         let req = Request::post("/api/ai-rules")
             .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
             .header(header::CONTENT_TYPE, "application/json")

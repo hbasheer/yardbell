@@ -1,6 +1,6 @@
 import type { StateView } from '../state/types'
 import type { LiveLookup } from './cards/model'
-import { CLAUDE_MODELS } from './composer/models'
+import { CLAUDE_MODELS, dispatchAgentName } from './composer/models'
 import type {
   ActionEvent,
   AskAttachment,
@@ -153,7 +153,7 @@ export function promptSave(events: readonly DispatchEvent[], index: number, prom
 }
 
 export function agentLabel(runsOn: RunsOn | null | undefined, name: string): string {
-  return runsOn?.agents?.[name]?.label || (name === 'codex' ? 'Codex' : 'Claude Code')
+  return runsOn?.agents?.[name]?.label || dispatchAgentName(name)
 }
 
 export function runsOnText(runsOn: RunsOn | null | undefined, name: string): string {
@@ -168,7 +168,7 @@ export function backendNote(runsOn: RunsOn | null | undefined, backend: Backend 
 }
 
 export const introFooter = (runsOn: RunsOn | null | undefined) =>
-  `Runs ${runsOnText(runsOn, runsOn?.runs_on ?? 'claude')} with Yardbell's own tools; it starts, reads and answers sessions, never edits files itself. Type / for a saved prompt, @ to name a machine, session or folder.`
+  `Runs ${runsOnText(runsOn, runsOn?.runs_on ?? 'claude')} with Yardbell's own tools; it starts, reads and answers sessions. Type / for a saved prompt, @ to name a machine, session or folder.`
 
 export const starters = (prompts: readonly SavedPrompt[]) => prompts.filter((p) => !p.hidden).slice(0, STARTER_LIMIT)
 

@@ -39,6 +39,7 @@ agents:
     command: npx my-agent
     resume: npx my-agent --continue
     process: my-agent             # process name to look for, when it differs from the command
+    acp: npx my-agent --acp       # lets Dispatch run on it, see below; no quotes or shell signs
 ```
 
 Whether an agent is working, idle or waiting for you is read from its screen. For Claude Code and
@@ -60,6 +61,78 @@ partly covered, and Codex's MCP merge tools are not refused. It is a fence, not 
 
 Ended sessions resume with the agent they ran. Memory used by every agent process counts toward the
 blue share of the memory bar.
+
+### Dispatch on these agents
+
+Dispatch can run on Claude Code, Codex, Gemini CLI and opencode, whose limits were checked, and on
+the agents below once you turn each one on.
+[Agents Dispatch can run on](usage.md#agents-dispatch-can-run-on) says how far the limits of the four go. **The agents below were never
+tested.** Yardbell's authors read about each one in its documentation or source, in the version or on
+the date named here, and tested Yardbell's side only against a small stand-in. An agent may refuse to
+start, or keep tools of its own that this table does not know of. The oldest version that works is
+not known, except for Kiro. Where the table says that your own tool servers may load,
+those are the ones set up in that agent's own settings. Their tools run outside Yardbell's approval
+and rules.
+
+ACP is the [Agent Client Protocol](https://agentclientprotocol.com), which Yardbell speaks to the
+agent on its standard input and output. Over it, Yardbell refuses every permission the agent asks for
+except its own tools, and gives it no files and no terminal.
+
+| Agent | How | Read about | Its limits |
+|---|---|---|---|
+| Amp | own message mode | documentation of 2026-12-28 | It is told to switch off its own tools in a settings file it starts with. Your own tool servers may load too. Its conversations are kept on Amp's servers. |
+| Antigravity | ACP | documentation of 2026-12-28 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too. |
+| Auggie | ACP | 1.3.1 | Its own tools, extensions, skills and rules are switched off when it starts. Your own tool servers stay on. |
+| Autohand Code | ACP | 0.9.16 | Yardbell's tools are named one by one as the only ones it may use, which leaves out its shell and file tools. |
+| Cline | ACP | 3.0.77 | Its shell and file tools stay on. It asks before each edit and command, and Yardbell refuses, but it may read files without asking. Your own tool servers may load too. |
+| CodeBuddy | ACP | 2.192.0 | Its own tools are switched off when it starts. Your own tool servers may load too. |
+| Command Code | ACP | documentation of 2026-12-28 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Its skills and plugins are switched off. Your own tool servers may load too. |
+| Copilot CLI | ACP | 1.0.129 | It is told to leave out its shell, file, web, skill and helper tools. Your own tool servers may load too. |
+| Crush | ACP | main on 2026-12-28 | Its built-in tools are switched off in a settings file in the folder it runs in. Your own tool servers and custom tools may load too. |
+| Cursor Agent | ACP | 2026.12.23 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too. |
+| DeepSeek Harness | own message mode | 0.21.4 | Its own tools stay on, in its read-only mode, so it can still read your files. Your own tool servers may load too. |
+| Devin | ACP | 3000.18.13 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too. |
+| Droid | ACP | 1.42.0 | It is started with Yardbell's tools as the only ones. |
+| Goose | ACP | 1.64.0 | Yardbell does not ask for its shell and file tools, but they stay on when your own Goose settings have them on, as is normal, and so do your other extensions. Yardbell refuses what it asks permission for. |
+| Grok | ACP | 1.0.122 | It is told to refuse its shell, file and web tools. Others it has may stay on. Your own tool servers may load too. |
+| Hermes | ACP | 1.0.6 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too. |
+| Jcode | own message mode | 1.12.0 | Its own tools are switched off when it starts. Your own tool servers may load too. |
+| Kilocode | ACP | 7.8.32 | Its own tools are denied by an agent definition Yardbell starts it with, under a name made up for the conversation, so a definition of your own cannot change it. Your plugins are left out. Your own tool servers may start too, but it is denied their tools. |
+| Kimi | ACP | 2.11.1 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too. |
+| Kiro | ACP | 3.14.0, needs 3.9.0 or newer | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. It is told not to trust the folder it runs in, which from version 3.12.0 also leaves out your own tool servers. |
+| MiMo Code | ACP | main on 2026-12-28 | Its own tools are denied by an agent definition Yardbell starts it with, under a name made up for the conversation, so a definition of your own cannot change it. Your plugins are left out. Your own tool servers may start too, but it is denied their tools. Hook files in your MiMo Code settings folder still run. With some models it keeps a script tool that can read files in the folder it runs in and read and write the system's temporary folder. |
+| Mistral Vibe | ACP | 3.2.8 | Only Yardbell's tools are switched on, by name, and it starts with its default agent profile. A profile or approval policy file of your own that replaces a built-in one, such as default.toml or ask.toml, could switch others on. |
+| Muse | ACP | 1.5.5 | Its shell and file tools stay on. It is told to ask before it uses them, and Yardbell refuses, but it may not ask every time. Your own tool servers may load too. |
+| OMP | ACP | main on 2026-12-28 | Its shell and file tools stay on, since the switch for them hides Yardbell's tools as well. Yardbell refuses the commands and edits it asks about, but it does not ask before every tool. Its extensions, skills and rules are switched off. Your own tool servers may load too. |
+| Open Interpreter | ACP | main on 2026-12-28 | Its shell stays on, in its read-only sandbox, so it can still read your files. Yardbell refuses what it asks permission for. Your own tool servers may load too. |
+| OpenClaude | own message mode | 0.40.0 | Its own tools are switched off and only Yardbell's tool server is loaded. Your own OpenClaude hooks and plugins still run. |
+| OpenCode 2 | ACP | documentation of 2026-12-28 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too. |
+| OpenHands | ACP | main on 2026-12-28 | Its shell and file tools stay on. It asks before each step, and Yardbell refuses. Your own tool servers may load too. |
+| Pi | own message mode | 1.12.0 | Its own tools, extensions and skills are switched off when it starts, apart from its support for tool servers. Your own Pi tool servers load too. |
+| Qoder CLI | ACP | 1.2.6 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too. |
+| Qoder CLI China | ACP | documentation of 2026-12-28 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too. |
+| Qwen Code | ACP | 0.33.1 | Its own tools and extensions are switched off when it starts. |
+| Trae | ACP | documentation of 2026-12-28 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too. |
+
+An agent of your own can run Dispatch when it speaks ACP. Give it the command that starts it that way
+with **Set up for Dispatch** in Settings, **Agents**, in **Add an agent** of the older pages, or as
+`acp` in the config. An `acp` command on a built-in agent replaces the one in Yardbell's table, but
+not for the four confirmed ones.
+
+Dispatch cannot run on these. Sessions can still use them:
+
+| Agent | Read about | Why not |
+|---|---|---|
+| Aider | documentation of 2026-12-28 | It cannot use tools from outside, so Yardbell's tools cannot reach it |
+| Ante | main on 2026-12-28 | It ignores tools given to it for one conversation |
+| Codebuff | documentation of 2026-12-28 | It was shut down and replaced by Freebuff |
+| Continue | main on 2026-12-28 | It takes tools only from its hub or from one settings file that also holds its models |
+| Freebuff | 0.2.38 | It takes messages only on its own screen |
+| OpenClaw | main on 2026-12-28 | It refuses tools given to it for one conversation |
+| Plandex | main on 2026-12-28 | It cannot use tools from outside, so Yardbell's tools cannot reach it |
+| Prime Agent | main on 2026-12-28 | It hands the work to a background service, which Stop would not end |
+| Rovo Dev | documentation of 2026-12-28 | Its documentation describes no answer another program can read, nor a way to give it tools for one conversation |
+| ZCode | documentation of 2026-12-28 | Its documentation describes no way to send it a message without its own screen |
 
 ## Agent tools (MCP)
 

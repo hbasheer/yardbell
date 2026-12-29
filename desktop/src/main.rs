@@ -618,6 +618,13 @@ fn permission(label: &str, kind: PermissionKind) -> PermissionResponse {
 }
 
 fn main() {
+    // Dispatch starts this same program as the relay of an agent, which must never open a window.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(file) = yardbell::dispatch::relay::asked(&args) {
+        std::process::exit(tauri::async_runtime::block_on(
+            yardbell::dispatch::relay::main(file),
+        ));
+    }
     yardbell::shell::add_usual_folders();
     tauri::Builder::default()
         .on_permission_request(|webview, kind| permission(webview.label(), kind))

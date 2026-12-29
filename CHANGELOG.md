@@ -5,6 +5,45 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.129] - 2026-12-29
+
+- **Dispatch can run on Gemini CLI and opencode too** (TODO-11). Settings, **Dispatch** offers the
+  agents installed on the machine Yardbell runs on, says why one cannot be picked (missing, too old,
+  or set up so that Yardbell's limits would not hold), and names the other installed agents Dispatch
+  cannot run on. Each agent keeps a model of its own (`gemini_model`, `opencode_model`). Your own
+  settings give them no other tools, and approvals and rules work as before. Claude Code and Codex
+  settings and conversations are unchanged. [The docs](docs/usage.md#what-the-four-agents-keep-of-yours)
+  and Settings now say what each agent still keeps of your own setup: Claude Code follows your Claude
+  Code settings, so your hooks, plugins and allowed commands can still run, as before, and Codex can
+  still read files, in a read-only sandbox, as before. An agent that
+  was moved or removed since the last message is looked for again, and the message says so when it is
+  gone. Before going back to an older version, set **Dispatch runs on** to Claude Code or Codex, since
+  an older version cannot read the new names. It also leaves out conversations on Gemini CLI or
+  opencode, whose files stay until you update again.
+- **Dispatch can run on 33 more agents, and on your own** (TODO-11). **Dispatch runs on** is now a menu
+  of the agents installed on the machine Yardbell runs on, on the web page, the older page and the
+  phone. Besides the four confirmed ones, it offers agents such as Qwen Code, Copilot CLI and Cursor
+  Agent, which Yardbell's authors only read about and never tested. Each is off until you turn it on,
+  after a warning that it could act outside your approval rules, read your saved secrets and change
+  Yardbell's settings. Only you can turn one on, and it answers only messages you send, never
+  triggers, pipelines or AI mode. An agent you added yourself
+  works once you give it an ACP start command in Settings, **Agents**. Installed agents Dispatch cannot
+  run on are listed with the reason. An older version cannot read a config that names one of them.
+- **An unexplained opencode error is shown as it is** (TODO-11), with a missing sign-in named only as a
+  possible cause.
+- **Stop ends all of Dispatch's agent.** An agent installed with npm runs behind a launcher, and Stop,
+  the time limit and closing Yardbell ended only the launcher, so the agent could work on and act in
+  Yardbell. Now every end of an answer also ends what the agent started, on every agent, commands in
+  the background too. Work handed to a service that was already running, a program running as another
+  user, and one that hides itself within half a second can still go on. An agent that uses
+  tmux gets one of its own, so your sessions stay open when it ends. See
+  [Agents Dispatch can run on](docs/usage.md#agents-dispatch-can-run-on).
+- **Each Dispatch message has a token of its own** (TODO-11). One token used to serve every
+  conversation until Yardbell restarted. Now it works for one conversation, from the machine Yardbell
+  runs on, and only until the answer ends. Other MCP clients are not affected.
+- **An agent that floods Dispatch is stopped** (TODO-11). A line of more than 64 MB ends the answer with
+  a message, and a line that is not valid text is left out instead of ending the answer.
+
 ## [0.11.128] - 2026-12-26
 
 - **Take over on a hand-back summary takes the work it came from.** On a **Ready to merge** card

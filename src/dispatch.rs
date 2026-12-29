@@ -1,5 +1,7 @@
+mod acp;
 mod actions;
 pub(crate) mod attachments;
+mod available;
 mod backend;
 pub(crate) mod diff;
 mod follow;
@@ -8,22 +10,27 @@ mod lost;
 mod mcp_config;
 mod memory;
 mod noticed;
+mod output;
 pub mod progress;
 mod prompt;
 mod pull;
 pub use pull::Place as PullPlace;
 mod read_only;
+pub mod relay;
 mod repair;
 mod review;
 pub(crate) mod rules;
+mod started;
 mod store;
 mod tasks;
 mod turn;
 mod usage;
+mod ways;
 
 pub use actions::{changes_something, result as step_result, valid_id as valid_action_id, By};
 pub(crate) use actions::{review_told, subject as step_subject};
 pub use attachments::{Attachment, Kind as AttachmentKind};
+pub use available::offered;
 pub use diff::{Op as DiffOp, Part as DiffPart};
 pub(crate) use follow::{question, tail};
 pub use follow::{Change, Heard};
@@ -33,7 +40,6 @@ pub use group::{
     Opened as GroupOpened, Outcome as GroupOutcome, Place as GroupPlace, Plan as GroupPlan,
     MAX_CHILDREN as GROUP_MAX, MAX_MINUTES as GROUP_MAX_MINUTES, MIN_CHILDREN as GROUP_MIN,
 };
-pub use mcp_config::CONVERSATION_HEADER;
 pub use memory::{Memory, MemoryChange};
 pub(crate) use progress::trouble;
 pub use repair::Own;
@@ -63,6 +69,7 @@ pub use store::write_private;
 pub use tasks::{History as TaskHistory, SavedTask, Version as TaskVersion, MAX_VERSIONS};
 pub use turn::{Message, Opening};
 pub use usage::ClaudeAccount;
+pub use ways::start_command;
 
 use crate::ai::answers::{day, fold, Remembered, Scope};
 use crate::ai::{AiWork, Answer, Ask};
@@ -109,8 +116,8 @@ fn missing(what: &str) -> Refusal {
 
 pub struct Dispatch {
     runner: Arc<dyn Runner>,
-    commands: Mutex<HashMap<RunsOn, Vec<String>>>,
-    token: String,
+    commands: Mutex<HashMap<String, Vec<String>>>,
+    relay: Vec<String>,
     shared: Arc<Shared>,
     memory: Memory,
     on_waiting: Mutex<Option<WaitingHook>>,
@@ -118,6 +125,7 @@ pub struct Dispatch {
     told: Mutex<HashSet<String>>,
     journal: Journal,
     followups: Arc<FollowUps>,
+    turn_limit: std::time::Duration,
 }
 
 pub type WaitingHook = Arc<dyn Fn(&str, bool) + Send + Sync>;
@@ -132,20 +140,28 @@ impl Dispatch {
         mcp_config::remove_left_over(&dir);
         let chats = Mutex::new(load(&dir));
         let usage = |runs_on| {
-            std::fs::read(Shared::usage_file(&dir, runs_on))
-                .ok()
+            Shared::usage_file(&dir, runs_on)
+                .and_then(|file| std::fs::read(file).ok())
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         };
         let (claude_usage, codex_usage) = (usage(RunsOn::Claude), usage(RunsOn::Codex));
         Dispatch {
             runner,
             commands: Mutex::new(HashMap::new()),
-            token: crate::mcp::new_token(),
+            // Read now: after an update the running program's path can name another file.
+            relay: vec![
+                std::env::current_exe()
+                    .unwrap_or_else(|_| "yardbell".into())
+                    .display()
+                    .to_string(),
+                relay::COMMAND.into(),
+            ],
             memory: Memory::new(&dir),
             on_waiting: Mutex::new(None),
             on_withdrawn: Mutex::new(None),
             told: Mutex::new(HashSet::new()),
             journal: Journal::default(),
+            turn_limit: turn::TURN_LIMIT,
             followups: Arc::new(FollowUps::load(dir.with_file_name("followups.json"))),
             shared: Arc::new(Shared {
                 dir,
@@ -229,10 +245,23 @@ impl Dispatch {
     }
 
     pub fn with_agent(self, runs_on: RunsOn, argv: Vec<String>) -> Dispatch {
+        let program = ways::way(runs_on.name()).map_or(runs_on.name(), |w| w.program);
         self.commands
             .lock()
             .expect("dispatch lock")
-            .insert(runs_on, argv);
+            .insert(program.to_string(), argv);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_turn_limit(mut self, limit: std::time::Duration) -> Dispatch {
+        self.turn_limit = limit;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_relay(mut self, argv: Vec<String>) -> Dispatch {
+        self.relay = argv;
         self
     }
 
@@ -257,10 +286,6 @@ impl Dispatch {
             .as_deref()
             .map(backend::codex::models)
             .unwrap_or_default()
-    }
-
-    pub fn token(&self) -> &str {
-        &self.token
     }
 
     pub fn memory(&self) -> &Memory {
@@ -1312,18 +1337,74 @@ impl Dispatch {
         let answering: Vec<_> = self
             .shared
             .lock()
-            .values()
-            .filter_map(|c| c.cancel.clone())
+            .values_mut()
+            .filter_map(|c| c.answering.take())
             .collect();
-        for cancel in &answering {
-            cancel.notify_one();
+        for turn in &answering {
+            turn.cancel.notify_one();
         }
         answering.len()
     }
 
     pub fn stop(&self, id: &str) {
-        if let Some(cancel) = self.shared.lock().get(id).and_then(|c| c.cancel.clone()) {
-            cancel.notify_one();
+        let turn = self
+            .shared
+            .lock()
+            .get_mut(id)
+            .and_then(|c| c.answering.take());
+        if let Some(turn) = turn {
+            turn.cancel.notify_one();
+        }
+    }
+
+    // The conversation whose agent holds this token: it is answering, and nobody pressed Stop.
+    pub fn conversation_of(&self, token: &str) -> Option<String> {
+        self.shared
+            .lock()
+            .iter()
+            .find(|(_, c)| {
+                let turn = c.answering.as_ref();
+                turn.is_some_and(|t| crate::mcp::token_matches(&t.token, token))
+            })
+            .map(|(id, _)| id.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn token_of(&self, id: &str) -> Option<String> {
+        let chats = self.shared.lock();
+        chats.get(id)?.answering.as_ref().map(|t| t.token.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_running(&self, id: &str) -> bool {
+        self.token_of(id).is_some()
+    }
+
+    // Agents run in sessions of their own, so nothing else ends them with the server.
+    pub fn end_agents(&self) {
+        let mut answering = Vec::new();
+        for (id, c) in self.shared.lock().iter_mut() {
+            c.answering = None;
+            if c.busy {
+                answering.push((id.clone(), c.started.take()));
+            }
+        }
+        for (id, started) in answering {
+            if let Some(started) = started {
+                started.end();
+            }
+            mcp_config::forget_token(&self.shared.dir, &id);
+        }
+    }
+
+    // Lets a test call a tool as a conversation whose turn has ended.
+    #[cfg(test)]
+    pub(crate) fn pretend_running(&self, id: &str, running: bool) {
+        if let Some(c) = self.shared.lock().get_mut(id) {
+            c.answering = running.then(|| store::Answering {
+                cancel: Arc::new(tokio::sync::Notify::new()),
+                token: crate::mcp::new_token(),
+            });
         }
     }
 
@@ -1346,7 +1427,7 @@ impl Dispatch {
             self.shared.save(c);
         }
         self.opened(id);
-        let _ = std::fs::remove_file(self.mcp_config_file(id));
+        self.forget_turn_files(id);
         let _ = std::fs::remove_dir_all(self.evidence_dir(id));
         let _ = std::fs::remove_dir_all(attachments::folder(&self.shared.dir, id));
         match std::fs::remove_file(self.shared.file(id)) {
@@ -1759,13 +1840,6 @@ echo '{{"type":"result","is_error":false,"result":"ok"}}'"#,
             .await
             .unwrap();
         drain(rx).await;
-        let config =
-            std::fs::read_to_string(dir.path().join(format!("dispatch/mcp/{id}.json"))).unwrap();
-        assert!(
-            config.contains(&format!(r#""{CONVERSATION_HEADER}":"{id}""#)),
-            "{config}"
-        );
-
         let step = dispatch
             .propose(
                 &id,

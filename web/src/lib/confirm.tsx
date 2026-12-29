@@ -60,7 +60,7 @@ function Body({ ask }: { ask: Ask }) {
           </button>
         )}
         <DialogTitle className={ask.choices ? 'pr-8' : undefined}>{ask.title}</DialogTitle>
-        {ask.body && <DialogDescription className="whitespace-pre-line">{ask.body}</DialogDescription>}
+        {ask.body && <DialogDescription className="whitespace-pre-line [overflow-wrap:anywhere]">{ask.body}</DialogDescription>}
         <form
           className="grid gap-4"
           onSubmit={(e) => {

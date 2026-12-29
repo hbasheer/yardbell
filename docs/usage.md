@@ -899,10 +899,10 @@ list, each run's conversation has the pipeline mark.
 ![Dispatch with a conversation that started an agent, the session's card, and a message being written with a session picked by @](screenshots/dispatch.png)
 
 The **Dispatch** page takes a task in plain words, like "fix the flaky checkout test in acme/web on a
-new branch eng-1234-checkout-flake". It runs Claude Code (`claude -p`) or Codex (`codex exec`) on
-the host, as **Dispatch runs on** in Settings says, with only Yardbell's own tools, so it can look
-at machines, folders and sessions and start, read and answer sessions, but cannot change files
-itself. It picks a machine that is up and has the repository,
+new branch eng-1234-checkout-flake". It runs Claude Code, Codex, Gemini CLI or opencode on
+the host, as **Dispatch runs on** in Settings says, with Yardbell's own tools, so it can look
+at machines, folders and sessions and start, read and answer sessions. What else the agent could do
+there depends on [the agent](#agents-dispatch-can-run-on). It picks a machine that is up and has the repository,
 preferring the most free memory, the lowest load and the fewest running agents, then proposes
 starting the default agent there with your task. Follow-up messages continue the same
 conversation, for example "what is that session doing now?" or "tell it yes".
@@ -912,9 +912,116 @@ the message box, or pick them with **+**, **Attach files**. Each one sits above 
 or a file chip until you send, with **×** to take it back, and a message can be only files. Dispatch reads images, PDFs and text files
 (anything that is UTF-8 text: logs, code, JSON, CSV). A message takes up to 10 files, images up to
 5 MB each, PDFs up to 32 MB, text files up to 256 KB, and 40 MB in all. Codex cannot read PDFs, so
-a conversation on Codex refuses them. Files stay with their conversation, open from the message
+a conversation on Codex refuses them, and on opencode it depends on the model. Files stay with their conversation, open from the message
 they came with, and go when the conversation is deleted. They are not passed on to the sessions
 Dispatch starts.
+
+#### Agents Dispatch can run on
+
+Dispatch runs on an agent installed on the machine Yardbell runs on, with your sign-in there:
+
+| agent | needs | how it runs |
+|---|---|---|
+| Claude Code | any version | `claude -p` |
+| Codex | 0.165.0 or newer | `codex exec` |
+| Gemini CLI | 0.61.0 or newer | `gemini`, with its JSON output |
+| opencode | 1.14.41 or newer, not 2 | `opencode run` |
+
+The limits of these four were checked, and [they differ](#what-the-four-agents-keep-of-yours). Gemini
+CLI and opencode keep to Yardbell's tools unless an administrator set them up otherwise. Codex can also
+read files, in a read-only sandbox. Claude Code still follows your own Claude Code settings.
+
+Dispatch can also run on 33 more of the agents Yardbell knows, and on your own agents that speak the
+Agent Client Protocol, but those are **not confirmed and were never tested**: Yardbell's authors only
+read their documentation or source. See [the table](agents.md#dispatch-on-these-agents) for each one.
+
+An agent that is not confirmed is off until you turn it on. Choosing it shows a warning, that it could
+run commands, change files or use the internet outside your approval rules, and the command Yardbell
+would start. Only you can turn it on, in Settings on the web page or the phone: Dispatch and other agents are
+refused, even as a proposal. If the command changes later, it is off again. Then:
+
+- Yardbell turns off the agent's own shell, file, web and extension tools where it has a way, and
+  refuses the permissions it asks for. An agent that acts without asking is not stopped by that. The
+  warning says which tools stay on, and whether your own tool servers in that agent's settings load too.
+  Hooks of your own in that agent may run as well.
+- It answers only messages you send. Triggers, pipelines, AI mode and Yardbell's own follow-ups do not
+  run on it, and say why. Pipelines and AI mode start their conversations on Claude Code.
+- It uses the model set in the agent itself, and takes text files but no PDFs. Amp, DeepSeek
+  Harness, Jcode and Pi take no images either. For the others it depends on the agent.
+- It gets Yardbell's tools through a small relay, so Yardbell's token is not in its messages,
+  arguments or environment. The token is in a file only your user can read, which goes when the turn
+  ends. OpenClaude reads the file itself. An agent that runs commands of its own could read it while
+  it answers, and then do in that conversation what Dispatch may do there.
+- An agent whose shell or file tools may stay on runs as you. It could read your saved secrets and
+  change Yardbell's settings, including turning agents on and switching approval off. The secrets
+  include the key of your sign-in to Yardbell, which would work after the answer has ended. The
+  warning says this too. Only turn on an agent you would trust with that.
+
+Settings, **Dispatch** looks at that machine each time you open it, and **Dispatch runs on** offers
+only the agents installed there. One that is too old cannot be picked. **Agents on this machine**,
+below the list, opens the reasons, names the installed agents Dispatch cannot run on with why, and
+turns an agent that is not confirmed off again. If the chosen agent goes missing later, it stays in the
+list as not installed, Dispatch says so when you send a message, and nothing else starts in its place. Settings cannot see
+whether you are signed in: an agent nobody is signed in to says so when you send a message.
+
+opencode has free models of its own, a public service that works with no account. Dispatch uses them
+only when you pick one as the model for opencode, like `opencode/big-pickle`, or when you are signed
+in to opencode's own service there. Otherwise that service is turned off, so with no other sign-in
+the message is refused and is not sent anywhere. An organization account in opencode does not count
+as that sign-in, because its key comes with settings opencode fetches at each start, and without
+them opencode would go on with the free models. With such an account, choose a model for opencode in
+Settings.
+
+Each message gets a token of its own, on all agents. It works only for that conversation, only from
+the machine Yardbell runs on, and only until the answer ends, whether by itself, by Stop, by the 15
+minute limit or with an error. A step already running when an answer ends is finished.
+
+However an answer ends, Yardbell ends the agent and what it started, also commands that run in the
+background in a group of their own. Three things can go on: work handed to a service that was already
+running, such as Docker, cron or another machine; a program running as another user; and a program that
+drops the environment it was given and leaves its parent within half a second. On a Mac that last one
+also holds for Apple's own programs, whose environment macOS hides, when they go into the background
+through a second program that ends at once. None of them can use the token after the answer has ended.
+
+An agent that uses tmux gets a tmux of its own, which ends with the answer, so your sessions and those
+Yardbell starts are never in it. The exception is an agent that names the place of your tmux itself
+while no tmux runs there: that server is the agent's, and sessions opened in it before the answer ends
+go with it. Yardbell cannot tell which of them the agent started.
+
+An agent that prints a line of more than 64 MB is stopped with a message that says so, and lines that
+are not valid text are left out.
+
+#### What the four agents keep of yours
+
+The approval setting and the rules are kept by Yardbell itself, so they are the same on every agent.
+They cover Yardbell's tools, not what an agent does without them.
+
+**Claude Code** gets Yardbell's tools, and your own MCP servers are left out. Your Claude Code settings
+still apply. So your hooks and plugins run, commands and tools you allowed there can run without a
+question from Yardbell, and so can Claude Code's own tools that ask for no permission, such as reading
+files. A message that starts with `/` can run one of your Claude Code commands or skills. To limit
+this, change what you allow in Claude Code, or run Dispatch on one of the other three.
+
+**Codex** does not read your `config.toml` and rules, and its hooks and plugins are switched off. Its
+shell is switched off. What remains, such as its file edits and sub-agents, runs in a read-only sandbox,
+so it can still read files but not change them. Settings an administrator gives Codex, such as in
+`/etc/codex`, still apply, and MCP servers named there can start.
+
+**Gemini CLI** is held to Yardbell's tools by a policy, and your own MCP servers, hooks, extensions and
+skills are left out. Settings an administrator gives it, in `/etc/gemini-cli/settings.json`
+(`/Library/Application Support/GeminiCli/settings.json` on a Mac) or in the file named by
+`GEMINI_CLI_SYSTEM_SETTINGS_PATH`, come before Yardbell's and can turn
+hooks on again.
+
+**opencode** leaves out your own MCP servers and plugins, also those in
+`~/.opencode` and in a config named by `OPENCODE_CONFIG` or `OPENCODE_CONFIG_DIR`. Yardbell cannot turn
+off what an administrator or an organization gives opencode: a managed config on the machine
+(`/etc/opencode`, `/Library/Application Support/opencode` or a device profile on a Mac) and the config
+of an organization or company sign-in. MCP servers named there still start, but Dispatch cannot use
+their tools. Gemini CLI still reads your `~/.gemini/GEMINI.md`. It does not run Dispatch on a machine with system policy files in
+`/etc/gemini-cli/policies` (`/Library/Application Support/GeminiCli/policies` on a Mac), since those
+replace the limits Yardbell sets. Gemini CLI and opencode do not report plan limits, so the status
+bar shows none for them.
 
 You can also talk instead of typing. **Settings, Voice** sets it up in one click: **Set up**
 downloads the recommended Whisper model, finds whisper.cpp on the machine Yardbell runs on and
@@ -1005,8 +1112,10 @@ also dropped after 30 days. The trash icon in a follow-up card's corner deletes 
 or every one on the card, and **Clear decided** also removes decided follow-ups, except those of work
 that is still going.
 
-Dispatch asks before it acts. Each step that starts, stops or types into a session appears as a
-card with the machine, folder, branch, agent and task (or the text to type), and waits for you:
+Dispatch asks before it acts in Yardbell. Each step that starts, stops or types into a session appears
+as a card with the machine, folder, branch, agent and task (or the text to type), and waits for you.
+What an agent does with tools of its own is not such a step and gets no card, see
+[What the four agents keep of yours](#what-the-four-agents-keep-of-yours).
 
 - **Approve** runs it. The card then says what happened, with **Open** for a session it started.
 - **Edit** lets you change the machine, folder, branch, agent and task, or the text, and then
@@ -1132,10 +1241,10 @@ conversation never stops the sessions it started. The agent Dispatch runs on mus
 signed in on the host.
 
 On Codex, Dispatch needs Codex 0.165.0 or newer and says so when the host has an older one. It
-starts Codex without your `~/.codex/config.toml`, with a read-only sandbox, Codex's own shell,
-browser and other tools that act outside it turned off, and Yardbell's tools allowed without Codex
-asking, so every step still goes through your approval setting and rules here, exactly as on Claude
-Code. Codex can still read files and use its sub-agents, which the sandbox keeps from writing. Codex
+starts Codex without your `~/.codex/config.toml`, with Codex's own shell, browser and other tools that
+act outside its sandbox turned off. What remains, such as its file edits and sub-agents, runs in a
+read-only sandbox, so it can still read files but not change them. Codex does not ask before it uses
+Yardbell's tools, since your approval setting and rules here decide those steps, as on every agent. Codex
 replies arrive whole rather than as they are written. When Codex cannot reach Yardbell's tools, the
 message fails with an error that says so, instead of a reply that could not do anything.
 
@@ -1321,7 +1430,7 @@ after it. {url}". A task without them gets the ticket added at the end. Each tic
 conversation per event, also after a restart, and the tickets that already match when a trigger
 starts watching (when you add it, change what it watches, or turn it back on) are left alone.
 
-A triggered conversation runs like one you typed: each step follows your Dispatch rules, so nothing
+A triggered conversation runs like one you typed: each step follows your Dispatch rules, so no step
 starts, stops or types into a session unless the rules allow it, and steps that ask wait for you.
 It is named after the task, marked with a clock in the list, and opens with **Started by the
 trigger** and its name, the task and the version of it that ran, what set it off and when, with

@@ -800,7 +800,7 @@ async fn only_dispatch_may_use_the_integrations() {
         }
     };
     let (mine, theirs) = (
-        list(r.app.dispatch.token().to_string()).await,
+        list(dispatch_token(&r)).await,
         list("yb_secret".into()).await,
     );
     for tool in [
@@ -986,17 +986,25 @@ async fn a_tool_whose_name_is_a_message_is_left_out() {
 
 fn recording_agents(r: &Rig) -> std::path::PathBuf {
     let record = r._dir.path().join("given");
-    for agent in ["claude", "codex"] {
+    for (agent, version) in [
+        ("claude", "2.1.319"),
+        ("codex", "codex-cli 0.165.0"),
+        ("gemini", "0.61.0"),
+        ("opencode", "1.14.41"),
+    ] {
         let script = r._dir.path().join(agent);
         let text = format!(
             r#"#!/bin/sh
-[ "$1" = --version ] && echo 'codex-cli 0.165.0' && exit 0
+[ "$1" = --version ] && echo '{version}' && exit 0
 {{ printf '%s\n' "$@"; env; }} > {record}
-for a in "$@"; do [ -f "$a" ] && cat "$a" >> {record}; done
+for a in "$@" "$GEMINI_SYSTEM_MD" .gemini/settings.json {state}/mcp/*.prompt; do
+  [ -f "$a" ] && cat "$a" >> {record}
+done
 echo '{{"type":"result","is_error":false,"result":"ok"}}'
 echo '{{"type":"turn.completed"}}'
 "#,
-            record = record.display()
+            record = record.display(),
+            state = r._dir.path().join("dispatch").display(),
         );
         std::fs::write(&script, text).unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
@@ -1039,7 +1047,7 @@ async fn dispatchs_agent_is_told_the_names_and_given_no_key() {
         .set_secret("linear", "lin-planted-key")
         .unwrap();
     signed_in(&r, "notion", "https://mcp.notion.example/mcp");
-    for runs_on in ["claude", "codex"] {
+    for runs_on in ["claude", "codex", "gemini", "opencode"] {
         let settings = serde_json::from_value(json!({ "runs_on": runs_on })).unwrap();
         r.app.settings.set_dispatch(settings).unwrap();
         let (status, _, body) = send(&r.app, ask_with(&c, json!({ "text": "hi" }))).await;
@@ -1056,6 +1064,7 @@ async fn dispatchs_agent_is_told_the_names_and_given_no_key() {
             let name = tool["name"].as_str().unwrap();
             let allowed = match runs_on {
                 "claude" => format!("mcp__yardbell__{name}"),
+                "opencode" => format!("\"yardbell_{name}\":\"allow\""),
                 _ => format!("\"{name}\""),
             };
             assert!(given.contains(&allowed), "{runs_on} may not call {name}");
@@ -1063,7 +1072,7 @@ async fn dispatchs_agent_is_told_the_names_and_given_no_key() {
     }
 }
 
-// Both agents give up on a tool after a minute by default, while the change it asked for goes on.
+// The agents give up on a tool after a while by default, while the change it asked for goes on.
 #[tokio::test]
 async fn dispatchs_agent_waits_as_long_as_an_integration_may_take() {
     let r = rig();
@@ -1072,6 +1081,8 @@ async fn dispatchs_agent_waits_as_long_as_an_integration_may_take() {
     for (runs_on, wanted) in [
         ("claude", r#""timeout":300000"#),
         ("codex", "mcp_servers.yardbell.tool_timeout_sec=300"),
+        ("gemini", r#""timeout":300000"#),
+        ("opencode", r#""timeout":300000"#),
     ] {
         let settings = serde_json::from_value(json!({ "runs_on": runs_on })).unwrap();
         r.app.settings.set_dispatch(settings).unwrap();

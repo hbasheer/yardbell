@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, Bot, Brain, Check, ChevronDown, Copy, ExternalLink, GitBranch, ListChecks, Network, Pencil, Plus, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Trash2, X } from 'lucide-react'
+import { AlertCircle, Bot, Brain, Check, ChevronDown, ChevronRight, Copy, ExternalLink, GitBranch, ListChecks, Network, Pencil, Plus, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
@@ -11,6 +11,7 @@ import { KeepTheLog } from './ActivityLog'
 import type { SettingsData } from './Integrations'
 import { saved } from './saved'
 import { catalogFor } from '@/lib/agent-models'
+import { agentStatus, modelField, turnOffAgent, turnOnAgent, typesModel, unavailable, type DispatchAgents } from '@/lib/dispatch-agents'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { areaClass, EmptyState, Field, Group, inputClass, Pill, Row, Section, Segmented, type Tone } from './ui'
 
@@ -1013,8 +1014,8 @@ const APPROVALS: { value: string; label: string; detail: string; icon: React.Com
   { value: 'allow', label: 'Go ahead', detail: 'Steps run at once. Memory changes still ask.', icon: ShieldAlert, tone: 'text-amber-600 dark:text-amber-400' },
   { value: 'deny', label: 'Refuse', detail: 'Every step is refused unless a rule allows it.', icon: ShieldX, tone: 'text-destructive' }
 ]
-type ModelChoice = { id: string; label: string; description?: string }
-function ModelMenu({ agent, value, models, allowCustom, onChange, defaultChoice, search = 'models' }: { agent: string; value: string; models: ModelChoice[]; allowCustom?: boolean; onChange: (id: string) => void; defaultChoice?: ModelChoice; search?: string }) {
+type ModelChoice = { id: string; label: string; description?: string; disabled?: boolean }
+function ModelMenu({ agent, value, models, allowCustom, onChange, defaultChoice, search = 'models', label }: { label?: string; agent: string; value: string; models: ModelChoice[]; allowCustom?: boolean; onChange: (id: string) => void; defaultChoice?: ModelChoice; search?: string }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const all: ModelChoice[] = [defaultChoice || { id: '', label: 'Default', description: `Whatever ${agent} picks on its own` }, ...models]
@@ -1031,7 +1032,7 @@ function ModelMenu({ agent, value, models, allowCustom, onChange, defaultChoice,
   return (
     <Popover open={open} onOpenChange={(o) => (setOpen(o), setQuery(''))}>
       <PopoverTrigger asChild>
-        <button type="button" className={cn(inputClass, 'flex h-auto min-h-8 w-72 items-center gap-2 py-1.5 text-left')}>
+        <button type="button" aria-label={label && `${label}: ${current.label}`} className={cn(inputClass, 'flex h-auto min-h-8 w-72 items-center gap-2 py-1.5 text-left')}>
           <span className="grid min-w-0 flex-1">
             <span className="truncate text-[13px]">{current.label}</span>
             {current.description && <span className="truncate text-[11px] text-muted-foreground">{current.description}</span>}
@@ -1045,7 +1046,7 @@ function ModelMenu({ agent, value, models, allowCustom, onChange, defaultChoice,
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && shown[0]) pick(shown[0].id)
+            if (e.key === 'Enter' && shown[0]) shown[0].disabled || pick(shown[0].id)
             else if (e.key === 'Enter' && allowCustom && typed) pick(typed)
           }}
           placeholder={allowCustom ? `Search or type a ${search.replace(/s$/, '')}…` : `Search ${search}…`}
@@ -1059,8 +1060,9 @@ function ModelMenu({ agent, value, models, allowCustom, onChange, defaultChoice,
               type="button"
               role="option"
               aria-selected={m.id === value}
+              disabled={m.disabled}
               onClick={() => pick(m.id)}
-              className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left hover:bg-foreground/10"
+              className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left enabled:hover:bg-foreground/10 disabled:opacity-60"
             >
               <span className="grid min-w-0 flex-1">
                 <span className="truncate text-sm">{m.label}</span>
@@ -1087,16 +1089,22 @@ const RULE_THEN: [string, string][] = [
   ['deny', 'Deny']
 ]
 
+const MODEL_HELP: Record<string, string> = {
+  gemini: "Type a Gemini model, like gemini-2.5-pro, or keep Gemini CLI's own choice.",
+  opencode: "Type a provider and model, like anthropic/claude-sonnet-5-6, or keep opencode's own choice."
+}
+
 export function DispatchSection({ data, reload }: Props) {
   const d = D(data).dispatch || {}
   const agents = (D(data).agents || []) as { name: string; label: string }[]
-  const runsOnList = ((D(data).dispatch_runs_on || ['claude']) as string[]).map((name) => agents.find((a) => a.name === name) || { name, label: name })
   const initial = () => ({
     instructions: d.instructions || '',
     agent: d.agent || '',
     runs_on: d.runs_on || 'claude',
     model: d.model || '',
     codex_model: d.codex_model || '',
+    gemini_model: d.gemini_model || '',
+    opencode_model: d.opencode_model || '',
     approval: ({ ask: 'prompt', auto: 'allow' } as Record<string, string>)[d.approval] || d.approval || 'prompt'
   })
   const initialRules = (): Rule[] =>
@@ -1105,6 +1113,13 @@ export function DispatchSection({ data, reload }: Props) {
   const [rules, setRules] = useState<Rule[]>(initialRules)
   const [installedOn, setInstalledOn] = useState<Record<string, string[]> | null>(null)
   const [busy, setBusy] = useState(false)
+  const [found, setFound] = useState<DispatchAgents | null>(null)
+  const [unchecked, setUnchecked] = useState(false)
+  const [showFound, setShowFound] = useState(false)
+  const check = () => api<DispatchAgents>('GET', '/dispatch/agents').then(setFound, () => setUnchecked(true))
+  useEffect(() => {
+    void check()
+  }, [])
   useEffect(() => {
     Promise.all(
       data.machines.map((m) =>
@@ -1120,17 +1135,47 @@ export function DispatchSection({ data, reload }: Props) {
   }, [])
   const where = (a: { name: string }) => (installedOn ? Object.keys(installedOn).filter((m) => installedOn[m].includes(a.name)) : [])
   const fallback = agents.find((a) => a.name === D(data).default_agent)
-  const here = data.machines.find((m: any) => m.local)
-  const known = here && installedOn?.[here.name]
-  const runsName = runsOnList.find((a) => a.name === v.runs_on)?.label || v.runs_on
+  const problemOf = (name: string) => found?.agents.find((a) => a.name === name)?.problem
+  const field = modelField(v.runs_on) as 'model' | 'codex_model' | 'gemini_model' | 'opencode_model' | undefined
+  const typed = typesModel(v.runs_on)
+  const runsName = (found?.agents || agents).find((a) => a.name === v.runs_on)?.label || agents.find((a) => a.name === v.runs_on)?.label || v.runs_on
+  const choices: ModelChoice[] = (found?.agents || []).map((a) => ({
+    id: a.name,
+    label: a.label,
+    description: agentStatus(a),
+    disabled: unavailable(a) && a.name !== v.runs_on
+  }))
+  if (!choices.some((c) => c.id === v.runs_on)) {
+    choices.unshift({ id: v.runs_on, label: runsName, description: found ? 'Not installed where Dispatch runs' : unchecked ? 'Could not check this machine' : 'Checking this machine…' })
+  }
+  const pickAgent = async (name: string) => {
+    const agent = found?.agents.find((a) => a.name === name)
+    try {
+      if (agent && !agent.on) {
+        if (!(await turnOnAgent(agent))) return
+        await check()
+      }
+      setV((now) => ({ ...now, runs_on: name }))
+    } catch (e) {
+      fail(e)
+    }
+  }
+  const turnOff = async (name: string) => {
+    try {
+      await turnOffAgent(name)
+      await check()
+    } catch (e) {
+      fail(e)
+    }
+  }
   const codexListed = (D(data).codex_models || []) as string[]
   const codexNote = v.runs_on === 'codex' && v.codex_model.trim() && codexListed.length && !codexListed.includes(v.codex_model.trim())
   const claudeModels = catalogFor('claude')?.models || []
   const modelName =
-    v.runs_on === 'codex' ? v.codex_model.trim() || "Codex's default model" : claudeModels.find((m) => m.id === v.model)?.label || v.model || "Claude Code's default model"
+    (v.runs_on === 'claude' && claudeModels.find((m) => m.id === v.model)?.label) || (field && v[field]) || `${runsName}'s default model`
   const approval = APPROVALS.find((x) => x.value === v.approval) || APPROVALS[0]
   const dirty = JSON.stringify([v, rules]) !== JSON.stringify([initial(), initialRules()])
-  const missing = known && !known.includes(v.runs_on)
+  const problem = problemOf(v.runs_on)
   const setRule = (i: number, change: Partial<Rule>) =>
     setRules((list) =>
       list.map((r, j) => {
@@ -1143,7 +1188,7 @@ export function DispatchSection({ data, reload }: Props) {
   const save = async () => {
     setBusy(true)
     try {
-      await api('POST', '/api/settings/dispatch', { ...v, codex_model: v.codex_model.trim(), rules: rules.map((r) => ({ ...r, folder: r.folder.trim() })) })
+      await api('POST', '/api/settings/dispatch', { ...v, rules: rules.map((r) => ({ ...r, folder: r.folder.trim() })) })
       const before = d.runs_on || 'claude'
       saved(
         v.runs_on === before
@@ -1181,60 +1226,78 @@ export function DispatchSection({ data, reload }: Props) {
             <ApprovalIcon className={cn('size-3.5', approval.tone)} /> {approval.label}: {approval.detail}
             {rules.length > 0 && <span>· {rules.length === 1 ? '1 rule' : `${rules.length} rules`}</span>}
           </p>
-          {missing && (
-            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-destructive">
-              <AlertCircle className="size-3.5" /> {runsName} is not installed on {here!.name}, where Dispatch runs, so it cannot answer until it is.
-            </p>
-          )}
         </div>
         <Button size="sm" variant="outline" onClick={() => follow('/ui/dispatch')}>
           <ExternalLink /> Open Dispatch
         </Button>
       </div>
 
-      <Group title="Agent" description="Dispatch only uses Yardbell's own tools, whichever agent it runs on. A conversation stays on the agent it started on; a new model applies from the next message.">
-        <div className="grid gap-2 py-4 sm:grid-cols-2">
-          {runsOnList.map((a) => {
-            const on = v.runs_on === a.name
-            const absent = known && !known.includes(a.name)
-            return (
-              <button
-                key={a.name}
-                type="button"
-                role="radio"
-                aria-checked={on}
-                onClick={() => setV({ ...v, runs_on: a.name })}
-                className={cn('flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors', on ? 'border-foreground ring-2 ring-foreground/15' : 'border-border hover:border-foreground/30')}
-              >
-                <SquareTerminal className="size-4 shrink-0 text-muted-foreground" />
-                <span className="grid min-w-0 flex-1">
-                  <span className="text-[13px] font-medium">{a.label}</span>
-                  <span className={cn('text-[11px]', absent ? 'text-destructive' : 'text-muted-foreground')}>
-                    {!known ? 'Checking this machine…' : absent ? `Not found on ${here!.name}` : `Installed on ${here!.name}`}
-                  </span>
-                </span>
-                {on && <Check className="size-4 shrink-0" />}
-              </button>
-            )
-          })}
-        </div>
+      <Group title="Agent" description="Dispatch works with Yardbell's own tools. Agents on this machine, below, says what else each agent could use. A conversation stays on the agent it started on; a new model applies from the next message.">
         <Row
-          label="Model"
-          description={v.runs_on === 'codex' ? 'Pick one Codex lists for your account, or type another.' : 'The model Dispatch thinks with. Sessions it starts pick their own.'}
+          label="Dispatch runs on"
+          description="The agents installed on the machine Dispatch runs on."
           control={
             <ModelMenu
-              agent={runsName}
-              value={v.runs_on === 'codex' ? v.codex_model : v.model}
-              models={
-                v.runs_on === 'codex'
-                  ? [...(catalogFor('codex')?.models || []).map((m) => ({ id: m.id, label: m.label, description: m.description })), ...codexListed.filter((id) => !catalogFor('codex')?.models.some((m) => m.id === id)).map((id) => ({ id, label: id, description: 'Listed by Codex for your account' }))]
-                  : claudeModels.map((m) => ({ id: m.id, label: m.label, description: m.description }))
-              }
-              allowCustom={v.runs_on === 'codex'}
-              onChange={(id) => setV(v.runs_on === 'codex' ? { ...v, codex_model: id } : { ...v, model: id })}
+              agent=""
+              search="agents"
+              label="Dispatch runs on"
+              value={v.runs_on}
+              defaultChoice={choices[0]}
+              models={choices.slice(1)}
+              onChange={(name) => void pickAgent(name)}
             />
           }
         />
+        {/* The answer can take seconds, so it fills lines that are already there and nothing moves under a click. */}
+        <div className="py-3 text-xs text-muted-foreground">
+          <button
+            type="button"
+            disabled={!found}
+            aria-expanded={showFound}
+            onClick={() => setShowFound(!showFound)}
+            className={cn('flex max-w-full items-center gap-1.5 enabled:hover:text-foreground', problem && 'text-destructive')}
+          >
+            <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', showFound && 'rotate-90')} />
+            <span className="truncate">{problem ? 'Dispatch cannot answer now. See why' : 'Agents on this machine'}</span>
+          </button>
+          {found && showFound && (
+            <ul className="mt-2 grid gap-1 pl-5">
+              {found.agents.map((a) => (
+                <li key={a.name}>
+                  {a.ready ? `${a.label} is ready.` : `${a.problem}.`}
+                  {a.ready && a.on && a.limits && ` ${a.limits}`}
+                  {!a.confirmed && a.on && (
+                    <button type="button" onClick={() => void turnOff(a.name)} className="ml-1.5 underline hover:text-foreground">
+                      Turn off
+                    </button>
+                  )}
+                </li>
+              ))}
+              {found.others.map((a) => (
+                <li key={a.name}>{`Dispatch cannot run on ${a.label}: ${a.reason}.`}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+        {field && <Row
+          label="Model"
+          description={typed ? MODEL_HELP[v.runs_on] : v.runs_on === 'codex' ? 'Pick one Codex lists for your account, or type another.' : 'The model Dispatch thinks with. Sessions it starts pick their own.'}
+          control={
+            <ModelMenu
+              agent={runsName}
+              value={v[field]}
+              models={
+                typed
+                  ? []
+                  : v.runs_on === 'codex'
+                  ? [...(catalogFor('codex')?.models || []).map((m) => ({ id: m.id, label: m.label, description: m.description })), ...codexListed.filter((id) => !catalogFor('codex')?.models.some((m) => m.id === id)).map((id) => ({ id, label: id, description: 'Listed by Codex for your account' }))]
+                  : claudeModels.map((m) => ({ id: m.id, label: m.label, description: m.description }))
+              }
+              allowCustom={typed || v.runs_on === 'codex'}
+              onChange={(id) => setV({ ...v, [field]: id.trim() })}
+            />
+          }
+        />}
         {codexNote && (
           <p className="flex items-center gap-1.5 py-2 text-xs text-amber-700 dark:text-amber-400">
             <AlertCircle className="size-3.5" /> Codex does not list {v.codex_model.trim()} for your account, so it may refuse it.
