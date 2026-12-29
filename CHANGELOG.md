@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.11.129] - 2026-12-29
+
 - **Dispatch can run on Gemini CLI and opencode too** (TODO-11). Settings, **Dispatch** offers the
   agents installed on the machine Yardbell runs on, says why one cannot be picked (missing, too old,
   or set up so that Yardbell's limits would not hold), and names the other installed agents Dispatch
