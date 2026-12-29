@@ -8,12 +8,15 @@ and the project uses [Semantic Versioning](https://semver.org).
 - **Dispatch can run on Gemini CLI and opencode too** (TODO-11). Settings, **Dispatch** offers the
   agents installed on the machine Yardbell runs on, says why one cannot be picked (missing, too old,
   or set up so that Yardbell's limits would not hold), and names the other installed agents Dispatch
-  cannot run on. Each agent keeps a model of its own (`gemini_model`, `opencode_model`). They get
-  only Yardbell's tools, and approvals and rules work as before. Claude Code and Codex settings and
-  conversations are unchanged. An agent that was moved or removed since the last message is looked
-  for again, and the message says so when it is gone. Before going back to an older version, set
-  **Dispatch runs on** to Claude Code or Codex, since an older version cannot read the new names.
-  It also leaves out conversations on Gemini CLI or opencode, whose files stay until you update again.
+  cannot run on. Each agent keeps a model of its own (`gemini_model`, `opencode_model`). Your own
+  settings give them no other tools, and approvals and rules work as before. Claude Code and Codex
+  settings and conversations are unchanged. [The docs](docs/usage.md#what-the-four-agents-keep-of-yours)
+  and Settings now say what each agent still keeps of your own setup: Claude Code follows your Claude
+  Code settings, so your hooks, plugins and allowed commands can still run, as before. An agent that
+  was moved or removed since the last message is looked for again, and the message says so when it is
+  gone. Before going back to an older version, set **Dispatch runs on** to Claude Code or Codex, since
+  an older version cannot read the new names. It also leaves out conversations on Gemini CLI or
+  opencode, whose files stay until you update again.
 - **Dispatch can run on 33 more agents, and on your own** (TODO-11). **Dispatch runs on** is now a menu
   of the agents installed on the machine Yardbell runs on, on the web page, the older page and the
   phone. Besides the four confirmed ones, it offers agents such as Qwen Code, Copilot CLI and Cursor

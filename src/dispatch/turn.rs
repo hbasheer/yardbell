@@ -1254,40 +1254,55 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
         }
     }
 
-    // The agent's tmux is asked for in the usual place, here one that only this test uses.
-    #[tokio::test]
-    async fn a_tmux_the_agent_starts_ends_without_the_sessions_of_the_person() {
-        let dir = tempfile::tempdir().unwrap();
-        let usual = Path::new("/tmp").join(format!("yb-test-{}", new_id()));
-        std::fs::create_dir(&usual).unwrap();
-        let script = format!(
-            "export TMUX_TMPDIR=\"${{TMUX_TMPDIR:-{0}}}\"\nunset TMUX\ntmux -f /dev/null new -d -s work 'while :; do echo x >> {1}; sleep 0.02; done'\nwhile [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done\necho '{{\"type\":\"result\"}}'",
-            usual.display(),
-            dir.path().join("work").display()
-        );
-        let tmux = |args: &[&str]| {
+    // A tmux server of the test's own, which goes with its folder however the test ends.
+    struct UsualTmux(tempfile::TempDir);
+
+    impl UsualTmux {
+        fn run(&self, args: &[&str]) -> bool {
             std::process::Command::new("tmux")
                 .args(["-f", "/dev/null"])
                 .args(args)
-                .env("TMUX_TMPDIR", &usual)
+                .env("TMUX_TMPDIR", self.0.path())
                 .env_remove("TMUX")
                 .status()
                 .unwrap()
                 .success()
-        };
+        }
+    }
+
+    impl Drop for UsualTmux {
+        fn drop(&mut self) {
+            self.run(&["kill-server"]);
+        }
+    }
+
+    // The agent's tmux is asked for in the usual place, here one that only this test uses.
+    #[tokio::test]
+    async fn a_tmux_the_agent_starts_ends_without_the_sessions_of_the_person() {
+        let tmux = std::process::Command::new("tmux").arg("-V").output();
+        if tmux.is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::Builder::new()
+            .prefix("yb-test-")
+            .tempdir_in("/tmp");
+        let usual = UsualTmux(folder.unwrap());
+        let script = format!(
+            "export TMUX_TMPDIR=\"${{TMUX_TMPDIR:-{0}}}\"\nunset TMUX\ntmux -f /dev/null new -d -s work 'while :; do echo x >> {1}; sleep 0.02; done'\nwhile [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done\necho '{{\"type\":\"result\"}}'",
+            usual.0.path().display(),
+            dir.path().join("work").display()
+        );
         let dispatch = Arc::new(fake_claude(dir.path(), &script));
         let settings = DispatchSettings::default();
         let (_, rx) = dispatch.ask(None, "hi", 9, &settings, None).await.unwrap();
         at_work(dir.path()).await;
-        assert!(tmux(&["new", "-d", "-s", "mine", "sleep 60"]));
+        assert!(usual.run(&["new", "-d", "-s", "mine", "sleep 60"]));
         std::fs::write(dir.path().join("go"), "").unwrap();
         drain(rx).await;
-        let kept = tmux(&["has-session", "-t", "=mine"]);
-        let rests = at_rest(dir.path()).await;
-        tmux(&["kill-server"]);
-        std::fs::remove_dir_all(&usual).unwrap();
+        let kept = usual.run(&["has-session", "-t", "=mine"]);
         assert!(kept, "the person's session went with the agent's");
-        assert!(rests, "the agent's session goes on");
+        assert!(at_rest(dir.path()).await, "the agent's session goes on");
     }
 
     // What ends a turn also ends its token and takes the file away that held it.
@@ -2746,9 +2761,13 @@ for said in sys.stdin:
     }
 
     async fn acp_dispatch(dir: &Path) -> (Arc<Dispatch>, u16) {
+        acp_dispatch_on(dir, stand_in()).await
+    }
+
+    async fn acp_dispatch_on(dir: &Path, runs_on: RunsOn) -> (Arc<Dispatch>, u16) {
         let agent = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/acp_agent.py");
         let dispatch = Dispatch::new(Arc::new(FakeRunner::default()), dir.join("dispatch"))
-            .with_agent(stand_in(), vec!["python3".into(), agent.into()])
+            .with_agent(runs_on, vec!["python3".into(), agent.into()])
             .with_relay(vec!["python3".into(), "-c".into(), RELAY.into()]);
         let dispatch = Arc::new(dispatch);
         let port = mcp_stub(dispatch.clone()).await;
@@ -2834,6 +2853,93 @@ for said in sys.stdin:
             seen.contains(r"<earlier_conversation>\nMessage: first words\n\nYour answer: Looking"),
             "{seen}"
         );
+    }
+
+    fn prompts(dir: &Path, id: &str) -> Vec<String> {
+        heard(dir, id)
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["heard"].clone())
+            .filter(|heard| heard["method"] == "session/prompt")
+            .map(|heard| {
+                heard["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .into()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn no_message_reaches_an_acp_agent_as_a_command_of_its_own() {
+        let texts = [
+            "/ship",
+            "/etc/hosts is wrong",
+            " \n/ship",
+            "\u{feff}/ship",
+            "!ls",
+            "and/or",
+        ];
+        for flags in ["--acp", "--forgets"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (dispatch, port) = acp_dispatch(dir.path()).await;
+            let settings = acp_settings(flags);
+            let mut id = None;
+            for text in texts {
+                let asked = dispatch.ask(id.as_deref(), text, port, &settings, None);
+                let (same, rx) = asked.await.unwrap();
+                drain(rx).await;
+                id = Some(same);
+            }
+            let sent = prompts(dir.path(), &id.unwrap());
+            assert_eq!(sent.len(), texts.len());
+            assert!(sent[0].starts_with("<dispatch_instructions>"));
+            for (sent, text) in sent.iter().zip(texts).skip(1) {
+                if flags == "--forgets" {
+                    assert!(sent.starts_with("<dispatch_instructions>"), "{sent}");
+                } else if text == "and/or" {
+                    assert_eq!(sent, text);
+                } else {
+                    assert_eq!(*sent, format!("My message: {}", text.trim()));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resumed_kilocode_conversation_keeps_yardbells_agent_or_stops() {
+        let kilo = RunsOn::named("kilo").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, port) = acp_dispatch_on(dir.path(), kilo).await;
+        let mut settings = settings_on(kilo);
+        let command = ways::way("kilo").unwrap().command().unwrap();
+        settings.turned_on.insert("kilo".into(), command);
+        let (id, rx) = dispatch
+            .ask(None, "hi", port, &settings, None)
+            .await
+            .unwrap();
+        assert_eq!(drain(rx).await.last().unwrap()["role"], "done");
+        let (_, rx) = dispatch
+            .ask(Some(&id), "more", port, &settings, None)
+            .await
+            .unwrap();
+        let events = drain(rx).await;
+        assert_eq!(events[3]["text"], "Heard 2 messages", "{events:?}");
+        let named = format!(r#""modeId": "yardbell-{id}""#);
+        assert_eq!(heard(dir.path(), &id).matches(&named).count(), 2);
+
+        let own = dir.path().join("dispatch/agents").join(&id);
+        std::fs::write(own.join("no-agent"), "").unwrap();
+        let (_, rx) = dispatch
+            .ask(Some(&id), "third", port, &settings, None)
+            .await
+            .unwrap();
+        let events = drain(rx).await;
+        let said = events[0]["text"].as_str().unwrap();
+        assert!(
+            said.contains("your message was not sent. It said: no such agent"),
+            "{said}"
+        );
+        assert_eq!(prompts(dir.path(), &id).len(), 2);
     }
 
     #[tokio::test]

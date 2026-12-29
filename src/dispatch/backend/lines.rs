@@ -43,8 +43,6 @@ pub(in crate::dispatch) fn only_text(label: &str, name: &str) -> String {
     )
 }
 
-// The message with its text files. One that starts like a flag, a file or a command would be read
-// as that.
 fn message(label: &str, turn: &TurnSpec) -> Result<String, String> {
     let mut text = turn.prompt.to_string();
     for f in turn.files {
@@ -54,10 +52,7 @@ fn message(label: &str, turn: &TurnSpec) -> Result<String, String> {
         text.push_str("\n\n");
         text.push_str(&text_block(&f.name, &f.bytes));
     }
-    if text.trim_start().starts_with(['-', '@', '/', '!']) {
-        text.insert_str(0, "My message: ");
-    }
-    Ok(text)
+    Ok(ways::as_message(text))
 }
 
 // For an agent that takes no system prompt: the instructions open its session, and turn.rs sends

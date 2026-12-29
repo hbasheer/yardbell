@@ -3,7 +3,7 @@ use super::backend::{self, short, TOOLS};
 use super::output::{self, Complaint, Output, TooLong};
 use super::store::{write_private, Shared};
 use super::turn::{records_itself, Group};
-use super::ways::{own_tool, Acp};
+use super::ways::{self, own_tool, Acp};
 use crate::shell::Duration;
 use base64::Engine;
 use serde_json::{json, Value};
@@ -80,7 +80,7 @@ pub(super) async fn run(
     let mut command = tokio::process::Command::new(&start.argv[0]);
     command
         .args(&start.argv[1..])
-        .envs(start.acp.env.iter().copied())
+        .envs(start.acp.env_for(id))
         .env("PWD", &start.folder)
         .current_dir(&start.folder)
         .stdin(Stdio::piped())
@@ -184,9 +184,13 @@ impl Talk<'_> {
         }
         let able = &able["agentCapabilities"];
         let images = able["promptCapabilities"]["image"] == true;
-        let content = |text: &str| blocks(self.label, text, &start.files, images);
+        let content = |text: &str| {
+            let text = ways::as_message(text.to_string());
+            blocks(self.label, &text, &start.files, images)
+        };
         let (again, fresh) = (content(&start.again)?, content(&start.fresh)?);
         let (session, resumed) = self.session(start, able).await?;
+        self.keep_to_own_agent(start, &session).await?;
         let prompt = json!({ "sessionId": session, "prompt": if resumed { again } else { fresh } });
         let ended = match self.call("session/prompt", prompt).await {
             Ok(ended) => ended,
@@ -250,6 +254,24 @@ impl Talk<'_> {
             c.stored.session = Some(session.to_string());
         }
         Ok((session.to_string(), false))
+    }
+
+    // A resumed session goes on with the agent it last ran on, and an administrator can name another
+    // to start with. Without Yardbell's definition nothing would deny the agent its own tools.
+    async fn keep_to_own_agent(&mut self, start: &Start, session: &str) -> Result<(), String> {
+        let Some(own) = start.acp.own_agent(self.id) else {
+            return Ok(());
+        };
+        let params = json!({ "sessionId": session, "modeId": own });
+        match self.within_limit("session/set_mode", params).await {
+            Ok(_) => Ok(()),
+            Err(fault) if signed_out(&fault) => Err(self.words(fault)),
+            Err(Fault::Said { text, .. }) => Err(format!(
+                "{} did not take the settings that keep it to Yardbell's tools, so your message was not sent. It said: {text}",
+                self.label
+            )),
+            Err(fault) => Err(self.words(fault)),
+        }
     }
 
     async fn start(&mut self, method: &str, params: Value) -> Result<Value, String> {

@@ -900,9 +900,9 @@ list, each run's conversation has the pipeline mark.
 
 The **Dispatch** page takes a task in plain words, like "fix the flaky checkout test in acme/web on a
 new branch eng-1234-checkout-flake". It runs Claude Code, Codex, Gemini CLI or opencode on
-the host, as **Dispatch runs on** in Settings says, with only Yardbell's own tools, so it can look
-at machines, folders and sessions and start, read and answer sessions, but cannot change files
-itself. It picks a machine that is up and has the repository,
+the host, as **Dispatch runs on** in Settings says, with Yardbell's own tools, so it can look
+at machines, folders and sessions and start, read and answer sessions. What else the agent could do
+there depends on [the agent](#agents-dispatch-can-run-on). It picks a machine that is up and has the repository,
 preferring the most free memory, the lowest load and the fewest running agents, then proposes
 starting the default agent there with your task. Follow-up messages continue the same
 conversation, for example "what is that session doing now?" or "tell it yes".
@@ -927,10 +927,13 @@ Dispatch runs on an agent installed on the machine Yardbell runs on, with your s
 | Gemini CLI | 0.61.0 or newer | `gemini`, with its JSON output |
 | opencode | 1.14.41 or newer, not 2 | `opencode run` |
 
-These four are confirmed to keep to Yardbell's tools. Dispatch can also run on 33 more of the agents
-Yardbell knows, and on your own agents that speak the Agent Client Protocol, but those are **not
-confirmed and were never tested**: Yardbell's authors only read their documentation or source. See
-[the table](agents.md#dispatch-on-these-agents) for each one.
+The limits of these four were checked, and [they differ](#what-the-four-agents-keep-of-yours). Codex,
+Gemini CLI and opencode keep to Yardbell's tools unless an administrator set them up otherwise. Claude
+Code still follows your own Claude Code settings.
+
+Dispatch can also run on 33 more of the agents Yardbell knows, and on your own agents that speak the
+Agent Client Protocol, but those are **not confirmed and were never tested**: Yardbell's authors only
+read their documentation or source. See [the table](agents.md#dispatch-on-these-agents) for each one.
 
 An agent that is not confirmed is off until you turn it on. Choosing it shows a warning, that it could
 run commands, change files or use the internet outside your approval rules, and the command Yardbell
@@ -940,6 +943,7 @@ refused, even as a proposal. If the command changes later, it is off again. Then
 - Yardbell turns off the agent's own shell, file, web and extension tools where it has a way, and
   refuses the permissions it asks for. An agent that acts without asking is not stopped by that. The
   warning says which tools stay on, and whether your own tool servers in that agent's settings load too.
+  Hooks of your own in that agent may run as well.
 - It answers only messages you send. Triggers, pipelines, AI mode and Yardbell's own follow-ups do not
   run on it, and say why. Pipelines and AI mode start their conversations on Claude Code.
 - It uses the model set in the agent itself, and takes text files but no PDFs. Amp, DeepSeek
@@ -987,8 +991,28 @@ go with it. Yardbell cannot tell which of them the agent started.
 An agent that prints a line of more than 64 MB is stopped with a message that says so, and lines that
 are not valid text are left out.
 
+#### What the four agents keep of yours
+
 The approval setting and the rules are kept by Yardbell itself, so they are the same on every agent.
-Your own MCP servers, hooks and plugins are left out on all of them, for opencode also those in
+They cover Yardbell's tools, not what an agent does without them.
+
+**Claude Code** gets Yardbell's tools, and your own MCP servers are left out. Your Claude Code settings
+still apply. So your hooks and plugins run, commands and tools you allowed there can run without a
+question from Yardbell, and so can Claude Code's own tools that ask for no permission, such as reading
+files. A message that starts with `/` can run one of your Claude Code commands or skills. To limit
+this, change what you allow in Claude Code, or run Dispatch on one of the other three.
+
+**Codex** does not read your `config.toml` and rules, its shell and file tools are switched off, and so
+are its hooks and plugins. Settings an administrator gives Codex, such as in `/etc/codex`, still apply,
+and MCP servers named there can start.
+
+**Gemini CLI** is held to Yardbell's tools by a policy, and your own MCP servers, hooks, extensions and
+skills are left out. Settings an administrator gives it, in `/etc/gemini-cli/settings.json`
+(`/Library/Application Support/GeminiCli/settings.json` on a Mac) or in the file named by
+`GEMINI_CLI_SYSTEM_SETTINGS_PATH`, come before Yardbell's and can turn
+hooks on again.
+
+**opencode** leaves out your own MCP servers and plugins, also those in
 `~/.opencode` and in a config named by `OPENCODE_CONFIG` or `OPENCODE_CONFIG_DIR`. Yardbell cannot turn
 off what an administrator or an organization gives opencode: a managed config on the machine
 (`/etc/opencode`, `/Library/Application Support/opencode` or a device profile on a Mac) and the config

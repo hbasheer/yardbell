@@ -71,7 +71,7 @@ export const RULES_HELP =
 export const INSTRUCTIONS_HELP = "Added to Dispatch's prompt for every conversation, and followed before its own defaults."
 
 export const AGENT_HELP =
-  "Dispatch only uses Yardbell's own tools, whichever agent it runs on. A conversation stays on the agent it started on; a new model applies from the next message."
+  "Dispatch works with Yardbell's own tools. What else an agent could use depends on the agent. A conversation stays on the agent it started on; a new model applies from the next message."
 
 export const stepLabel = (action: string) => RULE_STEPS.find(([id]) => id === action)?.[1] ?? action
 

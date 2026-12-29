@@ -64,9 +64,9 @@ blue share of the memory bar.
 
 ### Dispatch on these agents
 
-Dispatch can run on Claude Code, Codex, Gemini CLI and opencode, whose limits are confirmed, and on
-the agents below once you turn each one on, see
-[Agents Dispatch can run on](usage.md#agents-dispatch-can-run-on). **The agents below were never
+Dispatch can run on Claude Code, Codex, Gemini CLI and opencode, whose limits were checked, and on
+the agents below once you turn each one on.
+[Agents Dispatch can run on](usage.md#agents-dispatch-can-run-on) says how far the limits of the four go. **The agents below were never
 tested.** Yardbell's authors read about each one in its documentation or source, in the version or on
 the date named here, and tested Yardbell's side only against a small stand-in. An agent may refuse to
 start, or keep tools of its own that this table does not know of. The oldest version that works is
@@ -97,11 +97,11 @@ except its own tools, and gives it no files and no terminal.
 | Grok | ACP | 1.0.122 | It is told to refuse its shell, file and web tools. Others it has may stay on. Your own tool servers may load too. |
 | Hermes | ACP | 1.0.6 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too. |
 | Jcode | own message mode | 1.12.0 | Its own tools are switched off when it starts. Your own tool servers may load too. |
-| Kilocode | ACP | 7.8.32 | Its own tools are denied by an agent definition Yardbell starts it with, which your own settings do not change. Settings from an administrator or an organization could. |
+| Kilocode | ACP | 7.8.32 | Its own tools are denied by an agent definition Yardbell starts it with, under a name made up for the conversation, so a definition of your own cannot change it. Your plugins are left out. Your own tool servers may start too, but it is denied their tools. |
 | Kimi | ACP | 2.11.1 | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. Your own tool servers may load too. |
 | Kiro | ACP | 3.14.0, needs 3.9.0 or newer | Its shell and file tools stay on. Yardbell refuses what it asks permission for, but it may not ask every time. It is told not to trust the folder it runs in, which from version 3.12.0 also leaves out your own tool servers. |
-| MiMo Code | ACP | main on 2026-12-28 | Its own tools are denied by an agent definition Yardbell starts it with, which your own settings do not change. Settings from an administrator or an organization could. With some models it keeps a script tool that can read files in the folder it runs in and read and write the system's temporary folder. |
-| Mistral Vibe | ACP | 3.2.8 | Only tools whose name starts with yardbell_ are switched on, and it starts with its default agent profile. A profile of your own under that name could switch others on. |
+| MiMo Code | ACP | main on 2026-12-28 | Its own tools are denied by an agent definition Yardbell starts it with, under a name made up for the conversation, so a definition of your own cannot change it. Your plugins are left out. Your own tool servers may start too, but it is denied their tools. Hook files in your MiMo Code settings folder still run. With some models it keeps a script tool that can read files in the folder it runs in and read and write the system's temporary folder. |
+| Mistral Vibe | ACP | 3.2.8 | Only Yardbell's tools are switched on, by name, and it starts with its default agent profile. A profile or approval policy file of your own that replaces a built-in one, such as default.toml or ask.toml, could switch others on. |
 | Muse | ACP | 1.5.5 | Its shell and file tools stay on. It is told to ask before it uses them, and Yardbell refuses, but it may not ask every time. Your own tool servers may load too. |
 | OMP | ACP | main on 2026-12-28 | Its shell and file tools stay on, since the switch for them hides Yardbell's tools as well. Yardbell refuses the commands and edits it asks about, but it does not ask before every tool. Its extensions, skills and rules are switched off. Your own tool servers may load too. |
 | Open Interpreter | ACP | main on 2026-12-28 | Its shell stays on, in its read-only sandbox, so it can still read your files. Yardbell refuses what it asks permission for. Your own tool servers may load too. |

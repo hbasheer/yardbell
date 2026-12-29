@@ -166,6 +166,12 @@ while True:
         for said in remembered():
             say(params["sessionId"], f"replayed {said}")
         send({"id": n, "result": {}})
+    elif method == "session/set_mode":
+        agents = json.loads(os.environ.get("KILO_CONFIG_CONTENT", "{}")).get("agent", {})
+        if params["modeId"] in agents and not os.path.exists("no-agent"):
+            send({"id": n, "result": {}})
+        else:
+            send({"id": n, "error": {"code": -32602, "message": "no such agent"}})
     elif method == "session/prompt":
         text = params["prompt"][0]["text"]
         with open(MEMORY + ".new", "w") as f:

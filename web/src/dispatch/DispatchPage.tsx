@@ -1099,7 +1099,7 @@ export function DispatchPage({ onOpenSession }: { onOpenSession: (machine: strin
         </div>
       )}
       <p className="text-center text-[11.5px] text-muted-foreground">
-        Runs {runsOnText(backend)} with Yardbell's own tools; it starts, reads and answers sessions, never edits files itself. Type{' '}
+        Runs {runsOnText(backend)} with Yardbell's own tools; it starts, reads and answers sessions. Type{' '}
         <kbd className="rounded border border-border px-1 font-sans">/</kbd> for a saved prompt, <kbd className="rounded border border-border px-1 font-sans">@</kbd> to name a machine, session or folder.
       </p>
     </div>

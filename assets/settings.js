@@ -164,7 +164,7 @@ function dispatchRunsOn() {
   }).join("");
   // Folded, so that the answer, which can take seconds, does not move the form under a click.
   if (runnable) {
-    const can = runnable.agents.map((a) => `<li>${esc(a.ready ? `${a.label} is ready.` : `${a.problem}.`)}${!a.confirmed && a.on ? ` <button class="btn quiet" type="button" data-turn-off="${esc(a.name)}">Turn off</button>` : ""}</li>`);
+    const can = runnable.agents.map((a) => `<li>${esc(`${a.ready ? `${a.label} is ready.` : `${a.problem}.`}${a.ready && a.on && a.limits ? ` ${a.limits}` : ""}`)}${!a.confirmed && a.on ? ` <button class="btn quiet" type="button" data-turn-off="${esc(a.name)}">Turn off</button>` : ""}</li>`);
     const cannot = runnable.others.map((a) => `<li>${esc(`Dispatch cannot run on ${a.label}: ${a.reason}.`)}${a.custom ? ' <a href="/ui/settings#agents">Give it one</a>' : ""}</li>`);
     $("runs-on-note").innerHTML = [...can, ...cannot].join("");
   }

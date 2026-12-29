@@ -45,10 +45,15 @@ const STAY_ON: &str = "Its shell and file tools stay on. Yardbell refuses what i
 // Stands for the names of Yardbell's tools, for an agent that takes no pattern for them.
 const EACH_TOOL: &str = "mcp__yardbell__*";
 
-// The rules of an agent come after the person's own, and the last rule that matches decides.
-const OWN_AGENT: &str = r#"{"default_agent":"yardbell-dispatch","agent":{"yardbell-dispatch":{"mode":"primary","permission":{"*":"deny","yardbell_*":"allow"}}}}"#;
-// For when an administrator names another agent.
+// Stands for a name no settings of the person can hold. Theirs are merged into an agent of the same
+// name, where a rule of their own could come last and decide, and `disable` would remove it. The
+// name stays the same for a conversation, since a session remembers the agent it ran on.
+const AGENT_NAME: &str = "<agent>";
+const OWN_AGENT: &str = r#"{"default_agent":"<agent>","agent":{"<agent>":{"mode":"primary","permission":{"*":"deny","yardbell_*":"allow"}}}}"#;
+// For any other agent it might start.
 const ANY_AGENT: &str = r#"{"*":"deny","yardbell_*":"allow"}"#;
+const EACH_ALLOWED: &str = r#""yardbell_*":"allow""#;
+const EACH_ENABLED: &str = r#"["yardbell_*"]"#;
 
 const CRUSH: &str = r#"{"options":{"disabled_tools":["agent","agent_dispatch","agent_send","agent_status","agent_stop","bash","crush_info","job_output","job_kill","terminal","edit","lsp_diagnostics","lsp_references","lsp_restart","lsp_symbols","lsp_definition","lsp_call_hierarchy","lsp_rename","lsp_replace_symbol","fetch","agentic_fetch","glob","grep","ls","question","sourcegraph","todos","view","write","list_mcp_resources","read_mcp_resource"]}}"#;
 
@@ -73,13 +78,13 @@ const fn with(args: &'static [&'static str]) -> Acp {
     Acp { args, ..PLAIN }
 }
 
-const fn confirmed(name: &'static str, read: &'static str) -> Way {
+const fn confirmed(name: &'static str, read: &'static str, limits: &'static str) -> Way {
     Way {
         name,
         program: name,
         read,
         oldest: None,
-        limits: "Checked: it reaches only Yardbell's tools.",
+        limits,
         how: How::Confirmed,
     }
 }
@@ -114,10 +119,26 @@ const fn no(name: &'static str, read: &'static str, why: &'static str) -> Way {
 }
 
 pub(super) static WAYS: [Way; 47] = [
-    confirmed("claude", "2.1.358"),
-    confirmed("codex", "0.165.0"),
-    confirmed("gemini", "0.61.0"),
-    confirmed("opencode", "1.14.41"),
+    confirmed(
+        "claude",
+        "2.1.358",
+        "Checked: it gets Yardbell's tools, and your own tool servers are left out. Your Claude Code settings still apply, so your hooks and plugins run, and so can the commands and tools you allowed there. Its own tools that ask for no permission, such as reading files, stay on.",
+    ),
+    confirmed(
+        "codex",
+        "0.165.0",
+        "Checked: its shell and file tools are switched off, and your own tool servers, hooks and plugins are left out. Settings an administrator gives Codex still apply.",
+    ),
+    confirmed(
+        "gemini",
+        "0.61.0",
+        "Checked: its own tools are denied, and your own tool servers, hooks and extensions are left out. Settings an administrator gives Gemini CLI still apply.",
+    ),
+    confirmed(
+        "opencode",
+        "1.14.41",
+        "Checked: its own tools are denied, and your own tool servers and plugins are left out. Settings an administrator or an organization gives opencode still apply.",
+    ),
     acp(
         "qwen",
         "qwen",
@@ -265,13 +286,14 @@ pub(super) static WAYS: [Way; 47] = [
         "mimo-code",
         "mimo",
         "main on 2026-12-28",
-        "Its own tools are denied by an agent definition Yardbell starts it with, which your own settings do not change. Settings from an administrator or an organization could. With some models it keeps a script tool that can read files in the folder it runs in and read and write the system's temporary folder.",
+        "Its own tools are denied by an agent definition Yardbell starts it with, under a name made up for the conversation, so a definition of your own cannot change it. Your plugins are left out. Your own tool servers may start too, but it is denied their tools. Hook files in your MiMo Code settings folder still run. With some models it keeps a script tool that can read files in the folder it runs in and read and write the system's temporary folder.",
         Acp {
             args: &["acp"],
             env: &[
                 ("MIMOCODE_CONFIG_CONTENT", OWN_AGENT),
                 ("MIMOCODE_PERMISSION", ANY_AGENT),
                 ("MIMOCODE_DISABLE_PROJECT_CONFIG", "1"),
+                ("MIMOCODE_PURE", "1"),
             ],
             ..PLAIN
         },
@@ -280,13 +302,14 @@ pub(super) static WAYS: [Way; 47] = [
         "kilo",
         "kilo",
         "7.8.32",
-        "Its own tools are denied by an agent definition Yardbell starts it with, which your own settings do not change. Settings from an administrator or an organization could.",
+        "Its own tools are denied by an agent definition Yardbell starts it with, under a name made up for the conversation, so a definition of your own cannot change it. Your plugins are left out. Your own tool servers may start too, but it is denied their tools.",
         Acp {
             args: &["acp"],
             env: &[
                 ("KILO_CONFIG_CONTENT", OWN_AGENT),
                 ("KILO_PERMISSION", ANY_AGENT),
                 ("KILO_DISABLE_PROJECT_CONFIG", "1"),
+                ("KILO_PURE", "1"),
             ],
             ..PLAIN
         },
@@ -363,10 +386,10 @@ pub(super) static WAYS: [Way; 47] = [
         "mistral-vibe",
         "vibe-acp",
         "3.2.8",
-        "Only tools whose name starts with yardbell_ are switched on, and it starts with its default agent profile. A profile of your own under that name could switch others on.",
+        "Only Yardbell's tools are switched on, by name, and it starts with its default agent profile. A profile or approval policy file of your own that replaces a built-in one, such as default.toml or ask.toml, could switch others on.",
         Acp {
             env: &[
-                ("VIBE_ENABLED_TOOLS", r#"["yardbell_*"]"#),
+                ("VIBE_ENABLED_TOOLS", EACH_ENABLED),
                 ("VIBE_DEFAULT_AGENT", "default"),
             ],
             ..PLAIN
@@ -561,6 +584,40 @@ pub(super) fn with_instructions(instructions: &str, message: &str) -> String {
     format!("<dispatch_instructions>\n{instructions}\n</dispatch_instructions>\n\n{message}")
 }
 
+// An agent reads a message that starts like a flag, a file or a command as that, and may run it
+// outside every limit. JavaScript also trims a byte order mark.
+pub(super) fn as_message(mut text: String) -> String {
+    let start = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if start.starts_with(['-', '@', '/', '!']) {
+        text.insert_str(0, "My message: ");
+    }
+    text
+}
+
+impl Acp {
+    // The agent Yardbell defines for a conversation, for those that take a definition.
+    pub(super) fn own_agent(&self, conversation: &str) -> Option<String> {
+        let defines = self.env.iter().any(|(_, text)| text.contains(AGENT_NAME));
+        defines.then(|| format!("yardbell-{conversation}"))
+    }
+
+    pub(super) fn env_for(&self, conversation: &str) -> Vec<(&'static str, String)> {
+        let list = |each: &dyn Fn(&str) -> String| backend::TOOLS.map(each).join(",");
+        let allowed = list(&|tool| format!(r#""yardbell_{tool}":"allow""#));
+        let enabled = list(&|tool| format!(r#""yardbell_{tool}""#));
+        let agent = self.own_agent(conversation).unwrap_or_default();
+        let spelled = |text: &str| {
+            text.replace(AGENT_NAME, &agent)
+                .replace(EACH_ALLOWED, &allowed)
+                .replace(EACH_ENABLED, &format!("[{enabled}]"))
+        };
+        self.env
+            .iter()
+            .map(|(n, text)| (*n, spelled(text)))
+            .collect()
+    }
+}
+
 // How the page names a step the agent took with a tool that is not Yardbell's.
 pub(super) fn own_tool(name: &str) -> String {
     let name: String = name.chars().take(120).collect();
@@ -632,6 +689,7 @@ pub(super) fn plan(runs_on: RunsOn, settings: &DispatchSettings) -> Result<Plan,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
     use std::collections::BTreeSet;
 
     #[test]
@@ -698,6 +756,12 @@ mod tests {
         ] {
             assert!(limits(name).contains("our own"), "{name}: {}", limits(name));
         }
+        // Claude Code is started without a limit on these, so nothing may promise one.
+        assert!(limits("claude").contains("your hooks and plugins run"));
+        assert!(limits("claude").contains("commands and tools you allowed there"));
+        for name in ["codex", "gemini", "opencode"] {
+            assert!(limits(name).contains("administrator"), "{name}");
+        }
         let docs = include_str!("../../docs/agents.md");
         for w in WAYS.iter().filter(|w| !w.limits.is_empty()) {
             assert!(
@@ -708,38 +772,73 @@ mod tests {
         }
     }
 
-    // Kilocode and MiMo Code put the rules of the environment under the person's own and the rules
-    // of an agent over both.
+    // As both merge settings: a key that is there keeps its place, a new one goes to the end.
+    fn merged(under: Vec<(String, Value)>, over: &Value) -> Vec<(String, Value)> {
+        let mut all = under;
+        for (key, value) in over.as_object().unwrap() {
+            match all.iter_mut().find(|(k, _)| k == key) {
+                Some(place) => place.1 = value.clone(),
+                None => all.push((key.clone(), value.clone())),
+            }
+        }
+        all
+    }
+
+    // Kilocode and MiMo Code merge the environment into the person's settings, put the general
+    // rules under those of an agent, and let the last rule that matches decide.
     #[test]
-    fn the_persons_rules_do_not_come_after_those_of_yardbells_agent() {
+    fn no_settings_of_the_person_change_yardbells_agent() {
         for (name, prefix) in [("kilo", "KILO"), ("mimo-code", "MIMOCODE")] {
             let How::Acp(acp) = &way(name).unwrap().how else {
                 panic!("an ACP agent")
             };
+            let env = acp.env_for("k3v9");
             let of = |what: &str| {
                 let name = format!("{prefix}_{what}");
-                acp.env.iter().find(|(n, _)| *n == name).unwrap().1
+                env.iter().find(|(n, _)| *n == name).unwrap().1.clone()
             };
-            let config: serde_json::Value = serde_json::from_str(of("CONFIG_CONTENT")).unwrap();
-            let agent = &config["agent"][config["default_agent"].as_str().unwrap()];
+            let config: Value = serde_json::from_str(&of("CONFIG_CONTENT")).unwrap();
+            let own = config["default_agent"].as_str().unwrap();
+            assert_eq!(Some(own), acp.own_agent("k3v9").as_deref());
+
+            // What the person could have found out: a name from an earlier version or conversation.
+            let held = ["yardbell-dispatch".into(), acp.own_agent("k3va").unwrap()];
+            let same_name = held.iter().any(|name| name == own);
+            assert!(!same_name, "{name}: `disable` there would remove it");
+            let agent = &config["agent"][own];
             assert_eq!(agent["mode"], "primary");
-            let own = agent["permission"].as_object().unwrap();
-            let theirs = [("*", "ask"), ("bash", "allow")];
-            let rules: Vec<(&str, &str)> = theirs
-                .into_iter()
-                .chain(own.iter().map(|(k, v)| (k.as_str(), v.as_str().unwrap())))
-                .collect();
+            let theirs = || {
+                vec![
+                    ("*".to_string(), json!("ask")),
+                    ("bash".into(), json!("allow")),
+                ]
+            };
+            let of_agent = if same_name { theirs() } else { Vec::new() };
+            let mut rules = theirs();
+            rules.extend(merged(of_agent, &agent["permission"]));
             let decides = |tool: &str| {
                 let fits = |rule: &str| match rule.strip_suffix('*') {
                     Some(start) => tool.starts_with(start),
                     None => tool == rule,
                 };
-                rules.iter().rfind(|(rule, _)| fits(rule)).unwrap().1
+                let last = rules.iter().rfind(|(rule, _)| fits(rule)).unwrap();
+                last.1.as_str().unwrap().to_string()
             };
             assert_eq!(decides("bash"), "deny", "{name}");
-            assert_eq!(decides("yardbell_overview"), "allow", "{name}");
-            assert_eq!(of("PERMISSION"), agent["permission"].to_string());
+            assert_eq!(decides("yardbell_extra_run"), "deny", "{name}");
+            for tool in backend::TOOLS {
+                assert_eq!(decides(&format!("yardbell_{tool}")), "allow", "{name}");
+            }
+            let general: Value = serde_json::from_str(&of("PERMISSION")).unwrap();
+            assert_eq!(general, agent["permission"]);
+            assert_eq!(of("PURE"), "1");
         }
+        let How::Acp(vibe) = &way("mistral-vibe").unwrap().how else {
+            panic!("an ACP agent")
+        };
+        let enabled: Vec<String> = serde_json::from_str(&vibe.env_for("k3v9")[0].1).unwrap();
+        assert_eq!(enabled, backend::TOOLS.map(|t| format!("yardbell_{t}")));
+        assert!(vibe.own_agent("k3v9").is_none());
     }
 
     #[test]

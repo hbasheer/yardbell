@@ -1232,7 +1232,7 @@ export function DispatchSection({ data, reload }: Props) {
         </Button>
       </div>
 
-      <Group title="Agent" description="Dispatch only uses Yardbell's own tools, whichever agent it runs on. A conversation stays on the agent it started on; a new model applies from the next message.">
+      <Group title="Agent" description="Dispatch works with Yardbell's own tools. Agents on this machine, below, says what else each agent could use. A conversation stays on the agent it started on; a new model applies from the next message.">
         <Row
           label="Dispatch runs on"
           description="The agents installed on the machine Dispatch runs on."
@@ -1265,6 +1265,7 @@ export function DispatchSection({ data, reload }: Props) {
               {found.agents.map((a) => (
                 <li key={a.name}>
                   {a.ready ? `${a.label} is ready.` : `${a.problem}.`}
+                  {a.ready && a.on && a.limits && ` ${a.limits}`}
                   {!a.confirmed && a.on && (
                     <button type="button" onClick={() => void turnOff(a.name)} className="ml-1.5 underline hover:text-foreground">
                       Turn off

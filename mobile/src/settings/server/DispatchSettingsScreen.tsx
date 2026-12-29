@@ -204,6 +204,7 @@ export function DispatchSettingsScreen({ server, serverCount }: { server: Paired
             <ListRow key="turn-off" title={`Turn off ${label} for Dispatch`} disabled={busy} onPress={() => void turn(chosen, false)} />
           ) : null}
         </ListGroup>
+        {chosen?.on && chosen.limits ? <Help>{chosen.limits}</Help> : null}
         {others ? <Help>{others}</Help> : null}
         <ListGroup style={styles.gap}>
           {picksModel(runsOn) ? (

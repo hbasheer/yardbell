@@ -7527,7 +7527,8 @@ class Suite:
     def test_the_check_for_agents_does_not_move_the_dispatch_form(self):
         b = self.b
         b.goto(self.url("/settings#dispatch"))
-        b.wait("document.getElementById('runs-on-note').textContent.includes('Claude Code is ready')", "the answer about the agents")
+        b.wait("document.getElementById('runs-on-note').textContent.includes('Claude Code is ready. Checked: ')", "the answer about the agents")
+        b.wait("document.getElementById('runs-on-note').textContent.includes('your hooks and plugins run')", "what Claude Code keeps")
         for width in (1280, 390):
             b.viewport(width, 800)
             try:
@@ -7676,6 +7677,7 @@ class Suite:
             b.wait("document.body.innerText.includes('Dispatch cannot answer now. See why')", "that Dispatch cannot answer")
             b.js(f"{why}.click()")
             b.wait("document.body.innerText.includes('opencode is not installed on this machine')", "why it cannot")
+            b.wait("document.body.innerText.includes('Claude Code is ready. Checked: ')", "what Claude Code is held to")
             b.wait("document.body.innerText.includes('a/b')", "its own model")
             b.goto(self.url("/settings#dispatch"))
             b.wait("[...document.querySelectorAll('#dispatch-runs-on option')].some((o) => o.selected && o.textContent === 'opencode (not installed)')", "it missing on the older page too")
