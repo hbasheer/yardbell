@@ -1485,7 +1485,7 @@ $("dispatch-form").elements.runs_on.addEventListener("change", async (e) => {
     const before = shownRunsOn;
     select.value = before;
     const limits = agent.limits || "Yardbell knows nothing about its limits.";
-    const ok = await Nav.confirm(`Let Dispatch run on ${agent.label}?`, `Yardbell has not confirmed that ${agent.label} keeps to Yardbell's tools. It could run commands, change files or use the internet on this machine outside your approval rules. ${limits} It answers only messages you send, never triggers, pipelines or AI mode. It starts with: ${agent.command}`, { confirm: "Turn on", danger: true });
+    const ok = await Nav.confirm(`Let Dispatch run on ${agent.label}?`, `Yardbell has not confirmed that ${agent.label} keeps to Yardbell's tools. It could run commands, change files or use the internet on this machine outside your approval rules. An agent whose shell or file tools may stay on runs as you. It could read your saved secrets and change Yardbell's settings, including turning agents on and switching approval off. ${limits} It answers only messages you send, never triggers, pipelines or AI mode. It starts with: ${agent.command}`, { confirm: "Turn on", danger: true });
     if (!ok) return;
     try {
       await api("POST", "/api/settings/dispatch/agent", { name: agent.name, command: agent.command, on: true });

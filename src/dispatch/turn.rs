@@ -12,14 +12,15 @@ use crate::config::{DispatchSettings, RunsOn};
 use crate::shell::{login_shell, Duration};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 use tokio::sync::{mpsc, Notify};
 
-const TURN_LIMIT: Duration = Duration::from_secs(900);
+pub(super) const TURN_LIMIT: Duration = Duration::from_secs(900);
 const INSTRUCTIONS_CHANGED: &str = "Yardbell's instructions for you have changed since this \
 conversation started, for example your memory or the user's rules. These replace the earlier ones:";
 const ONLY_FILES: &str = "See the attached files.";
@@ -617,9 +618,10 @@ impl Dispatch {
         };
         let shared = self.shared.clone();
         let turn = id.clone();
+        let limit = self.turn_limit;
         tokio::spawn(async move {
             let outcome =
-                tokio::time::timeout(TURN_LIMIT, work.run(runs_on, &shared, &turn, &tx, cancel))
+                tokio::time::timeout(limit, work.run(runs_on, &shared, &turn, &tx, cancel))
                     .await
                     .unwrap_or_else(|_| {
                         Err("Dispatch took longer than 15 minutes and was stopped".into())
@@ -667,12 +669,39 @@ impl Work {
 // An agent installed with npm runs behind a launcher, so ending the process Yardbell started would
 // leave the agent itself at work. It gets a group of its own, which ends with this value, and so
 // does what it started in other groups.
-pub(super) struct Group(Option<Arc<Started>>);
+pub(super) struct Group {
+    all: Option<Arc<Started>>,
+    _tmux: Option<TmuxFolder>,
+}
+
+// The first tmux session anyone starts in the usual place starts a server there, which holds all
+// later ones. One started by an agent would take the person's sessions with it when the turn ends,
+// so an agent's tmux gets a place of its own. The path of its socket has to stay short.
+struct TmuxFolder(PathBuf);
+
+impl TmuxFolder {
+    fn make(turn: &str) -> Option<TmuxFolder> {
+        let path = Path::new("/tmp").join(format!("yardbell-tmux-{turn}"));
+        let made = std::fs::DirBuilder::new().mode(0o700).create(&path);
+        made.is_ok().then_some(TmuxFolder(path))
+    }
+}
+
+impl Drop for TmuxFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 impl Group {
     pub(super) fn start(command: &mut tokio::process::Command) -> std::io::Result<(Child, Group)> {
         let mark = new_id();
         command.env(started::MARK, &mark);
+        command.env_remove("TMUX").env_remove("TMUX_PANE");
+        let tmux = TmuxFolder::make(&mark);
+        if let Some(tmux) = &tmux {
+            command.env("TMUX_TMPDIR", &tmux.0);
+        }
         unsafe {
             command.pre_exec(crate::shell::new_session);
         }
@@ -686,21 +715,33 @@ impl Group {
                 let _ = tokio::task::spawn_blocking(move || all.look()).await;
             }
         });
-        Ok((child, Group(Some(all))))
+        let group = Group {
+            all: Some(all),
+            _tmux: tmux,
+        };
+        Ok((child, group))
     }
 
     pub(super) fn started(&self) -> Option<Arc<Started>> {
-        self.0.clone()
+        self.all.clone()
+    }
+
+    // Waits until the agent has ended by itself, but leaves it to be collected: until then its
+    // group's number cannot be given to anything else.
+    async fn agent_ended(&self) {
+        while self.all.as_ref().is_some_and(|all| !all.agent_ended()) {
+            tokio::time::sleep(LOOK_FOR_END).await;
+        }
     }
 
     pub(super) fn end(&mut self) {
-        if let Some(all) = self.0.take() {
+        if let Some(all) = self.all.take() {
             all.end();
         }
     }
 
     fn leave(&mut self) {
-        self.0 = None;
+        self.all = None;
     }
 }
 
@@ -710,6 +751,7 @@ impl Drop for Group {
     }
 }
 
+const LOOK_FOR_END: Duration = Duration::from_millis(10);
 const VERSION_READ: u64 = 64 * 1024;
 
 async fn version_of(argv: &[String], label: &str, binary: &str) -> Result<String, String> {
@@ -877,13 +919,10 @@ async fn run_turn(
         }
     }
     say(shared, id, tx, &mut said).await;
-    // What is in its group can be told from the number only until it has been waited for.
-    if let Some(all) = group.started() {
-        all.look();
-    }
     let ending = async {
-        let status = child.wait().await.map_err(|e| e.to_string())?;
+        group.agent_ended().await;
         group.end();
+        let status = child.wait().await.map_err(|e| e.to_string())?;
         Ok::<_, String>((status, complaint.all().await))
     };
     let (status, stderr) = tokio::select! {
@@ -1193,19 +1232,83 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
         }
     }
 
+    // Ended by the agent itself before the first look at what it started, so only the group and
+    // where a process comes from can tell.
+    #[tokio::test]
+    async fn what_an_agent_starts_as_it_ends_does_not_outlive_the_answer() {
+        const LOOP: &str = "/bin/sh -c 'while :; do echo x >> \"$0\"; /bin/sleep 0.02; done'";
+        const DETACH: &str = "/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' ";
+        for own_session in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let work = dir.path().join("work").display().to_string();
+            let start = format!("{}{LOOP}", if own_session { DETACH } else { "" });
+            let script = format!(
+                "echo '{{\"type\":\"result\"}}'\n{start} \"{work}\" >/dev/null 2>&1 &\nwhile [ ! -s \"{work}\" ]; do /bin/sleep 0.01; done"
+            );
+            let dispatch = Arc::new(fake_claude(dir.path(), &script));
+            let settings = DispatchSettings::default();
+            let (_, rx) = dispatch.ask(None, "hi", 9, &settings, None).await.unwrap();
+            drain(rx).await;
+            assert!(lines(dir.path()).await > 0);
+            assert!(at_rest(dir.path()).await, "own session: {own_session}");
+        }
+    }
+
+    // The agent's tmux is asked for in the usual place, here one that only this test uses.
+    #[tokio::test]
+    async fn a_tmux_the_agent_starts_ends_without_the_sessions_of_the_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let usual = Path::new("/tmp").join(format!("yb-test-{}", new_id()));
+        std::fs::create_dir(&usual).unwrap();
+        let script = format!(
+            "export TMUX_TMPDIR=\"${{TMUX_TMPDIR:-{0}}}\"\nunset TMUX\ntmux -f /dev/null new -d -s work 'while :; do echo x >> {1}; sleep 0.02; done'\nwhile [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done\necho '{{\"type\":\"result\"}}'",
+            usual.display(),
+            dir.path().join("work").display()
+        );
+        let tmux = |args: &[&str]| {
+            std::process::Command::new("tmux")
+                .args(["-f", "/dev/null"])
+                .args(args)
+                .env("TMUX_TMPDIR", &usual)
+                .env_remove("TMUX")
+                .status()
+                .unwrap()
+                .success()
+        };
+        let dispatch = Arc::new(fake_claude(dir.path(), &script));
+        let settings = DispatchSettings::default();
+        let (_, rx) = dispatch.ask(None, "hi", 9, &settings, None).await.unwrap();
+        at_work(dir.path()).await;
+        assert!(tmux(&["new", "-d", "-s", "mine", "sleep 60"]));
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        drain(rx).await;
+        let kept = tmux(&["has-session", "-t", "=mine"]);
+        let rests = at_rest(dir.path()).await;
+        tmux(&["kill-server"]);
+        std::fs::remove_dir_all(&usual).unwrap();
+        assert!(kept, "the person's session went with the agent's");
+        assert!(rests, "the agent's session goes on");
+    }
+
     // What ends a turn also ends its token and takes the file away that held it.
     #[tokio::test]
     async fn the_token_and_its_file_go_at_every_end_of_a_turn() {
-        for (then, stop) in [
-            ("sleep 60", true),
-            ("echo '{\"type\":\"result\"}'", false),
-            ("exit 3", false),
+        let limit = Duration::from_secs(3);
+        for (then, stop, said) in [
+            ("sleep 60", true, "stopped"),
+            ("echo '{\"type\":\"result\"}'", false, ""),
+            ("exit 3", false, ""),
+            ("sleep 60", false, "longer than 15 minutes"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let kept = dir.path().join("config");
             let wait = "while [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.02; done";
             let script = format!("{KEEP_CONFIG}\n{wait}\n{then}");
-            let dispatch = Arc::new(fake_claude(dir.path(), &script));
+            let mut dispatch = fake_claude(dir.path(), &script);
+            if said.contains("minutes") {
+                dispatch = dispatch.with_turn_limit(limit);
+            }
+            let dispatch = Arc::new(dispatch);
             let settings = DispatchSettings::default();
             let (id, rx) = dispatch.ask(None, "hi", 9, &settings, None).await.unwrap();
             let token = dispatch.token_of(&id).unwrap();
@@ -1222,7 +1325,11 @@ echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"me
                 dispatch.stop(&id);
                 assert_eq!(dispatch.conversation_of(&token), None, "at once");
             }
-            drain(rx).await;
+            let events = drain(rx).await;
+            assert!(
+                events[0]["text"].as_str().unwrap_or("").contains(said),
+                "{events:?}"
+            );
             assert_eq!(dispatch.conversation_of(&token), None, "{then}");
             assert!(!dir.path().join(format!("dispatch/mcp/{id}.json")).exists());
         }

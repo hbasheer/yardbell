@@ -45,6 +45,11 @@ const STAY_ON: &str = "Its shell and file tools stay on. Yardbell refuses what i
 // Stands for the names of Yardbell's tools, for an agent that takes no pattern for them.
 const EACH_TOOL: &str = "mcp__yardbell__*";
 
+// The rules of an agent come after the person's own, and the last rule that matches decides.
+const OWN_AGENT: &str = r#"{"default_agent":"yardbell-dispatch","agent":{"yardbell-dispatch":{"mode":"primary","permission":{"*":"deny","yardbell_*":"allow"}}}}"#;
+// For when an administrator names another agent.
+const ANY_AGENT: &str = r#"{"*":"deny","yardbell_*":"allow"}"#;
+
 const CRUSH: &str = r#"{"options":{"disabled_tools":["agent","agent_dispatch","agent_send","agent_status","agent_stop","bash","crush_info","job_output","job_kill","terminal","edit","lsp_diagnostics","lsp_references","lsp_restart","lsp_symbols","lsp_definition","lsp_call_hierarchy","lsp_rename","lsp_replace_symbol","fetch","agentic_fetch","glob","grep","ls","question","sourcegraph","todos","view","write","list_mcp_resources","read_mcp_resource"]}}"#;
 
 const fn acp(
@@ -260,11 +265,12 @@ pub(super) static WAYS: [Way; 47] = [
         "mimo-code",
         "mimo",
         "main on 2026-12-28",
-        "Everything but Yardbell's tools is denied in the settings it starts with.",
+        "Its own tools are denied by an agent definition Yardbell starts it with, which your own settings do not change. Settings from an administrator or an organization could. With some models it keeps a script tool that can read files in the folder it runs in and read and write the system's temporary folder.",
         Acp {
             args: &["acp"],
             env: &[
-                ("MIMOCODE_PERMISSION", r#"{"*":"deny","yardbell_*":"allow"}"#),
+                ("MIMOCODE_CONFIG_CONTENT", OWN_AGENT),
+                ("MIMOCODE_PERMISSION", ANY_AGENT),
                 ("MIMOCODE_DISABLE_PROJECT_CONFIG", "1"),
             ],
             ..PLAIN
@@ -274,11 +280,12 @@ pub(super) static WAYS: [Way; 47] = [
         "kilo",
         "kilo",
         "7.8.32",
-        "Everything but Yardbell's tools is denied in the settings it starts with.",
+        "Its own tools are denied by an agent definition Yardbell starts it with, which your own settings do not change. Settings from an administrator or an organization could.",
         Acp {
             args: &["acp"],
             env: &[
-                ("KILO_PERMISSION", r#"{"*":"deny","yardbell_*":"allow"}"#),
+                ("KILO_CONFIG_CONTENT", OWN_AGENT),
+                ("KILO_PERMISSION", ANY_AGENT),
                 ("KILO_DISABLE_PROJECT_CONFIG", "1"),
             ],
             ..PLAIN
@@ -356,9 +363,12 @@ pub(super) static WAYS: [Way; 47] = [
         "mistral-vibe",
         "vibe-acp",
         "3.2.8",
-        "Only tools whose name starts with yardbell_ are switched on.",
+        "Only tools whose name starts with yardbell_ are switched on, and it starts with its default agent profile. A profile of your own under that name could switch others on.",
         Acp {
-            env: &[("VIBE_ENABLED_TOOLS", r#"["yardbell_*"]"#)],
+            env: &[
+                ("VIBE_ENABLED_TOOLS", r#"["yardbell_*"]"#),
+                ("VIBE_DEFAULT_AGENT", "default"),
+            ],
             ..PLAIN
         },
     ),
@@ -695,6 +705,63 @@ mod tests {
                 "{}: the docs say something else",
                 w.name
             );
+        }
+    }
+
+    // Kilocode and MiMo Code put the rules of the environment under the person's own and the rules
+    // of an agent over both.
+    #[test]
+    fn the_persons_rules_do_not_come_after_those_of_yardbells_agent() {
+        for (name, prefix) in [("kilo", "KILO"), ("mimo-code", "MIMOCODE")] {
+            let How::Acp(acp) = &way(name).unwrap().how else {
+                panic!("an ACP agent")
+            };
+            let of = |what: &str| {
+                let name = format!("{prefix}_{what}");
+                acp.env.iter().find(|(n, _)| *n == name).unwrap().1
+            };
+            let config: serde_json::Value = serde_json::from_str(of("CONFIG_CONTENT")).unwrap();
+            let agent = &config["agent"][config["default_agent"].as_str().unwrap()];
+            assert_eq!(agent["mode"], "primary");
+            let own = agent["permission"].as_object().unwrap();
+            let theirs = [("*", "ask"), ("bash", "allow")];
+            let rules: Vec<(&str, &str)> = theirs
+                .into_iter()
+                .chain(own.iter().map(|(k, v)| (k.as_str(), v.as_str().unwrap())))
+                .collect();
+            let decides = |tool: &str| {
+                let fits = |rule: &str| match rule.strip_suffix('*') {
+                    Some(start) => tool.starts_with(start),
+                    None => tool == rule,
+                };
+                rules.iter().rfind(|(rule, _)| fits(rule)).unwrap().1
+            };
+            assert_eq!(decides("bash"), "deny", "{name}");
+            assert_eq!(decides("yardbell_overview"), "allow", "{name}");
+            assert_eq!(of("PERMISSION"), agent["permission"].to_string());
+        }
+    }
+
+    #[test]
+    fn every_warning_says_what_an_agent_with_a_shell_could_reach() {
+        const RISK: &str = "An agent whose shell or file tools may stay on runs as you. It could read your saved secrets and change Yardbell's settings, including turning agents on and switching approval off.";
+        for (place, text) in [
+            (
+                "the web page",
+                include_str!("../../web/src/lib/dispatch-agents.ts"),
+            ),
+            (
+                "the older settings page",
+                include_str!("../../assets/settings.js"),
+            ),
+            (
+                "the phone",
+                include_str!("../../mobile/src/settings/server/dispatchModel.ts"),
+            ),
+            ("the docs", include_str!("../../docs/usage.md")),
+        ] {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(text.contains(RISK), "{place}");
         }
     }
 

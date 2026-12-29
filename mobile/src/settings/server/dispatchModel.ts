@@ -202,7 +202,7 @@ export function runsOnChoices(found: DispatchAgents | undefined, settings: Serve
 }
 
 export const turnOnWarning = (agent: DispatchAgent) =>
-  `Yardbell has not confirmed that ${agent.label} keeps to Yardbell's tools. It could run commands, change files or use the internet on that machine outside your approval rules.\n\n${agent.limits || 'Yardbell knows nothing about its limits.'} It answers only messages you send, never triggers, pipelines or AI mode.\n\nIt starts with:\n${agent.command}`
+  `Yardbell has not confirmed that ${agent.label} keeps to Yardbell's tools. It could run commands, change files or use the internet on that machine outside your approval rules. An agent whose shell or file tools may stay on runs as you. It could read your saved secrets and change Yardbell's settings, including turning agents on and switching approval off.\n\n${agent.limits || 'Yardbell knows nothing about its limits.'} It answers only messages you send, never triggers, pipelines or AI mode.\n\nIt starts with:\n${agent.command}`
 
 export const MODEL_NOTES: Record<string, string> = {
   codex: 'Pick one Codex lists for your account, or type another.',

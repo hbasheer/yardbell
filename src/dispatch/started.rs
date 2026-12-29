@@ -20,23 +20,57 @@ struct Seen {
     parent: u32,
     group: u32,
     dead: bool,
+    line: Option<Line>,
+}
+
+// Where a process comes from in numbers that macOS never gives out twice. They stay the same when
+// its parent ends and when it turns into another program.
+#[derive(Clone, Copy)]
+struct Line {
+    own: u64,
+    parent: u64,
 }
 
 // What one agent started, found by its parent, its process group or the mark it inherited.
 pub(super) struct Started {
     mark: String,
     leader: Option<Process>,
-    known: Mutex<HashSet<Process>>,
+    known: Mutex<Known>,
+}
+
+#[derive(Default)]
+struct Known {
+    processes: HashSet<Process>,
+    // Kept when a process has gone, since what it started still names it.
+    lines: HashSet<u64>,
+}
+
+impl Known {
+    fn add(&mut self, s: &Seen) {
+        self.processes.insert(s.process);
+        self.lines.extend(s.line.map(|l| l.own));
+    }
 }
 
 impl Started {
     pub(super) fn new(pid: Option<u32>, mark: &str) -> Started {
-        let leader = pid.and_then(system::seen).map(|s| s.process);
+        let leader = pid.and_then(system::seen);
+        let mut known = Known::default();
+        if let Some(leader) = &leader {
+            known.add(leader);
+        }
         Started {
             mark: format!("{MARK}={mark}"),
-            leader,
-            known: Mutex::new(leader.into_iter().collect()),
+            leader: leader.map(|s| s.process),
+            known: Mutex::new(known),
         }
+    }
+
+    // True once the agent itself has ended, also before it was waited for.
+    pub(super) fn agent_ended(&self) -> bool {
+        self.leader.is_none_or(|leader| {
+            !system::seen(leader.pid).is_some_and(|s| s.process == leader && !s.dead)
+        })
     }
 
     // Looked at while the agent works too, since a process whose parent has gone cannot be traced
@@ -45,7 +79,7 @@ impl Started {
         self.look_at(&mut self.known.lock().expect("started lock"));
     }
 
-    fn look_at(&self, known: &mut HashSet<Process>) -> Vec<Process> {
+    fn look_at(&self, known: &mut Known) -> Vec<Process> {
         let Some(leader) = self.leader else {
             return Vec::new();
         };
@@ -53,34 +87,38 @@ impl Started {
             .into_iter()
             .map(|s| (s.process.pid, s))
             .collect();
-        known.retain(|p| all.get(&p.pid).is_some_and(|s| s.process == *p));
+        known
+            .processes
+            .retain(|p| all.get(&p.pid).is_some_and(|s| s.process == *p));
         // The group's number is its own only for as long as the agent holds it.
-        let group_held = known.contains(&leader);
+        let group_held = known.processes.contains(&leader);
         for s in all.values() {
             let p = s.process;
-            if known.contains(&p) || p.began < leader.began {
+            if known.processes.contains(&p) || p.began < leader.began {
                 continue;
             }
             if (group_held && s.group == leader.pid) || system::carries(p, &self.mark) {
-                known.insert(p);
+                known.add(s);
             }
         }
         loop {
-            let children: Vec<Process> = all
+            let children: Vec<&Seen> = all
                 .values()
-                .filter(|s| !known.contains(&s.process) && s.process.began >= leader.began)
+                .filter(|s| !known.processes.contains(&s.process))
+                .filter(|s| s.process.began >= leader.began)
                 .filter(|s| {
                     let parent = all.get(&s.parent);
-                    parent.is_some_and(|parent| known.contains(&parent.process))
+                    parent.is_some_and(|parent| known.processes.contains(&parent.process))
+                        || s.line.is_some_and(|l| known.lines.contains(&l.parent))
                 })
-                .map(|s| s.process)
                 .collect();
             if children.is_empty() {
                 break;
             }
-            known.extend(children);
+            children.into_iter().for_each(|s| known.add(s));
         }
         known
+            .processes
             .iter()
             .filter(|p| !all[&p.pid].dead)
             .copied()
@@ -151,6 +189,7 @@ mod system {
             parent: fields.get(1)?.parse().ok()?,
             group: fields.get(2)?.parse().ok()?,
             dead: matches!(fields[0], "Z" | "X"),
+            line: None,
         })
     }
 
@@ -180,7 +219,7 @@ mod system {
 
 #[cfg(target_os = "macos")]
 mod system {
-    use super::{Process, Seen};
+    use super::{Line, Process, Seen};
 
     pub(super) fn all() -> Vec<Seen> {
         let mut pids = vec![0 as libc::pid_t; 16 * 1024];
@@ -193,19 +232,37 @@ mod system {
             .collect()
     }
 
+    // struct proc_uniqidentifierinfo in Apple's sys/proc_info.h, which libc leaves out.
+    const PROC_PIDUNIQIDENTIFIERINFO: libc::c_int = 17;
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Unique {
+        uuid: [u8; 16],
+        own: u64,
+        parent: u64,
+        versions: [i32; 2],
+        reserved: [u64; 2],
+    }
+
+    // Without this one, macOS says nothing about a process that has ended and was not waited for.
+    const ENDED_TOO: u64 = 1;
+
+    fn about<T: Copy>(pid: u32, flavor: libc::c_int) -> Option<T> {
+        let size = std::mem::size_of::<T>() as libc::c_int;
+        let mut info = std::mem::MaybeUninit::<T>::zeroed();
+        unsafe {
+            let to = info.as_mut_ptr().cast();
+            let got = libc::proc_pidinfo(pid as libc::c_int, flavor, ENDED_TOO, to, size);
+            (got == size).then(|| info.assume_init())
+        }
+    }
+
     pub(super) fn seen(pid: u32) -> Option<Seen> {
-        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-        let info = unsafe {
-            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
-            let got = libc::proc_pidinfo(
-                pid as libc::c_int,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                std::ptr::addr_of_mut!(info).cast(),
-                size,
-            );
-            (got == size).then_some(info)?
-        };
+        let info: libc::proc_bsdinfo = about(pid, libc::PROC_PIDTBSDINFO)?;
+        let line = about::<Unique>(pid, PROC_PIDUNIQIDENTIFIERINFO).map(|u| Line {
+            own: u.own,
+            parent: u.parent,
+        });
         Some(Seen {
             process: Process {
                 pid,
@@ -214,6 +271,7 @@ mod system {
             parent: info.pbi_ppid,
             group: info.pbi_pgid,
             dead: info.pbi_status == libc::SZOMB,
+            line,
         })
     }
 
@@ -282,6 +340,7 @@ mod tests {
     }
 
     // Leaves its group, its session and its parent, as a program that goes into the background does.
+    #[cfg(target_os = "linux")]
     fn detached(file: &std::path::Path) -> String {
         format!(
             "perl -MPOSIX -e 'exit if fork; POSIX::setsid(); exit if fork; exec @ARGV' /bin/bash -c 'echo $$ > {}; while :; do sleep 1; done'",
@@ -336,7 +395,10 @@ mod tests {
         let started = Started {
             mark: format!("{MARK}=gone"),
             leader: Some(earlier),
-            known: Mutex::new(HashSet::from([earlier])),
+            known: Mutex::new(Known {
+                processes: HashSet::from([earlier]),
+                ..Known::default()
+            }),
         };
         started.end();
         system::signal(earlier, libc::SIGKILL);

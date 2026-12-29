@@ -18,8 +18,9 @@ and the project uses [Semantic Versioning](https://semver.org).
   of the agents installed on the machine Yardbell runs on, on the web page, the older page and the
   phone. Besides the four confirmed ones, it offers agents such as Qwen Code, Copilot CLI and Cursor
   Agent, which Yardbell's authors only read about and never tested. Each is off until you turn it on,
-  after a warning that it could act outside your approval rules. Only you can turn one on, and it
-  answers only messages you send, never triggers, pipelines or AI mode. An agent you added yourself
+  after a warning that it could act outside your approval rules, read your saved secrets and change
+  Yardbell's settings. Only you can turn one on, and it answers only messages you send, never
+  triggers, pipelines or AI mode. An agent you added yourself
   works once you give it an ACP start command in Settings, **Agents**. Installed agents Dispatch cannot
   run on are listed with the reason. An older version cannot read a config that names one of them.
 - **An unexplained opencode error is shown as it is** (TODO-11), with a missing sign-in named only as a
@@ -28,7 +29,8 @@ and the project uses [Semantic Versioning](https://semver.org).
   the time limit and closing Yardbell ended only the launcher, so the agent could work on and act in
   Yardbell. Now every end of an answer also ends what the agent started, on every agent, commands in
   the background too. Work handed to a service that was already running, a program running as another
-  user, and one that hides itself within half a second can still go on, see
+  user, and one that hides itself within half a second can still go on. An agent that uses
+  tmux gets one of its own, so your sessions stay open when it ends. See
   [Agents Dispatch can run on](docs/usage.md#agents-dispatch-can-run-on).
 - **Each Dispatch message has a token of its own** (TODO-11). One token used to serve every
   conversation until Yardbell restarted. Now it works for one conversation, from the machine Yardbell

@@ -7716,7 +7716,7 @@ class Suite:
                 self.open_agent_menu()
                 b.wait(f"{self.choice('Stand-in')}?.textContent.includes('turn it on first')", "that it is off")
                 b.js(f"{self.choice('Stand-in')}.click()")
-                b.wait("document.querySelector('[role=dialog]')?.innerText.includes('outside your approval rules') && document.querySelector('[role=dialog]').innerText.includes('stand-in --acp')", "the warning with the command")
+                b.wait("document.querySelector('[role=dialog]')?.innerText.includes('read your saved secrets') && document.querySelector('[role=dialog]').innerText.includes('stand-in --acp')", "the warning with the command")
 
             pick()
             b.js(f"{press('Cancel')}.click()")
@@ -7753,7 +7753,7 @@ class Suite:
             b.wait(f"[...{older}.options].some((o) => o.textContent === 'Stand-in (turn on first)')", "it off on the older page")
             choose = f"(() => {{ const s = {older}; s.value = 'claude'; s.dispatchEvent(new Event('change')); s.value = {json.dumps(agent)}; s.dispatchEvent(new Event('change')); }})()"
             b.js(choose)
-            b.wait("[...document.querySelectorAll('dialog[open]')].some((d) => d.textContent.includes('outside your approval rules') && d.textContent.includes('stand-in --other'))", "the older page's warning")
+            b.wait("[...document.querySelectorAll('dialog[open]')].some((d) => d.textContent.includes('read your saved secrets') && d.textContent.includes('stand-in --other'))", "the older page's warning")
             if b.js(f"{older}.value") != "claude":
                 raise Failure("the older page chose it before a yes")
             b.js("[...document.querySelectorAll('dialog[open] button')].find((x) => x.textContent.trim() === 'Turn on').click()")

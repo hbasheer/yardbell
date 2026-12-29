@@ -948,8 +948,10 @@ refused, even as a proposal. If the command changes later, it is off again. Then
   arguments or environment. The token is in a file only your user can read, which goes when the turn
   ends. OpenClaude reads the file itself. An agent that runs commands of its own could read it while
   it answers, and then do in that conversation what Dispatch may do there.
-- An agent with a shell runs as your user, so it can also read and change your files, Yardbell's
-  settings among them. Only turn on an agent you would trust with that.
+- An agent whose shell or file tools may stay on runs as you. It could read your saved secrets and
+  change Yardbell's settings, including turning agents on and switching approval off. The secrets
+  include the key of your sign-in to Yardbell, which would work after the answer has ended. The
+  warning says this too. Only turn on an agent you would trust with that.
 
 Settings, **Dispatch** looks at that machine each time you open it, and **Dispatch runs on** offers
 only the agents installed there. One that is too old cannot be picked. **Agents on this machine**,
@@ -974,8 +976,13 @@ However an answer ends, Yardbell ends the agent and what it started, also comman
 background in a group of their own. Three things can go on: work handed to a service that was already
 running, such as Docker, cron or another machine; a program running as another user; and a program that
 drops the environment it was given and leaves its parent within half a second. On a Mac that last one
-also holds for Apple's own programs, whose environment macOS hides. None of them can use the token
-after the answer has ended.
+also holds for Apple's own programs, whose environment macOS hides, when they go into the background
+through a second program that ends at once. None of them can use the token after the answer has ended.
+
+An agent that uses tmux gets a tmux of its own, which ends with the answer, so your sessions and those
+Yardbell starts are never in it. The exception is an agent that names the place of your tmux itself
+while no tmux runs there: that server is the agent's, and sessions opened in it before the answer ends
+go with it. Yardbell cannot tell which of them the agent started.
 
 An agent that prints a line of more than 64 MB is stopped with a message that says so, and lines that
 are not valid text are left out.

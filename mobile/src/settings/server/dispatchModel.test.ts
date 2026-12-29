@@ -158,6 +158,7 @@ describe('models and agents', () => {
     expect(runsOnChoices(undefined, settings, 'codex').map((a) => a.label)).toEqual(['Codex'])
     expect([qwen, gone, agent('claude')].map(mustTurnOn)).toEqual([true, false, false])
     expect(turnOnWarning(qwen)).toMatch('outside your approval rules')
+    expect(turnOnWarning(qwen)).toMatch('read your saved secrets and change Yardbell\'s settings')
     expect(turnOnWarning(qwen)).toMatch('qwen --acp')
   })
 

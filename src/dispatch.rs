@@ -125,6 +125,7 @@ pub struct Dispatch {
     told: Mutex<HashSet<String>>,
     journal: Journal,
     followups: Arc<FollowUps>,
+    turn_limit: std::time::Duration,
 }
 
 pub type WaitingHook = Arc<dyn Fn(&str, bool) + Send + Sync>;
@@ -160,6 +161,7 @@ impl Dispatch {
             on_withdrawn: Mutex::new(None),
             told: Mutex::new(HashSet::new()),
             journal: Journal::default(),
+            turn_limit: turn::TURN_LIMIT,
             followups: Arc::new(FollowUps::load(dir.with_file_name("followups.json"))),
             shared: Arc::new(Shared {
                 dir,
@@ -248,6 +250,12 @@ impl Dispatch {
             .lock()
             .expect("dispatch lock")
             .insert(program.to_string(), argv);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_turn_limit(mut self, limit: std::time::Duration) -> Dispatch {
+        self.turn_limit = limit;
         self
     }
 

@@ -36,7 +36,7 @@ export const unavailable = (a: DispatchAgent) => !a.installed || (a.on && !a.rea
 export async function turnOnAgent(a: DispatchAgent): Promise<boolean> {
   const ok = await confirmAction({
     title: `Let Dispatch run on ${a.label}?`,
-    body: `Yardbell has not confirmed that ${a.label} keeps to Yardbell's tools. It could run commands, change files or use the internet on this machine outside your approval rules.\n\n${a.limits || 'Yardbell knows nothing about its limits.'} It answers only messages you send, never triggers, pipelines or AI mode.\n\nIt starts with:\n${a.command}`,
+    body: `Yardbell has not confirmed that ${a.label} keeps to Yardbell's tools. It could run commands, change files or use the internet on this machine outside your approval rules. An agent whose shell or file tools may stay on runs as you. It could read your saved secrets and change Yardbell's settings, including turning agents on and switching approval off.\n\n${a.limits || 'Yardbell knows nothing about its limits.'} It answers only messages you send, never triggers, pipelines or AI mode.\n\nIt starts with:\n${a.command}`,
     confirm: 'Turn on',
     danger: true
   })
